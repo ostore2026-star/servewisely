@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: servewisely
+    runtime: python
+    plan: free
+    buildCommand: echo "no dependencies"
+    startCommand: python3 server.py
+    envVars:
+      - key: PHONE_NUMBER_ID
+        value: "1506502719211409"
+      - key: VERIFY_TOKEN
+        value: servewisely-test
+      - key: MANAGER_NUMBER
+        value: "971562324669"
+      - key: WHATSAPP_TOKEN
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
