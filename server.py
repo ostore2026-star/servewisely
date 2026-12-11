@@ -106,8 +106,8 @@ def send_whatsapp(to: str, text: str) -> None:
 
 
 class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
+    def log_message(self, fmt, *args):
+        print("HTTP", fmt % args, flush=True)
 
     def do_GET(self):
         # Meta webhook verification handshake
@@ -124,6 +124,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
         payload = json.loads(self.rfile.read(length) or b"{}")
+        print("WEBHOOK RECEIVED", json.dumps(payload)[:500], flush=True)
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"EVENT_RECEIVED")
@@ -135,7 +136,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not text:
                     continue
                 result = ai_reply(guest, text)
+                print("AI RESULT", result, flush=True)
                 send_whatsapp(guest, result.get("reply", "Thank you for your message."))
+                print("REPLY SENT to", guest, flush=True)
                 risk = int(result.get("risk", 0))
                 if result.get("alert_manager") or risk >= 60:
                     alert = (
@@ -148,7 +151,7 @@ class Handler(BaseHTTPRequestHandler):
                     )
                     send_whatsapp(MANAGER_NUMBER, alert)
         except Exception as exc:  # keep webhook alive; log for debugging
-            print("webhook error:", exc)
+            print("WEBHOOK ERROR:", repr(exc), flush=True)
 
 
 if __name__ == "__main__":
