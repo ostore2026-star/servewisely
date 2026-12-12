@@ -3045,7 +3045,7 @@ code{background:#0d1628;border:1px solid var(--line);border-radius:7px;padding:2
 let PW=localStorage.getItem('sw_pw')||'', ADMIN_TOKEN=localStorage.getItem('sw_admin_token')||'', businesses=[], convs=[], alerts=[], stats=null, current=null, view='overview', searchQ='';
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const TITLES={overview:['Overview','Your AI guest assistant at a glance'],businesses:['Businesses','Every restaurant, café and hotel ServeWisely serves'],conversations:['Conversations','WhatsApp guest chats — AI, manual replies and takeover'],customers:['Customers','Your guest list — auto-added from WhatsApp, import/export, segments'],alerts:['Radar Alerts','Unhappy guests caught before the 1-star review'],settings:['Settings','Connection, security and data']};
+const TITLES={overview:['Overview','Your AI guest assistant at a glance'],businesses:['Businesses','Every restaurant, café and hotel ServeWisely serves'],conversations:['Conversations','WhatsApp guest chats — AI, manual replies and takeover'],customers:['Customers','Your guest list — auto-added from WhatsApp, import/export, segments'],alerts:['Radar Alerts','Unhappy guests caught before the 1-star review'],settings:['Settings','Connection, security and data'],team:['Team','Members, permissions & chat assignment']};
 
 function setHtml(el,html){
   if(!el)return false;
@@ -3103,13 +3103,17 @@ function enter(){$('loginWrap').classList.add('hidden');$('shell').classList.rem
     if(el&&val!=null)el.value=val;});
   show(TITLES[sv]?sv:'overview');loadAll();}
 function show(v){
-  view=v;try{localStorage.setItem('sw_admin_view',v);}catch(_){}
+  if(!TITLES[v])v='overview';
+  view=v;window._navSeq=(window._navSeq||0)+1;
+  try{localStorage.setItem('sw_admin_view',v);}catch(_){}
   Object.keys(TITLES).forEach(x=>{
-    $('view-'+x).classList.toggle('hidden',x!==v);
-    document.querySelector(`nav button[data-view="${x}"]`).classList.toggle('active',x===v);
+    const sec=$('view-'+x);if(sec)sec.classList.toggle('hidden',x!==v);
+    const btn=document.querySelector(`nav button[data-view="${x}"]`);
+    if(btn)btn.classList.toggle('active',x===v);
   });
   $('pageTitle').textContent=TITLES[v][0];$('pageSub').textContent=TITLES[v][1];
-  if(stats)({overview:renderOverview,businesses:renderBusinesses,conversations:renderConversations,
+  if(v==='team'){if(window.__swTeam)window.__swTeam.loadTeam();}
+  else if(stats)({overview:renderOverview,businesses:renderBusinesses,conversations:renderConversations,
     customers:renderCustomers,alerts:renderAlerts,settings:renderSettings}[v]||(()=>{}))();
   else if(v==='customers')renderCustomers();
   if(v==='conversations'&&current&&window.rtGuestPanel)rtGuestPanel(current.bid,current.guest);
@@ -3401,7 +3405,7 @@ async function manualReply(retryText,retryTempId){
   const box=$('manualText');
   const text=(retryText!=null?retryText:box.value).trim();
   if(!text)return;
-  if(retryText==null){if(_sendingManual&&box.value.trim()===text)return;box.value='';box.focus();
+  if(retryText==null){if(_sendingManual&&box.value.trim()===text)return;box.value='';try{box.focus({preventScroll:true});}catch(_){box.focus();}
     try{localStorage.removeItem('sw_admin_draft');}catch(_){}}
   _sendingManual=true;
   const {bid,guest}=current;
@@ -3516,7 +3520,7 @@ if(PW){api('/admin/api/stats').then(enter).catch(()=>{});}
 /* ===== ServeWisely v5 real-time engine (SSE + notifications) ===== */
 const RT={es:null,connected:false,retry:1000,poll:null,sound:localStorage.getItem('sw_sound')!=='0',
   audio:null,baseTitle:document.title,seen:new Set(),typing:false,analyzing:false,manualNote:false,
-  refreshSeq:0,lastSync:null,lastEvent:null,lastPoll:null,lastError:'',inited:false,typingFor:null,typingTimer:null,analyzingTimer:null,mode:'connecting',unreadFrom:null,renderSig:'',lastMergeChanged:false,lastListSig:'',lastListRender:0,lastBadgeN:null,diagAt:0,detailsOpen:localStorage.getItem('sw_details_open')!=='0',panelDrafts:{},panelKey:null,threadScrollTop:null,threadNearBottom:true,firstPaintScroll:false,clockTimer:null,stateWatch:false,thread:{key:null,msgs:new Map(),seq:0}};
+  refreshSeq:0,lastSync:null,lastEvent:null,lastPoll:null,lastError:'',inited:false,typingFor:null,typingTimer:null,analyzingTimer:null,mode:'connecting',unreadFrom:null,renderSig:'',lastMergeChanged:false,lastListSig:'',lastListRender:0,lastBadgeN:null,diagAt:0,detailsOpen:localStorage.getItem('sw_details_open')!=='0',panelDrafts:{},panelKey:null,threadScrollTop:null,threadNearBottom:true,firstPaintScroll:false,pinBottomUntil:0,paintedKey:null,clockTimer:null,stateWatch:false,thread:{key:null,msgs:new Map(),seq:0}};
 function rtEl(id){return document.getElementById(id);}
 function rtControls(){
   if(rtEl('rtBar'))return;
@@ -4045,18 +4049,22 @@ function rtRenderThread(){
   /* Auto-scroll ONLY: first opening a thread, own sent message, or a
      genuinely new message while already near the bottom. Never on
      poll/refresh/timer/focus/resize. Otherwise restore saved position. */
-  if(!sameThread&&RT.firstPaintScroll){
+  const _pin=Date.now()<(RT.pinBottomUntil||0);
+  if(!sameThread&&(RT.firstPaintScroll||RT.paintedKey!==String(RT.thread.key))){
     th.scrollTop=th.scrollHeight;RT.firstPaintScroll=false;
     RT.threadScrollTop=th.scrollTop;RT.threadNearBottom=true;
     btn.classList.add('hidden');
-  }else if(appended&&(appendedOwn||near)){
+  }else if(_pin||(appended&&(appendedOwn||near))){
     th.scrollTop=th.scrollHeight;RT.threadScrollTop=th.scrollTop;
     RT.threadNearBottom=true;btn.classList.add('hidden');
+    requestAnimationFrame(()=>{th.scrollTop=th.scrollHeight;
+      RT.threadScrollTop=th.scrollTop;RT.threadNearBottom=true;});
   }else{
     if(appended&&!near)btn.classList.remove('hidden');
     if(RT.threadScrollTop!=null&&Math.abs(th.scrollTop-RT.threadScrollTop)>2)
       th.scrollTop=RT.threadScrollTop;
   }
+  RT.paintedKey=String(RT.thread.key);
   if(!th.dataset.rtScrollWatch){th.dataset.rtScrollWatch='1';
     th.addEventListener('scroll',()=>{
       RT.threadScrollTop=th.scrollTop;
@@ -4093,7 +4101,9 @@ function rtAnalyzing(show){
 function rtPauseNote(paused){if(RT.manualNote===!!paused)return;RT.manualNote=!!paused;rtRenderThread();}
 async function rtOptimisticSend(bid,guest,text,sendFn,tempId){
   const tid=tempId||('tmp-'+Date.now()+'-'+Math.random().toString(36).slice(2,8));
+  RT.pinBottomUntil=Date.now()+8000;RT.threadNearBottom=true;
   rtUpsertMsg(bid,guest,{id:tid,role:'manual',text,_status:'sending',_ts:Date.now()});
+  const _th=rtEl('thread');if(_th)requestAnimationFrame(()=>{_th.scrollTop=_th.scrollHeight;});
   try{
     const res=await sendFn(text);
     RT.thread.msgs.delete(tid);
@@ -4381,8 +4391,11 @@ function crmQuery(){ const p=new URLSearchParams();
   p.set('sort',CRM.sort); return p.toString(); }
 async function crmLoad(){
   const listEl=document.getElementById('crmList'); if(!listEl)return;
+  const _seq=window._navSeq||0;
   try{
     const d=await api(CRM_API+'/customers?'+crmQuery());
+    /* Stale response after navigating away must not paint over new page */
+    if((window._navSeq||0)!==_seq||!document.getElementById('crmList'))return;
     CRM.list=d.customers||[]; CRM.stats=d.stats||null;
     crmRenderStats(); crmRenderList();
   }catch(e){ if(listEl&&!CRM.list.length)
@@ -4431,7 +4444,7 @@ function crmRenderList(){ const el=document.getElementById('crmList'); if(!el)re
 function renderCustomers(){
   const host=CRM_ADMIN?document.getElementById('view-customers'):document.getElementById('page');
   if(!host)return;
-  if(!host.dataset.crmBuilt){
+  if(!host.dataset.crmBuilt||!document.getElementById('crmList')||!host.contains(document.getElementById('crmList'))){
     host.dataset.crmBuilt='1';
     host.innerHTML=`
     <div id="crmStats"></div>
@@ -5066,7 +5079,7 @@ const TITLES={overview:['Overview','Your business at a glance — today'],
  customers:['Customers','Your guest list — auto-added from WhatsApp. Import, export and segments.'],
  alerts:['Radar Alerts','Unhappy guests caught before the bad review.'],
  profile:['My Business Profile','This is what your AI knows. Keep it updated.'],
- password:['Change Password','Keep your portal secure.']};
+ password:['Change Password','Keep your portal secure.'],team:['Team','Members, permissions & chat assignment']};
 
 function setHtml(el,html){
   if(!el)return false;
@@ -5158,13 +5171,27 @@ async function loadAll(){
       if(g&&page==='inbox'&&convs.some(c=>c.guest_number===g))openGuest(g);}
   }catch(e){if(TOKEN)toast(e.message,true);}
 }
-function show(p){page=p;try{localStorage.setItem('sw_portal_page',p);}catch(_){}
+function show(p){
+  if(!TITLES[p])p='overview';
+  page=p;window._navSeq=(window._navSeq||0)+1;
+  try{localStorage.setItem('sw_portal_page',p);}catch(_){}
   document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===p));
+  /* Navigation must ALWAYS paint the target page: clear the shared
+     container signature so a previous page can never block this one. */
+  const host=$('page');if(host){delete host.dataset.htmlSig;
+    if(p!=='customers')delete host.dataset.crmBuilt;}
   renderPage();}
+function renderTeamPage(){
+  const host=$('page');if(!host)return;
+  if(!document.getElementById('teamPage'))host.innerHTML='<div id="teamPage"></div>';
+  if(window.__swTeam)window.__swTeam.loadTeam();
+  else host.innerHTML='<div class="card empty">Loading team…</div>';
+}
 function renderPage(){
+  if(!TITLES[page])page='overview';
   $('pageTitle').textContent=TITLES[page][0];$('pageSub').textContent=TITLES[page][1];
   ({overview:renderOverview,inbox:renderInbox,customers:renderCustomers,alerts:renderAlerts,
-    profile:renderProfile,password:renderPassword}[page])();
+    profile:renderProfile,password:renderPassword,team:renderTeamPage}[page]||renderOverview)();
 }
 function renderOverview(){
   if(!stats)return;
@@ -5218,10 +5245,16 @@ function renderOverview(){
   </div>`);
 }
 function renderInbox(){
+  /* Inbox already built: update in place only. Rebuilding wiped the
+     injected filter bars, the open thread and scroll position. */
+  if($('convList')&&$('threadCard')&&$('riskFilter')){
+    const gc=$('guestCount');if(gc)gc.textContent=convs.length;
+    renderConvList();if(current)drawThread();return;
+  }
   setHtml($('page'),`<div class="chatwrap">
     <div class="card" style="padding:10px"><div class="row" style="padding:6px 6px 10px">
-      <b>Guests</b><span class="badge grey">${convs.length}</span>
-      <select id="riskFilter" style="width:auto;margin-left:auto" onchange="renderConvList()">
+      <b>Guests</b><span class="badge grey" id="guestCount">${convs.length}</span>
+      <select id="riskFilter" style="width:auto;margin-left:auto" onchange="try{localStorage.setItem('sw_portal_riskFilter',this.value)}catch(_){}renderConvList()">
         <option value="">All chats</option><option value="attention">Needs reply</option>
         <option value="high">High risk</option><option value="paused">AI paused</option></select>
       <button class="btn sm" onclick="crmNewChat()">＋ New chat</button></div>
@@ -5323,7 +5356,7 @@ async function sendReply(retryText,retryTempId){
   const text=(retryText!=null?retryText:(box?box.value:'')).trim();
   if(!text)return;
   if(retryText==null){if(_sendingReply&&box.value.trim()===text)return;
-    box.value='';box.focus();try{localStorage.removeItem('sw_portal_draft');}catch(_){}}
+    box.value='';try{box.focus({preventScroll:true});}catch(_){box.focus();}try{localStorage.removeItem('sw_portal_draft');}catch(_){}}
   _sendingReply=true;
   const guest=current.guest;
   const ok=await rtOptimisticSend(MY_BID,guest,text,
@@ -5440,7 +5473,7 @@ if(TOKEN){enter().catch(()=>{TOKEN='';localStorage.removeItem('sw_portal_token')
 /* ===== ServeWisely v5 real-time engine (SSE + notifications) ===== */
 const RT={es:null,connected:false,retry:1000,poll:null,sound:localStorage.getItem('sw_sound')!=='0',
   audio:null,baseTitle:document.title,seen:new Set(),typing:false,analyzing:false,manualNote:false,
-  refreshSeq:0,lastSync:null,lastEvent:null,lastPoll:null,lastError:'',inited:false,typingFor:null,typingTimer:null,analyzingTimer:null,mode:'connecting',unreadFrom:null,renderSig:'',lastMergeChanged:false,lastListSig:'',lastListRender:0,lastBadgeN:null,diagAt:0,detailsOpen:localStorage.getItem('sw_details_open')!=='0',panelDrafts:{},panelKey:null,threadScrollTop:null,threadNearBottom:true,firstPaintScroll:false,clockTimer:null,stateWatch:false,thread:{key:null,msgs:new Map(),seq:0}};
+  refreshSeq:0,lastSync:null,lastEvent:null,lastPoll:null,lastError:'',inited:false,typingFor:null,typingTimer:null,analyzingTimer:null,mode:'connecting',unreadFrom:null,renderSig:'',lastMergeChanged:false,lastListSig:'',lastListRender:0,lastBadgeN:null,diagAt:0,detailsOpen:localStorage.getItem('sw_details_open')!=='0',panelDrafts:{},panelKey:null,threadScrollTop:null,threadNearBottom:true,firstPaintScroll:false,pinBottomUntil:0,paintedKey:null,clockTimer:null,stateWatch:false,thread:{key:null,msgs:new Map(),seq:0}};
 function rtEl(id){return document.getElementById(id);}
 function rtControls(){
   if(rtEl('rtBar'))return;
@@ -5969,18 +6002,22 @@ function rtRenderThread(){
   /* Auto-scroll ONLY: first opening a thread, own sent message, or a
      genuinely new message while already near the bottom. Never on
      poll/refresh/timer/focus/resize. Otherwise restore saved position. */
-  if(!sameThread&&RT.firstPaintScroll){
+  const _pin=Date.now()<(RT.pinBottomUntil||0);
+  if(!sameThread&&(RT.firstPaintScroll||RT.paintedKey!==String(RT.thread.key))){
     th.scrollTop=th.scrollHeight;RT.firstPaintScroll=false;
     RT.threadScrollTop=th.scrollTop;RT.threadNearBottom=true;
     btn.classList.add('hidden');
-  }else if(appended&&(appendedOwn||near)){
+  }else if(_pin||(appended&&(appendedOwn||near))){
     th.scrollTop=th.scrollHeight;RT.threadScrollTop=th.scrollTop;
     RT.threadNearBottom=true;btn.classList.add('hidden');
+    requestAnimationFrame(()=>{th.scrollTop=th.scrollHeight;
+      RT.threadScrollTop=th.scrollTop;RT.threadNearBottom=true;});
   }else{
     if(appended&&!near)btn.classList.remove('hidden');
     if(RT.threadScrollTop!=null&&Math.abs(th.scrollTop-RT.threadScrollTop)>2)
       th.scrollTop=RT.threadScrollTop;
   }
+  RT.paintedKey=String(RT.thread.key);
   if(!th.dataset.rtScrollWatch){th.dataset.rtScrollWatch='1';
     th.addEventListener('scroll',()=>{
       RT.threadScrollTop=th.scrollTop;
@@ -6017,7 +6054,9 @@ function rtAnalyzing(show){
 function rtPauseNote(paused){if(RT.manualNote===!!paused)return;RT.manualNote=!!paused;rtRenderThread();}
 async function rtOptimisticSend(bid,guest,text,sendFn,tempId){
   const tid=tempId||('tmp-'+Date.now()+'-'+Math.random().toString(36).slice(2,8));
+  RT.pinBottomUntil=Date.now()+8000;RT.threadNearBottom=true;
   rtUpsertMsg(bid,guest,{id:tid,role:'manual',text,_status:'sending',_ts:Date.now()});
+  const _th=rtEl('thread');if(_th)requestAnimationFrame(()=>{_th.scrollTop=_th.scrollHeight;});
   try{
     const res=await sendFn(text);
     RT.thread.msgs.delete(tid);
@@ -6307,8 +6346,11 @@ function crmQuery(){ const p=new URLSearchParams();
   p.set('sort',CRM.sort); return p.toString(); }
 async function crmLoad(){
   const listEl=document.getElementById('crmList'); if(!listEl)return;
+  const _seq=window._navSeq||0;
   try{
     const d=await api(CRM_API+'/customers?'+crmQuery());
+    /* Stale response after navigating away must not paint over new page */
+    if((window._navSeq||0)!==_seq||!document.getElementById('crmList'))return;
     CRM.list=d.customers||[]; CRM.stats=d.stats||null;
     crmRenderStats(); crmRenderList();
   }catch(e){ if(listEl&&!CRM.list.length)
@@ -6357,7 +6399,7 @@ function crmRenderList(){ const el=document.getElementById('crmList'); if(!el)re
 function renderCustomers(){
   const host=CRM_ADMIN?document.getElementById('view-customers'):document.getElementById('page');
   if(!host)return;
-  if(!host.dataset.crmBuilt){
+  if(!host.dataset.crmBuilt||!document.getElementById('crmList')||!host.contains(document.getElementById('crmList'))){
     host.dataset.crmBuilt='1';
     host.innerHTML=`
     <div id="crmStats"></div>
@@ -6981,8 +7023,10 @@ function memberCard(m){
 }
 async function loadTeam(){
   const host=$('teamPage');if(!host)return;
+  const _seq=window._navSeq||0;
   try{
     TEAM=await api('/team'+bizQS());
+    if((window._navSeq||0)!==_seq||!document.getElementById('teamPage'))return;
   }catch(e){host.innerHTML='<div class="card"><b>Team</b><p>'+esc(e.message)+'</p>'+
     (IS_ADMIN?'<p>Select a business in the filter first, then open Team.</p>':'')+'</div>';return;}
   const presets=TEAM.role_presets||{};
@@ -7089,12 +7133,8 @@ function ensureTeamNav(){
     if(nav&&!nav.querySelector('[data-view="team"]')){
       const b=document.createElement('button');b.dataset.view='team';
       b.textContent='👥 Team';
-      b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>
-          x.classList.toggle('active',x===b));
-        document.querySelectorAll('main section,section[id^="view-"]').forEach(s=>
-          s.classList.toggle('hidden',s.id!=='view-team'));
-        const sel=$('bizFilter');BIZ_ID=sel&&sel.value?+sel.value:BIZ_ID;
-        loadTeam();};
+      b.onclick=()=>{const sel=$('bizFilter');BIZ_ID=sel&&sel.value?+sel.value:BIZ_ID;
+        if(window.show)show('team');};
       const settings=nav.querySelector('[data-view="settings"]');
       nav.insertBefore(b,settings||null);
       const main=document.querySelector('main')||document.body;
@@ -7107,11 +7147,7 @@ function ensureTeamNav(){
     if(nav&&!nav.querySelector('[data-page="team"]')){
       const b=document.createElement('button');b.dataset.page='team';
       b.textContent='👥 Team';
-      b.onclick=()=>{document.querySelectorAll('#nav button').forEach(x=>
-          x.classList.toggle('active',x===b));
-        const t=$('pageTitle');if(t)t.textContent='Team';
-        const sub=$('pageSub');if(sub)sub.textContent='Members, permissions & chat assignment';
-        $('page').innerHTML='<div id="teamPage"></div>';loadTeam();};
+      b.onclick=()=>{if(window.show)show('team');};
       const pw=nav.querySelector('[data-page="password"]');
       nav.insertBefore(b,pw||null);
     }
@@ -7161,7 +7197,7 @@ async function refreshMeta(force){
     });
     if(changed&&window.rtRenderThread)rtRenderThread();
   }
-  if(sig===META_SIG&&!force)return;
+  if(sig===META_SIG&&!force){if(!$('assignFilterBar'))decorateConvList();return;}
   META_SIG=sig;
   let bar=$('assignBar');
   if(!bar){
@@ -7279,7 +7315,10 @@ async function init(){
   refreshMeta(true);
 }
 setInterval(()=>{init();
-  if(token()&&token()===INIT_TOKEN){refreshMeta(false);}
+  if(token()&&token()===INIT_TOKEN){refreshMeta(false);
+    /* Filter bar must exist whenever inbox list exists, even before
+       any chat is opened or after inbox DOM rebuilds. */
+    if($('convList')&&!$('assignFilterBar'))decorateConvList();}
 },2500);
 document.addEventListener('click',()=>setTimeout(()=>refreshMeta(false),350));
 window.__swTeam={loadTeam,refreshMeta,decorateConvList};
@@ -7400,7 +7439,7 @@ function decorateList(force){
   var list=$('convList'); if(!list)return;
   var items=[].slice.call(list.querySelectorAll('.guest'));
   var sig=filter+'|'+items.map(function(e){return e.textContent.slice(0,60);}).join('~');
-  if(!force&&sig===lastListSig)return; lastListSig=sig;
+  if(!force&&sig===lastListSig&&$('v13Filters'))return; lastListSig=sig;
   if(!$('v13Filters')){
     var bar=document.createElement('div');bar.className='v13-bar';bar.id='v13Filters';
     var labels={active:'Active',pinned:'📌 Pinned',archived:'🗄️ Archived',all:'All'};
