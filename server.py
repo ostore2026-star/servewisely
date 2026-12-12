@@ -2022,7 +2022,7 @@ function renderConversations(){
       onclick="openThread(${c.business_id},'${c.guest_number}')" onkeydown="if(event.key==='Enter')openThread(${c.business_id},'${c.guest_number}')">
       <div class="avatar">${esc((c.business_name||'?')[0].toUpperCase())}${c.needs_attention?'<span class="unread"></span>':''}</div>
       <div class="meta"><div class="name">${c.vip?'⭐ ':''}${c.guest_name?esc(c.guest_name)+' · ':''}+${esc(c.guest_number)} ${riskBadge(c.latest_risk)} ${c.unread?`<span class="badge red">${c.unread} new</span>`:''} ${c.paused?'<span class="badge off">AI paused</span>':''}</div>
-      <div class="last">${esc(c.business_name||'')} · ${c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: '}${esc(c.last_text)}</div></div>
+      <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':esc(c.business_name||'')+' · '+(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(c.last_text)}</div></div>
       <span class="when">${fmtTime(c.last_at)}</span></div>`).join('')
     :'<div class="empty"><div class="big">💬</div>No conversations match.</div>';
 }
@@ -2118,6 +2118,7 @@ function renderSettings(){
       <div id="settingsTokenHealth"><div class="env-row"><span>WhatsApp token health</span><span class="badge grey">Checking…</span></div></div>
       <p style="color:var(--muted)">In Meta app → WhatsApp → Configuration, subscribe the <b>messages</b> field to this webhook.</p>
     </div>
+    <div class="card"><h3>Real-time sync diagnostics</h3><div id="rtDiag">Loading…</div></div>
     <div class="card"><h3>Environment checklist</h3>
       ${envRow('WHATSAPP_TOKEN',env.WHATSAPP_TOKEN,'Meta access token — secret, never shown here')}
       ${envRow('GROQ_API_KEY',env.GROQ_API_KEY,'AI engine key — secret, never shown here')}
@@ -2146,6 +2147,7 @@ function renderSettings(){
        h.status==='ok'?'Meta accepted the token':'Not checked yet')+'</div></span>'+
       (h.status==='ok'?'<span class="badge">Valid</span>':h.status==='invalid'?'<span class="badge off">Expired / invalid</span>':'<span class="badge grey">Unknown</span>')+'</div>';
     if(window.rtTokenBanner)rtTokenBanner(h);}).catch(()=>{});
+  if(window.rtRenderDiag)rtRenderDiag();
 }
 async function downloadExport(kind,fmt){
   try{
@@ -2169,13 +2171,14 @@ if(PW){api('/admin/api/stats').then(enter).catch(()=>{});}
 /* ===== ServeWisely v5 real-time engine (SSE + notifications) ===== */
 const RT={es:null,connected:false,retry:1000,poll:null,sound:localStorage.getItem('sw_sound')!=='0',
   audio:null,baseTitle:document.title,seen:new Set(),typing:false,analyzing:false,manualNote:false,
-  refreshSeq:0,lastSync:null,mode:'connecting',unreadFrom:null,thread:{key:null,msgs:new Map(),seq:0}};
+  refreshSeq:0,lastSync:null,lastEvent:null,lastPoll:null,lastError:'',inited:false,typingFor:null,typingTimer:null,analyzingTimer:null,mode:'connecting',unreadFrom:null,thread:{key:null,msgs:new Map(),seq:0}};
 function rtEl(id){return document.getElementById(id);}
 function rtControls(){
   if(rtEl('rtBar'))return;
   const bar=document.createElement('span');bar.id='rtBar';bar.style.cssText='display:inline-flex;gap:8px;align-items:center;margin-left:8px';
   bar.innerHTML='<span id="rtLive" class="badge grey" title="Real-time connection">● Connecting…</span>'+
    '<span id="rtSync" style="color:var(--muted,#93a4c4);font-size:12px"></span>'+
+   '<span id="rtWarn" style="color:#f87171;font-size:12px;font-weight:700"></span>'+
    '<button class="btn ghost sm" id="rtRefresh" title="Refresh now">↻</button>'+
    '<button class="btn ghost sm" id="rtBell" title="Enable browser notifications">🔔 Notify</button>'+
    '<button class="btn ghost sm" id="rtSound" title="Toggle sound alerts">'+(RT.sound?'🔊':'🔇')+'</button>';
@@ -2185,8 +2188,9 @@ function rtControls(){
     b.className='hidden';b.style.cssText='background:#4a1719;border:1px solid #f0524f;color:#fecaca;'+
     'padding:14px 16px;border-radius:13px;margin:0 0 16px;line-height:1.55';
     main.insertBefore(b,main.children[1]||null);}
-  rtEl('rtRefresh').onclick=()=>{rtPollThread(true);window.rtAdapter.softRefresh();toast('Refreshed');};
   const host=document.querySelector('.topbar');if(host)host.appendChild(bar);
+  else document.body.appendChild(bar);
+  rtEl('rtRefresh').onclick=()=>{rtPollThread(true);window.rtAdapter.softRefresh();toast('Refreshed');};
   rtEl('rtBell').onclick=rtAskNotify;
   rtEl('rtSound').onclick=()=>{RT.sound=!RT.sound;localStorage.setItem('sw_sound',RT.sound?'1':'0');
     rtEl('rtSound').textContent=RT.sound?'🔊':'🔇';if(RT.sound)rtBeep(false);};
@@ -2218,6 +2222,10 @@ function rtInjectLayout(){
   .bubble{max-width:min(72%,720px);font-size:15.5px;padding:11px 15px;animation:bubbleIn .22s ease;
     box-shadow:0 4px 16px rgba(0,0,0,.22);position:relative}
   @keyframes bubbleIn{from{opacity:0;transform:translateY(7px) scale(.98)}}
+  .typingDots{display:inline-flex;gap:4px;vertical-align:middle;margin-right:7px}
+  .typingDots i{width:7px;height:7px;border-radius:50%;background:var(--teal,#14d3a2);animation:tdot 1.1s infinite}
+  .typingDots i:nth-child(2){animation-delay:.18s}.typingDots i:nth-child(3){animation-delay:.36s}
+  @keyframes tdot{0%,60%,100%{transform:translateY(0);opacity:.45}30%{transform:translateY(-4px);opacity:1}}
   .bubble .copyBtn{opacity:0;background:none;border:0;color:inherit;cursor:pointer;padding:0 0 0 7px}
   .bubble:hover .copyBtn{opacity:.75}
   .date-sep,.unread-sep{clear:both;text-align:center;margin:16px auto 10px;width:max-content;max-width:90%;
@@ -2259,8 +2267,33 @@ async function rtCheckToken(){
   catch(_){return null;}
 }
 function rtMarkSync(){
-  RT.lastSync=new Date();const el=rtEl('rtSync');
+  RT.lastSync=new Date();RT.lastError='';const el=rtEl('rtSync');
   if(el)el.textContent='synced '+RT.lastSync.toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'});
+  const w=rtEl('rtWarn');if(w)w.textContent='';
+  rtRenderDiag();
+}
+function rtSyncWarn(msg){
+  RT.lastError=msg;console.error('[ServeWisely RT]',msg);
+  const w=rtEl('rtWarn');if(w)w.textContent='⚠ '+msg;
+  rtRenderDiag();
+}
+function rtDiagHtml(){
+  const t=d=>d?d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'}):'never';
+  const sess=(window.rtAdapter&&window.rtAdapter.token())?'valid (signed in)':'missing — log in again';
+  return '<div class="env-row"><span>Connection mode</span><b>'+(RT.connected?'● Live (SSE)':'● Polling (2.5s)')+'</b></div>'+
+   '<div class="env-row"><span>Last live event</span><span>'+t(RT.lastEvent)+'</span></div>'+
+   '<div class="env-row"><span>Last poll / sync</span><span>'+t(RT.lastPoll||RT.lastSync)+'</span></div>'+
+   '<div class="env-row"><span>Session</span><span>'+sess+'</span></div>'+
+   '<div class="env-row"><span>WhatsApp token</span><span id="rtDiagToken">checking…</span></div>'+
+   (RT.lastError?'<div class="env-row"><span style="color:#f87171">Last sync error</span><span style="color:#f87171">'+esc(RT.lastError)+'</span></div>':'')+
+   '<button class="btn ghost sm" onclick="rtPollThread(true);window.rtAdapter.softRefresh();rtCheckToken();toast(\'Sync check sent\')">↻ Run sync check</button>';
+}
+function rtRenderDiag(){
+  const el=rtEl('rtDiag');if(!el)return;
+  el.innerHTML=rtDiagHtml();
+  const tk=rtEl('rtDiagToken');
+  if(tk)rtCheckToken().then(h=>{const e2=rtEl('rtDiagToken');if(e2)e2.textContent=
+    !h?'unknown':h.status==='ok'?'Valid ✓':h.status==='invalid'?'Expired / invalid ⚠':'Not checked yet';});
 }
 async function rtPollThread(force){
   const a=window.rtAdapter;if(!a||!a.currentKey)return;
@@ -2271,8 +2304,10 @@ async function rtPollThread(force){
   try{
     const rows=await api(a.apiBase+'/thread?guest='+encodeURIComponent(guest)+
       '&since_id='+since+(a.isAdmin?'&business_id='+bid:''));
+    RT.lastPoll=new Date();
     if(rtMergeRows(bid,guest,rows,null))rtMarkSync();
-  }catch(_){}
+    else rtSyncWarn('sync merge mismatch — reopen the chat');
+  }catch(e){RT.lastPoll=new Date();rtSyncWarn('sync failed: '+(e.message||e));}
 }
 
 function rtSetStatus(on){
@@ -2289,7 +2324,7 @@ function rtConnect(){
   ['guest_message','ai_typing','ai_reply','ai_error','radar_alert','manual_reply',
    'pause_changed','alert_resolved','business_updated','guest_updated','risk_update','radar_analyzing',
    'delivery_update','token_health','manager_alert_failed'].forEach(t=>
-    es.addEventListener(t,e=>{try{rtHandle(JSON.parse(e.data));}catch(_){}}));
+    es.addEventListener(t,e=>{try{rtHandle(JSON.parse(e.data));}catch(err){console.error('[ServeWisely RT] event error',t,err);}}));
   es.onerror=()=>{rtSetStatus(false);es.close();rtStartPoll();rtCheckToken();
     setTimeout(()=>{if(window.rtAdapter.token())rtConnect();},RT.retry);
     RT.retry=Math.min(RT.retry*2,15000);};
@@ -2303,7 +2338,10 @@ function rtStartPoll(){
     rtPollThread();if(tick%2===0)window.rtAdapter.softRefresh();},2500);
 }
 function rtStopPoll(){/* polling is a permanent safety net in v7 */}
-function rtInit(){rtControls();rtConnect();rtStartPoll();rtCheckToken();
+function rtInit(){
+  if(RT.inited){rtConnect();rtStartPoll();rtPollThread(true);return;}
+  RT.inited=true;
+  rtControls();rtConnect();rtStartPoll();rtCheckToken();
   window.rtAdapter.updateBadges();
   document.addEventListener('visibilitychange',()=>{if(!document.hidden){rtPollThread(true);
     window.rtAdapter.softRefresh();}});
@@ -2357,7 +2395,13 @@ function rtTitleBadge(n){
 }
 function rtNearBottom(th){return th.scrollHeight-th.scrollTop-th.clientHeight<140;}
 /* --- v6 thread state: single source of truth, merge-only, never wipe --- */
-function rtKey(bid,guest){return (bid==null?'portal':bid)+':'+guest;}
+function rtNormBid(bid){
+  if(bid==null||bid===''){const a=window.rtAdapter;
+    if(a&&a.ownBid){const own=a.ownBid();if(own!=null)return +own;}
+    return null;}
+  return +bid;
+}
+function rtKey(bid,guest){const b=rtNormBid(bid);return (b==null?'portal':b)+':'+guest;}
 function rtBeginThread(bid,guest){
   const k=rtKey(bid,guest);
   if(RT.thread.key!==k){RT.thread.key=k;RT.thread.msgs.clear();RT.typing=false;RT.analyzing=false;}
@@ -2370,7 +2414,9 @@ function rtSortedMsgs(){
     return ai-bi;});
 }
 function rtUpsertMsg(bid,guest,msg){
-  if(RT.thread.key!==rtKey(bid,guest))return false;
+  bid=rtNormBid(bid);
+  if(RT.thread.key!==rtKey(bid,guest)){
+    console.error('[ServeWisely RT] upsert key mismatch',RT.thread.key,rtKey(bid,guest));return false;}
   const id=msg.id!=null?msg.id:msg.message_id;
   if(id==null)return false;
   const prev=RT.thread.msgs.get(id)||{};
@@ -2382,7 +2428,9 @@ function rtMergeRows(bid,guest,rows,seq){
   /* Stale fetch guard: a response from an older open/fetch must never
      overwrite messages that arrived via SSE in the meantime. Merge only. */
   if(seq!=null&&seq!==RT.thread.seq)return false;
-  if(RT.thread.key!==rtKey(bid,guest))return false;
+  bid=rtNormBid(bid);
+  if(RT.thread.key!==rtKey(bid,guest)){
+    console.error('[ServeWisely RT] merge key mismatch',RT.thread.key,rtKey(bid,guest));return false;}
   (rows||[]).forEach(m=>{if(m&&m.id!=null){
     const prev=RT.thread.msgs.get(m.id)||{};
     RT.thread.msgs.set(m.id,{...prev,...m});}});
@@ -2435,7 +2483,7 @@ function rtRenderThread(){
     n.innerHTML='<i>◎ Radar analyzing…</i>';th.appendChild(n);}
   if(RT.typing){
     const t=document.createElement('div');t.id='rtTyping';t.className='bubble assistant';
-    t.innerHTML='<i>ServeWisely AI is replying…</i>';th.appendChild(t);}
+    t.innerHTML='<span class="typingDots"><i></i><i></i><i></i></span><i>ServeWisely AI is replying…</i>';th.appendChild(t);}
   const c=document.createElement('div');c.style.clear='both';th.appendChild(c);
   let btn=rtEl('scrollBottomBtn');
   if(!btn){btn=document.createElement('button');btn.id='scrollBottomBtn';
@@ -2454,7 +2502,19 @@ function rtAppendBubble(role,text,meta,mid){
   }
   return false;
 }
-function rtTyping(show){RT.typing=!!show;rtRenderThread();}
+function rtTyping(show,guest){
+  RT.typing=!!show;RT.typingFor=show?(guest||RT.typingFor):null;
+  clearTimeout(RT.typingTimer);
+  if(show)RT.typingTimer=setTimeout(()=>{RT.typing=false;RT.typingFor=null;rtRenderThread();
+    if(window.rtAdapter&&window.rtAdapter.onTyping)window.rtAdapter.onTyping(null,false);},30000);
+  rtRenderThread();
+  if(window.rtAdapter&&window.rtAdapter.onTyping)window.rtAdapter.onTyping(RT.typingFor,!!show);
+}
+function rtAnalyzing(show){
+  RT.analyzing=!!show;clearTimeout(RT.analyzingTimer);
+  if(show)RT.analyzingTimer=setTimeout(()=>{RT.analyzing=false;rtRenderThread();},30000);
+  rtRenderThread();
+}
 function rtPauseNote(paused){RT.manualNote=!!paused;rtRenderThread();}
 async function rtOptimisticSend(bid,guest,text,sendFn,tempId){
   const tid=tempId||('tmp-'+Date.now()+'-'+Math.random().toString(36).slice(2,8));
@@ -2499,7 +2559,9 @@ async function rtRetrySend(tempId){
   a.retrySend(m.text,tempId);
 }
 async function rtHandle(evt){
-  const a=window.rtAdapter,d=evt.data||{},bid=evt.business_id,guest=d.guest;
+  const a=window.rtAdapter,d=evt.data||{},guest=d.guest;
+  const bid=rtNormBid(evt.business_id);
+  RT.lastEvent=new Date();rtRenderDiag();
   const open=guest&&a.isOpen(bid,guest);
   const openFn=guest?()=>a.openGuest(bid,guest):null;
   if(evt.type==='guest_message'){
@@ -2511,15 +2573,15 @@ async function rtHandle(evt){
     else{rtToast('💬 New guest message'+(d.business_name?' · '+d.business_name:''),'+'+guest+': '+d.text,openFn,false);
       rtNotify('New guest message','+'+guest+': '+d.text,openFn);rtBeep(false);}
   }
-  if(evt.type==='ai_typing'&&open)rtTyping(true);
-  if(evt.type==='radar_analyzing'&&open){RT.analyzing=true;RT.manualNote=true;rtRenderThread();}
+  if(evt.type==='ai_typing')rtTyping(true,guest);
+  if(evt.type==='radar_analyzing'&&open){RT.manualNote=true;rtAnalyzing(true);}
   if(evt.type==='risk_update'){
-    RT.analyzing=false;
+    rtAnalyzing(false);
     if(open){rtUpsertMsg(bid,guest,{id:d.message_id,risk:d.risk,issue:d.issue});
       if(a.onRisk)a.onRisk(d.risk,d.issue);}
   }
-  if(evt.type==='ai_error'){rtTyping(false);RT.analyzing=false;rtRenderThread();}
-  if(evt.type==='ai_reply'){rtTyping(false);
+  if(evt.type==='ai_error'){rtTyping(false);rtAnalyzing(false);}
+  if(evt.type==='ai_reply'){rtTyping(false);rtAnalyzing(false);
     if(open)rtUpsertMsg(bid,guest,{id:d.message_id,role:'assistant',text:d.text,
       risk:d.risk,issue:d.issue,status:d.status||'sending',_status:d.status||'sending'});}
   if(evt.type==='delivery_update'){
@@ -2541,7 +2603,7 @@ async function rtHandle(evt){
     rtUpsertMsg(bid,guest,{id:d.message_id,role:'manual',text:d.text,status:d.status||'sending',_status:d.status||'sending'});
   }
   if(evt.type==='radar_alert'){
-    RT.analyzing=false;rtRenderThread();
+    rtAnalyzing(false);
     const urgent=(d.risk||0)>=85;
     rtToast((urgent?'🚨 Critical Radar alert ':'⚠️ Radar alert ')+d.risk+'% risk'+(d.manual_mode?' · manual mode':''),
       (d.issue||'Guest unhappy')+' — +'+guest+': “'+d.text+'”',openFn,urgent);
@@ -2588,7 +2650,7 @@ async function rtGuestPanel(bid,guest){
   else if(layout&&panel.parentElement!==layout)layout.appendChild(panel);
   if(layout)layout.classList.remove('no-details');
   panel=rtEl('rtGuestPanel');
-  const panelKey=(bid||'portal')+':'+guest;
+  bid=rtNormBid(bid);const panelKey=rtKey(bid,guest);
   if(RT.panelKey===panelKey&&panel.innerHTML)return;
   RT.panelKey=panelKey;
   try{const g=await api(window.rtAdapter.apiBase+'/guest?guest='+encodeURIComponent(guest)+
@@ -2624,12 +2686,13 @@ async function rtGuestPanel(bid,guest){
 }
 
 
-window.rtAdapter={isAdmin:true,by:'admin',apiBase:'/admin/api',searchId:'globalSearch',
+window.rtAdapter={isAdmin:true,by:'admin',apiBase:'/admin/api',searchId:'globalSearch',ownBid:()=>null,
  token:()=>ADMIN_TOKEN,
  authHeaders:()=>({'X-Admin-Password':PW,'Authorization':'Bearer '+ADMIN_TOKEN}),
  isOpen:(bid,guest)=>!!(current&&current.bid===bid&&current.guest===guest&&view==='conversations'),
  currentKey:()=>current?[current.bid,current.guest]:[null,null],
  retrySend:(text,tempId)=>manualReply(text,tempId),
+ onTyping:()=>{if(view==='conversations')renderConversations();},
  onRisk:(risk,issue)=>{const c=convs.find(x=>current&&x.business_id===current.bid&&x.guest_number===current.guest);
    if(c){c.latest_risk=risk;c.latest_issue=issue;renderConversations();}},
  openGuest:(bid,guest)=>{show('conversations');openThread(bid,guest);},
@@ -2787,7 +2850,7 @@ main{padding:18px 14px 92px}}
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let TOKEN=localStorage.getItem('sw_portal_token')||'';
-let page='overview',searchQ='',stats=null,convs=[],alerts=[],profile=null,current=null,threadRows=[];
+let page='overview',searchQ='',stats=null,convs=[],alerts=[],profile=null,current=null,threadRows=[],MY_BID=null;
 const TITLES={overview:['Overview','Your business at a glance — today'],
  inbox:['Inbox','Guest WhatsApp chats. AI replies first; jump in any time.'],
  alerts:['Radar Alerts','Unhappy guests caught before the bad review.'],
@@ -2835,7 +2898,7 @@ async function doLogin(){
 }
 async function enter(){
   const me=await api('/portal/api/me');
-  profile=me.business;
+  profile=me.business;MY_BID=profile?profile.id:null;
   $('bizName').textContent=profile.name;
   $('bizMeta').textContent=(profile.type||'')+(profile.location?' · '+profile.location:'');
   $('whoami').textContent='Logged in as '+me.username;
@@ -2854,6 +2917,7 @@ async function loadAll(){
     [stats,convs,alerts,profile]=await Promise.all([
       api('/portal/api/stats'),api('/portal/api/conversations'),
       api('/portal/api/alerts'),api('/portal/api/profile')]);
+    if(profile&&profile.id!=null)MY_BID=profile.id;
     $('bizName').textContent=profile.name;
     $('bizMeta').textContent=(profile.type||'')+(profile.location?' · '+profile.location:'');
     const att=convs.filter(c=>c.needs_attention).length;
@@ -2950,14 +3014,14 @@ function renderConvList(){
       <div class="meta"><div class="name">${c.vip?'⭐ ':''}${c.guest_name?esc(c.guest_name)+' · ':''}+${esc(c.guest_number)} ${riskBadge(c.latest_risk)}
         ${c.unread?`<span class="badge red">${c.unread} new</span>`:''}
         ${c.paused?'<span class="badge off">AI paused</span>':''}</div>
-      <div class="last">${c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: '}${esc(c.last_text)}</div></div>
+      <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(c.last_text)}</div></div>
       <span class="when">${fmtTime(c.last_at)}</span></div>`).join('')
     :'<div class="empty"><div class="big">💬</div>No guest chats match.</div>';
 }
 async function openGuest(guest){
   const c=convs.find(x=>x.guest_number===guest)||{};
-  current={guest,paused:!!c.paused,risk:c.latest_risk,issue:c.latest_issue,count:c.msg_count};
-  const seq=rtBeginThread(null,guest);
+  current={bid:MY_BID,guest,paused:!!c.paused,risk:c.latest_risk,issue:c.latest_issue,count:c.msg_count};
+  const seq=rtBeginThread(MY_BID,guest);
   RT.manualNote=!!c.paused;
   if(page!=='inbox'){page='inbox';
     document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page==='inbox'));
@@ -2965,7 +3029,7 @@ async function openGuest(guest){
   drawThread();renderConvList();
   try{
     const rows=await api('/portal/api/thread?guest='+encodeURIComponent(guest));
-    if(rtMergeRows(null,guest,rows,seq)){threadRows=rtSortedMsgs();drawThread();}
+    if(rtMergeRows(MY_BID,guest,rows,seq)){threadRows=rtSortedMsgs();drawThread();}
   }catch(e){toast('Could not load chat: '+e.message,true);}
 }
 function drawThread(){
@@ -3017,7 +3081,7 @@ async function sendReply(retryText,retryTempId){
     box.value='';box.focus();}
   _sendingReply=true;
   const guest=current.guest;
-  const ok=await rtOptimisticSend(null,guest,text,
+  const ok=await rtOptimisticSend(MY_BID,guest,text,
     t=>api('/portal/api/reply',{method:'POST',body:JSON.stringify({guest,text:t})}),
     retryTempId);
   _sendingReply=false;
@@ -3088,7 +3152,10 @@ function renderProfile(){
     <div class="row" style="justify-content:flex-end;margin-top:18px">
       <button class="btn" onclick="saveProfile()">Save profile</button></div>
     <p style="color:var(--muted);font-size:13px">Your WhatsApp number connection is managed by ServeWisely and cannot be changed here.</p>
-  </div>`;
+  </div>
+  <div class="card"><h3>Real-time sync diagnostics</h3><div id="rtDiag">Loading…</div>
+    <p style="color:var(--muted);font-size:13px">If guest messages ever stop appearing live, screenshot this card and share it with ServeWisely support.</p></div>`;
+  if(window.rtRenderDiag)rtRenderDiag();
 }
 async function saveProfile(){
   const d={};['name','type','location','hours','manager_number','tone','menu','policies','quick_replies']
@@ -3129,13 +3196,14 @@ if(TOKEN){enter().catch(()=>{TOKEN='';localStorage.removeItem('sw_portal_token')
 /* ===== ServeWisely v5 real-time engine (SSE + notifications) ===== */
 const RT={es:null,connected:false,retry:1000,poll:null,sound:localStorage.getItem('sw_sound')!=='0',
   audio:null,baseTitle:document.title,seen:new Set(),typing:false,analyzing:false,manualNote:false,
-  refreshSeq:0,lastSync:null,mode:'connecting',unreadFrom:null,thread:{key:null,msgs:new Map(),seq:0}};
+  refreshSeq:0,lastSync:null,lastEvent:null,lastPoll:null,lastError:'',inited:false,typingFor:null,typingTimer:null,analyzingTimer:null,mode:'connecting',unreadFrom:null,thread:{key:null,msgs:new Map(),seq:0}};
 function rtEl(id){return document.getElementById(id);}
 function rtControls(){
   if(rtEl('rtBar'))return;
   const bar=document.createElement('span');bar.id='rtBar';bar.style.cssText='display:inline-flex;gap:8px;align-items:center;margin-left:8px';
   bar.innerHTML='<span id="rtLive" class="badge grey" title="Real-time connection">● Connecting…</span>'+
    '<span id="rtSync" style="color:var(--muted,#93a4c4);font-size:12px"></span>'+
+   '<span id="rtWarn" style="color:#f87171;font-size:12px;font-weight:700"></span>'+
    '<button class="btn ghost sm" id="rtRefresh" title="Refresh now">↻</button>'+
    '<button class="btn ghost sm" id="rtBell" title="Enable browser notifications">🔔 Notify</button>'+
    '<button class="btn ghost sm" id="rtSound" title="Toggle sound alerts">'+(RT.sound?'🔊':'🔇')+'</button>';
@@ -3145,8 +3213,9 @@ function rtControls(){
     b.className='hidden';b.style.cssText='background:#4a1719;border:1px solid #f0524f;color:#fecaca;'+
     'padding:14px 16px;border-radius:13px;margin:0 0 16px;line-height:1.55';
     main.insertBefore(b,main.children[1]||null);}
-  rtEl('rtRefresh').onclick=()=>{rtPollThread(true);window.rtAdapter.softRefresh();toast('Refreshed');};
   const host=document.querySelector('.topbar');if(host)host.appendChild(bar);
+  else document.body.appendChild(bar);
+  rtEl('rtRefresh').onclick=()=>{rtPollThread(true);window.rtAdapter.softRefresh();toast('Refreshed');};
   rtEl('rtBell').onclick=rtAskNotify;
   rtEl('rtSound').onclick=()=>{RT.sound=!RT.sound;localStorage.setItem('sw_sound',RT.sound?'1':'0');
     rtEl('rtSound').textContent=RT.sound?'🔊':'🔇';if(RT.sound)rtBeep(false);};
@@ -3178,6 +3247,10 @@ function rtInjectLayout(){
   .bubble{max-width:min(72%,720px);font-size:15.5px;padding:11px 15px;animation:bubbleIn .22s ease;
     box-shadow:0 4px 16px rgba(0,0,0,.22);position:relative}
   @keyframes bubbleIn{from{opacity:0;transform:translateY(7px) scale(.98)}}
+  .typingDots{display:inline-flex;gap:4px;vertical-align:middle;margin-right:7px}
+  .typingDots i{width:7px;height:7px;border-radius:50%;background:var(--teal,#14d3a2);animation:tdot 1.1s infinite}
+  .typingDots i:nth-child(2){animation-delay:.18s}.typingDots i:nth-child(3){animation-delay:.36s}
+  @keyframes tdot{0%,60%,100%{transform:translateY(0);opacity:.45}30%{transform:translateY(-4px);opacity:1}}
   .bubble .copyBtn{opacity:0;background:none;border:0;color:inherit;cursor:pointer;padding:0 0 0 7px}
   .bubble:hover .copyBtn{opacity:.75}
   .date-sep,.unread-sep{clear:both;text-align:center;margin:16px auto 10px;width:max-content;max-width:90%;
@@ -3219,8 +3292,33 @@ async function rtCheckToken(){
   catch(_){return null;}
 }
 function rtMarkSync(){
-  RT.lastSync=new Date();const el=rtEl('rtSync');
+  RT.lastSync=new Date();RT.lastError='';const el=rtEl('rtSync');
   if(el)el.textContent='synced '+RT.lastSync.toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'});
+  const w=rtEl('rtWarn');if(w)w.textContent='';
+  rtRenderDiag();
+}
+function rtSyncWarn(msg){
+  RT.lastError=msg;console.error('[ServeWisely RT]',msg);
+  const w=rtEl('rtWarn');if(w)w.textContent='⚠ '+msg;
+  rtRenderDiag();
+}
+function rtDiagHtml(){
+  const t=d=>d?d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'}):'never';
+  const sess=(window.rtAdapter&&window.rtAdapter.token())?'valid (signed in)':'missing — log in again';
+  return '<div class="env-row"><span>Connection mode</span><b>'+(RT.connected?'● Live (SSE)':'● Polling (2.5s)')+'</b></div>'+
+   '<div class="env-row"><span>Last live event</span><span>'+t(RT.lastEvent)+'</span></div>'+
+   '<div class="env-row"><span>Last poll / sync</span><span>'+t(RT.lastPoll||RT.lastSync)+'</span></div>'+
+   '<div class="env-row"><span>Session</span><span>'+sess+'</span></div>'+
+   '<div class="env-row"><span>WhatsApp token</span><span id="rtDiagToken">checking…</span></div>'+
+   (RT.lastError?'<div class="env-row"><span style="color:#f87171">Last sync error</span><span style="color:#f87171">'+esc(RT.lastError)+'</span></div>':'')+
+   '<button class="btn ghost sm" onclick="rtPollThread(true);window.rtAdapter.softRefresh();rtCheckToken();toast(\'Sync check sent\')">↻ Run sync check</button>';
+}
+function rtRenderDiag(){
+  const el=rtEl('rtDiag');if(!el)return;
+  el.innerHTML=rtDiagHtml();
+  const tk=rtEl('rtDiagToken');
+  if(tk)rtCheckToken().then(h=>{const e2=rtEl('rtDiagToken');if(e2)e2.textContent=
+    !h?'unknown':h.status==='ok'?'Valid ✓':h.status==='invalid'?'Expired / invalid ⚠':'Not checked yet';});
 }
 async function rtPollThread(force){
   const a=window.rtAdapter;if(!a||!a.currentKey)return;
@@ -3231,8 +3329,10 @@ async function rtPollThread(force){
   try{
     const rows=await api(a.apiBase+'/thread?guest='+encodeURIComponent(guest)+
       '&since_id='+since+(a.isAdmin?'&business_id='+bid:''));
+    RT.lastPoll=new Date();
     if(rtMergeRows(bid,guest,rows,null))rtMarkSync();
-  }catch(_){}
+    else rtSyncWarn('sync merge mismatch — reopen the chat');
+  }catch(e){RT.lastPoll=new Date();rtSyncWarn('sync failed: '+(e.message||e));}
 }
 
 function rtSetStatus(on){
@@ -3249,7 +3349,7 @@ function rtConnect(){
   ['guest_message','ai_typing','ai_reply','ai_error','radar_alert','manual_reply',
    'pause_changed','alert_resolved','business_updated','guest_updated','risk_update','radar_analyzing',
    'delivery_update','token_health','manager_alert_failed'].forEach(t=>
-    es.addEventListener(t,e=>{try{rtHandle(JSON.parse(e.data));}catch(_){}}));
+    es.addEventListener(t,e=>{try{rtHandle(JSON.parse(e.data));}catch(err){console.error('[ServeWisely RT] event error',t,err);}}));
   es.onerror=()=>{rtSetStatus(false);es.close();rtStartPoll();rtCheckToken();
     setTimeout(()=>{if(window.rtAdapter.token())rtConnect();},RT.retry);
     RT.retry=Math.min(RT.retry*2,15000);};
@@ -3263,7 +3363,10 @@ function rtStartPoll(){
     rtPollThread();if(tick%2===0)window.rtAdapter.softRefresh();},2500);
 }
 function rtStopPoll(){/* polling is a permanent safety net in v7 */}
-function rtInit(){rtControls();rtConnect();rtStartPoll();rtCheckToken();
+function rtInit(){
+  if(RT.inited){rtConnect();rtStartPoll();rtPollThread(true);return;}
+  RT.inited=true;
+  rtControls();rtConnect();rtStartPoll();rtCheckToken();
   window.rtAdapter.updateBadges();
   document.addEventListener('visibilitychange',()=>{if(!document.hidden){rtPollThread(true);
     window.rtAdapter.softRefresh();}});
@@ -3317,7 +3420,13 @@ function rtTitleBadge(n){
 }
 function rtNearBottom(th){return th.scrollHeight-th.scrollTop-th.clientHeight<140;}
 /* --- v6 thread state: single source of truth, merge-only, never wipe --- */
-function rtKey(bid,guest){return (bid==null?'portal':bid)+':'+guest;}
+function rtNormBid(bid){
+  if(bid==null||bid===''){const a=window.rtAdapter;
+    if(a&&a.ownBid){const own=a.ownBid();if(own!=null)return +own;}
+    return null;}
+  return +bid;
+}
+function rtKey(bid,guest){const b=rtNormBid(bid);return (b==null?'portal':b)+':'+guest;}
 function rtBeginThread(bid,guest){
   const k=rtKey(bid,guest);
   if(RT.thread.key!==k){RT.thread.key=k;RT.thread.msgs.clear();RT.typing=false;RT.analyzing=false;}
@@ -3330,7 +3439,9 @@ function rtSortedMsgs(){
     return ai-bi;});
 }
 function rtUpsertMsg(bid,guest,msg){
-  if(RT.thread.key!==rtKey(bid,guest))return false;
+  bid=rtNormBid(bid);
+  if(RT.thread.key!==rtKey(bid,guest)){
+    console.error('[ServeWisely RT] upsert key mismatch',RT.thread.key,rtKey(bid,guest));return false;}
   const id=msg.id!=null?msg.id:msg.message_id;
   if(id==null)return false;
   const prev=RT.thread.msgs.get(id)||{};
@@ -3342,7 +3453,9 @@ function rtMergeRows(bid,guest,rows,seq){
   /* Stale fetch guard: a response from an older open/fetch must never
      overwrite messages that arrived via SSE in the meantime. Merge only. */
   if(seq!=null&&seq!==RT.thread.seq)return false;
-  if(RT.thread.key!==rtKey(bid,guest))return false;
+  bid=rtNormBid(bid);
+  if(RT.thread.key!==rtKey(bid,guest)){
+    console.error('[ServeWisely RT] merge key mismatch',RT.thread.key,rtKey(bid,guest));return false;}
   (rows||[]).forEach(m=>{if(m&&m.id!=null){
     const prev=RT.thread.msgs.get(m.id)||{};
     RT.thread.msgs.set(m.id,{...prev,...m});}});
@@ -3395,7 +3508,7 @@ function rtRenderThread(){
     n.innerHTML='<i>◎ Radar analyzing…</i>';th.appendChild(n);}
   if(RT.typing){
     const t=document.createElement('div');t.id='rtTyping';t.className='bubble assistant';
-    t.innerHTML='<i>ServeWisely AI is replying…</i>';th.appendChild(t);}
+    t.innerHTML='<span class="typingDots"><i></i><i></i><i></i></span><i>ServeWisely AI is replying…</i>';th.appendChild(t);}
   const c=document.createElement('div');c.style.clear='both';th.appendChild(c);
   let btn=rtEl('scrollBottomBtn');
   if(!btn){btn=document.createElement('button');btn.id='scrollBottomBtn';
@@ -3414,7 +3527,19 @@ function rtAppendBubble(role,text,meta,mid){
   }
   return false;
 }
-function rtTyping(show){RT.typing=!!show;rtRenderThread();}
+function rtTyping(show,guest){
+  RT.typing=!!show;RT.typingFor=show?(guest||RT.typingFor):null;
+  clearTimeout(RT.typingTimer);
+  if(show)RT.typingTimer=setTimeout(()=>{RT.typing=false;RT.typingFor=null;rtRenderThread();
+    if(window.rtAdapter&&window.rtAdapter.onTyping)window.rtAdapter.onTyping(null,false);},30000);
+  rtRenderThread();
+  if(window.rtAdapter&&window.rtAdapter.onTyping)window.rtAdapter.onTyping(RT.typingFor,!!show);
+}
+function rtAnalyzing(show){
+  RT.analyzing=!!show;clearTimeout(RT.analyzingTimer);
+  if(show)RT.analyzingTimer=setTimeout(()=>{RT.analyzing=false;rtRenderThread();},30000);
+  rtRenderThread();
+}
 function rtPauseNote(paused){RT.manualNote=!!paused;rtRenderThread();}
 async function rtOptimisticSend(bid,guest,text,sendFn,tempId){
   const tid=tempId||('tmp-'+Date.now()+'-'+Math.random().toString(36).slice(2,8));
@@ -3459,7 +3584,9 @@ async function rtRetrySend(tempId){
   a.retrySend(m.text,tempId);
 }
 async function rtHandle(evt){
-  const a=window.rtAdapter,d=evt.data||{},bid=evt.business_id,guest=d.guest;
+  const a=window.rtAdapter,d=evt.data||{},guest=d.guest;
+  const bid=rtNormBid(evt.business_id);
+  RT.lastEvent=new Date();rtRenderDiag();
   const open=guest&&a.isOpen(bid,guest);
   const openFn=guest?()=>a.openGuest(bid,guest):null;
   if(evt.type==='guest_message'){
@@ -3471,15 +3598,15 @@ async function rtHandle(evt){
     else{rtToast('💬 New guest message'+(d.business_name?' · '+d.business_name:''),'+'+guest+': '+d.text,openFn,false);
       rtNotify('New guest message','+'+guest+': '+d.text,openFn);rtBeep(false);}
   }
-  if(evt.type==='ai_typing'&&open)rtTyping(true);
-  if(evt.type==='radar_analyzing'&&open){RT.analyzing=true;RT.manualNote=true;rtRenderThread();}
+  if(evt.type==='ai_typing')rtTyping(true,guest);
+  if(evt.type==='radar_analyzing'&&open){RT.manualNote=true;rtAnalyzing(true);}
   if(evt.type==='risk_update'){
-    RT.analyzing=false;
+    rtAnalyzing(false);
     if(open){rtUpsertMsg(bid,guest,{id:d.message_id,risk:d.risk,issue:d.issue});
       if(a.onRisk)a.onRisk(d.risk,d.issue);}
   }
-  if(evt.type==='ai_error'){rtTyping(false);RT.analyzing=false;rtRenderThread();}
-  if(evt.type==='ai_reply'){rtTyping(false);
+  if(evt.type==='ai_error'){rtTyping(false);rtAnalyzing(false);}
+  if(evt.type==='ai_reply'){rtTyping(false);rtAnalyzing(false);
     if(open)rtUpsertMsg(bid,guest,{id:d.message_id,role:'assistant',text:d.text,
       risk:d.risk,issue:d.issue,status:d.status||'sending',_status:d.status||'sending'});}
   if(evt.type==='delivery_update'){
@@ -3501,7 +3628,7 @@ async function rtHandle(evt){
     rtUpsertMsg(bid,guest,{id:d.message_id,role:'manual',text:d.text,status:d.status||'sending',_status:d.status||'sending'});
   }
   if(evt.type==='radar_alert'){
-    RT.analyzing=false;rtRenderThread();
+    rtAnalyzing(false);
     const urgent=(d.risk||0)>=85;
     rtToast((urgent?'🚨 Critical Radar alert ':'⚠️ Radar alert ')+d.risk+'% risk'+(d.manual_mode?' · manual mode':''),
       (d.issue||'Guest unhappy')+' — +'+guest+': “'+d.text+'”',openFn,urgent);
@@ -3548,7 +3675,7 @@ async function rtGuestPanel(bid,guest){
   else if(layout&&panel.parentElement!==layout)layout.appendChild(panel);
   if(layout)layout.classList.remove('no-details');
   panel=rtEl('rtGuestPanel');
-  const panelKey=(bid||'portal')+':'+guest;
+  bid=rtNormBid(bid);const panelKey=rtKey(bid,guest);
   if(RT.panelKey===panelKey&&panel.innerHTML)return;
   RT.panelKey=panelKey;
   try{const g=await api(window.rtAdapter.apiBase+'/guest?guest='+encodeURIComponent(guest)+
@@ -3584,12 +3711,13 @@ async function rtGuestPanel(bid,guest){
 }
 
 
-window.rtAdapter={isAdmin:false,by:'portal',apiBase:'/portal/api',searchId:'search',
+window.rtAdapter={isAdmin:false,by:'portal',apiBase:'/portal/api',searchId:'search',ownBid:()=>MY_BID,
  token:()=>TOKEN,
  authHeaders:()=>({'Authorization':'Bearer '+TOKEN}),
- isOpen:(bid,guest)=>!!(current&&current.guest===guest&&page==='inbox'),
- currentKey:()=>[null,current?current.guest:null],
+ isOpen:(bid,guest)=>!!(current&&current.guest===guest&&page==='inbox'&&(bid==null||+bid===+MY_BID)),
+ currentKey:()=>[MY_BID,current?current.guest:null],
  retrySend:(text,tempId)=>sendReply(text,tempId),
+ onTyping:()=>{if(page==='inbox'&&$('convList'))renderConvList();},
  onRisk:(risk,issue)=>{if(current){current.risk=risk;current.issue=issue;drawThread();}
    const c=convs.find(x=>current&&x.guest_number===current.guest);
    if(c){c.latest_risk=risk;c.latest_issue=issue;if($('convList'))renderConvList();}},
@@ -3604,7 +3732,7 @@ window.rtAdapter={isAdmin:false,by:'portal',apiBase:'/portal/api',searchId:'sear
    const fresh=await Promise.all([api('/portal/api/stats'),
      api('/portal/api/conversations'),api('/portal/api/alerts'),api('/portal/api/profile')]);
    if(seq!==RT.refreshSeq)return;
-   [stats,convs,alerts,profile]=fresh;
+   [stats,convs,alerts,profile]=fresh;if(profile&&profile.id!=null)MY_BID=profile.id;
    $('navAlerts').textContent=stats.unresolved_alerts;
    $('navAlerts').classList.toggle('hidden',!stats.unresolved_alerts);
    if(page==='overview'||page==='alerts')renderPage();
@@ -3616,7 +3744,7 @@ const _logout=logout;
 logout=function(silent){if(window.RT&&RT.es)RT.es.close();_logout(silent);};
 const _openGuest=openGuest;
 openGuest=async function(guest){await _openGuest(guest);
-  window.rtAdapter.markRead(null,guest);};
+  window.rtAdapter.markRead(MY_BID,guest);};
 const _drawThread=drawThread;
 drawThread=function(){_drawThread();if(!current)return;
   const q=document.querySelector('#threadCard .quick');
@@ -3624,12 +3752,12 @@ drawThread=function(){_drawThread();if(!current)return;
     profile.quick_replies.split('\n').map(x=>x.trim()).filter(Boolean).forEach(t=>{
       const b=document.createElement('button');b.textContent='⚡ '+t.slice(0,42);
       b.onclick=()=>quickReply(t);q.appendChild(b);});}
-  rtGuestPanel(null,current.guest);};
+  rtGuestPanel(MY_BID,current.guest);};
 
 </script></body></html>
 """
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v7 real-time on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v8 real-time on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
