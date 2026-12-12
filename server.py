@@ -277,6 +277,19 @@ def init_db():
         ucols=[r[1] for r in conn.execute("PRAGMA table_info(business_users)").fetchall()]
         if "token_version" not in ucols:
             conn.execute("ALTER TABLE business_users ADD COLUMN token_version INTEGER DEFAULT 1")
+        # v23 profiles/avatars (WhatsApp API gives profile NAME only, never DP photo)
+        for _tbl,_cols in (
+            ("team_members",[("avatar","TEXT DEFAULT ''"),("title","TEXT DEFAULT ''"),
+                             ("phone","TEXT DEFAULT ''"),("email","TEXT DEFAULT ''"),
+                             ("bio","TEXT DEFAULT ''")]),
+            ("customers",[("avatar","TEXT DEFAULT ''"),("wa_name","TEXT DEFAULT ''")]),
+            ("businesses",[("owner_name","TEXT DEFAULT ''"),("owner_avatar","TEXT DEFAULT ''"),
+                           ("owner_title","TEXT DEFAULT ''"),("owner_phone","TEXT DEFAULT ''"),
+                           ("owner_email","TEXT DEFAULT ''")])):
+            _have=[r[1] for r in conn.execute(f"PRAGMA table_info({_tbl})").fetchall()]
+            for _col,_ddl in _cols:
+                if _col not in _have:
+                    conn.execute(f"ALTER TABLE {_tbl} ADD COLUMN {_col} {_ddl}")
         count = conn.execute("SELECT COUNT(*) c FROM businesses").fetchone()["c"]
         if count == 0:
             conn.execute(
@@ -347,6 +360,40 @@ def validate_logo(value):
         return False, "Logo image data is invalid"
     return True, ""
 
+def validate_avatar(value):
+    """Avatar photo as small data URL (client resizes to ~160px JPEG).
+    Cap ~48k chars ≈ 36KB so lists stay fast. Empty = initials fallback."""
+    v = str(value or "")
+    if not v:
+        return True, ""
+    m = re.match(r"^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$", v)
+    if not m:
+        return False, "Profile photo must be a PNG, JPG, WEBP or GIF image"
+    if len(v) > 48000:
+        return False, "Profile photo is too large after resize (max about 36KB)"
+    try:
+        base64.b64decode(m.group(2), validate=True)
+    except Exception:
+        return False, "Profile photo data is invalid"
+    return True, ""
+
+def clean_profile_fields(data, prefix=""):
+    """Extract optional profile fields; returns (fields_dict, error)."""
+    out = {}
+    for f, cap in (("title",60),("phone",30),("email",120),("bio",300)):
+        key = prefix + f
+        if key in data:
+            out[f] = str(data.get(key) or "").strip()[:cap]
+    if out.get("email") and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", out["email"]):
+        return None, "Email address looks invalid"
+    akey = prefix + "avatar"
+    if akey in data:
+        ok, err = validate_avatar(data.get(akey, ""))
+        if not ok:
+            return None, err
+        out["avatar"] = str(data.get(akey) or "")
+    return out, ""
+
 def validate_color(value):
     v = str(value or "").strip()
     return v if re.fullmatch(r"#[0-9a-fA-F]{6}", v) else "#14d3a2"
@@ -366,7 +413,7 @@ def _customer_row(conn, business_id, phone):
 
 def upsert_customer(business_id, phone_raw, name="", email="", tags="", notes="",
                     vip=None, opt_in=None, source="whatsapp",
-                    count_message=False, risk=None, conn=None):
+                    count_message=False, risk=None, conn=None, wa_name=""):
     """Create or update a customer; returns (customer_dict, created_bool).
     Empty fields never overwrite saved data. Keeps guest_notes in sync."""
     phone = normalize_phone(phone_raw) or re.sub(r"\D", "", str(phone_raw or ""))
@@ -385,20 +432,26 @@ def upsert_customer(business_id, phone_raw, name="", email="", tags="", notes=""
                                 (business_id, phone)).fetchone()
             conn.execute(
                 """INSERT INTO customers (business_id,phone,name,email,tags,notes,vip,source,
-                   first_seen,last_seen,total_messages,last_risk,max_risk,opt_in,created_at,updated_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (business_id, phone, (name or (note["name"] if note else ""))[:80],
+                   first_seen,last_seen,total_messages,last_risk,max_risk,opt_in,created_at,updated_at,wa_name)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (business_id, phone, (name or (note["name"] if note else "") or wa_name)[:80],
                  (email or "")[:120], (tags or (note["tags"] if note else ""))[:300],
                  (notes or (note["notes"] if note else ""))[:3000],
                  1 if (vip if vip is not None else (note["vip"] if note else 0)) else 0,
                  source or "whatsapp", now, now, 1 if count_message else 0,
-                 risk, risk, opt_in or "unknown", now, now))
+                 risk, risk, opt_in or "unknown", now, now, (wa_name or "")[:80]))
         else:
             sets, vals = ["last_seen=?", "updated_at=?"], [now, now]
             for field, val, cap in (("name", name, 80), ("email", email, 120),
                                     ("tags", tags, 300), ("notes", notes, 3000)):
                 if val:
                     sets.append(f"{field}=?"); vals.append(str(val)[:cap])
+            if wa_name:
+                # WhatsApp profile name: always refresh wa_name; only fill
+                # display name when staff haven't saved one (never overwrite).
+                sets.append("wa_name=?"); vals.append(str(wa_name)[:80])
+                if not (row["name"] or "").strip() and not name:
+                    sets.append("name=?"); vals.append(str(wa_name)[:80])
             if vip is not None:
                 sets.append("vip=?"); vals.append(1 if vip else 0)
             if opt_in:
@@ -560,13 +613,20 @@ def import_customers(business_id, rows):
             continue
         vip_raw = str(r.get("vip") or "").strip().lower()
         opt_raw = str(r.get("opt_in") or r.get("opt-in") or "").strip().lower()
-        _, was_created = upsert_customer(
+        _cust, was_created = upsert_customer(
             business_id, phone, name=str(r.get("name") or "")[:80],
+            wa_name=str(r.get("wa_name") or "")[:80],
             email=str(r.get("email") or "")[:120], tags=str(r.get("tags") or "")[:300],
             notes=str(r.get("notes") or "")[:3000],
             vip=(vip_raw in ("1", "yes", "true", "vip")) if vip_raw else None,
             opt_in=opt_raw if opt_raw in ("yes", "no", "unknown") else None,
             source="import")
+        if r.get("avatar"):
+            ok, _err = validate_avatar(r.get("avatar"))
+            if ok and _cust:
+                with _db_lock, db() as conn:
+                    conn.execute("UPDATE customers SET avatar=? WHERE id=?",
+                                 (str(r["avatar"]), _cust["id"]))
         if was_created:
             created += 1
         else:
@@ -575,7 +635,7 @@ def import_customers(business_id, rows):
 
 def customers_csv(custs):
     buf = io.StringIO()
-    fields = ["name", "phone", "email", "tags", "notes", "vip", "opt_in", "source",
+    fields = ["name", "wa_name", "phone", "email", "tags", "notes", "vip", "opt_in", "source",
               "business_name", "first_seen", "last_seen", "total_messages", "max_risk"]
     w = csv.DictWriter(buf, fieldnames=fields, extrasaction="ignore")
     w.writeheader()
@@ -700,7 +760,9 @@ def guest_profile(business_id, guest):
                                   "name": "", "tags": "", "notes": "", "vip": 0}
     if cust:
         d.update({"customer_id": cust["id"], "email": cust["email"],
-                  "opt_in": cust["opt_in"], "source": cust["source"]})
+                  "opt_in": cust["opt_in"], "source": cust["source"],
+                  "avatar": cust["avatar"] if "avatar" in cust.keys() else "",
+                  "wa_name": cust["wa_name"] if "wa_name" in cust.keys() else ""})
     d.update({"total_messages": agg["total"], "first_seen": agg["first_seen"],
               "last_seen": agg["last_seen"],
               "avg_risk": round(agg["avg_risk"] or 0), "max_risk": agg["max_risk"],
@@ -751,7 +813,7 @@ def search_messages(q, business_id=None, limit=50):
     cbf = " AND c.business_id=?" if business_id else ""
     with _db_lock, db() as conn:
         msgs = [dict(r) for r in conn.execute(
-            f"""SELECT m.*, b.name AS business_name, c.name AS guest_name
+            f"""SELECT m.*, b.name AS business_name, c.name AS guest_name, c.avatar AS guest_avatar, c.wa_name AS guest_wa_name, c.vip AS guest_vip
                 FROM messages m LEFT JOIN businesses b ON b.id=m.business_id
                 LEFT JOIN customers c ON c.business_id=m.business_id AND c.phone=m.guest_number
                 WHERE m.role!='alert' AND (m.text LIKE ? ESCAPE '\\'
@@ -765,11 +827,11 @@ def search_messages(q, business_id=None, limit=50):
                 LEFT JOIN businesses b ON b.id=c.business_id
                 WHERE (c.name LIKE ? ESCAPE '\\' OR c.phone LIKE ?
                   OR c.email LIKE ? ESCAPE '\\' OR c.tags LIKE ? ESCAPE '\\'
-                  OR c.notes LIKE ? ESCAPE '\\'){cbf}
+                  OR c.notes LIKE ? ESCAPE '\\' OR COALESCE(c.wa_name,'') LIKE ? ESCAPE '\\'){cbf}
                 ORDER BY c.last_seen DESC LIMIT 30""",
-            (like, dlike, like, like, like, *bp)).fetchall()]
+            (like, dlike, like, like, like, like, *bp)).fetchall()]
         issues = [dict(r) for r in conn.execute(
-            f"""SELECT m.*, b.name AS business_name, c.name AS guest_name
+            f"""SELECT m.*, b.name AS business_name, c.name AS guest_name, c.avatar AS guest_avatar, c.wa_name AS guest_wa_name, c.vip AS guest_vip
                 FROM messages m LEFT JOIN businesses b ON b.id=m.business_id
                 LEFT JOIN customers c ON c.business_id=m.business_id AND c.phone=m.guest_number
                 WHERE m.role='user' AND COALESCE(m.issue,'')!=''
@@ -790,6 +852,7 @@ def search_messages(q, business_id=None, limit=50):
         guests.append({"business_id": c["business_id"], "guest_number": c["phone"],
                        "guest_name": c.get("name") or "", "business_name": c.get("business_name"),
                        "tags": c.get("tags") or "", "vip": c.get("vip"),
+                       "avatar": c.get("avatar") or "", "wa_name": c.get("wa_name") or "",
                        "last_risk": c.get("last_risk"), "last_seen": c.get("last_seen")})
     for m in msgs:
         key = (m["business_id"], m["guest_number"])
@@ -798,6 +861,8 @@ def search_messages(q, business_id=None, limit=50):
         guests.append({"business_id": m["business_id"], "guest_number": m["guest_number"],
                        "guest_name": m.get("guest_name") or "",
                        "business_name": m.get("business_name"), "tags": "",
+                       "avatar": m.get("guest_avatar") or "",
+                       "wa_name": m.get("guest_wa_name") or "", "vip": m.get("guest_vip"),
                        "last_risk": m.get("risk"), "last_seen": m.get("created_at")})
     return {"guests": guests[:30], "customers": custs, "messages": msgs,
             "issues": issues, "alerts": issues, "query": q}
@@ -1163,8 +1228,9 @@ def prepare_guest_message(phone_number_id, guest, text, wa_inbound_id=None,
     manual_mode = paused or not biz["ai_enabled"]
     print(f"MSG biz={biz['name']} (id={biz['id']}) guest=+{guest} type={msg_type} "
           f"manual_mode={manual_mode}: {text[:120]}", flush=True)
-    cust, cust_created = upsert_customer(biz["id"], guest, name=guest_name or "",
-                                         source="whatsapp", count_message=True)
+    cust, cust_created = upsert_customer(biz["id"], guest, name="",
+                                         source="whatsapp", count_message=True,
+                                         wa_name=guest_name or "")
     if cust_created:
         publish("customer_created", biz["id"], {"guest": guest, "customer": cust,
                 "business_name": biz["name"]})
@@ -1566,6 +1632,10 @@ def admin_conversations(business_id=None, reader='admin'):
               lm.status last_status,
               lr.risk latest_risk, lr.issue latest_issue,
               pg.paused_until, gn.name guest_name, gn.tags, gn.vip,
+              cu.avatar guest_avatar, cu.wa_name guest_wa_name,
+              tm.avatar assigned_avatar, tm.title assigned_title,
+              tm.avatar_color assigned_color, tm.last_active assigned_last_active,
+              b.owner_name, b.owner_avatar, b.owner_title,
               ca.assigned_key, ca.assigned_name, ca.status chat_status,
               ca.priority, ca.labels, ca.pinned, ca.archived,
               la.author_name last_actor_name, la.author_key last_actor_key,
@@ -1582,6 +1652,8 @@ def admin_conversations(business_id=None, reader='admin'):
             LEFT JOIN guest_notes gn ON gn.business_id=a.business_id AND gn.guest_number=a.guest_number
             LEFT JOIN guest_reads gr ON gr.business_id=a.business_id AND gr.guest_number=a.guest_number AND gr.reader=?
             LEFT JOIN chat_assignments ca ON ca.business_id=a.business_id AND ca.guest_number=a.guest_number
+            LEFT JOIN customers cu ON cu.business_id=a.business_id AND cu.phone=a.guest_number
+            LEFT JOIN team_members tm ON ca.assigned_key='member:'||tm.id AND tm.business_id=a.business_id
             LEFT JOIN messages la ON la.id=(SELECT id FROM messages
               WHERE business_id=a.business_id AND guest_number=a.guest_number
               AND role IN ('manual','note') ORDER BY id DESC LIMIT 1)
@@ -1605,6 +1677,21 @@ def admin_conversations(business_id=None, reader='admin'):
             d["priority"]=d.get("priority") or "normal"; d["labels"]=d.get("labels") or ""
             d["last_actor_name"]=d.get("last_actor_name") or ""
             d["last_actor_key"]=d.get("last_actor_key") or ""
+            d["guest_avatar"]=d.get("guest_avatar") or ""
+            d["guest_wa_name"]=d.get("guest_wa_name") or ""
+            if (d.get("assigned_key") or "").startswith("owner:"):
+                d["assigned_avatar"]=d.get("owner_avatar") or ""
+                d["assigned_title"]=d.get("owner_title") or "Owner"
+                d["assigned_name"]=d.get("assigned_name") or d.get("owner_name") or ""
+                d["assigned_color"]="#14d3a2"; d["assigned_online"]=False
+            else:
+                d["assigned_avatar"]=d.get("assigned_avatar") or ""
+                d["assigned_title"]=d.get("assigned_title") or ""
+                d["assigned_color"]=d.get("assigned_color") or "#38bdf8"
+                _la=d.pop("assigned_last_active",None)
+                d["assigned_online"]=bool(_la and now-float(_la)<120)
+            for _k in ("owner_name","owner_avatar","owner_title"):
+                d.pop(_k,None)
         seen={(c["business_id"],c["guest_number"]) for c in out}
         cust_rows=conn.execute(
             """SELECT c.*, b.name business_name, b.ai_enabled,
@@ -1623,6 +1710,10 @@ def admin_conversations(business_id=None, reader='admin'):
             out.append({"business_id":c["business_id"],"business_name":c["business_name"],
                 "guest_name":c["name"],"tags":c["tags"],"vip":bool(c["vip"]),"unread":0,
                 "guest_number":c["phone"],"msg_count":0,"last_id":0,
+                "guest_avatar":(c["avatar"] if "avatar" in c.keys() else "") or "",
+                "guest_wa_name":(c["wa_name"] if "wa_name" in c.keys() else "") or "",
+                "assigned_avatar":"","assigned_title":"","assigned_color":"#38bdf8",
+                "assigned_online":False,
                 "max_risk":c["max_risk"],"latest_risk":c["last_risk"],"latest_issue":None,
                 "last_text":"New customer — start the conversation","last_role":"",
                 "last_at":c["created_at"] or "","needs_attention":False,"needs_reply":False,
@@ -1642,8 +1733,13 @@ def admin_alerts(business_id=None, include_resolved=True):
     if business_id: cond+=" AND m.business_id=?"; params.append(business_id)
     if not include_resolved: cond+=" AND COALESCE(m.resolved,0)=0"
     with _db_lock, db() as conn:
-        rows=conn.execute(f"""SELECT m.*, b.name AS business_name FROM messages m
-            LEFT JOIN businesses b ON b.id=m.business_id WHERE {cond}
+        rows=conn.execute(f"""SELECT m.*, b.name AS business_name,
+            cu.name AS guest_name, cu.avatar AS guest_avatar,
+            cu.wa_name AS guest_wa_name, cu.vip AS guest_vip
+            FROM messages m
+            LEFT JOIN businesses b ON b.id=m.business_id
+            LEFT JOIN customers cu ON cu.business_id=m.business_id AND cu.phone=m.guest_number
+            WHERE {cond}
             ORDER BY m.risk DESC, m.id DESC LIMIT 200""",params).fetchall()
         out=[]
         for r in rows:
@@ -1712,12 +1808,20 @@ def customer_post(business_id, path, data, actor=None):
             if exists:
                 return 409, {"error": f"Customer +{phone} already exists in your list",
                              "customer": customer_detail(business_id, phone=phone)}
+        if "avatar" in data:
+            ok, err = validate_avatar(data.get("avatar", ""))
+            if not ok:
+                return 400, {"error": err}
         cust, created = upsert_customer(
             business_id, phone, name=str(data.get("name") or "")[:80], email=email[:120],
             tags=str(data.get("tags") or "")[:300], notes=str(data.get("notes") or "")[:3000],
             vip=bool(data.get("vip")) if "vip" in data else None,
             opt_in=data.get("opt_in") if data.get("opt_in") in ("yes", "no", "unknown") else None,
             source=data.get("source") or "manual")
+        if "avatar" in data:
+            with _db_lock, db() as conn:
+                conn.execute("UPDATE customers SET avatar=? WHERE id=?",
+                             (str(data.get("avatar") or ""), cust["id"]))
         # explicit clears on update
         if path.endswith("/update"):
             with _db_lock, db() as conn:
@@ -1816,6 +1920,8 @@ def member_view(row, assigned_count=0):
     d["is_active"] = bool(d.get("is_active"))
     d["assigned_chats"] = assigned_count
     d["online"] = bool(d.get("last_active") and time.time() - float(d["last_active"]) < 120)
+    for _f in ("avatar","title","phone","email","bio"):
+        d[_f] = d.get(_f) or ""
     d["initials"] = "".join(w[0] for w in (d.get("name") or d.get("username") or "?").split()[:2]).upper()
     d["assignee_key"] = f"member:{d['id']}"
     return d
@@ -1833,16 +1939,48 @@ def list_team(business_id):
         activity = [dict(r) for r in conn.execute(
             "SELECT * FROM chat_events WHERE business_id=? ORDER BY id DESC LIMIT 30",
             (business_id,)).fetchall()]
+        biz_row = conn.execute("SELECT * FROM businesses WHERE id=?",
+                               (business_id,)).fetchone()
     members = []
+    bizd = dict(biz_row) if biz_row else {}
     if owner:
+        _oname = bizd.get("owner_name") or owner["username"]
         members.append({"id": owner["id"], "business_id": business_id,
-            "name": owner["username"], "username": owner["username"], "role": "owner",
+            "name": _oname, "username": owner["username"], "role": "owner",
             "permissions": list(ALL_PERMISSIONS), "is_active": bool(owner["is_active"]),
             "last_login": owner["last_login"], "last_active": None, "online": False,
-            "avatar_color": "#14d3a2", "initials": (owner["username"][:2]).upper(),
+            "avatar": bizd.get("owner_avatar") or "",
+            "title": bizd.get("owner_title") or "Owner",
+            "phone": bizd.get("owner_phone") or "",
+            "email": bizd.get("owner_email") or "", "bio": "",
+            "avatar_color": "#14d3a2",
+            "initials": "".join(w[0] for w in _oname.split()[:2]).upper() or "?",
             "assigned_chats": counts.get(f"owner:{owner['id']}", 0),
             "assignee_key": f"owner:{owner['id']}", "is_owner": True})
+    if not owner and (bizd.get("owner_name") or bizd.get("owner_avatar")):
+        # Owner profile set before login generated: still show the card.
+        _oname = bizd.get("owner_name") or "Owner"
+        members.append({"id": 0, "business_id": business_id, "name": _oname,
+            "username": "(login not generated yet)", "role": "owner",
+            "permissions": list(ALL_PERMISSIONS), "is_active": True,
+            "last_login": None, "last_active": None, "online": False,
+            "avatar": bizd.get("owner_avatar") or "",
+            "title": bizd.get("owner_title") or "Owner",
+            "phone": bizd.get("owner_phone") or "",
+            "email": bizd.get("owner_email") or "", "bio": "",
+            "avatar_color": "#14d3a2", "login_pending": True,
+            "initials": "".join(w[0] for w in _oname.split()[:2]).upper() or "?",
+            "assigned_chats": 0, "assignee_key": "owner:0", "is_owner": True})
     members += [member_view(r, counts.get(f"member:{r['id']}", 0)) for r in rows]
+    _by_key = {m["assignee_key"]: m for m in members}
+    for a in activity:
+        _k = (f"{a.get('actor_type')}:{a.get('actor_id')}"
+              if a.get("actor_type") in ("member","owner") and a.get("actor_id") else "")
+        _m = _by_key.get(_k)
+        a["actor_key"] = _k
+        a["actor_avatar"] = _m.get("avatar","") if _m else ""
+        a["actor_title"] = _m.get("title","") if _m else ""
+        a["actor_color"] = _m.get("avatar_color","#38bdf8") if _m else "#64748b"
     return {"members": members, "permissions": ALL_PERMISSIONS,
             "permission_labels": PERMISSION_LABELS, "role_presets": ROLE_PRESETS,
             "activity": activity}
@@ -1861,17 +1999,26 @@ def actor_from_session(sess):
             m = conn.execute("SELECT * FROM team_members WHERE id=? AND business_id=?",
                              (sess["member_id"], bid)).fetchone()
             if not m or not m["is_active"]: return None
+            md = dict(m)
             return {"type":"member","id":m["id"],"key":f"member:{m['id']}",
                     "name":m["name"],"username":m["username"],"role":m["role"],
                     "business_id":bid,"permissions":clean_permissions(m["permissions"]),
-                    "avatar_color":m["avatar_color"]}
+                    "avatar_color":m["avatar_color"],"avatar":md.get("avatar") or "",
+                    "title":md.get("title") or "","phone":md.get("phone") or "",
+                    "email":md.get("email") or "","bio":md.get("bio") or ""}
         u = conn.execute("SELECT * FROM business_users WHERE username=? AND business_id=?",
                          (username, bid)).fetchone()
         if not u or not u["is_active"]: return None
+        bz = conn.execute("SELECT * FROM businesses WHERE id=?", (bid,)).fetchone()
+        bd = dict(bz) if bz else {}
         return {"type":"owner","id":u["id"],"key":f"owner:{u['id']}",
-                "name":u["username"],"username":u["username"],"role":"owner",
+                "name":bd.get("owner_name") or u["username"],
+                "username":u["username"],"role":"owner",
                 "business_id":bid,"permissions":list(ALL_PERMISSIONS),
-                "avatar_color":"#14d3a2"}
+                "avatar_color":"#14d3a2","avatar":bd.get("owner_avatar") or "",
+                "title":bd.get("owner_title") or "Owner",
+                "phone":bd.get("owner_phone") or "",
+                "email":bd.get("owner_email") or "","bio":""}
 
 def has_perm(actor, perm):
     return bool(actor and perm in actor.get("permissions", []))
@@ -1906,9 +2053,33 @@ def assignment_view(conn, business_id, guest):
                        (business_id, guest)).fetchone()
     if not row:
         return {"business_id":business_id,"guest_number":guest,"assigned_key":None,
-                "assigned_name":"","status":"open","priority":"normal","labels":"",
+                "assigned_name":"","assigned_avatar":"","assigned_title":"",
+                "assigned_color":"#38bdf8","assigned_online":False,
+                "status":"open","priority":"normal","labels":"",
                 "pinned":0,"archived":0}
-    return dict(row)
+    d = dict(row)
+    d.update({"assigned_avatar":"","assigned_title":"",
+              "assigned_color":"#38bdf8","assigned_online":False})
+    key = d.get("assigned_key") or ""
+    if key.startswith("member:"):
+        m = conn.execute("SELECT * FROM team_members WHERE id=? AND business_id=?",
+                         (key.split(":")[1], business_id)).fetchone()
+        if m:
+            md = dict(m)
+            d["assigned_name"] = m["name"]
+            d["assigned_avatar"] = md.get("avatar") or ""
+            d["assigned_title"] = md.get("title") or ""
+            d["assigned_color"] = m["avatar_color"] or "#38bdf8"
+            d["assigned_online"] = bool(m["last_active"] and
+                                        time.time() - float(m["last_active"]) < 120)
+    elif key.startswith("owner:"):
+        bz = conn.execute("SELECT * FROM businesses WHERE id=?", (business_id,)).fetchone()
+        bd = dict(bz) if bz else {}
+        d["assigned_name"] = bd.get("owner_name") or d.get("assigned_name") or "Owner"
+        d["assigned_avatar"] = bd.get("owner_avatar") or ""
+        d["assigned_title"] = bd.get("owner_title") or "Owner"
+        d["assigned_color"] = "#14d3a2"
+    return d
 
 def set_assignment(business_id, guest, assigned_key, actor, status=None,
                    priority=None, labels=None, event=True):
@@ -1925,7 +2096,9 @@ def set_assignment(business_id, guest, assigned_key, actor, status=None,
                 u = conn.execute("SELECT username FROM business_users WHERE id=? AND business_id=?",
                                  (assigned_key.split(":")[1], business_id)).fetchone()
                 if not u: return None, "Owner account not found"
-                name = u["username"]
+                bz = conn.execute("SELECT owner_name FROM businesses WHERE id=?",
+                                  (business_id,)).fetchone()
+                name = (bz["owner_name"] if bz and bz["owner_name"] else u["username"])
             elif assigned_key == "admin":
                 name = "ServeWisely Admin"
             else:
@@ -2012,8 +2185,18 @@ def chat_meta(business_id, guest):
             "AND event_type!='replied' ORDER BY id",
             (business_id, guest)).fetchall()]
         events = _coalesce_events(events)
+    team = list_team(business_id)
+    _by_key = {m["assignee_key"]: m for m in team["members"]}
+    for ev in events:
+        _k = (f"{ev.get('actor_type')}:{ev.get('actor_id')}"
+              if ev.get("actor_type") in ("member","owner") and ev.get("actor_id") else "")
+        _m = _by_key.get(_k)
+        ev["actor_key"] = _k
+        ev["actor_avatar"] = _m.get("avatar","") if _m else ""
+        ev["actor_title"] = _m.get("title","") if _m else ""
+        ev["actor_color"] = _m.get("avatar_color","#38bdf8") if _m else "#64748b"
     return {"assignment": assignment, "events": events,
-            "members": list_team(business_id)["members"]}
+            "members": team["members"]}
 
 def team_post(business_id, path, data, actor):
     """Team CRUD shared by portal (team.manage) and admin. Returns (code,obj)."""
@@ -2041,12 +2224,17 @@ def team_post(business_id, path, data, actor):
             if len(password) < 8:
                 return 400, {"error":"Password must be at least 8 characters"}
             color = data.get("avatar_color") if data.get("avatar_color") in AVATAR_COLORS else AVATAR_COLORS[secrets.randbelow(len(AVATAR_COLORS))]
+            prof, perr = clean_profile_fields(data)
+            if perr: return 400, {"error": perr}
             cur = conn.execute(
                 "INSERT INTO team_members (business_id,name,username,password_hash,role,"
-                "permissions,is_active,avatar_color,created_at,token_version) "
-                "VALUES (?,?,?,?,?,?,1,?,?,1)",
+                "permissions,is_active,avatar_color,created_at,token_version,"
+                "avatar,title,phone,email,bio) "
+                "VALUES (?,?,?,?,?,?,1,?,?,1,?,?,?,?,?)",
                 (business_id, name, username, hash_password(password), role,
-                 json.dumps(perms), color, now_iso()))
+                 json.dumps(perms), color, now_iso(),
+                 prof.get("avatar",""), prof.get("title",""), prof.get("phone",""),
+                 prof.get("email",""), prof.get("bio","")))
             mid = cur.lastrowid
         print(f"TEAM MEMBER CREATED business_id={business_id} username={username} role={role} by={(actor or {}).get('name')}", flush=True)
         return 200, {"ok":True,"id":mid,"username":username,"password":password,
@@ -2061,8 +2249,17 @@ def team_post(business_id, path, data, actor):
             perms = clean_permissions(data.get("permissions"), role) \
                 if "permissions" in data or "role" in data else clean_permissions(m["permissions"])
             name = str(data.get("name") or m["name"]).strip()[:80] or m["name"]
-            conn.execute("UPDATE team_members SET name=?,role=?,permissions=? WHERE id=?",
-                         (name, role, json.dumps(perms), mid))
+            prof, perr = clean_profile_fields(data)
+            if perr: return 400, {"error": perr}
+            sets = ["name=?","role=?","permissions=?"]
+            vals = [name, role, json.dumps(perms)]
+            for f in ("avatar","title","phone","email","bio"):
+                if f in prof:
+                    sets.append(f"{f}=?"); vals.append(prof[f])
+            if data.get("avatar_color") in AVATAR_COLORS:
+                sets.append("avatar_color=?"); vals.append(data["avatar_color"])
+            conn.execute(f"UPDATE team_members SET {','.join(sets)} WHERE id=?",
+                         (*vals, mid))
         print(f"TEAM MEMBER UPDATED business_id={business_id} member_id={mid} role={role}", flush=True)
         return 200, {"ok":True,"team":list_team(business_id)}
     if path.endswith("/team/reset-password"):
@@ -2095,6 +2292,22 @@ def team_post(business_id, path, data, actor):
             conn.execute("UPDATE chat_assignments SET assigned_key=NULL,assigned_name='' "
                          "WHERE business_id=? AND assigned_key=?", (business_id, f"member:{mid}"))
         return 200, {"ok":True,"team":list_team(business_id)}
+    if path.endswith("/team/owner-profile"):
+        prof, perr = clean_profile_fields(data, prefix="owner_")
+        if perr: return 400, {"error": perr}
+        sets, vals = [], []
+        if "owner_name" in data:
+            sets.append("owner_name=?")
+            vals.append(str(data.get("owner_name") or "").strip()[:80])
+        for f in ("avatar","title","phone","email"):
+            if f in prof:
+                sets.append(f"owner_{f}=?"); vals.append(prof[f])
+        if not sets: return 400, {"error": "nothing to update"}
+        with _db_lock, db() as conn:
+            conn.execute(f"UPDATE businesses SET {','.join(sets)} WHERE id=?",
+                         (*vals, business_id))
+        publish("business_updated", business_id, {"owner_profile": True})
+        return 200, {"ok": True, "team": list_team(business_id)}
     if path.endswith("/team/auto-assign"):
         mode = data.get("auto_assign")
         if mode not in ("off","round_robin","owner"):
@@ -2274,6 +2487,10 @@ def media_kind(mime, filename=""):
             "txt":"document","csv":"document"}.get(ext)
 
 def validate_media(mime, filename, size):
+    if (mime or "").split(";")[0].strip().lower() == "audio/webm":
+        return None, ("This browser recorded the voice note as WebM, which "
+                      "WhatsApp does not accept. Please record from Chrome/Edge "
+                      "(OGG) or Safari (MP4), or attach an MP3/OGG/M4A file.")
     kind = media_kind(mime, filename)
     if not kind:
         return None, (f"File type not supported by WhatsApp ({mime or filename}). "
@@ -2392,7 +2609,12 @@ def send_attachment(biz, guest, actor, data):
     """JSON base64 attachment from portal/admin. Returns (code,obj)."""
     guest = norm_guest(guest)
     filename = str(data.get("filename") or "attachment")[:160]
-    mime = str(data.get("mime") or "application/octet-stream").split(";")[0].strip().lower()
+    _mime_raw = str(data.get("mime") or "application/octet-stream").strip().lower()
+    mime = _mime_raw.split(";")[0].strip()
+    # WhatsApp renders a true voice note only for audio/ogg;codecs=opus —
+    # keep the codec parameter for upload instead of stripping it.
+    if mime == "audio/ogg" and "opus" in _mime_raw:
+        mime = "audio/ogg;codecs=opus"
     caption = str(data.get("caption") or "").strip()[:1024]
     b64 = data.get("data_base64") or ""
     if "," in b64[:80] and b64.startswith("data:"):
@@ -2407,6 +2629,13 @@ def send_attachment(biz, guest, actor, data):
     upsert_customer(biz["id"], guest, source="manual")
     icon = {"image":"🖼️ Photo","video":"🎬 Video","audio":"🎤 Audio",
             "document":"📄 Document","sticker":"🌟 Sticker"}[kind]
+    if kind == "audio" and data.get("voice"):
+        try:
+            _dur = max(0, int(float(data.get("duration_sec") or 0)))
+        except Exception:
+            _dur = 0
+        icon = "🎤 Voice note" + (f" ({_dur//60}:{_dur%60:02d})" if _dur else "")
+        caption = ""  # WhatsApp audio has no caption
     text = icon + (f": {filename}" if kind=="document" else "") + (f" — {caption}" if caption else "")
     mid = store_message(biz["id"], guest, "manual", text, status="sending",
                         author=actor, msg_type=kind, media_mime=mime,
@@ -2882,10 +3111,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"ok": True})
             if path == "/admin/api/guest/update":
                 bid, guest = data.get("business_id"), data.get("guest", "")
-                upsert_customer(bid, guest, name=str(data.get("name",""))[:80],
+                if "avatar" in data:
+                    ok, err = validate_avatar(data.get("avatar", ""))
+                    if not ok:
+                        return self.send_json(400, {"error": err})
+                _gc, _ = upsert_customer(bid, guest, name=str(data.get("name",""))[:80],
                                 tags=str(data.get("tags",""))[:300],
                                 notes=str(data.get("notes",""))[:3000],
                                 vip=bool(data.get("vip")), source="manual")
+                if "avatar" in data and _gc:
+                    with _db_lock, db() as conn:
+                        conn.execute("UPDATE customers SET avatar=? WHERE id=?",
+                                     (str(data.get("avatar") or ""), _gc["id"]))
                 publish("guest_updated", bid, {"guest": guest})
                 return self.send_json(200, {"ok": True, "profile": guest_profile(bid, guest)})
             if path == "/admin/api/businesses":
@@ -3211,10 +3448,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"ok": True})
             if path == "/portal/api/guest/update":
                 guest = data.get("guest", "")
-                upsert_customer(bid, guest, name=str(data.get("name",""))[:80],
+                if "avatar" in data:
+                    ok, err = validate_avatar(data.get("avatar", ""))
+                    if not ok:
+                        return self.send_json(400, {"error": err})
+                _gc, _ = upsert_customer(bid, guest, name=str(data.get("name",""))[:80],
                                 tags=str(data.get("tags",""))[:300],
                                 notes=str(data.get("notes",""))[:3000],
                                 vip=bool(data.get("vip")), source="manual")
+                if "avatar" in data and _gc:
+                    with _db_lock, db() as conn:
+                        conn.execute("UPDATE customers SET avatar=? WHERE id=?",
+                                     (str(data.get("avatar") or ""), _gc["id"]))
                 publish("guest_updated", bid, {"guest": guest})
                 return self.send_json(200, {"ok": True, "profile": guest_profile(bid, guest)})
             if path == "/portal/api/reply":
@@ -3253,13 +3498,19 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/portal/api/profile/update":
                 safe = ["name", "type", "manager_number", "menu", "hours",
                         "location", "policies", "tone", "ai_enabled", "quick_replies",
-                        "logo", "brand_color", "auto_pause_on_human_reply"]
+                        "logo", "brand_color", "auto_pause_on_human_reply",
+                        "owner_name", "owner_avatar", "owner_title",
+                        "owner_phone", "owner_email"]
                 if "logo" in data:
                     ok, err = validate_logo(data.get("logo", ""))
                     if not ok:
                         return self.send_json(400, {"error": err})
                 if "brand_color" in data:
                     data["brand_color"] = validate_color(data.get("brand_color"))
+                if "owner_avatar" in data:
+                    ok, err = validate_avatar(data.get("owner_avatar", ""))
+                    if not ok:
+                        return self.send_json(400, {"error": err})
                 # phone_number_id intentionally not editable here
                 sets, vals = [], []
                 for f in safe:
@@ -3274,6 +3525,41 @@ class Handler(BaseHTTPRequestHandler):
                     conn.execute(f"UPDATE businesses SET {','.join(sets)} WHERE id=?", (*vals, bid))
                 publish("business_updated", bid, {"by": "portal"})
                 return self.send_json(200, {"ok": True})
+            if path == "/portal/api/my-profile":
+                # Own profile only. Role/permissions/username in payload are
+                # ignored — a member can never escalate via this endpoint.
+                prof, perr = clean_profile_fields(data)
+                if perr:
+                    return self.send_json(400, {"error": perr})
+                name = str(data.get("name") or "").strip()[:80]
+                if sess.get("member_id"):
+                    sets, vals = [], []
+                    if name:
+                        sets.append("name=?"); vals.append(name)
+                    for f in ("avatar","title","phone","email","bio"):
+                        if f in prof:
+                            sets.append(f"{f}=?"); vals.append(prof[f])
+                    if not sets:
+                        return self.send_json(400, {"error": "nothing to update"})
+                    with _db_lock, db() as conn:
+                        conn.execute(f"UPDATE team_members SET {','.join(sets)} "
+                                     "WHERE id=? AND business_id=?",
+                                     (*vals, sess["member_id"], bid))
+                else:
+                    sets, vals = [], []
+                    if name:
+                        sets.append("owner_name=?"); vals.append(name)
+                    for f in ("avatar","title","phone","email"):
+                        if f in prof:
+                            sets.append(f"owner_{f}=?"); vals.append(prof[f])
+                    if not sets:
+                        return self.send_json(400, {"error": "nothing to update"})
+                    with _db_lock, db() as conn:
+                        conn.execute(f"UPDATE businesses SET {','.join(sets)} WHERE id=?",
+                                     (*vals, bid))
+                publish("business_updated", bid, {"my_profile": True})
+                return self.send_json(200, {"ok": True,
+                                            "actor": actor_from_session(sess)})
             if path == "/portal/api/change-password":
                 current = data.get("current_password") or ""
                 new = data.get("new_password") or ""
@@ -9302,7 +9588,957 @@ ADMIN_HTML = ADMIN_HTML.replace("</body>", V21_OVERLAY + "</body>")
 PORTAL_HTML = PORTAL_HTML.replace("</body>", V21_OVERLAY + "</body>")
 
 
+# ------------------------------------------------------------ v22 instant return + voice notes + notes field
+V22_OVERLAY = r"""
+<style>
+/* v22 notes/textareas: full width, grow DOWN only, never sideways */
+textarea{box-sizing:border-box;max-width:100%;resize:vertical}
+#cu_notes,#gp_notes{width:100%!important;min-height:110px;resize:vertical!important}
+.crm-drawer textarea,.modal textarea{width:100%;min-height:64px;resize:vertical}
+#replyText,#manualText{resize:none!important}
+#swPageCache{display:none!important}
+/* v22 voice note */
+#swVoiceBtn{flex:0 0 auto;align-self:flex-end}
+#swVoiceBtn.rec{background:#7f1d1d!important;color:#fecaca!important}
+#swVoiceBar{display:flex;gap:10px;align-items:center;margin:6px 16px;padding:9px 12px;
+  border:1px solid var(--line,#223254);border-radius:12px;background:rgba(239,68,68,.07)}
+#swVoiceBar .dot{width:11px;height:11px;border-radius:50%;background:#ef4444;flex:0 0 auto;
+  animation:swPulse 1s infinite}
+@keyframes swPulse{50%{opacity:.25}}
+#swVoiceBar audio{height:36px;max-width:min(300px,55vw)}
+#swVoiceLevel{display:flex;gap:2px;align-items:flex-end;height:22px;flex:1;min-width:40px}
+#swVoiceLevel i{flex:1;background:var(--accent,#14d3a2);border-radius:2px;min-height:3px;height:3px}
+</style>
+<script>
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var API=IS_ADMIN?'/admin/api':'/portal/api';
+var INBOX=IS_ADMIN?'conversations':'inbox';
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s==null?'':s).replace(/[&<>\"]/g,function(c){
+  return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function say(m,err){if(window.toast)toast(m,err);}
+function authH(){try{return window.rtAdapter?window.rtAdapter.authHeaders():
+  {'Authorization':'Bearer '+(localStorage.getItem(IS_ADMIN?'sw_admin_token':'sw_portal_token')||'')};}catch(_){return{};}}
+function api(path,opts){opts=opts||{};
+  opts.headers=Object.assign({'Content-Type':'application/json'},authH(),opts.headers||{});
+  return fetch(path,opts).then(function(r){
+    return r.json().catch(function(){return{};}).then(function(d){
+      if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d;});});}
+function cur(){try{return (typeof current!=='undefined')?current:null;}catch(_){return null;}}
+function curBid(){var c=cur();if(c&&c.bid!=null)return c.bid;
+  try{return (typeof MY_BID!=='undefined')?MY_BID:null;}catch(_){return null;}}
+function allConvs(){try{return (typeof convs!=='undefined'&&Array.isArray(convs))?convs:[];}catch(_){return[];}}
+function curPage(){try{return IS_ADMIN?view:page;}catch(_){return null;}}
+
+/* ==================================================================
+   1. INSTANT PAGE RETURN
+   Root cause of seconds-long load on returning to Inbox: the portal
+   shares one #page container, so leaving Inbox DESTROYED its DOM;
+   returning rebuilt the list, then filters (600ms timer), assignment
+   tags (API fetch + 2.5s timer), emoji/attachment (700ms timer) were
+   decorated afterwards, one timer at a time.
+   Fix: keep-alive. Leaving a cached page MOVES its DOM nodes into a
+   hidden cache (handlers/state preserved, live updates keep applying
+   to the cached nodes); returning moves them back BEFORE the core
+   render, which then updates in place from already-cached convs.
+   paintNow() then synchronously paints filters + tags + composer
+   tools in the same frame as show() — no timers, no network — and a
+   background reconcile refreshes changed data without flicker.
+   Admin already keeps sections alive (hidden), so it just gets the
+   synchronous paint. Customers/Team get the same keep-alive; Radar
+   already renders synchronously from cached alerts.
+   ================================================================== */
+var CACHE_PAGES={inbox:1,customers:1,team:1};
+var cache={};
+function cacheHost(){
+  var h=$('swPageCache');
+  if(!h){h=document.createElement('div');h.id='swPageCache';
+    h.setAttribute('aria-hidden','true');document.body.appendChild(h);}
+  return h;
+}
+function stash(p){
+  var host=$('page');if(!host||!host.firstChild)return;
+  var box=cache[p];
+  if(!box){box=document.createElement('div');box.dataset.swCache=p;
+    cacheHost().appendChild(box);cache[p]=box;}
+  while(host.firstChild)box.appendChild(host.firstChild);
+}
+function restore(p){
+  var host=$('page'),box=cache[p];
+  if(!host||!box||!box.firstChild)return false;
+  while(host.firstChild)host.removeChild(host.firstChild);
+  while(box.firstChild)host.appendChild(box.firstChild);
+  return true;
+}
+/* assignment/priority tags painted from cached convs — the old path
+   refetched /conversations on a 2.5s timer just to draw these chips */
+function paintTags(){
+  var list=$('convList');if(!list)return;
+  var byKey={};
+  allConvs().forEach(function(c){
+    byKey[c.business_id+':'+c.guest_number]=c;
+    if(!byKey[':'+c.guest_number])byKey[':'+c.guest_number]=c;});
+  list.querySelectorAll(':scope > .guest').forEach(function(item){
+    var oc=item.getAttribute('onclick')||'';
+    var m=oc.match(/open(?:Thread|Guest)\((?:(\d+),)?'(\d+)'\)/);
+    var c=m?byKey[(m[1]||'')+':'+m[2]]:null;
+    if(!c){var t=item.textContent.match(/\+?(\d{9,15})/);
+      c=t?byKey[':'+t[1]]:null;}
+    if(!c)return;
+    var sig=(c.assigned_key||'')+'|'+(c.chat_status||'')+'|'+
+      (c.priority||'')+'|'+(c.last_actor_name||'');
+    var tag=item.querySelector('.assign-tag');
+    if(!tag){tag=document.createElement('div');tag.className='assign-tag';
+      tag.style.cssText='margin-top:4px';item.appendChild(tag);}
+    if(tag.dataset.sig!==sig){
+      tag.dataset.sig=sig;
+      tag.innerHTML=(c.assigned_name?
+          '<span class="tagchip">📌 '+esc(c.assigned_name)+'</span>':
+          '<span class="tagchip" style="opacity:.65">Unassigned</span>')+
+        (c.chat_status==='resolved'?'<span class="tagchip resolved">✅ Resolved</span>':'')+
+        ((c.priority==='urgent'||c.priority==='high')?
+          '<span class="tagchip pri-'+c.priority+'">'+c.priority+'</span>':'')+
+        (c.last_actor_name?'<span class="tagchip">↩️ '+esc(c.last_actor_name)+'</span>':'');
+    }
+  });
+}
+function paintNow(p){
+  var t0=(window.performance&&performance.now)?performance.now():Date.now();
+  try{
+    if(p===INBOX){
+      if(window.__swV18){__swV18.ensureHeader();__swV18.ensureSlots();}
+      if(window.__swFilters)__swFilters.refresh(true);
+      paintTags();
+      ensureComposerTools();
+    }else if(p==='customers'){
+      /* cached CRM render in same frame; crmLoad() reconciles behind */
+      try{
+        if(typeof CRM!=='undefined'&&CRM.list&&CRM.list.length){
+          if(typeof crmRenderStats==='function')crmRenderStats();
+          if(typeof crmRenderList==='function')crmRenderList();
+        }
+      }catch(_){}
+    }
+  }catch(e){console.error('[ServeWisely v22] paintNow',e);}
+  var t1=(window.performance&&performance.now)?performance.now():Date.now();
+  window.__swV22.lastPaintMs=Math.round((t1-t0)*10)/10;
+  window.__swV22.lastPaintPage=p;
+}
+function reconcile(){
+  /* background only: signature-guarded renders, no flicker */
+  try{if(window.rtAdapter)window.rtAdapter.softRefresh();}catch(_){}
+  try{if(typeof loadAll==='function')loadAll();}catch(_){}
+}
+try{
+  var _show22=show;
+  show=function(p){
+    var prev=curPage(),restored=false;
+    if(!IS_ADMIN&&prev&&prev!==p){
+      if(CACHE_PAGES[prev]&&
+         !(window.__swInteractBusy&&__swInteractBusy(document.body)))
+        stash(prev);
+      if(CACHE_PAGES[p])restored=restore(p);
+    }
+    var r=_show22(p);
+    paintNow(p);
+    if(restored&&(p===INBOX||p==='customers'))reconcile();
+    return r;
+  };
+}catch(e){console.error('[ServeWisely v22] show wrap',e);}
+/* every list rebuild is decorated in the same frame, not on a timer */
+['renderConvList','renderConversations'].forEach(function(name){
+  try{
+    if(typeof window[name]==='function'&&!window[name].__sw22){
+      var orig=window[name];
+      var wrapped=function(){
+        var r=orig.apply(this,arguments);
+        paintTags();
+        if(window.__swFilters)__swFilters.refresh(false);
+        return r;
+      };
+      wrapped.__sw22=true;window[name]=wrapped;
+    }
+  }catch(_){}
+});
+/* composer tools appear with the chat, not 700ms later */
+['openGuest','openThread'].forEach(function(name){
+  try{
+    if(typeof window[name]==='function'&&!window[name].__sw22){
+      var orig2=window[name];
+      var wrapped2=function(){
+        var r=orig2.apply(this,arguments);
+        ensureComposerTools();
+        return r;
+      };
+      wrapped2.__sw22=true;window[name]=wrapped2;
+    }
+  }catch(_){}
+});
+
+/* ==================================================================
+   2. VOICE NOTES (send)
+   ================================================================== */
+var VOICE={state:'idle',rec:null,stream:null,chunks:[],blob:null,
+  mime:'',startedAt:0,duration:0,timer:null,url:null,analyser:null,raf:0};
+var MAX_VOICE_SEC=300,MAX_VOICE_BYTES=16*1024*1024;
+function composer(){return $(IS_ADMIN?'manualText':'replyText');}
+function fmtDur(sec){sec=Math.max(0,Math.round(sec));
+  return Math.floor(sec/60)+':'+('0'+(sec%60)).slice(-2);}
+function pickMime(){
+  var prefs=['audio/ogg;codecs=opus','audio/ogg','audio/mp4',
+             'audio/mpeg','audio/webm;codecs=opus','audio/webm'];
+  if(typeof MediaRecorder==='undefined')return '';
+  for(var i=0;i<prefs.length;i++){
+    try{if(MediaRecorder.isTypeSupported(prefs[i]))return prefs[i];}catch(_){}
+  }
+  return '';
+}
+function voiceSupported(){
+  return !!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia&&
+            typeof MediaRecorder!=='undefined');
+}
+function ensureComposerTools(){
+  var box=composer();if(!box)return;
+  var row=box.closest('.row')||box.parentElement;if(!row)return;
+  /* attachment button now (v17 re-wires it identically when its tick runs) */
+  var attach=null;
+  row.querySelectorAll('button').forEach(function(b){
+    if(b.textContent.trim()==='📎')attach=b;});
+  if(!attach){
+    attach=document.createElement('button');attach.type='button';
+    attach.className='btn ghost sm';attach.textContent='📎';
+    attach.title='Attach image, document, audio or video';
+    attach.setAttribute('aria-label','Attach file');
+    row.insertBefore(attach,box);
+    attach.onclick=function(){
+      var inp=document.createElement('input');inp.type='file';
+      inp.accept='image/jpeg,image/png,image/webp,audio/*,video/mp4,video/3gpp,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv';
+      inp.onchange=function(){
+        if(window.__swV17)__swV17.pickFile(inp.files&&inp.files[0]);};
+      inp.click();
+    };
+  }
+  if(window.__swV21)__swV21.ensureEmoji();
+  ensureVoiceBtn(row,box,attach);
+}
+function ensureVoiceBtn(row,box,attach){
+  var btn=$('swVoiceBtn');
+  if(btn&&row.contains(btn))return;
+  if(btn)btn.remove();
+  btn=document.createElement('button');
+  btn.type='button';btn.id='swVoiceBtn';btn.className='btn ghost sm';
+  btn.textContent='🎤';btn.title='Record a voice note';
+  btn.setAttribute('aria-label','Record a voice note');
+  btn.onclick=function(){
+    if(VOICE.state==='idle')startRecording();
+    else if(VOICE.state==='recording')stopToPreview();
+  };
+  if(attach&&attach.nextSibling)row.insertBefore(btn,attach.nextSibling);
+  else if(attach)row.appendChild(btn);
+  else row.insertBefore(btn,box);
+}
+function voiceBar(){
+  var bar=$('swVoiceBar');if(bar)return bar;
+  var box=composer();if(!box)return null;
+  bar=document.createElement('div');bar.id='swVoiceBar';
+  var wrap=box.closest('.row')||box.parentElement;
+  wrap.parentElement.insertBefore(bar,wrap);
+  return bar;
+}
+function removeVoiceBar(){var b=$('swVoiceBar');if(b)b.remove();}
+function setVoiceBtn(){
+  var btn=$('swVoiceBtn');if(!btn)return;
+  btn.classList.toggle('rec',VOICE.state==='recording');
+  btn.textContent=VOICE.state==='recording'?'⏹':'🎤';
+  btn.title=VOICE.state==='recording'?'Stop recording':'Record a voice note';
+}
+function levelLoop(){
+  var lv=$('swVoiceLevel');if(!lv||!VOICE.analyser)return;
+  var data=new Uint8Array(VOICE.analyser.frequencyBinCount);
+  VOICE.analyser.getByteFrequencyData(data);
+  var bars=lv.children;
+  for(var i=0;i<bars.length;i++){
+    var v=data[Math.floor(i/bars.length*data.length)]||0;
+    bars[i].style.height=Math.max(3,Math.round(v/255*22))+'px';
+  }
+  VOICE.raf=requestAnimationFrame(levelLoop);
+}
+async function startRecording(){
+  if(!cur()){say('Open a guest chat first',true);return;}
+  if(!voiceSupported()){
+    say('Voice recording is not supported in this browser. '+
+        'On iPhone/iPad use Safari 14.3+ or attach an audio file with 📎.',true);
+    return;
+  }
+  var stream;
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({audio:true});
+  }catch(e){
+    if(e&&(e.name==='NotAllowedError'||e.name==='SecurityError'))
+      say('Microphone permission was blocked. Allow microphone access '+
+          'for this site in your browser settings, then tap 🎤 again.',true);
+    else if(e&&e.name==='NotFoundError')
+      say('No microphone was found on this device.',true);
+    else say('Could not start recording: '+((e&&e.message)||e),true);
+    return;
+  }
+  VOICE.stream=stream;VOICE.chunks=[];VOICE.blob=null;
+  VOICE.mime=pickMime();
+  try{
+    VOICE.rec=VOICE.mime?new MediaRecorder(stream,{mimeType:VOICE.mime})
+                        :new MediaRecorder(stream);
+  }catch(e){
+    stopTracks();
+    say('Could not start recording: '+e.message,true);return;
+  }
+  VOICE.mime=VOICE.rec.mimeType||VOICE.mime||'audio/ogg';
+  VOICE.rec.ondataavailable=function(ev){
+    if(ev.data&&ev.data.size)VOICE.chunks.push(ev.data);};
+  VOICE.rec.onstop=function(){finishRecording();};
+  VOICE.state='recording';VOICE.startedAt=Date.now();VOICE.duration=0;
+  VOICE.rec.start(250);
+  setVoiceBtn();
+  var bar=voiceBar();
+  if(bar){
+    bar.innerHTML='<span class="dot"></span><b>Recording</b>'+
+      '<span id="swVoiceTime">0:00</span>'+
+      '<span id="swVoiceLevel">'+new Array(25).join('<i></i>')+'</span>'+
+      '<button type="button" class="btn sm" id="swVoiceStop">⏹ Stop</button>'+
+      '<button type="button" class="btn ghost sm" id="swVoiceCancel">✕ Cancel</button>';
+    $('swVoiceStop').onclick=stopToPreview;
+    $('swVoiceCancel').onclick=cancelRecording;
+  }
+  try{
+    var AC=window.AudioContext||window.webkitAudioContext;
+    if(AC){
+      var ctx=new AC();
+      var src=ctx.createMediaStreamSource(stream);
+      VOICE.analyser=ctx.createAnalyser();VOICE.analyser.fftSize=64;
+      src.connect(VOICE.analyser);levelLoop();
+    }
+  }catch(_){VOICE.analyser=null;}
+  VOICE.timer=setInterval(function(){
+    VOICE.duration=(Date.now()-VOICE.startedAt)/1000;
+    var el=$('swVoiceTime');
+    if(el)el.textContent=fmtDur(VOICE.duration);
+    if(VOICE.duration>=MAX_VOICE_SEC){
+      say('Voice note limit is 5 minutes — stopping here.');
+      stopToPreview();
+    }
+  },250);
+}
+function stopTracks(){
+  if(VOICE.stream)VOICE.stream.getTracks().forEach(function(t){
+    try{t.stop();}catch(_){}});
+  VOICE.stream=null;
+  if(VOICE.raf)cancelAnimationFrame(VOICE.raf);
+  VOICE.raf=0;VOICE.analyser=null;
+  if(VOICE.timer)clearInterval(VOICE.timer);
+  VOICE.timer=null;
+}
+function stopToPreview(){
+  if(VOICE.state!=='recording'||!VOICE.rec)return;
+  VOICE.duration=(Date.now()-VOICE.startedAt)/1000;
+  VOICE.state='preview';
+  try{VOICE.rec.stop();}catch(_){finishRecording();}
+}
+function finishRecording(){
+  stopTracks();setVoiceBtn();
+  if(VOICE.state==='idle')return; /* cancelled */
+  VOICE.state='preview';
+  VOICE.blob=new Blob(VOICE.chunks,{type:VOICE.mime});
+  if(VOICE.url)URL.revokeObjectURL(VOICE.url);
+  VOICE.url=URL.createObjectURL(VOICE.blob);
+  var bar=voiceBar();if(!bar)return;
+  var webm=/webm/i.test(VOICE.mime);
+  bar.innerHTML='<span style="font-size:20px">🎤</span>'+
+    '<audio controls src="'+VOICE.url+'"></audio>'+
+    '<span style="color:var(--muted,#93a4c4);font-size:13px">'+
+      fmtDur(VOICE.duration)+
+      (webm?' · ⚠ WebM — WhatsApp may reject this format':'')+'</span>'+
+    '<button type="button" class="btn sm" id="swVoiceSend">Send voice note</button>'+
+    '<button type="button" class="btn ghost sm" id="swVoiceDelete">🗑 Delete</button>';
+  $('swVoiceSend').onclick=sendVoice;
+  $('swVoiceDelete').onclick=cancelRecording;
+}
+function cancelRecording(){
+  var was=VOICE.state;
+  VOICE.state='idle';VOICE.blob=null;VOICE.chunks=[];
+  if(VOICE.rec&&was==='recording'){try{VOICE.rec.stop();}catch(_){}}
+  VOICE.rec=null;stopTracks();setVoiceBtn();removeVoiceBar();
+  if(VOICE.url){URL.revokeObjectURL(VOICE.url);VOICE.url=null;}
+}
+async function sendVoice(){
+  var c=cur(),blob=VOICE.blob;
+  if(!c||!blob)return;
+  if(blob.size>MAX_VOICE_BYTES){
+    say('Voice note too large for WhatsApp (max 16MB). Record a shorter one.',true);
+    return;
+  }
+  var btn=$('swVoiceSend');
+  if(btn){btn.disabled=true;btn.textContent='Sending…';}
+  try{
+    var buf=await blob.arrayBuffer();
+    var bytes=new Uint8Array(buf),bin='';
+    for(var i=0;i<bytes.length;i+=32768)
+      bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+32768));
+    var ext=/mp4|m4a/.test(VOICE.mime)?'m4a':/mpeg/.test(VOICE.mime)?'mp3':
+            /webm/.test(VOICE.mime)?'webm':'ogg';
+    var body={guest:c.guest,filename:'voice-note.'+ext,mime:VOICE.mime,
+      voice:true,duration_sec:Math.round(VOICE.duration),
+      data_base64:btoa(bin)};
+    if(IS_ADMIN)body.business_id=curBid();
+    var r=await api(API+'/attachment',{method:'POST',body:JSON.stringify(body)});
+    cancelRecording();
+    if(typeof r.paused==='boolean'){c.paused=r.paused;
+      if(window.__swSyncPause)__swSyncPause();
+      if(window.RT&&typeof rtPauseNote==='function')rtPauseNote(r.paused);}
+    if(r.status==='sent')
+      say('Voice note sent on WhatsApp ✓✓'+(r.paused?' · AI paused, you took over':''));
+    else
+      say('Voice note delivery failed: '+(r.error||'unknown error')+
+          ' — use Retry on the bubble',true);
+    reconcile();
+    if(typeof rtPollThread==='function')rtPollThread(true);
+  }catch(e){
+    if(btn){btn.disabled=false;btn.textContent='Send voice note';}
+    say('Voice note failed: '+e.message,true);
+  }
+}
+
+/* ==================================================================
+   3. NOTES FIELD: auto-grow downward, resize vertical only (CSS)
+   ================================================================== */
+document.addEventListener('input',function(e){
+  var t=e.target;
+  if(t&&(t.id==='cu_notes'||t.id==='gp_notes')){
+    t.style.height='auto';
+    t.style.height=Math.min(320,Math.max(110,t.scrollHeight))+'px';
+  }
+},true);
+
+window.__swV22={paintNow:paintNow,paintTags:paintTags,stash:stash,
+  restore:restore,ensureComposerTools:ensureComposerTools,
+  startRecording:startRecording,stopToPreview:stopToPreview,
+  cancelRecording:cancelRecording,sendVoice:sendVoice,pickMime:pickMime,
+  voiceSupported:voiceSupported,fmtDur:fmtDur,
+  _voice:function(){return VOICE;},
+  lastPaintMs:null,lastPaintPage:null};
+setTimeout(function(){try{paintNow(curPage());}catch(_){}},300);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V22_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V22_OVERLAY + "</body>")
+
+
+# ------------------------------------------------------------ v23 profiles/avatars
+V23_OVERLAY = r"""<style>
+/* v23 profiles/avatars */
+.sw-ava{position:relative;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;color:#fff;font-weight:800;flex:0 0 auto;overflow:visible;vertical-align:middle}
+.sw-ava img{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block}
+.sw-ava.vip{box-shadow:0 0 0 2px var(--panel,#111a2e),0 0 0 4px #f5a623}
+.sw-ava .sw-dot{position:absolute;right:-1px;bottom:-1px;width:26%;height:26%;min-width:8px;min-height:8px;border-radius:50%;border:2px solid var(--panel,#111a2e);background:#64748b;z-index:2}
+.sw-ava .sw-dot.on{background:#22c55e}
+.sw-ava .sw-risk{position:absolute;right:-1px;top:-1px;width:24%;height:24%;min-width:8px;min-height:8px;border-radius:50%;border:2px solid var(--panel,#111a2e);background:#f0524f;z-index:2}
+.sw-mini{width:18px;height:18px;font-size:8px;margin-right:5px}
+.sw-prof-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:10px 0}
+.sw-photo-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.sw-photo-row input[type=file]{max-width:230px}
+#swSearchBox .sw-hit{display:flex;gap:10px;align-items:center}
+.alert-card .sw-alert-ava{margin-right:8px}
+.bubble small .sw-ava{margin-right:5px}
+.sys-pill .sw-ava{margin-right:6px}
+</style>
+<script>
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var API=IS_ADMIN?'/admin/api':'/portal/api';
+function $(id){return document.getElementById(id);}
+function esc(x){return String(x==null?'':x).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function token(){return localStorage.getItem(IS_ADMIN?'sw_admin_token':'sw_portal_token')||'';}
+function api(path,opts){opts=opts||{};opts.headers=Object.assign({'Content-Type':'application/json','Authorization':'Bearer '+token()},opts.headers||{});
+  return fetch(path,opts).then(function(r){return r.json().catch(function(){return{};}).then(function(d){if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d;});});}
+function toast23(m,err){if(window.toast)toast(m,err);}
+var PALETTE=['#0ea5a4','#2563eb','#7c3aed','#db2777','#ea580c','#16a34a','#0891b2','#4f46e5','#b45309','#be185d'];
+function colorFor(seed){var h=0,s=String(seed||'?');for(var i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))>>>0;return PALETTE[h%PALETTE.length];}
+function initials(name,phone){var n=String(name||'').trim();
+  if(n){var w=n.split(/\s+/).filter(Boolean);return ((w[0]||'')[0]+(w[1]?(w[1][0]):'')).toUpperCase()||'?';}
+  var d=String(phone||'').replace(/\D/g,'');return d?d.slice(-2):'?';}
+function avaHTML(o,size){o=o||{};size=size||42;
+  var name=o.name||o.guest_name||'',phone=o.phone||o.guest_number||'';
+  var img=o.avatar||o.guest_avatar||'';
+  var bg=o.color||o.avatar_color||colorFor(phone||name);
+  var inner=img?'<img src="'+esc(img)+'" alt="">':esc(initials(name,phone));
+  var dot=(o.online!=null)?'<span class="sw-dot'+(o.online?' on':'')+'" title="'+(o.online?'Online':'Offline')+'"></span>':'';
+  var risk=(o.risk!=null&&+o.risk>=60)?'<span class="sw-risk" title="High risk '+esc(o.risk)+'%"></span>':'';
+  return '<span class="sw-ava'+(o.vip?' vip':'')+'" title="'+esc(name||('+'+phone))+
+    '" style="width:'+size+'px;height:'+size+'px;flex-basis:'+size+'px;font-size:'+Math.max(9,Math.round(size*0.36))+'px;background:'+esc(bg)+'">'+inner+dot+risk+'</span>';}
+window.swAvatarHTML=avaHTML;window.swAvatarColor=colorFor;window.swInitials=initials;
+/* Customers list/detail/new-chat picker all render via crmAvatar */
+if(typeof window.crmAvatar==='function'||typeof crmAvatar==='function'){
+  window.crmAvatar=function(c,size){c=c||{};return avaHTML({name:c.name,phone:c.phone,avatar:c.avatar,vip:c.vip,risk:(c.last_risk!=null?c.last_risk:c.max_risk)},size||42);};
+}
+/* ---- photo resize: center-crop 160px JPEG, target <=~30KB ---- */
+function resizePhoto(file,cb){
+  if(!file)return;
+  if(!/^image\//.test(file.type)){toast23('Please choose an image file',true);return;}
+  var url=URL.createObjectURL(file),img=new Image();
+  img.onload=function(){URL.revokeObjectURL(url);
+    var size=160,q=0.82,out='';
+    for(var t=0;t<5;t++){
+      var cv=document.createElement('canvas');cv.width=size;cv.height=size;
+      var ctx=cv.getContext('2d'),sc=Math.max(size/img.width,size/img.height);
+      var w=img.width*sc,h=img.height*sc;
+      ctx.drawImage(img,(size-w)/2,(size-h)/2,w,h);
+      out=cv.toDataURL('image/jpeg',q);
+      if(out.length<=44000)break;
+      q-=0.14;if(q<0.45){size=112;q=0.7;}
+    }
+    cb(out);};
+  img.onerror=function(){URL.revokeObjectURL(url);toast23('Could not read that image',true);};
+  img.src=url;
+}
+window.swResizePhoto=resizePhoto;
+function photoFieldHTML(prefix,current,label){
+  return '<div class="sw-photo-row" id="'+prefix+'_row">'+avaHTML({avatar:current,name:label||'?'},54)+
+   '<div><label style="display:block;margin-bottom:4px">Profile photo</label>'+
+   '<input type="file" id="'+prefix+'_file" accept="image/png,image/jpeg,image/webp,image/gif"> '+
+   '<button type="button" class="btn ghost sm" id="'+prefix+'_remove">Remove photo</button>'+
+   '<div style="color:var(--muted,#93a4c4);font-size:12px;margin-top:3px">Round photo shown in chats. No photo = colored initials.</div></div></div>';
+}
+function wirePhoto(prefix,get,set){
+  var f=$(prefix+'_file');if(!f||f.dataset.wired)return;f.dataset.wired='1';
+  f.onchange=function(){resizePhoto(f.files[0],function(d){set(d);refreshPhoto(prefix,d);});};
+  var r=$(prefix+'_remove');if(r)r.onclick=function(){set('');refreshPhoto(prefix,'');};
+}
+function refreshPhoto(prefix,data){
+  var row=$(prefix+'_row');if(!row)return;
+  var old=row.querySelector('.sw-ava');
+  if(old){var tmp=document.createElement('div');tmp.innerHTML=avaHTML({avatar:data,name:'?'},54);
+    row.replaceChild(tmp.firstChild,old);}
+}
+/* ---- directory (team members incl. owner) ---- */
+var DIR={members:[],byKey:{},byName:{},at:0,me:null};
+function bizId(){if(!IS_ADMIN){try{return (typeof MY_BID!=='undefined')?MY_BID:null;}catch(_){return null;}}
+  var sel=$('bizFilter');if(sel&&sel.value)return +sel.value;
+  try{return (typeof current!=='undefined'&&current&&current.bid)||null;}catch(_){return null;}}
+function loadDir(force){
+  if(!token())return;
+  if(!force&&Date.now()-DIR.at<(DIR.members.length?20000:3000))return;
+  var bid=bizId();if(IS_ADMIN&&!bid)return;
+  DIR.at=Date.now();
+  api(API+'/team'+(IS_ADMIN?'?business_id='+bid:'')).then(function(d){
+    DIR.members=d.members||[];DIR.byKey={};DIR.byName={};
+    DIR.members.forEach(function(m){DIR.byKey[m.assignee_key]=m;DIR.byName[m.name]=m;});
+  }).catch(function(){
+    /* Agents without team.view still need author avatars: chat/meta
+       (inbox.view) carries the member directory for the open chat. */
+    var guest=null;try{guest=(typeof current!=='undefined'&&current)?current.guest:null;}catch(_){}
+    if(!guest)return;
+    api(API+'/chat/meta?guest='+encodeURIComponent(guest)+
+        (IS_ADMIN&&bid?'&business_id='+bid:'')).then(function(d){
+      DIR.members=d.members||[];DIR.byKey={};DIR.byName={};
+      DIR.members.forEach(function(m){DIR.byKey[m.assignee_key]=m;DIR.byName[m.name]=m;});
+    }).catch(function(){});
+  });
+  if(!IS_ADMIN&&!DIR.me)api(API+'/me').then(function(d){DIR.me=d;}).catch(function(){});
+}
+function convOf(phone){try{return (typeof convs!=='undefined'?convs:[]).find(function(c){return c.guest_number===phone;})||null;}catch(_){return null;}}
+function custOf(phone){try{return (typeof CRM!=='undefined'&&CRM.list?CRM.list:[]).find(function(c){return c.phone===phone;})||null;}catch(_){return null;}}
+function guestInfo(phone){
+  var c=convOf(phone),cu=custOf(phone);
+  return {name:(c&&c.guest_name)||(cu&&cu.name)||'',phone:phone,
+    avatar:(c&&c.guest_avatar)||(cu&&cu.avatar)||'',
+    wa_name:(c&&c.guest_wa_name)||(cu&&cu.wa_name)||'',
+    vip:(c&&c.vip)||(cu&&cu.vip),risk:c?c.latest_risk:(cu?cu.last_risk:null)};
+}
+/* ---- fetch merge: profile fields into team/customer saves ---- */
+if(!window.__sw23Fetch){
+  window.__sw23Fetch=true;
+  var _fetch=window.fetch;
+  window.fetch=function(url,opts){
+    try{
+      var u=String(url||'');
+      if(opts&&opts.body&&typeof opts.body==='string'&&
+         /\/(team\/create|team\/update|customers\/create|customers\/update)$/.test(u.split('?')[0])){
+        var body=JSON.parse(opts.body);
+        if(/team\/create$/.test(u)&&$('tm_title')){
+          body.title=$('tm_title').value.trim();body.phone=$('tm_phone').value.trim();
+          body.email=$('tm_email').value.trim();body.bio=$('tm_bio').value.trim();
+          body.avatar=window.__swTmAvatar||'';
+        }
+        if(/team\/update$/.test(u)&&body.id){
+          var card=document.querySelector('.team-card[data-member="'+body.id+'"]');
+          var box=card&&card.querySelector('.member-edit');
+          if(box&&box.querySelector('.me-title')){
+            body.title=box.querySelector('.me-title').value.trim();
+            body.phone=box.querySelector('.me-phone').value.trim();
+            body.email=box.querySelector('.me-email').value.trim();
+            body.bio=box.querySelector('.me-bio').value.trim();
+            body.avatar=box.dataset.avatar||'';
+          }
+        }
+        if(/customers\/(create|update)$/.test(u)&&$('cu_phone')){
+          body.avatar=window.__swCustAvatar||'';
+        }
+        opts=Object.assign({},opts,{body:JSON.stringify(body)});
+      }
+    }catch(_){}
+    return _fetch.call(this,url,opts);
+  };
+}
+/* ---- decorate: guest list ---- */
+function decorateList(){
+  document.querySelectorAll('#convList .guest').forEach(function(item){
+    var m=item.textContent.match(/\+?(\d{9,15})/);if(!m)return;
+    var g=guestInfo(m[1]),av=item.querySelector('.avatar');if(!av)return;
+    var sig=m[1]+'|'+g.name+'|'+(g.avatar?g.avatar.length:0)+'|'+(g.vip?1:0)+'|'+(g.risk>=60?1:0);
+    if(av.dataset.sw23!==sig){
+      av.dataset.sw23=sig;
+      var unread=av.querySelector('.unread');
+      av.innerHTML=avaHTML(g,42)+(unread?'<span class="unread"></span>':'');
+      av.style.background='transparent';av.style.overflow='visible';
+    }
+    /* assignee mini avatar in tag chip */
+    var c=convOf(m[1]),tag=item.querySelector('.assign-tag .tagchip');
+    if(c&&c.assigned_name&&tag&&!tag.querySelector('.sw-ava')){
+      var mem=DIR.byKey[c.assigned_key]||DIR.byName[c.assigned_name]||{};
+      var tmp=document.createElement('span');
+      tmp.innerHTML=avaHTML({name:c.assigned_name,avatar:c.assigned_avatar||mem.avatar,
+        color:c.assigned_color||mem.avatar_color,online:c.assigned_online},18);
+      tag.insertBefore(tmp.firstChild,tag.firstChild);
+    }
+  });
+}
+/* ---- decorate: thread header ---- */
+function decorateHeader(){
+  var card=$('threadCard');if(!card)return;
+  var guest=null;try{guest=(typeof current!=='undefined'&&current)?current.guest:null;}catch(_){}
+  if(!guest)return;
+  var head=card.querySelector(':scope > .row');if(!head)return;
+  var g=guestInfo(guest);
+  var sig=guest+'|'+g.name+'|'+(g.avatar?g.avatar.length:0)+'|'+(g.vip?1:0);
+  var slot=$('swThreadAva');
+  if(!slot){slot=document.createElement('span');slot.id='swThreadAva';
+    slot.style.cssText='display:inline-flex;margin-right:10px';
+    head.insertBefore(slot,head.firstChild);}
+  if(slot.dataset.sig!==sig){slot.dataset.sig=sig;slot.innerHTML=avaHTML(g,46);}
+  var nameEl=$('swThreadName');
+  if(g.name&&!nameEl){nameEl=document.createElement('div');nameEl.id='swThreadName';
+    nameEl.style.cssText='font-weight:800;font-size:15px';
+    var titleBox=head.children[1]||head.firstChild;
+    if(titleBox)titleBox.insertBefore(nameEl,titleBox.firstChild);}
+  if(nameEl&&nameEl.textContent!==g.name)nameEl.textContent=g.name;
+}
+/* ---- decorate: guest details panel + photo upload ---- */
+function decorateDetails(){
+  var panel=$('rtGuestPanel');if(!panel||!$('gp_save'))return;
+  var guest=null;try{guest=(typeof current!=='undefined'&&current)?current.guest:null;}catch(_){}
+  if(!guest){var m=panel.textContent.match(/\+(\d{9,15})/);guest=m&&m[1];}
+  if(!guest)return;
+  var g=guestInfo(guest);
+  var sig=guest+'|'+g.name+'|'+g.wa_name+'|'+(g.avatar?g.avatar.length:0);
+  var slot=$('swGuestProf');
+  if(slot&&slot.dataset.sig===sig)return;
+  if(slot)slot.remove();
+  slot=document.createElement('div');slot.id='swGuestProf';slot.dataset.sig=sig;
+  slot.innerHTML='<div class="sw-photo-row">'+avaHTML(g,64)+
+    '<div><b style="font-size:16px">'+esc(g.name||('Guest +'+guest))+'</b>'+(g.vip?' ⭐ VIP':'')+
+    '<div style="color:var(--muted,#93a4c4);font-size:13px">+'+esc(guest)+'</div>'+
+    (g.wa_name&&g.wa_name!==g.name?'<div style="color:var(--muted,#93a4c4);font-size:13px">WhatsApp name: '+esc(g.wa_name)+'</div>':'')+
+    '</div></div>'+
+    '<div class="sw-photo-row"><input type="file" id="swGuestPhotoFile" accept="image/png,image/jpeg,image/webp,image/gif" style="max-width:230px">'+
+    (g.avatar?'<button type="button" class="btn ghost sm" id="swGuestPhotoRemove">Remove photo</button>':'')+'</div>'+
+    '<div style="color:var(--muted,#93a4c4);font-size:12px;margin-bottom:8px">WhatsApp does not share guest profile photos through its API — upload a photo here, or the colored initials circle shows automatically.</div>';
+  var firstRow=panel.querySelector(':scope > .row');
+  if(firstRow&&firstRow.nextSibling)panel.insertBefore(slot,firstRow.nextSibling);
+  else panel.insertBefore(slot,panel.firstChild);
+  function saveAvatar(data){
+    var body={guest:guest,avatar:data,
+      name:$('gp_name')?$('gp_name').value:g.name,
+      tags:$('gp_tags')?$('gp_tags').value:'',
+      notes:$('gp_notes')?$('gp_notes').value:'',
+      vip:$('gp_vip')?$('gp_vip').checked:!!g.vip};
+    if(IS_ADMIN)body.business_id=bizId();
+    api(API+'/guest/update',{method:'POST',body:JSON.stringify(body)}).then(function(){
+      toast23(data?'Guest photo saved':'Guest photo removed');
+      var c=convOf(guest);if(c)c.guest_avatar=data;
+      slot.remove();
+      if(window.rtAdapter&&rtAdapter.softRefresh)rtAdapter.softRefresh();
+    }).catch(function(e){toast23(e.message,true);});
+  }
+  var f=$('swGuestPhotoFile');
+  if(f)f.onchange=function(){resizePhoto(f.files[0],saveAvatar);};
+  var r=$('swGuestPhotoRemove');if(r)r.onclick=function(){saveAvatar('');};
+}
+/* ---- decorate: assignment bar ---- */
+function decorateAssign(){
+  var bar=$('assignBar');if(!bar)return;
+  var sel=$('assignSel');
+  if(sel){var pend=sel.querySelector('option[value="owner:0"]');if(pend)pend.remove();}
+  if(sel&&!(window.__swInteractBusy&&__swInteractBusy(bar))){
+    [].forEach.call(sel.options,function(op){
+      var mem=DIR.byKey[op.value];if(!mem)return;
+      var want=(mem.online?'🟢 ':'⚪ ')+mem.name+(mem.title?' · '+mem.title:'')+' ('+mem.role+')';
+      if(op.textContent!==want)op.textContent=want;
+    });
+  }
+  var guest=null;try{guest=(typeof current!=='undefined'&&current)?current.guest:null;}catch(_){}
+  var c=guest?convOf(guest):null;
+  var line=bar.querySelector(':scope > div');
+  if(line&&c&&c.assigned_name&&!line.querySelector('.sw-ava')){
+    var mem=DIR.byKey[c.assigned_key]||DIR.byName[c.assigned_name]||{};
+    var tmp=document.createElement('span');
+    tmp.innerHTML=avaHTML({name:c.assigned_name,avatar:c.assigned_avatar||mem.avatar,
+      color:c.assigned_color||mem.avatar_color,online:c.assigned_online},24);
+    line.insertBefore(tmp.firstChild,line.firstChild);
+  }
+  var btn=$('assignHeadBtn');
+  if(btn&&c&&c.assigned_name&&!btn.querySelector('.sw-ava')){
+    var mem2=DIR.byKey[c.assigned_key]||DIR.byName[c.assigned_name]||{};
+    btn.innerHTML='';
+    var t=document.createElement('span');
+    t.innerHTML=avaHTML({name:c.assigned_name,avatar:c.assigned_avatar||mem2.avatar,
+      color:c.assigned_color||mem2.avatar_color,online:c.assigned_online},20);
+    btn.appendChild(t);
+    btn.appendChild(document.createTextNode(' '+c.assigned_name.split(/\s+/)[0]));
+  }
+}
+/* ---- decorate: bubbles + system pills ---- */
+function memberByTextName(name){return DIR.byName[name]||null;}
+function decorateBubbles(){
+  document.querySelectorAll('#thread .bubble.manual small, #thread .bubble.note small').forEach(function(sm){
+    if(sm.querySelector('.sw-ava'))return;
+    var m=sm.textContent.match(/(?:↩️|📝)\s*(.+?)\s+(?:replied|·)/);
+    if(!m)return;
+    var mem=memberByTextName(m[1].trim());
+    var tmp=document.createElement('span');
+    tmp.innerHTML=avaHTML({name:m[1].trim(),avatar:mem&&mem.avatar,color:mem&&mem.avatar_color},18);
+    sm.insertBefore(tmp.firstChild,sm.firstChild);
+  });
+  document.querySelectorAll('#thread .sys-pill').forEach(function(pill){
+    if(pill.querySelector('.sw-ava'))return;
+    var hit=null;
+    DIR.members.forEach(function(mem){if(!hit&&pill.textContent.indexOf(mem.name)>=0)hit=mem;});
+    if(!hit)DIR.members.forEach(function(mem){var fn=(mem.name||'').split(/\s+/)[0];
+      if(!hit&&fn&&fn.length>2&&pill.textContent.indexOf(fn)>=0)hit=mem;});
+    if(!hit)return;
+    var tmp=document.createElement('span');
+    tmp.innerHTML=avaHTML({name:hit.name,avatar:hit.avatar,color:hit.avatar_color,online:hit.online},18);
+    pill.insertBefore(tmp.firstChild,pill.firstChild);
+  });
+}
+/* ---- decorate: search hits + alerts ---- */
+function decorateSearchAlerts(){
+  document.querySelectorAll('#swSearchBox .sw-hit').forEach(function(hit){
+    if(hit.querySelector('.sw-ava'))return;
+    var m=hit.textContent.match(/\+?(\d{9,15})/);if(!m)return;
+    var tmp=document.createElement('span');
+    tmp.innerHTML=avaHTML(guestInfo(m[1]),36);
+    hit.insertBefore(tmp.firstChild,hit.firstChild);
+  });
+  var alertList=[];try{alertList=(typeof alerts!=='undefined')?alerts:[];}catch(_){}
+  document.querySelectorAll('.alert-card').forEach(function(card,i){
+    if(card.querySelector('.sw-alert-ava'))return;
+    var a=alertList[i],guest=a&&a.guest_number;
+    if(!guest){var m=card.textContent.match(/Guest \+(\d{9,15})/);guest=m&&m[1];}
+    if(!guest)return;
+    var g=guestInfo(guest);
+    if(a){g.avatar=a.guest_avatar||g.avatar;g.name=a.guest_name||g.name;g.vip=a.guest_vip;}
+    var tmp=document.createElement('span');tmp.className='sw-alert-ava';
+    tmp.innerHTML=avaHTML(g,40);
+    var head=card.querySelector(':scope > .row')||card.firstChild;
+    if(head)head.insertBefore(tmp,head.firstChild);
+  });
+}
+/* ---- team page: cards, add form, edit form, owner edit, activity ---- */
+function decorateTeam(){
+  document.querySelectorAll('.team-card').forEach(function(card){
+    var nameEl=card.querySelector('b');if(!nameEl)return;
+    var mem=DIR.byName[nameEl.textContent.trim()]||
+      DIR.members.find(function(x){return String(x.id)===card.dataset.member&&!x.is_owner;});
+    var ava=card.querySelector('.ava');
+    if(ava&&mem){
+      var sig=mem.assignee_key+'|'+(mem.avatar?mem.avatar.length:0)+'|'+(mem.online?1:0);
+      if(ava.dataset.sw23!==sig){ava.dataset.sw23=sig;
+        ava.innerHTML=avaHTML({name:mem.name,avatar:mem.avatar,color:mem.avatar_color,online:mem.online},44);
+        ava.style.background='transparent';ava.style.width='44px';ava.style.height='44px';}
+    }
+    if(mem&&!card.querySelector('.sw-prof-line')){
+      var bits=[mem.title,mem.phone,mem.email].filter(Boolean);
+      if(bits.length||mem.bio){
+        var line=document.createElement('div');line.className='sw-prof-line';
+        line.style.cssText='opacity:.85;font-size:13px;margin-top:3px';
+        line.textContent=bits.join(' · ')+(mem.bio?(bits.length?' — ':'')+mem.bio:'');
+        var host=nameEl.parentElement;if(host)host.appendChild(line);
+      }
+    }
+    /* owner profile edit */
+    if(mem&&mem.is_owner&&!card.querySelector('.sw-owner-edit')){
+      var wrap=document.createElement('div');wrap.className='sw-owner-edit';
+      wrap.style.marginTop='10px';
+      wrap.innerHTML='<button type="button" class="btn ghost sm">✏️ Edit owner profile</button>'+
+        '<div class="sw-owner-form hidden" style="margin-top:10px">'+
+        photoFieldHTML('swOwner',mem.avatar,mem.name)+
+        '<div class="sw-prof-fields">'+
+        '<input class="ow-name" placeholder="Owner display name" value="'+esc(mem.name)+'">'+
+        '<input class="ow-title" placeholder="Job title (e.g. Owner / Manager)" value="'+esc(mem.title||'')+'">'+
+        '<input class="ow-phone" placeholder="Phone" value="'+esc(mem.phone||'')+'">'+
+        '<input class="ow-email" placeholder="Email" value="'+esc(mem.email||'')+'"></div>'+
+        '<button type="button" class="btn sm ow-save">Save owner profile</button></div>';
+      card.appendChild(wrap);
+      window.__swOwnerAvatar=mem.avatar||'';
+      wirePhoto('swOwner',function(){return window.__swOwnerAvatar;},
+        function(d){window.__swOwnerAvatar=d;});
+      wrap.querySelector('button').onclick=function(){
+        wrap.querySelector('.sw-owner-form').classList.toggle('hidden');};
+      wrap.querySelector('.ow-save').onclick=function(){
+        var body={owner_name:wrap.querySelector('.ow-name').value.trim(),
+          owner_title:wrap.querySelector('.ow-title').value.trim(),
+          owner_phone:wrap.querySelector('.ow-phone').value.trim(),
+          owner_email:wrap.querySelector('.ow-email').value.trim(),
+          owner_avatar:window.__swOwnerAvatar||''};
+        if(IS_ADMIN)body.business_id=bizId();
+        api(API+'/team/owner-profile',{method:'POST',body:JSON.stringify(body)})
+          .then(function(){toast23('Owner profile saved');DIR.at=0;loadDir(true);
+            if(window.__swTeam&&__swTeam.loadTeam)setTimeout(__swTeam.loadTeam,350);})
+          .catch(function(e){toast23(e.message,true);});
+      };
+    }
+    /* member edit profile fields */
+    var box=card.querySelector('.member-edit');
+    if(box&&box.innerHTML&&mem&&!mem.is_owner&&!box.querySelector('.me-title')){
+      box.dataset.avatar=mem.avatar||'';
+      var div=document.createElement('div');
+      div.innerHTML=photoFieldHTML('swMe'+mem.id,mem.avatar,mem.name)+
+        '<div class="sw-prof-fields">'+
+        '<input class="me-title" placeholder="Job title (e.g. Cashier)" value="'+esc(mem.title||'')+'">'+
+        '<input class="me-phone" placeholder="Phone" value="'+esc(mem.phone||'')+'">'+
+        '<input class="me-email" placeholder="Email" value="'+esc(mem.email||'')+'">'+
+        '<input class="me-bio" placeholder="Short bio / notes" value="'+esc(mem.bio||'')+'"></div>';
+      box.insertBefore(div,box.firstChild);
+      wirePhoto('swMe'+mem.id,function(){return box.dataset.avatar;},
+        function(d){box.dataset.avatar=d;});
+    }
+  });
+  /* add-member profile fields */
+  var addBtn=$('tm_add');
+  if(addBtn&&!$('tm_title')){
+    var card=addBtn.closest('.card');
+    var div=document.createElement('div');
+    div.innerHTML=photoFieldHTML('swTm','','New member')+
+      '<div class="sw-prof-fields">'+
+      '<input id="tm_title" placeholder="Job title (e.g. Manager, Cashier)">'+
+      '<input id="tm_phone" placeholder="Phone">'+
+      '<input id="tm_email" placeholder="Email">'+
+      '<input id="tm_bio" placeholder="Short bio / notes"></div>';
+    card.insertBefore(div,addBtn);
+    window.__swTmAvatar='';
+    wirePhoto('swTm',function(){return window.__swTmAvatar;},
+      function(d){window.__swTmAvatar=d;});
+  }
+  /* activity feed avatars */
+  document.querySelectorAll('.team-card, .card').forEach(function(){});
+  var heads=document.querySelectorAll('h4');
+  heads.forEach(function(h){
+    if(h.textContent.indexOf('Recent team activity')<0)return;
+    var host=h.parentElement;if(!host)return;
+    host.querySelectorAll(':scope > div').forEach(function(row){
+      if(row.querySelector('.sw-ava'))return;
+      var hit=null;
+      DIR.members.forEach(function(mem){if(!hit&&row.textContent.indexOf(mem.name)>=0)hit=mem;});
+      if(!hit)return;
+      var tmp=document.createElement('span');
+      tmp.innerHTML=avaHTML({name:hit.name,avatar:hit.avatar,color:hit.avatar_color,online:hit.online},22);
+      row.insertBefore(tmp.firstChild,row.firstChild);
+    });
+  });
+}
+/* ---- customer form photo ---- */
+function decorateCustomerForm(){
+  var phone=$('cu_phone');if(!phone||$('cu_avatar_row'))return;
+  var inDrawer=!!phone.closest('#crmDrawer');
+  var detail=null;try{detail=(typeof CRM!=='undefined')?CRM.detail:null;}catch(_){}
+  window.__swCustAvatar=(inDrawer&&detail)?(detail.avatar||''):'';
+  var div=document.createElement('div');
+  div.innerHTML=photoFieldHTML('cu_avatar',window.__swCustAvatar,
+      ($('cu_name')&&$('cu_name').value)||'Customer')+
+    '<div style="color:var(--muted,#93a4c4);font-size:12px;margin-bottom:6px">WhatsApp does not share customer profile photos through its API — upload one here, or colored initials show automatically.'+
+    (detail&&detail.wa_name&&detail.wa_name!==detail.name?' WhatsApp name: '+esc(detail.wa_name)+'.':'')+'</div>';
+  phone.closest('.grid2').parentElement.insertBefore(div,phone.closest('.grid2'));
+  wirePhoto('cu_avatar',function(){return window.__swCustAvatar;},
+    function(d){window.__swCustAvatar=d;});
+}
+/* ---- My Profile card (portal password/profile pages) ---- */
+function decorateMyProfile(){
+  if(IS_ADMIN||$('swMyProfile'))return;
+  if(!$('cp_cur')&&!$('p_name'))return;
+  var page=$('page');if(!page)return;
+  var actor=DIR.me&&DIR.me.actor;if(!actor){loadDir(false);return;}
+  var card=document.createElement('div');card.className='card';card.id='swMyProfile';
+  card.style.maxWidth='640px';
+  card.innerHTML='<h3 style="margin-top:0">👤 My Profile</h3>'+
+    '<p style="color:var(--muted,#93a4c4);margin-top:0">Your round profile photo and name appear on chats you reply to, assignments and team activity.</p>'+
+    photoFieldHTML('swMy',actor.avatar,actor.name)+
+    '<div class="sw-prof-fields">'+
+    '<input id="my_name" placeholder="Display name" value="'+esc(actor.name||'')+'">'+
+    '<input id="my_title" placeholder="Job title (e.g. Manager)" value="'+esc(actor.title||'')+'">'+
+    '<input id="my_phone" placeholder="Phone" value="'+esc(actor.phone||'')+'">'+
+    '<input id="my_email" placeholder="Email" value="'+esc(actor.email||'')+'">'+
+    (actor.type==='member'?'<input id="my_bio" placeholder="Short bio / notes" value="'+esc(actor.bio||'')+'">':'')+
+    '</div><button type="button" class="btn" id="my_save">Save my profile</button>';
+  page.insertBefore(card,page.firstChild);
+  window.__swMyAvatar=actor.avatar||'';
+  wirePhoto('swMy',function(){return window.__swMyAvatar;},
+    function(d){window.__swMyAvatar=d;});
+  $('my_save').onclick=function(){
+    var body={name:$('my_name').value.trim(),title:$('my_title').value.trim(),
+      phone:$('my_phone').value.trim(),email:$('my_email').value.trim(),
+      avatar:window.__swMyAvatar||''};
+    if($('my_bio'))body.bio=$('my_bio').value.trim();
+    api(API+'/my-profile',{method:'POST',body:JSON.stringify(body)}).then(function(d){
+      toast23('Profile saved');
+      if(DIR.me&&d.actor)DIR.me.actor=d.actor;
+      DIR.at=0;loadDir(true);
+    }).catch(function(e){toast23(e.message,true);});
+  };
+}
+var _teamNudgeAt=0;
+function tick(){
+  if(!token())return;
+  var tp=document.getElementById('teamPage');
+  if(tp&&tp.innerHTML&&!tp.closest('.hidden')&&!document.getElementById('tm_add')&&
+     Date.now()-_teamNudgeAt>6000&&window.__swTeam&&__swTeam.loadTeam){
+    var canManage=IS_ADMIN||(DIR.me&&DIR.me.actor&&
+      (DIR.me.actor.permissions||[]).includes('team.manage'));
+    if(canManage){_teamNudgeAt=Date.now();__swTeam.loadTeam();}
+  }
+  var shell=$('shell');if(shell&&shell.classList.contains('hidden'))return;
+  loadDir(false);
+  try{decorateList();}catch(e){}
+  try{decorateHeader();}catch(e){}
+  try{decorateDetails();}catch(e){}
+  try{decorateAssign();}catch(e){}
+  try{decorateBubbles();}catch(e){}
+  try{decorateSearchAlerts();}catch(e){}
+  try{decorateTeam();}catch(e){}
+  try{decorateCustomerForm();}catch(e){}
+  try{decorateMyProfile();}catch(e){}
+}
+setInterval(tick,900);
+document.addEventListener('click',function(){setTimeout(tick,300);});
+window.__sw23={tick:tick,loadDir:loadDir,dir:DIR,avaHTML:avaHTML};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V23_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V23_OVERLAY + "</body>")
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v21 (fixed toolbar, emoji by composer, dropdown protection, pill coalescing) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v23 (team/owner/guest profiles & round avatars) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
