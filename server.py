@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ServeWisely WhatsApp server v5 — real-time portal, notifications, — super admin + business owner portals.
+"""ServeWisely WhatsApp server v6 — real-time portal, notifications, — super admin + business owner portals.
 
 One server serves many restaurants/cafés/hotels. Each business has its own
 WhatsApp phone_number_id, menu, hours, manager number and AI personality.
@@ -167,6 +167,8 @@ def init_db():
             conn.execute("ALTER TABLE businesses ADD COLUMN quick_replies TEXT DEFAULT ''")
         if "resolved_at" not in cols:
             conn.execute("ALTER TABLE messages ADD COLUMN resolved_at TEXT")
+        if "manual_mode" not in cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN manual_mode INTEGER DEFAULT 0")
         count = conn.execute("SELECT COUNT(*) c FROM businesses").fetchone()["c"]
         if count == 0:
             conn.execute(
@@ -203,13 +205,73 @@ def get_business_by_phone(phone_number_id):
         return dict(row) if row else None
 
 
-def store_message(business_id, guest, role, text, risk=None, issue=None):
+def store_message(business_id, guest, role, text, risk=None, issue=None, manual_mode=0):
     with _db_lock, db() as conn:
         cur = conn.execute(
-            "INSERT INTO messages (business_id,guest_number,role,text,risk,issue,created_at) VALUES (?,?,?,?,?,?,?)",
-            (business_id, guest, role, text, risk, issue, now_iso()),
+            "INSERT INTO messages (business_id,guest_number,role,text,risk,issue,created_at,manual_mode) VALUES (?,?,?,?,?,?,?,?)",
+            (business_id, guest, role, text, risk, issue, now_iso(), 1 if manual_mode else 0),
         )
         return cur.lastrowid
+
+
+def update_message_risk(message_id, risk, issue):
+    with _db_lock, db() as conn:
+        conn.execute("UPDATE messages SET risk=?, issue=? WHERE id=?",
+                     (risk, issue, message_id))
+
+
+# Keyword fallback so Radar works even if the AI analysis call fails.
+_RISK_RULES = [
+    (95, "Guest threatening a bad review / very angry",
+     ["bad review", "1 star", "one star", "negative review", "review dunga", "review doonga",
+      "complaint karunga", "consumer court", "police", "lawyer", "fraud", "scam", "cheat",
+      "dhoka", "loot", "chor", "worst", "terrible", "horrible", "disgusting", "pathetic",
+      "shame", "never come again", "never again", "kabhi nahi aaunga", "bakwas", "ghatiya"]),
+    (85, "Guest very angry / abusive tone",
+     ["angry", "furious", "gussa", "ghussa", "naraz", "pareshan", "tang aa", "fed up",
+      "unacceptable", "ridiculous", "stupid", "idiot", "useless", "bewakoof", "pagal",
+      "kharab", "bura", "very bad", "bohat bura", "bahut bura", "zaleel"]),
+    (78, "Guest asking for refund / money issue",
+     ["refund", "money back", "paisa wapas", "paise wapas", "chargeback", "overcharged",
+      "wrong bill", "bill galat", "zyada paisa", "extra charge"]),
+    (72, "Food quality complaint",
+     ["cold food", "thanda", "thandi", "stale", "basi", "raw", "kacha", "undercooked",
+      "overcooked", "burnt", "jala hua", "taste bad", "taste nahi", "mazaa nahi", "maza nahi",
+      "not tasty", "bad taste", "hair in", "baal", "insect", "keeda", "food poisoning",
+      "pet kharab", "vomit", "ulti", "sick", "bimar"]),
+    (70, "Wrong / missing order",
+     ["wrong order", "galat order", "missing item", "item missing", "nahi aya", "nahi aaya",
+      "didn't receive", "did not receive", "not received", "order nahi", "bhool gaye"]),
+    (68, "Slow service / long wait",
+     ["waiting", "waited", "intezaar", "intizar", "late delivery", "delivery late", "bohat dair",
+      "bahut der", "dair ho", "der ho", "slow service", "service slow", "1 hour", "one hour",
+      "2 hours", "ghanta", "abhi tak nahi"]),
+    (68, "Staff behaviour complaint",
+     ["rude", "badtameez", "bad behaviour", "bad behavior", "staff rude", "waiter rude",
+      "ignore", "ignored", "sun nahi", "jawab nahi", "no response", "reply nahi"]),
+    (65, "Cleanliness complaint",
+     ["dirty", "ganda", "gandi", "unclean", "smell", "badboo", "cockroach", "makhi", "flies"]),
+    (62, "Price complaint",
+     ["too expensive", "very expensive", "bohat mehenga", "bahut mehenga", "mehenga hai",
+      "overpriced", "price high", "loot macha"]),
+    (58, "Guest disappointed / unhappy",
+     ["disappointed", "disappointing", "unhappy", "not happy", "khush nahi", "acha nahi",
+      "accha nahi", "not good", "poor service", "poor quality", "complaint", "shikayat",
+      "problem", "masla", "issue hai", "galti"]),
+]
+
+def keyword_risk(text):
+    """Fallback Radar scoring. Returns (risk, issue, alert_manager)."""
+    t = " " + (text or "").lower() + " "
+    best_risk, best_issue = 12, "No issue"
+    for risk, issue, words in _RISK_RULES:
+        if any(w in t for w in words) and risk > best_risk:
+            best_risk, best_issue = risk, issue
+    # Arabic-script complaint words
+    if any(w in text for w in ["سيء", "تأخير", "بارد", "شكوى", "غاضب", "وسخ", "خطأ", "استرداد"]):
+        if best_risk < 70:
+            best_risk, best_issue = 70, "Guest complaint (Arabic)"
+    return best_risk, best_issue, best_risk >= 60
 
 
 def guest_profile(business_id, guest):
@@ -333,7 +395,7 @@ def ai_reply(biz, guest, text):
     )
     if USE_SURROGATE:
         add_surrogate_to_request(req, "custom.groq", allowed_hosts=["api.groq.com"])
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with urllib.request.urlopen(req, timeout=20) as resp:
         data = json.loads(resp.read())
     return json.loads(data["choices"][0]["message"]["content"])
 
@@ -357,60 +419,108 @@ def send_whatsapp(phone_number_id, to, text):
     )
     if USE_SURROGATE:
         add_surrogate_to_request(req, "custom.whatsapp", allowed_hosts=["graph.facebook.com"])
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urllib.request.urlopen(req, timeout=15) as resp:
         return json.loads(resp.read() or b"{}")
 
 
-def handle_guest_message(phone_number_id, guest, text):
+def prepare_guest_message(phone_number_id, guest, text):
+    """Store + publish synchronously in arrival order (rapid messages can
+    never be stored out of order by racing webhook threads)."""
     biz = get_business_by_phone(phone_number_id)
     if not biz:
         print("NO BUSINESS for phone_number_id", phone_number_id, flush=True)
-        return
-    print(f"MSG biz={biz['name']} (id={biz['id']}) guest=+{guest}: {text[:120]}", flush=True)
-    mid = store_message(biz["id"], guest, "user", text)
+        return None
+    paused = is_paused(biz["id"], guest)
+    manual_mode = paused or not biz["ai_enabled"]
+    print(f"MSG biz={biz['name']} (id={biz['id']}) guest=+{guest} "
+          f"manual_mode={manual_mode}: {text[:120]}", flush=True)
+    mid = store_message(biz["id"], guest, "user", text, manual_mode=manual_mode)
+    # Publish immediately, before any AI analysis, so dashboards never wait.
     publish("guest_message", biz["id"], {"guest": guest, "text": text, "message_id": mid,
-            "business_name": biz["name"], "role": "user"})
-    if not biz["ai_enabled"]:
-        print("AI DISABLED for", biz["name"], "- stored only", flush=True)
-        return
-    if is_paused(biz["id"], guest):
-        print("AI PAUSED for guest", guest, "at", biz["name"], "- stored only", flush=True)
-        return
-    publish("ai_typing", biz["id"], {"guest": guest, "business_name": biz["name"]})
+            "business_name": biz["name"], "role": "user", "manual_mode": manual_mode,
+            "paused": paused, "ai_enabled": bool(biz["ai_enabled"])})
+    if manual_mode:
+        # Radar still monitors in manual mode; only the auto-reply is suppressed.
+        publish("radar_analyzing", biz["id"], {"guest": guest, "message_id": mid,
+                "business_name": biz["name"], "manual_mode": True})
+    else:
+        publish("ai_typing", biz["id"], {"guest": guest, "business_name": biz["name"]})
+    return {"biz": biz, "guest": guest, "text": text, "mid": mid,
+            "paused": paused, "manual_mode": manual_mode}
+
+
+def process_guest_analysis(ctx):
+    biz, guest, text, mid = ctx["biz"], ctx["guest"], ctx["text"], ctx["mid"]
+    manual_mode = ctx["manual_mode"]
+
+    # ALWAYS analyze risk/issue, even when paused or AI is off.
+    reply, risk, issue, alert_manager, analysis_ok = "", 0, "No issue", False, False
     try:
         result = ai_reply(biz, guest, text)
         reply = result.get("reply", "Thank you for your message.")
-        risk = int(result.get("risk", 0) or 0)
-        issue = result.get("issue", "No issue")
+        risk = max(0, min(100, int(result.get("risk", 0) or 0)))
+        issue = result.get("issue", "No issue") or "No issue"
+        alert_manager = bool(result.get("alert_manager"))
+        analysis_ok = True
         print("AI RESULT", biz["name"], result, flush=True)
-        amid = store_message(biz["id"], guest, "assistant", reply, risk, issue)
+    except urllib.error.HTTPError as exc:
+        print("AI HTTP ERROR:", exc.code, exc.read().decode(errors="replace")[:500], flush=True)
+    except Exception as exc:
+        print("AI ERROR:", repr(exc), flush=True)
+    if not analysis_ok:
+        risk, issue, alert_manager = keyword_risk(text)
+        print(f"RADAR FALLBACK keyword scoring risk={risk} issue={issue}", flush=True)
+        publish("ai_error", biz["id"], {"guest": guest, "business_name": biz["name"],
+                "message_id": mid, "risk": risk, "issue": issue, "fallback": True})
+
+    # Risk lives on the guest message itself: one row = one alert, no double count,
+    # and it works identically in AI mode and manual mode.
+    update_message_risk(mid, risk, issue)
+    publish("risk_update", biz["id"], {"guest": guest, "message_id": mid, "risk": risk,
+            "issue": issue, "business_name": biz["name"], "manual_mode": manual_mode})
+
+    amid = None
+    if not manual_mode and analysis_ok and reply:
+        amid = store_message(biz["id"], guest, "assistant", reply)
         publish("ai_reply", biz["id"], {"guest": guest, "text": reply, "message_id": amid,
                 "risk": risk, "issue": issue, "business_name": biz["name"], "role": "assistant"})
-        if result.get("alert_manager") or risk >= 60:
-            publish("radar_alert", biz["id"], {"guest": guest, "text": text, "reply": reply,
-                    "message_id": amid, "risk": risk, "issue": issue,
-                    "severity": "critical" if risk >= 85 else "high",
-                    "business_name": biz["name"]})
-        send_whatsapp(biz["phone_number_id"], guest, reply)
-        print("REPLY SENT", biz["name"], "to", guest, flush=True)
-        if (result.get("alert_manager") or risk >= 60) and biz["manager_number"]:
+        try:
+            send_whatsapp(biz["phone_number_id"], guest, reply)
+            print("REPLY SENT", biz["name"], "to", guest, flush=True)
+        except Exception as exc:
+            print("REPLY SEND ERROR:", repr(exc), flush=True)
+    elif manual_mode:
+        print("MANUAL MODE (paused/AI off) - Radar analyzed, no auto-reply. "
+              f"risk={risk} issue={issue}", flush=True)
+
+    if alert_manager or risk >= 60:
+        publish("radar_alert", biz["id"], {"guest": guest, "text": text, "reply": reply if not manual_mode else "",
+                "message_id": mid, "risk": risk, "issue": issue,
+                "severity": "critical" if risk >= 85 else "high",
+                "business_name": biz["name"], "manual_mode": manual_mode})
+        if biz["manager_number"]:
+            mode_line = ("AI is paused/manual mode — Radar caught this, please reply to the guest yourself now."
+                         if manual_mode else "AI already replied. Please follow up now.")
             alert = (
                 f"⚠️ ServeWisely Radar Alert — {biz['name']}\n"
                 f"Bad-review risk: {risk}%\n"
                 f"Guest issue: {issue}\n"
                 f"Guest said: \"{text}\"\n"
                 f"Guest number: +{guest}\n"
-                f"AI already replied. Please follow up now."
+                f"{mode_line}"
             )
-            send_whatsapp(biz["phone_number_id"], biz["manager_number"], alert)
-            print("MANAGER ALERT SENT", biz["name"], "to", biz["manager_number"], flush=True)
-    except urllib.error.HTTPError as exc:
-        publish("ai_error", biz["id"], {"guest": guest, "business_name": biz["name"]})
-        print("HTTP ERROR:", exc.code, exc.read().decode(errors="replace")[:800], flush=True)
-    except Exception as exc:
-        publish("ai_error", biz["id"], {"guest": guest, "business_name": biz["name"]})
-        print("ERROR:", repr(exc), flush=True)
+            try:
+                send_whatsapp(biz["phone_number_id"], biz["manager_number"], alert)
+                print("MANAGER ALERT SENT", biz["name"], "to", biz["manager_number"],
+                      "manual_mode=", manual_mode, flush=True)
+            except Exception as exc:
+                print("MANAGER ALERT SEND ERROR:", repr(exc), flush=True)
 
+
+def handle_guest_message(phone_number_id, guest, text):
+    ctx = prepare_guest_message(phone_number_id, guest, text)
+    if ctx:
+        process_guest_analysis(ctx)
 
 
 # ---------------------------------------------------------------- auth
@@ -598,8 +708,11 @@ def admin_alerts(business_id=None, include_resolved=True):
         out=[]
         for r in rows:
             d=dict(r)
-            guest_msg=conn.execute("""SELECT text FROM messages WHERE business_id=? AND guest_number=? AND role='user' AND id<? ORDER BY id DESC LIMIT 1""",(d["business_id"],d["guest_number"],d["id"])).fetchone()
-            d["guest_words"]=guest_msg["text"] if guest_msg else ""
+            if d.get("role")=="user":
+                d["guest_words"]=d["text"]
+            else:
+                guest_msg=conn.execute("""SELECT text FROM messages WHERE business_id=? AND guest_number=? AND role='user' AND id<? ORDER BY id DESC LIMIT 1""",(d["business_id"],d["guest_number"],d["id"])).fetchone()
+                d["guest_words"]=guest_msg["text"] if guest_msg else ""
             d["severity"]="critical" if (d["risk"] or 0)>=85 else "high"
             out.append(d)
     return out
@@ -736,7 +849,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/admin/api/settings":
             st = admin_stats()
             return self.send_json(200, {"env": st["env"], "verify_token_hint": (VERIFY_TOKEN[:4] + "…" if VERIFY_TOKEN else ""),
-                                        "webhook_path": "/webhook", "version": "5.0"})
+                                        "webhook_path": "/webhook", "version": "6.0"})
         if path == "/admin/api/export":
             kind = q.get("kind", ["businesses"])[0]
             fmt = q.get("format", ["json"])[0]
@@ -798,7 +911,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/webhook":
             payload = self.read_json()
             print("WEBHOOK RECEIVED", json.dumps(payload)[:500], flush=True)
-            self.send_bytes(200, "EVENT_RECEIVED")
+            contexts = []
             try:
                 for entry in payload.get("entry", []):
                     for change in entry.get("changes", []):
@@ -808,9 +921,15 @@ class Handler(BaseHTTPRequestHandler):
                             guest = msg.get("from", "")
                             text = (msg.get("text") or {}).get("body", "")
                             if guest and text:
-                                handle_guest_message(phone_id, guest, text)
+                                ctx = prepare_guest_message(phone_id, guest, text)
+                                if ctx:
+                                    contexts.append(ctx)
             except Exception as exc:
                 print("WEBHOOK ERROR:", repr(exc), flush=True)
+            self.send_bytes(200, "EVENT_RECEIVED")
+            for ctx in contexts:
+                threading.Thread(target=process_guest_analysis, args=(ctx,),
+                                 daemon=True).start()
             return
         if path == "/admin/api/login":
             data = self.read_json()
@@ -980,7 +1099,7 @@ class Handler(BaseHTTPRequestHandler):
                 publish("manual_reply", bid, {"guest": guest, "text": text, "message_id": mid,
                         "business_name": biz["name"], "role": "manual", "by": "admin"})
                 print("MANUAL REPLY", biz["name"], "to", guest, flush=True)
-                return self.send_json(200, {"ok": True})
+                return self.send_json(200, {"ok": True, "message_id": mid})
             if path == "/admin/api/pause":
                 bid, guest = data.get("business_id"), data.get("guest", "")
                 hours = float(data.get("hours", 24))
@@ -1116,7 +1235,7 @@ class Handler(BaseHTTPRequestHandler):
                 publish("manual_reply", bid, {"guest": guest, "text": text, "message_id": mid,
                         "business_name": biz["name"], "role": "manual", "by": "portal"})
                 print("PORTAL MANUAL REPLY", biz["name"], "to", guest, flush=True)
-                return self.send_json(200, {"ok": True})
+                return self.send_json(200, {"ok": True, "message_id": mid})
             if path == "/portal/api/pause":
                 hours = float(data.get("hours", 24))
                 with _db_lock, db() as conn:
@@ -1374,9 +1493,9 @@ code{background:#0d1628;border:1px solid var(--line);border-radius:7px;padding:2
               <button class="chip" onclick="quickReply('manager')">👤 Manager will call</button>
             </div>
             <label for="manualText">Manual reply — sends from the business WhatsApp number</label>
-            <textarea id="manualText" rows="2" placeholder="Type your reply…" onkeydown="if(event.key==='Enter'&&(event.ctrlKey||event.metaKey))manualReply()"></textarea>
+            <textarea id="manualText" rows="2" placeholder="Type your reply…" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();manualReply();}"></textarea>
             <div class="row" style="margin-top:10px"><button class="btn" onclick="manualReply()">Send reply</button>
-            <span style="color:var(--muted);font-size:12.5px">Ctrl+Enter to send</span></div>
+            <span style="color:var(--muted);font-size:12.5px">Enter to send · Shift+Enter for new line</span></div>
           </div>
         </div>
       </div>
@@ -1681,38 +1800,51 @@ function renderConversations(){
 }
 async function openThread(bid,guest){
   const c=convs.find(x=>x.business_id===bid&&x.guest_number===guest)||{};
+  const sameGuest=current&&current.bid===bid&&current.guest===guest;
   current={bid,guest,paused:!!c.paused};
+  const seq=rtBeginThread(bid,guest);
+  RT.manualNote=!!c.paused;
   $('threadEmpty').classList.add('hidden');$('threadWrap').classList.remove('hidden');
   $('threadTitle').textContent='Guest +'+guest;
   $('guestInfo').innerHTML=`${esc(c.business_name||'')} · ${c.msg_count||0} messages · latest ${riskBadge(c.latest_risk)} ${c.latest_issue?'· issue: '+esc(c.latest_issue):''}`;
   $('pauseBtn').textContent=current.paused?'▶ Resume AI':'⏸ Pause AI 24h';
   renderConversations();
-  const rows=await api(`/admin/api/thread?business_id=${bid}&guest=${encodeURIComponent(guest)}`);
-  $('thread').innerHTML=rows.map(m=>`<div class="bubble ${m.role}">${esc(m.text)}
-    <small>${m.role==='user'?'Guest':m.role==='manual'?'You (manual)':'ServeWisely AI'}${m.risk!=null?' · '+m.risk+'% risk':''} · ${fmtTime(m.created_at)}${m.role!=='user'?' ✓✓':''}</small></div>`).join('')
-    +'<div style="clear:both"></div>';
-  $('thread').scrollTop=$('thread').scrollHeight;
+  rtRenderThread(); /* show anything already known instantly, never blank-wipe */
+  try{
+    const rows=await api(`/admin/api/thread?business_id=${bid}&guest=${encodeURIComponent(guest)}`);
+    rtMergeRows(bid,guest,rows,seq); /* merge; stale response ignored */
+  }catch(e){toast('Could not load thread: '+e.message,true);}
 }
 const QUICK={apology:"We're very sorry about this experience. Thank you for telling us — our manager is looking into it right now and we will make it right.",
 booking:"✅ Your booking is confirmed. We look forward to welcoming you. If anything changes, just message us here.",
 thanks:"Thank you so much for visiting us! We hope to see you again soon. 💚",
 manager:"Our manager will personally call you shortly to resolve this. Thank you for your patience."};
 function quickReply(k){$('manualText').value=QUICK[k];$('manualText').focus();}
-async function manualReply(){
-  const text=$('manualText').value.trim();
-  if(!text||!current)return;
-  try{
-    await api('/admin/api/reply',{method:'POST',body:JSON.stringify({business_id:current.bid,guest:current.guest,text})});
-    $('manualText').value='';toast('Manual reply sent');await loadAll();openThread(current.bid,current.guest);
-  }catch(e){toast('Send failed: '+e.message,true);}
+let _sendingManual=false;
+async function manualReply(retryText,retryTempId){
+  if(!current)return;
+  const box=$('manualText');
+  const text=(retryText!=null?retryText:box.value).trim();
+  if(!text)return;
+  if(retryText==null){if(_sendingManual&&box.value.trim()===text)return;box.value='';box.focus();}
+  _sendingManual=true;
+  const {bid,guest}=current;
+  const ok=await rtOptimisticSend(bid,guest,text,
+    t=>api('/admin/api/reply',{method:'POST',body:JSON.stringify({business_id:bid,guest,text:t})}),
+    retryTempId);
+  _sendingManual=false;
+  if(ok){toast('Manual reply sent');window.rtAdapter.softRefresh();}
 }
 async function togglePause(){
   if(!current)return;
   try{
     await api(current.paused?'/admin/api/resume':'/admin/api/pause',
       {method:'POST',body:JSON.stringify({business_id:current.bid,guest:current.guest,hours:24})});
-    toast(current.paused?'AI resumed for this guest':'AI paused 24h — you have takeover');
-    await loadAll();openThread(current.bid,current.guest);
+    current.paused=!current.paused;
+    $('pauseBtn').textContent=current.paused?'▶ Resume AI':'⏸ Pause AI 24h';
+    rtPauseNote(current.paused);
+    toast(current.paused?'AI paused 24h — Radar still monitoring':'AI resumed for this guest');
+    window.rtAdapter.softRefresh();
   }catch(e){toast(e.message,true);}
 }
 function renderAlerts(){
@@ -1732,7 +1864,8 @@ function renderAlerts(){
         <span style="color:var(--muted);font-size:12.5px">${fmtTime(a.created_at)}${a.resolved?' · resolved':''}</span></div>
       <div style="margin-top:8px"><b>Issue:</b> ${esc(a.issue||'Not specified')}</div>
       ${a.guest_words?`<blockquote>“${esc(a.guest_words)}”</blockquote>`:''}
-      <div style="color:var(--muted)"><b>AI replied:</b> ${esc(a.text)}</div>
+      ${a.manual_mode?'<div><span class="badge off">⏸ Manual mode — Radar caught this</span></div>':''}
+      <div style="color:var(--muted)"><b>${a.role==='user'?'Guest message':'AI replied'}:</b> ${esc(a.text)}</div>
       <div class="row" style="margin-top:12px">
         <button class="btn ghost sm" onclick="show('conversations');openThread(${a.business_id},'${a.guest_number}')">Open conversation</button>
         <button class="btn ${a.resolved?'ghost':'sm'} sm" onclick="resolveAlert(${a.id},${a.resolved?1:0})">${a.resolved?'↩ Reopen':'✓ Mark resolved'}</button>
@@ -1800,7 +1933,8 @@ if(PW){api('/admin/api/stats').then(enter).catch(()=>{});}
 
 /* ===== ServeWisely v5 real-time engine (SSE + notifications) ===== */
 const RT={es:null,connected:false,retry:1000,poll:null,sound:localStorage.getItem('sw_sound')!=='0',
-  audio:null,baseTitle:document.title,seen:new Set()};
+  audio:null,baseTitle:document.title,seen:new Set(),typing:false,analyzing:false,manualNote:false,
+  refreshSeq:0,thread:{key:null,msgs:new Map(),seq:0}};
 function rtEl(id){return document.getElementById(id);}
 function rtControls(){
   if(rtEl('rtBar'))return;
@@ -1833,7 +1967,7 @@ function rtConnect(){
   const es=new EventSource('/api/events?token='+encodeURIComponent(tok));RT.es=es;
   es.addEventListener('connected',()=>{RT.retry=1000;rtSetStatus(true);rtStopPoll();});
   ['guest_message','ai_typing','ai_reply','ai_error','radar_alert','manual_reply',
-   'pause_changed','alert_resolved','business_updated','guest_updated'].forEach(t=>
+   'pause_changed','alert_resolved','business_updated','guest_updated','risk_update','radar_analyzing'].forEach(t=>
     es.addEventListener(t,e=>{try{rtHandle(JSON.parse(e.data));}catch(_){}}));
   es.onerror=()=>{rtSetStatus(false);es.close();rtStartPoll();
     setTimeout(()=>{if(window.rtAdapter.token())rtConnect();},RT.retry);
@@ -1890,56 +2024,149 @@ function rtTitleBadge(n){
     l.href=c.toDataURL();}catch(_){}
 }
 function rtNearBottom(th){return th.scrollHeight-th.scrollTop-th.clientHeight<140;}
-function rtAppendBubble(role,text,meta,mid){
-  const th=rtEl('thread');if(!th)return false;
-  if(mid&&th.querySelector('[data-mid="'+mid+'"]'))return true;
-  const near=rtNearBottom(th);
-  const d=document.createElement('div');d.className='bubble '+role;
-  if(mid)d.dataset.mid=mid;
-  d.innerHTML=esc(text)+'<small>'+esc(meta||'')+'</small>';
-  const clear=th.querySelector('div[style*="clear"]');
-  if(clear)th.insertBefore(d,clear);else th.appendChild(d);
-  if(near)th.scrollTop=th.scrollHeight;else rtNewPill(th);
+/* --- v6 thread state: single source of truth, merge-only, never wipe --- */
+function rtKey(bid,guest){return (bid==null?'portal':bid)+':'+guest;}
+function rtBeginThread(bid,guest){
+  const k=rtKey(bid,guest);
+  if(RT.thread.key!==k){RT.thread.key=k;RT.thread.msgs.clear();RT.typing=false;RT.analyzing=false;}
+  return ++RT.thread.seq;
+}
+function rtSortedMsgs(){
+  return [...RT.thread.msgs.values()].sort((a,b)=>{
+    const ai=typeof a.id==='number'?a.id:1e15+(a._ts||0);
+    const bi=typeof b.id==='number'?b.id:1e15+(b._ts||0);
+    return ai-bi;});
+}
+function rtUpsertMsg(bid,guest,msg){
+  if(RT.thread.key!==rtKey(bid,guest))return false;
+  const id=msg.id!=null?msg.id:msg.message_id;
+  if(id==null)return false;
+  const prev=RT.thread.msgs.get(id)||{};
+  RT.thread.msgs.set(id,{...prev,...msg,id});
+  rtRenderThread();
   return true;
 }
-function rtNewPill(th){
-  if(rtEl('rtNewPill'))return;
-  const p=document.createElement('button');p.id='rtNewPill';p.textContent='New messages ↓';
-  p.className='btn sm';p.style.cssText='position:sticky;bottom:10px;float:right;z-index:5';
-  p.onclick=()=>{th.scrollTop=th.scrollHeight;p.remove();};
-  th.appendChild(p);
+function rtMergeRows(bid,guest,rows,seq){
+  /* Stale fetch guard: a response from an older open/fetch must never
+     overwrite messages that arrived via SSE in the meantime. Merge only. */
+  if(seq!=null&&seq!==RT.thread.seq)return false;
+  if(RT.thread.key!==rtKey(bid,guest))return false;
+  (rows||[]).forEach(m=>{if(m&&m.id!=null){
+    const prev=RT.thread.msgs.get(m.id)||{};
+    RT.thread.msgs.set(m.id,{...prev,...m});}});
+  rtRenderThread();
+  return true;
 }
-function rtTyping(show){
+function rtBubbleMeta(m){
+  const who=m.role==='user'?'Guest':m.role==='manual'?'You (manual)':'ServeWisely AI';
+  let meta=who+(m.risk!=null?' · '+m.risk+'% risk':'')+(m.issue&&m.issue!=='No issue'?' · '+m.issue:'')+
+    ' · '+(m.created_at?fmtTime(m.created_at):'just now');
+  if(m._status==='sending')meta+=' · Sending…';
+  else if(m._status==='failed')meta+=' · Failed to send';
+  else if(m.role!=='user')meta+=' ✓✓';
+  return meta;
+}
+function rtRenderThread(){
   const th=rtEl('thread');if(!th)return;
-  let t=rtEl('rtTyping');
-  if(show&&!t){t=document.createElement('div');t.id='rtTyping';t.className='bubble assistant';
-    t.innerHTML='<i>ServeWisely AI is replying…</i>';th.appendChild(t);th.scrollTop=th.scrollHeight;}
-  if(!show&&t)t.remove();
+  const near=rtNearBottom(th)||!th.innerHTML;
+  const msgs=rtSortedMsgs();
+  th.innerHTML=msgs.length?msgs.map(m=>
+    '<div class="bubble '+esc(m.role)+'" data-mid="'+esc(String(m.id))+'">'+esc(m.text)+
+    '<small>'+esc(rtBubbleMeta(m))+
+    (m._status==='failed'?' <button class="btn ghost sm" style="padding:2px 10px;margin-left:6px" onclick="rtRetrySend(\''+esc(String(m.id))+'\')">↻ Retry</button>':'')+
+    '</small></div>').join('')
+    :'<div class="empty">No messages yet.</div>';
+  if(RT.manualNote){
+    const n=document.createElement('div');n.id='rtManualNote';
+    n.style.cssText='clear:both;text-align:center;color:var(--muted,#93a4c4);font-size:12.5px;padding:8px 0';
+    n.textContent='⏸ AI paused — Radar still monitoring this guest';
+    th.appendChild(n);
+  }
+  if(RT.analyzing){
+    const n=document.createElement('div');n.id='rtAnalyzing';
+    n.style.cssText='clear:both;color:var(--muted,#93a4c4);font-size:12.5px;padding:4px 0';
+    n.innerHTML='<i>◎ Radar analyzing…</i>';th.appendChild(n);
+  }
+  if(RT.typing){
+    const t=document.createElement('div');t.id='rtTyping';t.className='bubble assistant';
+    t.innerHTML='<i>ServeWisely AI is replying…</i>';th.appendChild(t);
+  }
+  const c=document.createElement('div');c.style.clear='both';th.appendChild(c);
+  if(near)th.scrollTop=th.scrollHeight;else rtNewPill(th);
+}
+function rtAppendBubble(role,text,meta,mid){
+  /* Back-compat shim: route through thread state so redraws keep it. */
+  const a=window.rtAdapter;
+  if(mid!=null&&a.currentKey){
+    const [bid,guest]=a.currentKey();
+    return rtUpsertMsg(bid,guest,{id:mid,role,text});
+  }
+  return false;
+}
+function rtTyping(show){RT.typing=!!show;rtRenderThread();}
+function rtPauseNote(paused){RT.manualNote=!!paused;rtRenderThread();}
+async function rtOptimisticSend(bid,guest,text,sendFn,tempId){
+  const tid=tempId||('tmp-'+Date.now()+'-'+Math.random().toString(36).slice(2,8));
+  rtUpsertMsg(bid,guest,{id:tid,role:'manual',text,_status:'sending',_ts:Date.now()});
+  try{
+    const res=await sendFn(text);
+    RT.thread.msgs.delete(tid);
+    if(res&&res.message_id!=null)
+      rtUpsertMsg(bid,guest,{id:res.message_id,role:'manual',text,_status:'sent'});
+    else rtRenderThread();
+    return true;
+  }catch(e){
+    const m=RT.thread.msgs.get(tid);
+    if(m){m._status='failed';RT.thread.msgs.set(tid,m);rtRenderThread();}
+    toast('Send failed: '+e.message+' — tap Retry on the message',true);
+    return false;
+  }
+}
+function rtRetrySend(tempId){
+  const m=RT.thread.msgs.get(tempId);if(!m||m._status==='sending')return;
+  const a=window.rtAdapter;if(!a||!a.retrySend)return;
+  m._status='sending';rtRenderThread();
+  a.retrySend(m.text,tempId);
 }
 async function rtHandle(evt){
   const a=window.rtAdapter,d=evt.data||{},bid=evt.business_id,guest=d.guest;
   const open=guest&&a.isOpen(bid,guest);
   const openFn=guest?()=>a.openGuest(bid,guest):null;
   if(evt.type==='guest_message'){
-    if(open){rtAppendBubble('user',d.text,'Guest · just now',d.message_id);a.markRead(bid,guest);}
+    if(open){rtUpsertMsg(bid,guest,{id:d.message_id,role:'user',text:d.text,
+        manual_mode:d.manual_mode});a.markRead(bid,guest);
+      if(d.manual_mode)RT.manualNote=true;}
     else{rtToast('💬 New guest message'+(d.business_name?' · '+d.business_name:''),'+'+guest+': '+d.text,openFn,false);
       rtNotify('New guest message','+'+guest+': '+d.text,openFn);rtBeep(false);}
   }
   if(evt.type==='ai_typing'&&open)rtTyping(true);
-  if(evt.type==='ai_error')rtTyping(false);
+  if(evt.type==='radar_analyzing'&&open){RT.analyzing=true;RT.manualNote=true;rtRenderThread();}
+  if(evt.type==='risk_update'){
+    RT.analyzing=false;
+    if(open){rtUpsertMsg(bid,guest,{id:d.message_id,risk:d.risk,issue:d.issue});
+      if(a.onRisk)a.onRisk(d.risk,d.issue);}
+  }
+  if(evt.type==='ai_error'){rtTyping(false);RT.analyzing=false;rtRenderThread();}
   if(evt.type==='ai_reply'){rtTyping(false);
-    if(open)rtAppendBubble('assistant',d.text,'ServeWisely AI · '+(d.risk!=null?d.risk+'% risk · ':'')+'just now ✓✓',d.message_id);}
-  if(evt.type==='manual_reply'&&open&&d.by!==a.by)
-    rtAppendBubble('manual',d.text,'Manual reply · just now ✓✓',d.message_id);
+    if(open)rtUpsertMsg(bid,guest,{id:d.message_id,role:'assistant',text:d.text,
+      risk:d.risk,issue:d.issue});}
+  if(evt.type==='manual_reply'&&open){
+    /* Dedupe optimistic temp bubble with same text (own send echo). */
+    for(const [id,m] of RT.thread.msgs)
+      if(typeof id==='string'&&m.role==='manual'&&m.text===d.text&&m._status!=='failed')
+        RT.thread.msgs.delete(id);
+    rtUpsertMsg(bid,guest,{id:d.message_id,role:'manual',text:d.text,_status:'sent'});
+  }
   if(evt.type==='radar_alert'){
+    RT.analyzing=false;rtRenderThread();
     const urgent=(d.risk||0)>=85;
-    rtToast((urgent?'🚨 Critical Radar alert ':'⚠️ Radar alert ')+d.risk+'% risk',
+    rtToast((urgent?'🚨 Critical Radar alert ':'⚠️ Radar alert ')+d.risk+'% risk'+(d.manual_mode?' · manual mode':''),
       (d.issue||'Guest unhappy')+' — +'+guest+': “'+d.text+'”',openFn,urgent);
     rtNotify('Radar alert '+d.risk+'% risk',(d.issue||'')+' +'+guest+': '+d.text,openFn);
     rtBeep(urgent);
   }
-  if(evt.type==='pause_changed'&&open)a.onPause(d.paused);
-  await a.softRefresh();
+  if(evt.type==='pause_changed'&&open){a.onPause(d.paused);rtPauseNote(d.paused);}
+  a.softRefresh();
   a.updateBadges();
 }
 function rtHideSearch(){const el=rtEl('rtSearchResults');if(el)el.remove();}
@@ -1999,6 +2226,10 @@ window.rtAdapter={isAdmin:true,by:'admin',apiBase:'/admin/api',searchId:'globalS
  token:()=>ADMIN_TOKEN,
  authHeaders:()=>({'X-Admin-Password':PW,'Authorization':'Bearer '+ADMIN_TOKEN}),
  isOpen:(bid,guest)=>!!(current&&current.bid===bid&&current.guest===guest&&view==='conversations'),
+ currentKey:()=>current?[current.bid,current.guest]:[null,null],
+ retrySend:(text,tempId)=>manualReply(text,tempId),
+ onRisk:(risk,issue)=>{const c=convs.find(x=>current&&x.business_id===current.bid&&x.guest_number===current.guest);
+   if(c){c.latest_risk=risk;c.latest_issue=issue;renderConversations();}},
  openGuest:(bid,guest)=>{show('conversations');openThread(bid,guest);},
  markRead:async(bid,guest)=>{try{await api('/admin/api/mark-read',{method:'POST',body:JSON.stringify({business_id:bid,guest})});
    const c=convs.find(x=>x.business_id===bid&&x.guest_number===guest);if(c)c.unread=0;
@@ -2008,9 +2239,11 @@ window.rtAdapter={isAdmin:true,by:'admin',apiBase:'/admin/api',searchId:'globalS
    let el=$('convCount');if(!el){const btn=document.querySelector('nav button[data-view="conversations"]');
      if(btn){el=document.createElement('span');el.id='convCount';el.className='count hidden';btn.appendChild(el);}}
    if(el){el.textContent=n;el.classList.toggle('hidden',!n);}},
- softRefresh:async()=>{try{const bp=bizParam();
-   [stats,businesses,convs,alerts]=await Promise.all([api('/admin/api/stats'+bp),
+ softRefresh:async()=>{const seq=++RT.refreshSeq;try{const bp=bizParam();
+   const fresh=await Promise.all([api('/admin/api/stats'+bp),
      api('/admin/api/businesses'),api('/admin/api/conversations'+bp),api('/admin/api/alerts'+bp)]);
+   if(seq!==RT.refreshSeq)return; /* stale list response: ignore */
+   [stats,businesses,convs,alerts]=fresh;
    const ac=$('alertCount');if(ac){ac.textContent=stats.unresolved_alerts;
      ac.classList.toggle('hidden',!stats.unresolved_alerts);}
    if(view==='overview')renderOverview();
@@ -2313,25 +2546,40 @@ function renderConvList(){
 async function openGuest(guest){
   const c=convs.find(x=>x.guest_number===guest)||{};
   current={guest,paused:!!c.paused,risk:c.latest_risk,issue:c.latest_issue,count:c.msg_count};
+  const seq=rtBeginThread(null,guest);
+  RT.manualNote=!!c.paused;
   if(page!=='inbox'){page='inbox';
     document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page==='inbox'));
     renderPage();}
-  threadRows=await api('/portal/api/thread?guest='+encodeURIComponent(guest));
   drawThread();renderConvList();
+  try{
+    const rows=await api('/portal/api/thread?guest='+encodeURIComponent(guest));
+    if(rtMergeRows(null,guest,rows,seq)){threadRows=rtSortedMsgs();drawThread();}
+  }catch(e){toast('Could not load chat: '+e.message,true);}
 }
 function drawThread(){
   if(!current)return;
-  const bubbles=threadRows.map(m=>`<div class="bubble ${esc(m.role)}">${esc(m.text)}
-    <small>${m.role==='user'?'Guest':m.role==='manual'?'You (manual)':'ServeWisely AI'} · ${fmtTime(m.created_at)}${m.risk!=null?' · '+m.risk+'% risk':''}${m.role!=='user'?' ✓✓':''}</small></div>`).join('')
-    ||'<div class="empty">No messages yet.</div>';
-  $('threadCard').innerHTML=`
+  const card=$('threadCard');if(!card)return;
+  /* Same guest already open: update header + bubbles ONLY.
+     Never rebuild the card — that wiped SSE bubbles, draft text and focus. */
+  if(card.dataset.guest===current.guest&&$('replyText')&&$('thread')){
+    const rb=$('thRisk');if(rb)rb.innerHTML=riskBadge(current.risk);
+    const pb=$('thPaused');if(pb)pb.innerHTML=current.paused?'<span class="badge off">AI paused</span>':'<span class="badge">AI active</span>';
+    const cnt=$('thCount');if(cnt)cnt.textContent=(current.count||RT.thread.msgs.size)+' messages'+(current.issue?' · Latest issue: '+current.issue:'');
+    const btn=$('pauseBtnP');if(btn){btn.textContent=current.paused?'Resume AI':'Pause AI & take over';
+      btn.className='btn '+(current.paused?'':'danger')+' sm';}
+    rtRenderThread();
+    return;
+  }
+  card.dataset.guest=current.guest;
+  card.innerHTML=`
     <div class="row" style="justify-content:space-between">
-      <div><b style="font-size:17px">+${esc(current.guest)}</b> ${riskBadge(current.risk)}
-        ${current.paused?'<span class="badge off">AI paused</span>':'<span class="badge">AI active</span>'}
-        <div style="color:var(--muted);font-size:13px">${current.count||threadRows.length} messages${current.issue?' · Latest issue: '+esc(current.issue):''}</div></div>
-      <button class="btn ${current.paused?'':'danger'} sm" onclick="togglePause()">
+      <div><b style="font-size:17px">+${esc(current.guest)}</b> <span id="thRisk">${riskBadge(current.risk)}</span>
+        <span id="thPaused">${current.paused?'<span class="badge off">AI paused</span>':'<span class="badge">AI active</span>'}</span>
+        <div id="thCount" style="color:var(--muted);font-size:13px">${current.count||RT.thread.msgs.size} messages${current.issue?' · Latest issue: '+esc(current.issue):''}</div></div>
+      <button id="pauseBtnP" class="btn ${current.paused?'':'danger'} sm" onclick="togglePause()">
         ${current.paused?'Resume AI':'Pause AI & take over'}</button></div>
-    <div class="thread" id="thread">${bubbles}</div>
+    <div class="thread" id="thread"></div>
     <div class="quick">
       <button onclick="quickReply('We are very sorry for the inconvenience. Our manager will make this right for you today.')">🙏 Apology</button>
       <button onclick="quickReply('Your booking is confirmed. We look forward to welcoming you!')">✅ Booking confirmed</button>
@@ -2339,28 +2587,40 @@ function drawThread(){
       <button onclick="quickReply('Our manager will call you shortly to resolve this.')">📞 Manager will call</button>
     </div>
     <div class="row" style="align-items:flex-end">
-      <textarea id="replyText" rows="2" style="flex:1" placeholder="Reply as ${esc(profile?profile.name:'your business')} on WhatsApp… (Ctrl+Enter to send)"
-        onkeydown="if(event.key==='Enter'&&(event.ctrlKey||event.metaKey))sendReply()"></textarea>
+      <textarea id="replyText" rows="2" style="flex:1" placeholder="Reply as ${esc(profile?profile.name:'your business')} on WhatsApp…"
+        onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendReply();}"></textarea>
       <button class="btn" onclick="sendReply()">Send</button></div>
-    <p style="color:var(--muted);font-size:12.5px">Manual replies send from your business WhatsApp number.
-    Tip: pause AI first so you and AI don't reply together.</p>`;
-  const th=$('thread');th.scrollTop=th.scrollHeight;
+    <p style="color:var(--muted);font-size:12.5px">Enter to send · Shift+Enter for new line.
+    Manual replies send from your business WhatsApp number. Radar keeps monitoring even when AI is paused.</p>`;
+  rtRenderThread();
 }
 function quickReply(t){$('replyText').value=t;$('replyText').focus();}
-async function sendReply(){
-  const text=$('replyText').value.trim();if(!text)return;
-  try{await api('/portal/api/reply',{method:'POST',
-    body:JSON.stringify({guest:current.guest,text})});
-    toast('Reply sent on WhatsApp');await loadAll();await openGuest(current.guest);}
-  catch(e){toast('Send failed: '+e.message,true);}
+let _sendingReply=false;
+async function sendReply(retryText,retryTempId){
+  if(!current)return;
+  const box=$('replyText');
+  const text=(retryText!=null?retryText:(box?box.value:'')).trim();
+  if(!text)return;
+  if(retryText==null){if(_sendingReply&&box.value.trim()===text)return;
+    box.value='';box.focus();}
+  _sendingReply=true;
+  const guest=current.guest;
+  const ok=await rtOptimisticSend(null,guest,text,
+    t=>api('/portal/api/reply',{method:'POST',body:JSON.stringify({guest,text:t})}),
+    retryTempId);
+  _sendingReply=false;
+  if(ok){toast('Reply sent on WhatsApp');window.rtAdapter.softRefresh();}
 }
 async function togglePause(){
+  if(!current)return;
   try{await api(current.paused?'/portal/api/resume':'/portal/api/pause',
     {method:'POST',body:JSON.stringify({guest:current.guest,hours:24})});
     current.paused=!current.paused;
-    toast(current.paused?'AI paused for this guest (24h)':'AI resumed for this guest');
-    await loadAll();drawThread();}
-  catch(e){toast(e.message,true);}
+    rtPauseNote(current.paused);
+    drawThread(); /* header-only update, thread/draft preserved */
+    toast(current.paused?'AI paused — Radar still monitoring this guest':'AI resumed for this guest');
+    window.rtAdapter.softRefresh();
+  }catch(e){toast(e.message,true);}
 }
 function renderAlerts(){
   let list=alerts.filter(a=>!searchQ||
@@ -2374,7 +2634,8 @@ function renderAlerts(){
         <span class="when">${fmtTime(a.created_at)}</span></div>
       <div style="color:var(--muted);margin-top:6px">Guest +${esc(a.guest_number)}</div>
       ${a.guest_words?`<div class="quote">“${esc(a.guest_words)}”</div>`:''}
-      <div style="color:var(--muted)"><b style="color:var(--text)">AI replied:</b> ${esc(a.text)}</div>
+      ${a.manual_mode?'<div><span class="badge off">⏸ Manual mode — Radar caught this</span></div>':''}
+      <div style="color:var(--muted)"><b style="color:var(--text)">${a.role==='user'?'Guest message':'AI replied'}:</b> ${esc(a.text)}</div>
       <div class="row" style="margin-top:12px">
         <button class="btn ghost sm" onclick="openGuest('${a.guest_number}')">Open chat</button>
         <button class="btn ${a.resolved?'ghost':'sm'} sm" onclick="resolveAlert(${a.id},${a.resolved?1:0})">
@@ -2453,7 +2714,8 @@ if(TOKEN){enter().catch(()=>{TOKEN='';localStorage.removeItem('sw_portal_token')
 
 /* ===== ServeWisely v5 real-time engine (SSE + notifications) ===== */
 const RT={es:null,connected:false,retry:1000,poll:null,sound:localStorage.getItem('sw_sound')!=='0',
-  audio:null,baseTitle:document.title,seen:new Set()};
+  audio:null,baseTitle:document.title,seen:new Set(),typing:false,analyzing:false,manualNote:false,
+  refreshSeq:0,thread:{key:null,msgs:new Map(),seq:0}};
 function rtEl(id){return document.getElementById(id);}
 function rtControls(){
   if(rtEl('rtBar'))return;
@@ -2486,7 +2748,7 @@ function rtConnect(){
   const es=new EventSource('/api/events?token='+encodeURIComponent(tok));RT.es=es;
   es.addEventListener('connected',()=>{RT.retry=1000;rtSetStatus(true);rtStopPoll();});
   ['guest_message','ai_typing','ai_reply','ai_error','radar_alert','manual_reply',
-   'pause_changed','alert_resolved','business_updated','guest_updated'].forEach(t=>
+   'pause_changed','alert_resolved','business_updated','guest_updated','risk_update','radar_analyzing'].forEach(t=>
     es.addEventListener(t,e=>{try{rtHandle(JSON.parse(e.data));}catch(_){}}));
   es.onerror=()=>{rtSetStatus(false);es.close();rtStartPoll();
     setTimeout(()=>{if(window.rtAdapter.token())rtConnect();},RT.retry);
@@ -2543,56 +2805,149 @@ function rtTitleBadge(n){
     l.href=c.toDataURL();}catch(_){}
 }
 function rtNearBottom(th){return th.scrollHeight-th.scrollTop-th.clientHeight<140;}
-function rtAppendBubble(role,text,meta,mid){
-  const th=rtEl('thread');if(!th)return false;
-  if(mid&&th.querySelector('[data-mid="'+mid+'"]'))return true;
-  const near=rtNearBottom(th);
-  const d=document.createElement('div');d.className='bubble '+role;
-  if(mid)d.dataset.mid=mid;
-  d.innerHTML=esc(text)+'<small>'+esc(meta||'')+'</small>';
-  const clear=th.querySelector('div[style*="clear"]');
-  if(clear)th.insertBefore(d,clear);else th.appendChild(d);
-  if(near)th.scrollTop=th.scrollHeight;else rtNewPill(th);
+/* --- v6 thread state: single source of truth, merge-only, never wipe --- */
+function rtKey(bid,guest){return (bid==null?'portal':bid)+':'+guest;}
+function rtBeginThread(bid,guest){
+  const k=rtKey(bid,guest);
+  if(RT.thread.key!==k){RT.thread.key=k;RT.thread.msgs.clear();RT.typing=false;RT.analyzing=false;}
+  return ++RT.thread.seq;
+}
+function rtSortedMsgs(){
+  return [...RT.thread.msgs.values()].sort((a,b)=>{
+    const ai=typeof a.id==='number'?a.id:1e15+(a._ts||0);
+    const bi=typeof b.id==='number'?b.id:1e15+(b._ts||0);
+    return ai-bi;});
+}
+function rtUpsertMsg(bid,guest,msg){
+  if(RT.thread.key!==rtKey(bid,guest))return false;
+  const id=msg.id!=null?msg.id:msg.message_id;
+  if(id==null)return false;
+  const prev=RT.thread.msgs.get(id)||{};
+  RT.thread.msgs.set(id,{...prev,...msg,id});
+  rtRenderThread();
   return true;
 }
-function rtNewPill(th){
-  if(rtEl('rtNewPill'))return;
-  const p=document.createElement('button');p.id='rtNewPill';p.textContent='New messages ↓';
-  p.className='btn sm';p.style.cssText='position:sticky;bottom:10px;float:right;z-index:5';
-  p.onclick=()=>{th.scrollTop=th.scrollHeight;p.remove();};
-  th.appendChild(p);
+function rtMergeRows(bid,guest,rows,seq){
+  /* Stale fetch guard: a response from an older open/fetch must never
+     overwrite messages that arrived via SSE in the meantime. Merge only. */
+  if(seq!=null&&seq!==RT.thread.seq)return false;
+  if(RT.thread.key!==rtKey(bid,guest))return false;
+  (rows||[]).forEach(m=>{if(m&&m.id!=null){
+    const prev=RT.thread.msgs.get(m.id)||{};
+    RT.thread.msgs.set(m.id,{...prev,...m});}});
+  rtRenderThread();
+  return true;
 }
-function rtTyping(show){
+function rtBubbleMeta(m){
+  const who=m.role==='user'?'Guest':m.role==='manual'?'You (manual)':'ServeWisely AI';
+  let meta=who+(m.risk!=null?' · '+m.risk+'% risk':'')+(m.issue&&m.issue!=='No issue'?' · '+m.issue:'')+
+    ' · '+(m.created_at?fmtTime(m.created_at):'just now');
+  if(m._status==='sending')meta+=' · Sending…';
+  else if(m._status==='failed')meta+=' · Failed to send';
+  else if(m.role!=='user')meta+=' ✓✓';
+  return meta;
+}
+function rtRenderThread(){
   const th=rtEl('thread');if(!th)return;
-  let t=rtEl('rtTyping');
-  if(show&&!t){t=document.createElement('div');t.id='rtTyping';t.className='bubble assistant';
-    t.innerHTML='<i>ServeWisely AI is replying…</i>';th.appendChild(t);th.scrollTop=th.scrollHeight;}
-  if(!show&&t)t.remove();
+  const near=rtNearBottom(th)||!th.innerHTML;
+  const msgs=rtSortedMsgs();
+  th.innerHTML=msgs.length?msgs.map(m=>
+    '<div class="bubble '+esc(m.role)+'" data-mid="'+esc(String(m.id))+'">'+esc(m.text)+
+    '<small>'+esc(rtBubbleMeta(m))+
+    (m._status==='failed'?' <button class="btn ghost sm" style="padding:2px 10px;margin-left:6px" onclick="rtRetrySend(\''+esc(String(m.id))+'\')">↻ Retry</button>':'')+
+    '</small></div>').join('')
+    :'<div class="empty">No messages yet.</div>';
+  if(RT.manualNote){
+    const n=document.createElement('div');n.id='rtManualNote';
+    n.style.cssText='clear:both;text-align:center;color:var(--muted,#93a4c4);font-size:12.5px;padding:8px 0';
+    n.textContent='⏸ AI paused — Radar still monitoring this guest';
+    th.appendChild(n);
+  }
+  if(RT.analyzing){
+    const n=document.createElement('div');n.id='rtAnalyzing';
+    n.style.cssText='clear:both;color:var(--muted,#93a4c4);font-size:12.5px;padding:4px 0';
+    n.innerHTML='<i>◎ Radar analyzing…</i>';th.appendChild(n);
+  }
+  if(RT.typing){
+    const t=document.createElement('div');t.id='rtTyping';t.className='bubble assistant';
+    t.innerHTML='<i>ServeWisely AI is replying…</i>';th.appendChild(t);
+  }
+  const c=document.createElement('div');c.style.clear='both';th.appendChild(c);
+  if(near)th.scrollTop=th.scrollHeight;else rtNewPill(th);
+}
+function rtAppendBubble(role,text,meta,mid){
+  /* Back-compat shim: route through thread state so redraws keep it. */
+  const a=window.rtAdapter;
+  if(mid!=null&&a.currentKey){
+    const [bid,guest]=a.currentKey();
+    return rtUpsertMsg(bid,guest,{id:mid,role,text});
+  }
+  return false;
+}
+function rtTyping(show){RT.typing=!!show;rtRenderThread();}
+function rtPauseNote(paused){RT.manualNote=!!paused;rtRenderThread();}
+async function rtOptimisticSend(bid,guest,text,sendFn,tempId){
+  const tid=tempId||('tmp-'+Date.now()+'-'+Math.random().toString(36).slice(2,8));
+  rtUpsertMsg(bid,guest,{id:tid,role:'manual',text,_status:'sending',_ts:Date.now()});
+  try{
+    const res=await sendFn(text);
+    RT.thread.msgs.delete(tid);
+    if(res&&res.message_id!=null)
+      rtUpsertMsg(bid,guest,{id:res.message_id,role:'manual',text,_status:'sent'});
+    else rtRenderThread();
+    return true;
+  }catch(e){
+    const m=RT.thread.msgs.get(tid);
+    if(m){m._status='failed';RT.thread.msgs.set(tid,m);rtRenderThread();}
+    toast('Send failed: '+e.message+' — tap Retry on the message',true);
+    return false;
+  }
+}
+function rtRetrySend(tempId){
+  const m=RT.thread.msgs.get(tempId);if(!m||m._status==='sending')return;
+  const a=window.rtAdapter;if(!a||!a.retrySend)return;
+  m._status='sending';rtRenderThread();
+  a.retrySend(m.text,tempId);
 }
 async function rtHandle(evt){
   const a=window.rtAdapter,d=evt.data||{},bid=evt.business_id,guest=d.guest;
   const open=guest&&a.isOpen(bid,guest);
   const openFn=guest?()=>a.openGuest(bid,guest):null;
   if(evt.type==='guest_message'){
-    if(open){rtAppendBubble('user',d.text,'Guest · just now',d.message_id);a.markRead(bid,guest);}
+    if(open){rtUpsertMsg(bid,guest,{id:d.message_id,role:'user',text:d.text,
+        manual_mode:d.manual_mode});a.markRead(bid,guest);
+      if(d.manual_mode)RT.manualNote=true;}
     else{rtToast('💬 New guest message'+(d.business_name?' · '+d.business_name:''),'+'+guest+': '+d.text,openFn,false);
       rtNotify('New guest message','+'+guest+': '+d.text,openFn);rtBeep(false);}
   }
   if(evt.type==='ai_typing'&&open)rtTyping(true);
-  if(evt.type==='ai_error')rtTyping(false);
+  if(evt.type==='radar_analyzing'&&open){RT.analyzing=true;RT.manualNote=true;rtRenderThread();}
+  if(evt.type==='risk_update'){
+    RT.analyzing=false;
+    if(open){rtUpsertMsg(bid,guest,{id:d.message_id,risk:d.risk,issue:d.issue});
+      if(a.onRisk)a.onRisk(d.risk,d.issue);}
+  }
+  if(evt.type==='ai_error'){rtTyping(false);RT.analyzing=false;rtRenderThread();}
   if(evt.type==='ai_reply'){rtTyping(false);
-    if(open)rtAppendBubble('assistant',d.text,'ServeWisely AI · '+(d.risk!=null?d.risk+'% risk · ':'')+'just now ✓✓',d.message_id);}
-  if(evt.type==='manual_reply'&&open&&d.by!==a.by)
-    rtAppendBubble('manual',d.text,'Manual reply · just now ✓✓',d.message_id);
+    if(open)rtUpsertMsg(bid,guest,{id:d.message_id,role:'assistant',text:d.text,
+      risk:d.risk,issue:d.issue});}
+  if(evt.type==='manual_reply'&&open){
+    /* Dedupe optimistic temp bubble with same text (own send echo). */
+    for(const [id,m] of RT.thread.msgs)
+      if(typeof id==='string'&&m.role==='manual'&&m.text===d.text&&m._status!=='failed')
+        RT.thread.msgs.delete(id);
+    rtUpsertMsg(bid,guest,{id:d.message_id,role:'manual',text:d.text,_status:'sent'});
+  }
   if(evt.type==='radar_alert'){
+    RT.analyzing=false;rtRenderThread();
     const urgent=(d.risk||0)>=85;
-    rtToast((urgent?'🚨 Critical Radar alert ':'⚠️ Radar alert ')+d.risk+'% risk',
+    rtToast((urgent?'🚨 Critical Radar alert ':'⚠️ Radar alert ')+d.risk+'% risk'+(d.manual_mode?' · manual mode':''),
       (d.issue||'Guest unhappy')+' — +'+guest+': “'+d.text+'”',openFn,urgent);
     rtNotify('Radar alert '+d.risk+'% risk',(d.issue||'')+' +'+guest+': '+d.text,openFn);
     rtBeep(urgent);
   }
-  if(evt.type==='pause_changed'&&open)a.onPause(d.paused);
-  await a.softRefresh();
+  if(evt.type==='pause_changed'&&open){a.onPause(d.paused);rtPauseNote(d.paused);}
+  a.softRefresh();
   a.updateBadges();
 }
 function rtHideSearch(){const el=rtEl('rtSearchResults');if(el)el.remove();}
@@ -2652,6 +3007,11 @@ window.rtAdapter={isAdmin:false,by:'portal',apiBase:'/portal/api',searchId:'sear
  token:()=>TOKEN,
  authHeaders:()=>({'Authorization':'Bearer '+TOKEN}),
  isOpen:(bid,guest)=>!!(current&&current.guest===guest&&page==='inbox'),
+ currentKey:()=>[null,current?current.guest:null],
+ retrySend:(text,tempId)=>sendReply(text,tempId),
+ onRisk:(risk,issue)=>{if(current){current.risk=risk;current.issue=issue;drawThread();}
+   const c=convs.find(x=>current&&x.guest_number===current.guest);
+   if(c){c.latest_risk=risk;c.latest_issue=issue;if($('convList'))renderConvList();}},
  openGuest:(bid,guest)=>openGuest(guest),
  markRead:async(bid,guest)=>{try{await api('/portal/api/mark-read',{method:'POST',body:JSON.stringify({guest})});
    const c=convs.find(x=>x.guest_number===guest);if(c)c.unread=0;
@@ -2659,9 +3019,11 @@ window.rtAdapter={isAdmin:false,by:'portal',apiBase:'/portal/api',searchId:'sear
  onPause:p=>{if(current){current.paused=p;drawThread();}},
  updateBadges:()=>{const n=convs.reduce((a,c)=>a+(c.unread||0),0);rtTitleBadge(n);
    const el=$('navAttention');if(el){el.textContent=n;el.classList.toggle('hidden',!n);}},
- softRefresh:async()=>{try{
-   [stats,convs,alerts,profile]=await Promise.all([api('/portal/api/stats'),
+ softRefresh:async()=>{const seq=++RT.refreshSeq;try{
+   const fresh=await Promise.all([api('/portal/api/stats'),
      api('/portal/api/conversations'),api('/portal/api/alerts'),api('/portal/api/profile')]);
+   if(seq!==RT.refreshSeq)return;
+   [stats,convs,alerts,profile]=fresh;
    $('navAlerts').textContent=stats.unresolved_alerts;
    $('navAlerts').classList.toggle('hidden',!stats.unresolved_alerts);
    if(page==='overview'||page==='alerts')renderPage();
@@ -2677,7 +3039,7 @@ openGuest=async function(guest){await _openGuest(guest);
 const _drawThread=drawThread;
 drawThread=function(){_drawThread();if(!current)return;
   const q=document.querySelector('#threadCard .quick');
-  if(q&&profile&&profile.quick_replies){
+  if(q&&profile&&profile.quick_replies&&!q.dataset.customAdded){q.dataset.customAdded='1';
     profile.quick_replies.split('\n').map(x=>x.trim()).filter(Boolean).forEach(t=>{
       const b=document.createElement('button');b.textContent='⚡ '+t.slice(0,42);
       b.onclick=()=>quickReply(t);q.appendChild(b);});}
@@ -2688,5 +3050,5 @@ drawThread=function(){_drawThread();if(!current)return;
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v5 real-time on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v6 real-time on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
