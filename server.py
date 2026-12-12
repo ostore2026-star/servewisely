@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ServeWisely WhatsApp server v11 — real-time portal, notifications, — super admin + business owner portals.
+"""ServeWisely WhatsApp server v13 — real-time portal, notifications, — super admin + business owner portals.
 
 One server serves many restaurants/cafés/hotels. Each business has its own
 WhatsApp phone_number_id, menu, hours, manager number and AI personality.
@@ -224,6 +224,19 @@ def init_db():
                           ("author_name","TEXT"),("author_key","TEXT")]:
             if _col not in cols:
                 conn.execute(f"ALTER TABLE messages ADD COLUMN {_col} {_ddl}")
+        for _col,_ddl in [("wa_inbound_id","TEXT"),("msg_type","TEXT DEFAULT 'text'"),
+                          ("media_id","TEXT")]:
+            if _col not in cols:
+                conn.execute(f"ALTER TABLE messages ADD COLUMN {_col} {_ddl}")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_msg_wa_inbound "
+                     "ON messages(wa_inbound_id) WHERE wa_inbound_id IS NOT NULL")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_msg_thread "
+                     "ON messages(business_id,guest_number,id)")
+        conn.execute("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)")
+        acols=[r[1] for r in conn.execute("PRAGMA table_info(chat_assignments)").fetchall()]
+        for _col in ("pinned","archived"):
+            if _col not in acols:
+                conn.execute(f"ALTER TABLE chat_assignments ADD COLUMN {_col} INTEGER DEFAULT 0")
         if "auto_assign" not in bcols:
             conn.execute("ALTER TABLE businesses ADD COLUMN auto_assign TEXT DEFAULT 'off'")
         ucols=[r[1] for r in conn.execute("PRAGMA table_info(business_users)").fetchall()]
@@ -268,6 +281,20 @@ def normalize_phone(raw):
     if not (7 <= len(d) <= 15) or d.startswith("0"):
         return ""
     return d
+
+def norm_guest(raw):
+    """Canonical guest key everywhere: international digits only.
+    +971 58..., 97158..., 058... all map to the same thread/customer."""
+    return normalize_phone(raw) or re.sub(r"\D", "", str(raw or ""))
+
+def kv_set(k, v):
+    with _db_lock, db() as conn:
+        conn.execute("INSERT OR REPLACE INTO kv VALUES (?,?)", (k, str(v)))
+
+def kv_get(k, default=""):
+    with _db_lock, db() as conn:
+        r = conn.execute("SELECT v FROM kv WHERE k=?", (k,)).fetchone()
+    return r["v"] if r else default
 
 def validate_logo(value):
     """Returns (ok, error). Logo stored as data URL, max ~200KB."""
@@ -537,16 +564,23 @@ def get_business_by_phone(phone_number_id):
         return dict(row) if row else None
 
 
-def store_message(business_id, guest, role, text, risk=None, issue=None, manual_mode=0, status=None, author=None):
+def store_message(business_id, guest, role, text, risk=None, issue=None, manual_mode=0, status=None, author=None, wa_inbound_id=None, msg_type="text", media_id=None):
     author = author or {}
+    guest = norm_guest(guest)
     with _db_lock, db() as conn:
         cur = conn.execute(
-            "INSERT INTO messages (business_id,guest_number,role,text,risk,issue,created_at,manual_mode,status,author_type,author_id,author_name,author_key) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO messages (business_id,guest_number,role,text,risk,issue,created_at,manual_mode,status,author_type,author_id,author_name,author_key,wa_inbound_id,msg_type,media_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (business_id, guest, role, text, risk, issue, now_iso(), 1 if manual_mode else 0,
              status or ("received" if role == "user" else "sending"),
-             author.get("type"), author.get("id"), author.get("name"), author.get("key")),
+             author.get("type"), author.get("id"), author.get("name"), author.get("key"),
+             wa_inbound_id, msg_type or "text", media_id),
         )
         return cur.lastrowid
+
+def message_row(message_id):
+    with _db_lock, db() as conn:
+        r = conn.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()
+    return dict(r) if r else None
 
 
 def update_message_risk(message_id, risk, issue):
@@ -610,6 +644,7 @@ def keyword_risk(text):
 
 
 def guest_profile(business_id, guest):
+    guest = norm_guest(guest)
     with _db_lock, db() as conn:
         cust = _customer_row(conn, business_id, guest)
         note = conn.execute("SELECT * FROM guest_notes WHERE business_id=? AND guest_number=?",
@@ -655,6 +690,7 @@ def unread_counts(business_id=None, reader="portal"):
 
 
 def mark_read(business_id, guest, reader):
+    guest = norm_guest(guest)
     with _db_lock, db() as conn:
         conn.execute("INSERT OR REPLACE INTO guest_reads VALUES (?,?,?,?)",
                      (business_id, guest, reader, now_iso()))
@@ -678,6 +714,7 @@ def search_messages(q, business_id=None, limit=50):
 
 
 def history_for(business_id, guest, limit=12):
+    guest = norm_guest(guest)
     with _db_lock, db() as conn:
         rows = conn.execute(
             """SELECT role,text FROM messages WHERE business_id=? AND guest_number=?
@@ -688,6 +725,7 @@ def history_for(business_id, guest, limit=12):
 
 
 def is_paused(business_id, guest):
+    guest = norm_guest(guest)
     with _db_lock, db() as conn:
         row = conn.execute(
             "SELECT paused_until FROM paused_guests WHERE business_id=? AND guest_number=?",
@@ -935,37 +973,134 @@ def deliver_outgoing(biz, guest, message_id, text, kind="reply"):
                 "error": str(exc), "message_id": message_id}
 
 
-def prepare_guest_message(phone_number_id, guest, text):
-    """Store + publish synchronously in arrival order (rapid messages can
-    never be stored out of order by racing webhook threads)."""
+_STATUS_RANK = {"sending": 0, "failed": 0, "sent": 1, "delivered": 2, "read": 3}
+def handle_status_webhook(phone_number_id, st):
+    """Meta delivery receipts: sent -> delivered -> read ticks.
+    Never downgrade (read stays read), never create a message."""
+    wamid = st.get("id")
+    status = (st.get("status") or "").lower()
+    if not wamid or status not in _STATUS_RANK:
+        return
+    biz = get_business_by_phone(phone_number_id)
+    with _db_lock, db() as conn:
+        row = conn.execute("SELECT * FROM messages WHERE wa_message_id=?",
+                           (wamid,)).fetchone()
+        if not row:
+            print(f"STATUS for unknown wamid={wamid} status={status}", flush=True)
+            return
+        cur = row["status"] or "sent"
+        if status != "failed" and _STATUS_RANK.get(status, 0) < _STATUS_RANK.get(cur, 0):
+            return
+        err = None
+        errs = st.get("errors") or []
+        if status == "failed" and errs:
+            err = errs[0]
+        conn.execute("UPDATE messages SET status=?, error_code=?, error_message=? WHERE id=?",
+                     (status,
+                      str(err.get("code")) if err else row["error_code"],
+                      (err.get("title") or err.get("message")) if err else row["error_message"],
+                      row["id"]))
+        guest, mid, bid = row["guest_number"], row["id"], row["business_id"]
+    publish("delivery_update", bid, {"guest": guest, "message_id": mid,
+            "status": status, "wa_message_id": wamid, "kind": "status_webhook",
+            "business_name": biz["name"] if biz else ""})
+    print(f"DELIVERY STATUS msg={mid} guest=+{guest} -> {status}", flush=True)
+
+def extract_guest_message(msg):
+    """Every WhatsApp message type becomes a visible inbox bubble.
+    Returns (text, msg_type, media_id)."""
+    mtype = msg.get("type") or "text"
+    if mtype == "text":
+        return (msg.get("text") or {}).get("body", ""), "text", None
+    if mtype in ("image", "video", "document"):
+        m = msg.get(mtype) or {}
+        icon = {"image": "🖼️ Photo", "video": "🎬 Video", "document": "📄 Document"}[mtype]
+        cap = (m.get("caption") or "").strip()
+        name = (m.get("filename") or "").strip()
+        label = icon + (f": {name}" if name else "") + (f" — {cap}" if cap else "")
+        return label, mtype, m.get("id")
+    if mtype in ("audio", "voice"):
+        return "🎤 Voice note", mtype, (msg.get(mtype) or {}).get("id")
+    if mtype == "sticker":
+        return "🌟 Sticker", mtype, (msg.get("sticker") or {}).get("id")
+    if mtype == "location":
+        loc = msg.get("location") or {}
+        label = "📍 Location"
+        if loc.get("name"): label += f": {loc['name']}"
+        if loc.get("address"): label += f" — {loc['address']}"
+        if loc.get("latitude") is not None:
+            label += f" ({loc.get('latitude')}, {loc.get('longitude')})"
+        return label, mtype, None
+    if mtype == "contacts":
+        names = [((c.get("name") or {}).get("formatted_name") or "Contact")
+                 for c in (msg.get("contacts") or [])]
+        return "👤 Shared contact: " + ", ".join(names or ["Contact"]), mtype, None
+    if mtype == "button":
+        return (msg.get("button") or {}).get("text") or "🔘 Button reply", mtype, None
+    if mtype == "interactive":
+        inter = msg.get("interactive") or {}
+        reply = inter.get("button_reply") or inter.get("list_reply") or {}
+        return reply.get("title") or reply.get("id") or "🔘 Interactive reply", mtype, None
+    if mtype == "reaction":
+        r = msg.get("reaction") or {}
+        return f"Reacted {r.get('emoji') or '❤️'} to a message", mtype, None
+    if mtype == "order":
+        return "🛒 WhatsApp order received", mtype, None
+    if mtype == "system":
+        return "ℹ️ " + ((msg.get("system") or {}).get("body") or "System message"), mtype, None
+    return f"💬 {mtype} message", mtype, None
+
+def prepare_guest_message(phone_number_id, guest, text, wa_inbound_id=None,
+                          msg_type="text", media_id=None, guest_name=""):
+    """Store + publish synchronously in arrival order. Dedupe by wamid:
+    Meta retries the same webhook - it must never create a second bubble,
+    a second AI reply, or inflate customer counts."""
+    guest = norm_guest(guest)
     biz = get_business_by_phone(phone_number_id)
     if not biz:
         print("NO BUSINESS for phone_number_id", phone_number_id, flush=True)
         return None
+    if wa_inbound_id:
+        with _db_lock, db() as conn:
+            dup = conn.execute("SELECT id FROM messages WHERE wa_inbound_id=?",
+                               (wa_inbound_id,)).fetchone()
+        if dup:
+            print(f"DUPLICATE WEBHOOK ignored wamid={wa_inbound_id} msg={dup['id']}", flush=True)
+            return None
     paused = is_paused(biz["id"], guest)
     manual_mode = paused or not biz["ai_enabled"]
-    print(f"MSG biz={biz['name']} (id={biz['id']}) guest=+{guest} "
+    print(f"MSG biz={biz['name']} (id={biz['id']}) guest=+{guest} type={msg_type} "
           f"manual_mode={manual_mode}: {text[:120]}", flush=True)
-    cust, cust_created = upsert_customer(biz["id"], guest, source="whatsapp",
-                                         count_message=True)
+    cust, cust_created = upsert_customer(biz["id"], guest, name=guest_name or "",
+                                         source="whatsapp", count_message=True)
     if cust_created:
         publish("customer_created", biz["id"], {"guest": guest, "customer": cust,
                 "business_name": biz["name"]})
     maybe_auto_assign(biz["id"], guest)
-    mid = store_message(biz["id"], guest, "user", text, manual_mode=manual_mode)
-    # Publish immediately, before any AI analysis, so dashboards never wait.
+    # A new guest message reopens an archived chat.
+    with _db_lock, db() as conn:
+        conn.execute("UPDATE chat_assignments SET archived=0 WHERE business_id=? "
+                     "AND guest_number=? AND COALESCE(archived,0)=1", (biz["id"], guest))
+    try:
+        mid = store_message(biz["id"], guest, "user", text, manual_mode=manual_mode,
+                            wa_inbound_id=wa_inbound_id, msg_type=msg_type,
+                            media_id=media_id)
+    except Exception as exc:  # unique wamid race = duplicate delivery
+        print("STORE GUEST MSG duplicate/failed:", repr(exc), flush=True)
+        return None
+    row = message_row(mid) or {}
     publish("guest_message", biz["id"], {"guest": guest, "text": text, "message_id": mid,
             "business_name": biz["name"], "role": "user", "manual_mode": manual_mode,
-            "paused": paused, "ai_enabled": bool(biz["ai_enabled"])})
+            "paused": paused, "ai_enabled": bool(biz["ai_enabled"]),
+            "created_at": row.get("created_at"), "msg_type": msg_type,
+            "status": "received", "message": row})
     if manual_mode:
-        # Radar still monitors in manual mode; only the auto-reply is suppressed.
         publish("radar_analyzing", biz["id"], {"guest": guest, "message_id": mid,
                 "business_name": biz["name"], "manual_mode": True})
     else:
         publish("ai_typing", biz["id"], {"guest": guest, "business_name": biz["name"]})
     return {"biz": biz, "guest": guest, "text": text, "mid": mid,
-            "paused": paused, "manual_mode": manual_mode}
-
+            "paused": paused, "manual_mode": manual_mode, "msg_type": msg_type}
 
 def process_guest_analysis(ctx):
     biz, guest, text, mid = ctx["biz"], ctx["guest"], ctx["text"], ctx["mid"]
@@ -1001,9 +1136,11 @@ def process_guest_analysis(ctx):
     amid = None
     if not manual_mode and analysis_ok and reply:
         amid = store_message(biz["id"], guest, "assistant", reply, status="sending")
+        _row = message_row(amid) or {}
         publish("ai_reply", biz["id"], {"guest": guest, "text": reply, "message_id": amid,
                 "risk": risk, "issue": issue, "business_name": biz["name"],
-                "role": "assistant", "status": "sending"})
+                "role": "assistant", "status": "sending",
+                "created_at": _row.get("created_at"), "message": _row})
         deliver_outgoing(biz, guest, amid, reply, kind="ai_reply")
     elif manual_mode:
         print("MANUAL MODE (paused/AI off) - Radar analyzed, no auto-reply. "
@@ -1037,10 +1174,23 @@ def process_guest_analysis(ctx):
                   biz["manager_number"], "manual_mode=", manual_mode, flush=True)
 
 
-def handle_guest_message(phone_number_id, guest, text):
-    ctx = prepare_guest_message(phone_number_id, guest, text)
-    if ctx:
+_guest_locks = {}
+_guest_locks_guard = threading.Lock()
+def _guest_lock(business_id, guest):
+    key = (business_id, norm_guest(guest))
+    with _guest_locks_guard:
+        return _guest_locks.setdefault(key, threading.Lock())
+
+def process_guest_analysis_serial(ctx):
+    """Serialize analysis per guest so rapid messages get AI replies in
+    arrival order, never crossed."""
+    with _guest_lock(ctx["biz"]["id"], ctx["guest"]):
         process_guest_analysis(ctx)
+
+def handle_guest_message(phone_number_id, guest, text, **kw):
+    ctx = prepare_guest_message(phone_number_id, guest, text, **kw)
+    if ctx:
+        process_guest_analysis_serial(ctx)
 
 
 # ---------------------------------------------------------------- auth
@@ -1191,6 +1341,52 @@ BIZ_FIELDS = ["name", "type", "phone_number_id", "manager_number", "menu",
               "logo", "brand_color"]
 
 
+def thread_payload(business_id, guest, since=0, before=0, limit=200):
+    """Authoritative thread window. Excludes manager-alert rows (they belong
+    to the manager's phone, not this guest's chat). Latest `limit` messages
+    in correct order; since_id = incremental; before = older-page cursor."""
+    guest = norm_guest(guest)
+    limit = max(1, min(int(limit or 200), 500))
+    with _db_lock, db() as conn:
+        base = ("FROM messages WHERE business_id=? AND guest_number=? "
+                "AND role!='alert'")
+        total = conn.execute(f"SELECT COUNT(*) c {base}", (business_id, guest)).fetchone()["c"]
+        last = conn.execute(f"SELECT MAX(id) m {base}", (business_id, guest)).fetchone()["m"]
+        last_guest = conn.execute(
+            f"SELECT MAX(created_at) m {base} AND role='user'",
+            (business_id, guest)).fetchone()["m"]
+        if since:
+            rows = conn.execute(
+                f"SELECT * {base} AND id>? ORDER BY id LIMIT ?",
+                (business_id, guest, since, limit)).fetchall()
+        elif before:
+            rows = list(reversed(conn.execute(
+                f"SELECT * {base} AND id<? ORDER BY id DESC LIMIT ?",
+                (business_id, guest, before, limit)).fetchall()))
+        else:
+            rows = list(reversed(conn.execute(
+                f"SELECT * {base} ORDER BY id DESC LIMIT ?",
+                (business_id, guest, limit)).fetchall()))
+        msgs = [dict(r) for r in rows]
+        events = [dict(r) for r in conn.execute(
+            "SELECT * FROM chat_events WHERE business_id=? AND guest_number=? "
+            "ORDER BY id DESC LIMIT 200", (business_id, guest)).fetchall()][::-1]
+    return {"messages": msgs, "events": events,
+            "meta": {"server_count": total, "last_message_id": last,
+                     "oldest_id": msgs[0]["id"] if msgs else None,
+                     "window_count": len(msgs), "last_guest_at": last_guest,
+                     "guest": guest, "business_id": business_id}}
+
+def sync_health(business_id=None):
+    with _db_lock, db() as conn:
+        cond = " WHERE business_id=?" if business_id else ""
+        params = (business_id,) if business_id else ()
+        total = conn.execute(f"SELECT COUNT(*) c FROM messages{cond}", params).fetchone()["c"]
+        last = conn.execute(f"SELECT MAX(id) m FROM messages{cond}", params).fetchone()["m"]
+    return {"server_messages": total, "last_message_id": last,
+            "last_webhook_at": kv_get("last_webhook_at"),
+            "live_subscribers": subscriber_count(), "version": "13.0"}
+
 def admin_stats(business_id=None):
     today = datetime.now(timezone.utc).date().isoformat()
     yesterday = (datetime.now(timezone.utc).date().toordinal() - 1)
@@ -1272,12 +1468,15 @@ def admin_conversations(business_id=None, reader='admin'):
                 "last_actor_key":last_actor["author_key"] if last_actor else "",
                 "guest_name":note["name"] if note else "","tags":note["tags"] if note else "",
                 "vip":bool(note["vip"]) if note else False,"unread":unread,
-                "guest_number":r["guest_number"],"msg_count":r["msg_count"],"max_risk":r["max_risk"],
+                "guest_number":r["guest_number"],"last_id":r["last_id"],"msg_count":r["msg_count"],"max_risk":r["max_risk"],
                 "latest_risk":latest_risk["risk"] if latest_risk else None,
                 "latest_issue":latest_risk["issue"] if latest_risk else None,
                 "last_text":last["text"] if last else "","last_role":last["role"] if last else "",
                 "last_at":last["created_at"] if last else "",
                 "needs_attention": bool(last and last["role"]=="user"),
+                "pinned": bool(asg["pinned"]) if asg and "pinned" in asg.keys() else False,
+                "archived": bool(asg["archived"]) if asg and "archived" in asg.keys() else False,
+                "last_status": last["status"] if last and "status" in last.keys() else None,
                 "paused":bool(paused and paused["paused_until"]>time.time())})
         seen = {(c["business_id"], c["guest_number"]) for c in out}
         cust_rows = conn.execute(
@@ -1294,7 +1493,10 @@ def admin_conversations(business_id=None, reader='admin'):
                 "max_risk": c["max_risk"], "latest_risk": c["last_risk"],
                 "latest_issue": None, "last_text": "New customer — start the conversation",
                 "last_role": "", "last_at": c["created_at"] or "",
-                "needs_attention": False, "paused": False, "is_new_customer": True})
+                "needs_attention": False, "paused": False, "is_new_customer": True,
+                "pinned": False, "archived": False})
+    out.sort(key=lambda c: (0 if c.get("pinned") else 1, -(c.get("last_id") or 0)
+                            if "last_id" in c else 0))
     return out
 
 
@@ -1546,6 +1748,7 @@ def touch_member_active(sess):
         pass
 
 def record_chat_event(business_id, guest, actor, event_type, detail=""):
+    guest = norm_guest(guest)
     actor = actor or {"type":"system","id":None,"name":"System","key":"system"}
     with _db_lock, db() as conn:
         cur = conn.execute(
@@ -1560,11 +1763,13 @@ def record_chat_event(business_id, guest, actor, event_type, detail=""):
     return eid
 
 def assignment_view(conn, business_id, guest):
+    guest = norm_guest(guest)
     row = conn.execute("SELECT * FROM chat_assignments WHERE business_id=? AND guest_number=?",
                        (business_id, guest)).fetchone()
     if not row:
         return {"business_id":business_id,"guest_number":guest,"assigned_key":None,
-                "assigned_name":"","status":"open","priority":"normal","labels":""}
+                "assigned_name":"","status":"open","priority":"normal","labels":"",
+                "pinned":0,"archived":0}
     return dict(row)
 
 def set_assignment(business_id, guest, assigned_key, actor, status=None,
@@ -1649,6 +1854,7 @@ def maybe_auto_assign(business_id, guest):
         print("AUTO ASSIGN ERROR:", repr(exc), flush=True)
 
 def chat_meta(business_id, guest):
+    guest = norm_guest(guest)
     with _db_lock, db() as conn:
         assignment = assignment_view(conn, business_id, guest)
         events = [dict(r) for r in conn.execute(
@@ -1749,7 +1955,7 @@ def team_post(business_id, path, data, actor):
 
 def chat_action(business_id, path, data, actor):
     """Assignment/join/status/priority/note actions. Returns (code,obj)."""
-    guest = str(data.get("guest") or "")
+    guest = norm_guest(data.get("guest") or "")
     if not guest:
         return 400, {"error":"guest required"}
     if path.endswith("/chat/assign"):
@@ -1790,6 +1996,20 @@ def chat_action(business_id, path, data, actor):
                               f"Priority → {priority} by {actor.get('name','')}")
         publish("assignment_changed", business_id, {"guest":guest,"assignment":view})
         return 200, {"ok":True,"assignment":view,"meta":chat_meta(business_id, guest)}
+    if path.endswith("/chat/pin") or path.endswith("/chat/archive"):
+        field = "pinned" if path.endswith("/chat/pin") else "archived"
+        value = 1 if data.get("value", True) else 0
+        with _db_lock, db() as conn:
+            conn.execute(
+                "INSERT INTO chat_assignments (business_id,guest_number,status,priority,updated_at) "
+                "VALUES (?,?, 'open','normal',?) ON CONFLICT(business_id,guest_number) DO NOTHING",
+                (business_id, guest, now_iso()))
+            conn.execute(f"UPDATE chat_assignments SET {field}=?, updated_at=? "
+                         "WHERE business_id=? AND guest_number=?",
+                         (value, now_iso(), business_id, guest))
+            view = assignment_view(conn, business_id, guest)
+        publish("assignment_changed", business_id, {"guest": guest, "assignment": view})
+        return 200, {"ok": True, "assignment": view}
     if path.endswith("/chat/note"):
         text = str(data.get("text") or "").strip()
         if not text: return 400, {"error":"note text required"}
@@ -1811,7 +2031,8 @@ def portal_perm_for(path, method="GET"):
         ("/portal/api/thread/export","inbox.view"), ("/portal/api/thread","inbox.view"),
         ("/portal/api/chat/meta","inbox.view"), ("/portal/api/chat/assign","inbox.assign"),
         ("/portal/api/chat/join","inbox.view"), ("/portal/api/chat/status","inbox.assign"),
-        ("/portal/api/chat/note","inbox.view"),
+        ("/portal/api/chat/note","inbox.view"), ("/portal/api/chat/pin","inbox.view"),
+        ("/portal/api/chat/archive","inbox.view"), ("/portal/api/sync-health","inbox.view"),
         ("/portal/api/reply","inbox.reply"), ("/portal/api/retry","inbox.reply"),
         ("/portal/api/start-chat","inbox.reply"), ("/portal/api/template-send","inbox.reply"),
         ("/portal/api/pause","inbox.pause_ai"), ("/portal/api/resume","inbox.pause_ai"),
@@ -1968,7 +2189,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/admin/api/settings":
             st = admin_stats()
             return self.send_json(200, {"env": st["env"], "verify_token_hint": (VERIFY_TOKEN[:4] + "…" if VERIFY_TOKEN else ""),
-                                        "webhook_path": "/webhook", "version": "12.0",
+                                        "webhook_path": "/webhook", "version": "13.0",
                                         "token_health": token_health()})
         if path == "/admin/api/export":
             kind = q.get("kind", ["businesses"])[0]
@@ -2021,14 +2242,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, token_health(q.get("phone_number_id", [""])[0] or None,
                                                     force=q.get("force", [""])[0] == "1"))
         if path == "/admin/api/thread":
-            bid, guest = q.get("business_id", [""])[0], q.get("guest", [""])[0]
+            bid2, guest = q.get("business_id", [""])[0], q.get("guest", [""])[0]
             since = q.get("since_id", ["0"])[0]
             since = int(since) if str(since).isdigit() else 0
-            with _db_lock, db() as conn:
-                rows = conn.execute(
-                    """SELECT * FROM messages WHERE business_id=? AND guest_number=? AND id>?
-                       ORDER BY id""", (bid, guest, since)).fetchall()
-            return self.send_json(200, [dict(r) for r in rows])
+            before = q.get("before_id", ["0"])[0]
+            before = int(before) if str(before).isdigit() else 0
+            payload = thread_payload(int(bid2) if str(bid2).isdigit() else bid2,
+                                     guest, since=since, before=before,
+                                     limit=q.get("limit", ["200"])[0])
+            if q.get("format", [""])[0] == "v2":
+                return self.send_json(200, payload)
+            return self.send_json(200, payload["messages"])
+        if path == "/admin/api/sync-health":
+            return self.send_json(200, sync_health(bid))
         if path == "/admin/api/alerts":
             return self.send_json(200, admin_alerts(bid))
         if path == "/admin/api/team":
@@ -2061,22 +2287,44 @@ class Handler(BaseHTTPRequestHandler):
             print("WEBHOOK RECEIVED", json.dumps(payload)[:500], flush=True)
             contexts = []
             try:
+                kv_set("last_webhook_at", now_iso())
                 for entry in payload.get("entry", []):
                     for change in entry.get("changes", []):
                         value = change.get("value", {})
                         phone_id = value.get("metadata", {}).get("phone_number_id", "")
-                        for msg in value.get("messages", []):
-                            guest = msg.get("from", "")
-                            text = (msg.get("text") or {}).get("body", "")
-                            if guest and text:
-                                ctx = prepare_guest_message(phone_id, guest, text)
-                                if ctx:
-                                    contexts.append(ctx)
+                        names = {}
+                        for c in value.get("contacts", []) or []:
+                            wa = norm_guest(c.get("wa_id", ""))
+                            nm = ((c.get("profile") or {}).get("name") or "").strip()
+                            if wa and nm:
+                                names[wa] = nm
+                        for msg in value.get("messages", []) or []:
+                            guest = norm_guest(msg.get("from", ""))
+                            if not guest:
+                                continue
+                            text, mtype, media_id = extract_guest_message(msg)
+                            if not text:
+                                continue
+                            # Reactions/system notes are stored for sync but
+                            # should not trigger an AI reply loop.
+                            ctx = prepare_guest_message(
+                                phone_id, guest, text,
+                                wa_inbound_id=msg.get("id"),
+                                msg_type=mtype, media_id=media_id,
+                                guest_name=names.get(guest, ""))
+                            if ctx and mtype not in ("reaction", "system"):
+                                contexts.append(ctx)
+                            elif ctx:
+                                # still score/store; suppress auto-reply
+                                ctx["manual_mode"] = True
+                                contexts.append(ctx)
+                        for st in value.get("statuses", []) or []:
+                            handle_status_webhook(phone_id, st)
             except Exception as exc:
                 print("WEBHOOK ERROR:", repr(exc), flush=True)
             self.send_bytes(200, "EVENT_RECEIVED")
             for ctx in contexts:
-                threading.Thread(target=process_guest_analysis, args=(ctx,),
+                threading.Thread(target=process_guest_analysis_serial, args=(ctx,),
                                  daemon=True).start()
             return
         if path == "/admin/api/login":
@@ -2265,7 +2513,7 @@ class Handler(BaseHTTPRequestHandler):
                 publish("alert_resolved", None, {"id": data.get("id"), "undo": bool(data.get("undo"))})
                 return self.send_json(200, {"ok": True})
             if path == "/admin/api/reply":
-                bid, guest, text = data.get("business_id"), data.get("guest", ""), data.get("text", "")
+                bid, guest, text = data.get("business_id"), norm_guest(data.get("guest", "")), data.get("text", "")
                 with _db_lock, db() as conn:
                     biz = conn.execute("SELECT * FROM businesses WHERE id=?", (bid,)).fetchone()
                 if not biz:
@@ -2398,11 +2646,15 @@ class Handler(BaseHTTPRequestHandler):
             guest = q.get("guest", [""])[0]
             since = q.get("since_id", ["0"])[0]
             since = int(since) if str(since).isdigit() else 0
-            with _db_lock, db() as conn:
-                rows = conn.execute(
-                    "SELECT * FROM messages WHERE business_id=? AND guest_number=? AND id>? ORDER BY id",
-                    (bid, guest, since)).fetchall()
-            return self.send_json(200, [dict(r) for r in rows])
+            before = q.get("before_id", ["0"])[0]
+            before = int(before) if str(before).isdigit() else 0
+            payload = thread_payload(bid, guest, since=since, before=before,
+                                     limit=q.get("limit", ["200"])[0])
+            if q.get("format", [""])[0] == "v2":
+                return self.send_json(200, payload)
+            return self.send_json(200, payload["messages"])
+        if path == "/portal/api/sync-health":
+            return self.send_json(200, sync_health(bid))
         if path == "/portal/api/alerts":
             return self.send_json(200, admin_alerts(bid))
         if path == "/portal/api/profile":
@@ -2472,7 +2724,7 @@ class Handler(BaseHTTPRequestHandler):
                 publish("guest_updated", bid, {"guest": guest})
                 return self.send_json(200, {"ok": True, "profile": guest_profile(bid, guest)})
             if path == "/portal/api/reply":
-                guest, text = data.get("guest", ""), (data.get("text") or "").strip()
+                guest, text = norm_guest(data.get("guest", "")), (data.get("text") or "").strip()
                 if not guest or not text:
                     return self.send_json(400, {"error": "guest and text required"})
                 with _db_lock, db() as conn:
@@ -3134,8 +3386,8 @@ async function openThread(bid,guest){
   if(_box&&!_box.value)_box.value=localStorage.getItem('sw_admin_draft')||'';
   rtRenderThread(); /* show anything already known instantly, never blank-wipe */
   try{
-    const rows=await api(`/admin/api/thread?business_id=${bid}&guest=${encodeURIComponent(guest)}`);
-    rtMergeRows(bid,guest,rows,seq); /* merge; stale response ignored */
+    const d=await api(`/admin/api/thread?format=v2&limit=200&business_id=${bid}&guest=${encodeURIComponent(guest)}`);
+    if(rtMergeRows(bid,guest,(d&&d.messages)||d||[],seq)&&d&&d.events)rtMergeEvents(bid,guest,d.events);
   }catch(e){toast('Could not load thread: '+e.message,true);}
 }
 const QUICK={apology:"We're very sorry about this experience. Thank you for telling us — our manager is looking into it right now and we will make it right.",
@@ -3407,15 +3659,40 @@ async function rtPollThread(force){
   const a=window.rtAdapter;if(!a||!a.currentKey)return;
   if(document.hidden&&!force)return;
   const [bid,guest]=a.currentKey();if(!guest)return;
-  const ids=[...RT.thread.msgs.keys()].filter(x=>typeof x==='number');
-  const since=ids.length?Math.max(0,Math.max(...ids)-8):0;
   try{
-    const rows=await api(a.apiBase+'/thread?guest='+encodeURIComponent(guest)+
-      '&since_id='+since+(a.isAdmin?'&business_id='+bid:''));
+    /* Authoritative reconciliation: fetch the latest window + events and
+       merge by id. If SSE missed anything, this catches it within 2.5s.
+       Merge-only: never wipes, never blinks when unchanged. */
+    const d=await api(a.apiBase+'/thread?format=v2&limit=200&guest='+
+      encodeURIComponent(guest)+(a.isAdmin?'&business_id='+bid:''));
     RT.lastPoll=new Date();
-    if(rtMergeRows(bid,guest,rows,null))rtMarkSync();
-    else rtSyncWarn('sync merge mismatch — reopen the chat');
+    const rows=(d&&d.messages)||d||[];
+    const ok=rtMergeRows(bid,guest,rows,null);
+    if(d&&d.events)rtMergeEvents(bid,guest,d.events);
+    if(d&&d.meta){RT.syncMeta=d.meta;
+      const clientCount=[...RT.thread.msgs.keys()]
+        .filter(x=>typeof x==='number'&&x>=(d.meta.oldest_id||0)).length;
+      RT.syncInfo={server:d.meta.server_count,window:d.meta.window_count,
+        client:clientCount,lastId:d.meta.last_message_id,
+        lastGuestAt:d.meta.last_guest_at,at:new Date().toISOString()};
+      if(clientCount<d.meta.window_count){
+        /* mismatch: one full refetch merge (already have window; force render) */
+        RT.renderSig='';rtRenderThread();
+      }
+    }
+    if(ok)rtMarkSync();else rtSyncWarn('sync merge mismatch — reopen the chat');
   }catch(e){RT.lastPoll=new Date();rtSyncWarn('sync failed: '+(e.message||e));}
+}
+function rtMergeEvents(bid,guest,events){
+  (events||[]).forEach(ev=>{
+    const id='ev'+ev.id;
+    if(RT.thread.key!==rtKey(bid,guest))return;
+    const prev=RT.thread.msgs.get(id);
+    const row={id,role:'event',text:ev.detail||ev.event_type,detail:ev.detail,
+      event_type:ev.event_type,author_name:ev.actor_name,created_at:ev.created_at};
+    if(!prev||prev.text!==row.text){RT.thread.msgs.set(id,{...(prev||{}),...row});
+      RT.lastMergeChanged=true;rtRenderThread();}
+  });
 }
 
 function rtSetStatus(on){
@@ -3541,16 +3818,24 @@ function rtBeginThread(bid,guest){
     RT.renderSig='';RT.threadScrollTop=null;RT.threadNearBottom=true;RT.firstPaintScroll=true;}
   return ++RT.thread.seq;
 }
+function rtSortKey(m){
+  /* Server message id is the ordering truth. Events (evNN) and temp
+     bubbles interleave by timestamp. Never sort a real message by a
+     missing created_at (that sank live SSE bubbles to the top). */
+  const t=m.created_at?new Date(m.created_at).getTime():(m._ts||0);
+  if(typeof m.id==='number')return [t||m.id*1000,m.id];
+  if(typeof m.id==='string'&&m.id.startsWith('ev'))return [t,parseInt(m.id.slice(2))||0];
+  return [t||Date.now(),1e15+(m._ts||0)];
+}
 function rtSortedMsgs(){
   return [...RT.thread.msgs.values()].sort((a,b)=>{
-    const at=a.created_at?new Date(a.created_at).getTime():(a._ts||0);
-    const bt=b.created_at?new Date(b.created_at).getTime():(b._ts||0);
-    if(at!==bt)return at-bt;
-    const ai=typeof a.id==='number'?a.id:1e15+(a._ts||0);
-    const bi=typeof b.id==='number'?b.id:1e15+(b._ts||0);
-    return ai-bi;});
+    const ka=rtSortKey(a),kb=rtSortKey(b);
+    if(typeof a.id==='number'&&typeof b.id==='number')return a.id-b.id;
+    return ka[0]-kb[0]||ka[1]-kb[1];});
 }
-const RT_MSG_FIELDS=['role','text','status','_status','risk','issue','error_code','error_message','created_at','manual_mode','wa_message_id','author_name','author_key'];
+function rtCleanMsg(msg){const o={};Object.keys(msg||{}).forEach(k=>{
+  if(msg[k]!==undefined)o[k]=msg[k];});return o;}
+const RT_MSG_FIELDS=['role','text','status','_status','risk','issue','error_code','error_message','created_at','manual_mode','wa_message_id','author_name','author_key','msg_type','detail','event_type'];
 function rtMsgChanged(prev,msg){
   if(!prev||!Object.keys(prev).length)return true;
   return RT_MSG_FIELDS.some(f=>msg[f]!==undefined&&prev[f]!==msg[f]);
@@ -3563,7 +3848,7 @@ function rtUpsertMsg(bid,guest,msg){
   if(id==null)return false;
   const prev=RT.thread.msgs.get(id);
   const changed=rtMsgChanged(prev,msg);
-  RT.thread.msgs.set(id,{...(prev||{}),...msg,id});
+  RT.thread.msgs.set(id,{...(prev||{}),...rtCleanMsg(msg),id});
   RT.lastMergeChanged=changed;
   if(changed)rtRenderThread(); /* identical re-delivery: zero DOM work, no blink */
   return true;
@@ -3579,27 +3864,37 @@ function rtMergeRows(bid,guest,rows,seq){
   (rows||[]).forEach(m=>{if(m&&m.id!=null){
     const prev=RT.thread.msgs.get(m.id);
     if(rtMsgChanged(prev,m))changed=true;
-    RT.thread.msgs.set(m.id,{...(prev||{}),...m});}});
+    RT.thread.msgs.set(m.id,{...(prev||{}),...rtCleanMsg(m)});}});
   RT.lastMergeChanged=changed;
   if(changed)rtRenderThread(); /* poll with nothing new: no re-render, no blink */
   return true;
 }
+function rtTicks(st){
+  if(st==='sending')return '◷ Sending…';
+  if(st==='sent')return '✓ Sent';
+  if(st==='delivered')return '✓✓ Delivered';
+  if(st==='read')return '✓✓ Read';
+  if(st==='failed')return '⚠ Failed';
+  if(st==='internal')return '🔒 Internal';
+  return '';
+}
 function rtBubbleMeta(m){
-  const who=m.role==='user'?'Guest':m.role==='manual'?'You (manual)':'ServeWisely AI';
-  let meta=who+(m.risk!=null?' · '+m.risk+'% risk':'')+(m.issue&&m.issue!=='No issue'?' · '+m.issue:'');
+  if(m.role==='event')return m.text||'';
+  const who=m.role==='user'?'Guest':m.role==='note'?('📝 '+(m.author_name||'Team')+' · internal note')
+    :m.role==='manual'?('↩️ '+(m.author_name||'You')+' replied'):'🤖 ServeWisely AI';
+  let meta=who+(m.risk!=null&&m.role==='user'?' · '+m.risk+'% risk':'')+
+    (m.issue&&m.issue!=='No issue'&&m.role==='user'?' · '+m.issue:'');
   const st=m._status||m.status;
-  if(m.role!=='user'){
-    if(st==='sending')meta+=' · Sending…';
-    else if(st==='failed')meta+=' · ⚠ Failed'+(m.error_message?' — '+m.error_message:'')+
+  if(m.role!=='user'&&m.role!=='note'){
+    const t=rtTicks(st);if(t)meta+=' · '+t;
+    if(st==='failed')meta+=(m.error_message?' — '+m.error_message:'')+
       (m.error_code?' (code '+m.error_code+')':'');
-    else if(st==='sent')meta+=' · ✓✓ Sent';
-    else meta+=' · status unknown';
   }
   return meta;
 }
 function rtMsgSig(m){
   return [m.id,m.role,m.text,m._status||m.status||'',m.risk??'',m.issue||'',
-    m.error_code||'',m.error_message||'',m.created_at||''].join('|');
+    m.error_code||'',m.error_message||'',m.created_at||'',m.author_name||'',m.msg_type||''].join('|');
 }
 function rtThreadSig(msgs){
   return RT.thread.key+'#'+msgs.map(rtMsgSig).join('~')+
@@ -3607,6 +3902,7 @@ function rtThreadSig(msgs){
     'u'+(RT.unreadFrom??'');
 }
 function rtBubbleInner(m){
+  if(m.role==='event')return '<span class="sys-pill">'+esc(m.text||'')+'</span>';
   const st=m._status||m.status;
   const retry=st==='failed'
     ?' <button class="btn ghost sm" style="padding:2px 10px;margin-left:6px" onclick="rtRetrySend(\''+esc(String(m.id))+'\')">↻ Retry</button>':'';
@@ -3645,7 +3941,7 @@ function rtRenderThread(){
         pre+='<div class="date-sep" data-sep="day-'+esc(day)+'">'+esc(rtDayLabel(m))+'</div>';}
       if(RT.unreadFrom!=null&&m.id===RT.unreadFrom)
         pre+='<div class="unread-sep" data-sep="unread">New messages</div>';
-      return pre+'<div class="bubble '+esc(m.role)+'" data-mid="'+esc(String(m.id))+
+      return pre+'<div class="bubble '+esc(m.role)+((m.risk||0)>=85?' risk-critical':(m.risk||0)>=60?' risk-high':'')+(((m._status||m.status)==='read')?' is-read':'')+'" data-mid="'+esc(String(m.id))+
         '" data-sig="'+esc(rtMsgSig(m))+'">'+rtBubbleInner(m)+'</div>';
     }).join(''):'<div class="empty" data-rt-empty>No messages yet.</div>';
     th.dataset.rtKey=String(RT.thread.key);
@@ -3666,7 +3962,7 @@ function rtRenderThread(){
       let el=existing.get(mid);
       if(!el){
         el=document.createElement('div');
-        el.className='bubble '+m.role+' rt-new'; /* animation once, only for new */
+        el.className='bubble '+m.role+((m.risk||0)>=85?' risk-critical':(m.risk||0)>=60?' risk-high':'')+(((m._status||m.status)==='read')?' is-read':'')+' rt-new';
         el.dataset.mid=mid;el.dataset.sig=msig;
         el.innerHTML=rtBubbleInner(m);
         el.addEventListener('animationend',()=>el.classList.remove('rt-new'),{once:true});
@@ -3691,7 +3987,7 @@ function rtRenderThread(){
         appended=true;if(m.role==='manual')appendedOwn=true;changed=true;
       }else if(el.dataset.sig!==msig){
         el.dataset.sig=msig;
-        el.className='bubble '+m.role; /* status/meta patch in place, no animation */
+        el.className='bubble '+m.role+((m.risk||0)>=85?' risk-critical':(m.risk||0)>=60?' risk-high':'')+(((m._status||m.status)==='read')?' is-read':'');
         el.innerHTML=rtBubbleInner(m);
         changed=true;
       }
@@ -3700,6 +3996,19 @@ function rtRenderThread(){
     if(!msgs.length&&!th.querySelector('[data-rt-empty]')){
       const e=document.createElement('div');e.className='empty';e.dataset.rtEmpty='1';
       e.textContent='No messages yet.';th.insertBefore(e,tail);changed=true;
+    }
+  }
+  /* Reorder guard: if DOM order != sorted order (e.g. a bubble was first
+     painted from SSE before its timestamp arrived), move nodes to match.
+     No-op when already correct, so idle screen never moves. */
+  if(sameThread){
+    const domIds=[...th.querySelectorAll('.bubble[data-mid]')].map(e=>e.dataset.mid);
+    const wantIds=msgs.map(m=>String(m.id));
+    if(domIds.join(',')!==wantIds.join(',')){
+      const tailEl=th.querySelector('#rtManualNote,#rtAnalyzing,#rtTyping,#rtClear');
+      msgs.forEach(m=>{const el=th.querySelector('.bubble[data-mid="'+CSS.escape(String(m.id))+'"]');
+        if(el)th.insertBefore(el,tailEl);});
+      changed=true;
     }
   }
   /* Tail markers: create once, keep node (CSS typing animation never restarts). */
@@ -4960,8 +5269,8 @@ async function openGuest(guest){
     renderPage();}
   drawThread();renderConvList();
   try{
-    const rows=await api('/portal/api/thread?guest='+encodeURIComponent(guest));
-    if(rtMergeRows(MY_BID,guest,rows,seq)){threadRows=rtSortedMsgs();drawThread();}
+    const d=await api('/portal/api/thread?format=v2&limit=200&guest='+encodeURIComponent(guest));
+    if(rtMergeRows(MY_BID,guest,(d&&d.messages)||d||[],seq)){if(d&&d.events)rtMergeEvents(MY_BID,guest,d.events);threadRows=rtSortedMsgs();drawThread();}
   }catch(e){toast('Could not load chat: '+e.message,true);}
 }
 function drawThread(){
@@ -5274,15 +5583,40 @@ async function rtPollThread(force){
   const a=window.rtAdapter;if(!a||!a.currentKey)return;
   if(document.hidden&&!force)return;
   const [bid,guest]=a.currentKey();if(!guest)return;
-  const ids=[...RT.thread.msgs.keys()].filter(x=>typeof x==='number');
-  const since=ids.length?Math.max(0,Math.max(...ids)-8):0;
   try{
-    const rows=await api(a.apiBase+'/thread?guest='+encodeURIComponent(guest)+
-      '&since_id='+since+(a.isAdmin?'&business_id='+bid:''));
+    /* Authoritative reconciliation: fetch the latest window + events and
+       merge by id. If SSE missed anything, this catches it within 2.5s.
+       Merge-only: never wipes, never blinks when unchanged. */
+    const d=await api(a.apiBase+'/thread?format=v2&limit=200&guest='+
+      encodeURIComponent(guest)+(a.isAdmin?'&business_id='+bid:''));
     RT.lastPoll=new Date();
-    if(rtMergeRows(bid,guest,rows,null))rtMarkSync();
-    else rtSyncWarn('sync merge mismatch — reopen the chat');
+    const rows=(d&&d.messages)||d||[];
+    const ok=rtMergeRows(bid,guest,rows,null);
+    if(d&&d.events)rtMergeEvents(bid,guest,d.events);
+    if(d&&d.meta){RT.syncMeta=d.meta;
+      const clientCount=[...RT.thread.msgs.keys()]
+        .filter(x=>typeof x==='number'&&x>=(d.meta.oldest_id||0)).length;
+      RT.syncInfo={server:d.meta.server_count,window:d.meta.window_count,
+        client:clientCount,lastId:d.meta.last_message_id,
+        lastGuestAt:d.meta.last_guest_at,at:new Date().toISOString()};
+      if(clientCount<d.meta.window_count){
+        /* mismatch: one full refetch merge (already have window; force render) */
+        RT.renderSig='';rtRenderThread();
+      }
+    }
+    if(ok)rtMarkSync();else rtSyncWarn('sync merge mismatch — reopen the chat');
   }catch(e){RT.lastPoll=new Date();rtSyncWarn('sync failed: '+(e.message||e));}
+}
+function rtMergeEvents(bid,guest,events){
+  (events||[]).forEach(ev=>{
+    const id='ev'+ev.id;
+    if(RT.thread.key!==rtKey(bid,guest))return;
+    const prev=RT.thread.msgs.get(id);
+    const row={id,role:'event',text:ev.detail||ev.event_type,detail:ev.detail,
+      event_type:ev.event_type,author_name:ev.actor_name,created_at:ev.created_at};
+    if(!prev||prev.text!==row.text){RT.thread.msgs.set(id,{...(prev||{}),...row});
+      RT.lastMergeChanged=true;rtRenderThread();}
+  });
 }
 
 function rtSetStatus(on){
@@ -5408,16 +5742,24 @@ function rtBeginThread(bid,guest){
     RT.renderSig='';RT.threadScrollTop=null;RT.threadNearBottom=true;RT.firstPaintScroll=true;}
   return ++RT.thread.seq;
 }
+function rtSortKey(m){
+  /* Server message id is the ordering truth. Events (evNN) and temp
+     bubbles interleave by timestamp. Never sort a real message by a
+     missing created_at (that sank live SSE bubbles to the top). */
+  const t=m.created_at?new Date(m.created_at).getTime():(m._ts||0);
+  if(typeof m.id==='number')return [t||m.id*1000,m.id];
+  if(typeof m.id==='string'&&m.id.startsWith('ev'))return [t,parseInt(m.id.slice(2))||0];
+  return [t||Date.now(),1e15+(m._ts||0)];
+}
 function rtSortedMsgs(){
   return [...RT.thread.msgs.values()].sort((a,b)=>{
-    const at=a.created_at?new Date(a.created_at).getTime():(a._ts||0);
-    const bt=b.created_at?new Date(b.created_at).getTime():(b._ts||0);
-    if(at!==bt)return at-bt;
-    const ai=typeof a.id==='number'?a.id:1e15+(a._ts||0);
-    const bi=typeof b.id==='number'?b.id:1e15+(b._ts||0);
-    return ai-bi;});
+    const ka=rtSortKey(a),kb=rtSortKey(b);
+    if(typeof a.id==='number'&&typeof b.id==='number')return a.id-b.id;
+    return ka[0]-kb[0]||ka[1]-kb[1];});
 }
-const RT_MSG_FIELDS=['role','text','status','_status','risk','issue','error_code','error_message','created_at','manual_mode','wa_message_id','author_name','author_key'];
+function rtCleanMsg(msg){const o={};Object.keys(msg||{}).forEach(k=>{
+  if(msg[k]!==undefined)o[k]=msg[k];});return o;}
+const RT_MSG_FIELDS=['role','text','status','_status','risk','issue','error_code','error_message','created_at','manual_mode','wa_message_id','author_name','author_key','msg_type','detail','event_type'];
 function rtMsgChanged(prev,msg){
   if(!prev||!Object.keys(prev).length)return true;
   return RT_MSG_FIELDS.some(f=>msg[f]!==undefined&&prev[f]!==msg[f]);
@@ -5430,7 +5772,7 @@ function rtUpsertMsg(bid,guest,msg){
   if(id==null)return false;
   const prev=RT.thread.msgs.get(id);
   const changed=rtMsgChanged(prev,msg);
-  RT.thread.msgs.set(id,{...(prev||{}),...msg,id});
+  RT.thread.msgs.set(id,{...(prev||{}),...rtCleanMsg(msg),id});
   RT.lastMergeChanged=changed;
   if(changed)rtRenderThread(); /* identical re-delivery: zero DOM work, no blink */
   return true;
@@ -5446,27 +5788,37 @@ function rtMergeRows(bid,guest,rows,seq){
   (rows||[]).forEach(m=>{if(m&&m.id!=null){
     const prev=RT.thread.msgs.get(m.id);
     if(rtMsgChanged(prev,m))changed=true;
-    RT.thread.msgs.set(m.id,{...(prev||{}),...m});}});
+    RT.thread.msgs.set(m.id,{...(prev||{}),...rtCleanMsg(m)});}});
   RT.lastMergeChanged=changed;
   if(changed)rtRenderThread(); /* poll with nothing new: no re-render, no blink */
   return true;
 }
+function rtTicks(st){
+  if(st==='sending')return '◷ Sending…';
+  if(st==='sent')return '✓ Sent';
+  if(st==='delivered')return '✓✓ Delivered';
+  if(st==='read')return '✓✓ Read';
+  if(st==='failed')return '⚠ Failed';
+  if(st==='internal')return '🔒 Internal';
+  return '';
+}
 function rtBubbleMeta(m){
-  const who=m.role==='user'?'Guest':m.role==='manual'?'You (manual)':'ServeWisely AI';
-  let meta=who+(m.risk!=null?' · '+m.risk+'% risk':'')+(m.issue&&m.issue!=='No issue'?' · '+m.issue:'');
+  if(m.role==='event')return m.text||'';
+  const who=m.role==='user'?'Guest':m.role==='note'?('📝 '+(m.author_name||'Team')+' · internal note')
+    :m.role==='manual'?('↩️ '+(m.author_name||'You')+' replied'):'🤖 ServeWisely AI';
+  let meta=who+(m.risk!=null&&m.role==='user'?' · '+m.risk+'% risk':'')+
+    (m.issue&&m.issue!=='No issue'&&m.role==='user'?' · '+m.issue:'');
   const st=m._status||m.status;
-  if(m.role!=='user'){
-    if(st==='sending')meta+=' · Sending…';
-    else if(st==='failed')meta+=' · ⚠ Failed'+(m.error_message?' — '+m.error_message:'')+
+  if(m.role!=='user'&&m.role!=='note'){
+    const t=rtTicks(st);if(t)meta+=' · '+t;
+    if(st==='failed')meta+=(m.error_message?' — '+m.error_message:'')+
       (m.error_code?' (code '+m.error_code+')':'');
-    else if(st==='sent')meta+=' · ✓✓ Sent';
-    else meta+=' · status unknown';
   }
   return meta;
 }
 function rtMsgSig(m){
   return [m.id,m.role,m.text,m._status||m.status||'',m.risk??'',m.issue||'',
-    m.error_code||'',m.error_message||'',m.created_at||''].join('|');
+    m.error_code||'',m.error_message||'',m.created_at||'',m.author_name||'',m.msg_type||''].join('|');
 }
 function rtThreadSig(msgs){
   return RT.thread.key+'#'+msgs.map(rtMsgSig).join('~')+
@@ -5474,6 +5826,7 @@ function rtThreadSig(msgs){
     'u'+(RT.unreadFrom??'');
 }
 function rtBubbleInner(m){
+  if(m.role==='event')return '<span class="sys-pill">'+esc(m.text||'')+'</span>';
   const st=m._status||m.status;
   const retry=st==='failed'
     ?' <button class="btn ghost sm" style="padding:2px 10px;margin-left:6px" onclick="rtRetrySend(\''+esc(String(m.id))+'\')">↻ Retry</button>':'';
@@ -5512,7 +5865,7 @@ function rtRenderThread(){
         pre+='<div class="date-sep" data-sep="day-'+esc(day)+'">'+esc(rtDayLabel(m))+'</div>';}
       if(RT.unreadFrom!=null&&m.id===RT.unreadFrom)
         pre+='<div class="unread-sep" data-sep="unread">New messages</div>';
-      return pre+'<div class="bubble '+esc(m.role)+'" data-mid="'+esc(String(m.id))+
+      return pre+'<div class="bubble '+esc(m.role)+((m.risk||0)>=85?' risk-critical':(m.risk||0)>=60?' risk-high':'')+(((m._status||m.status)==='read')?' is-read':'')+'" data-mid="'+esc(String(m.id))+
         '" data-sig="'+esc(rtMsgSig(m))+'">'+rtBubbleInner(m)+'</div>';
     }).join(''):'<div class="empty" data-rt-empty>No messages yet.</div>';
     th.dataset.rtKey=String(RT.thread.key);
@@ -5533,7 +5886,7 @@ function rtRenderThread(){
       let el=existing.get(mid);
       if(!el){
         el=document.createElement('div');
-        el.className='bubble '+m.role+' rt-new'; /* animation once, only for new */
+        el.className='bubble '+m.role+((m.risk||0)>=85?' risk-critical':(m.risk||0)>=60?' risk-high':'')+(((m._status||m.status)==='read')?' is-read':'')+' rt-new';
         el.dataset.mid=mid;el.dataset.sig=msig;
         el.innerHTML=rtBubbleInner(m);
         el.addEventListener('animationend',()=>el.classList.remove('rt-new'),{once:true});
@@ -5558,7 +5911,7 @@ function rtRenderThread(){
         appended=true;if(m.role==='manual')appendedOwn=true;changed=true;
       }else if(el.dataset.sig!==msig){
         el.dataset.sig=msig;
-        el.className='bubble '+m.role; /* status/meta patch in place, no animation */
+        el.className='bubble '+m.role+((m.risk||0)>=85?' risk-critical':(m.risk||0)>=60?' risk-high':'')+(((m._status||m.status)==='read')?' is-read':'');
         el.innerHTML=rtBubbleInner(m);
         changed=true;
       }
@@ -5567,6 +5920,19 @@ function rtRenderThread(){
     if(!msgs.length&&!th.querySelector('[data-rt-empty]')){
       const e=document.createElement('div');e.className='empty';e.dataset.rtEmpty='1';
       e.textContent='No messages yet.';th.insertBefore(e,tail);changed=true;
+    }
+  }
+  /* Reorder guard: if DOM order != sorted order (e.g. a bubble was first
+     painted from SSE before its timestamp arrived), move nodes to match.
+     No-op when already correct, so idle screen never moves. */
+  if(sameThread){
+    const domIds=[...th.querySelectorAll('.bubble[data-mid]')].map(e=>e.dataset.mid);
+    const wantIds=msgs.map(m=>String(m.id));
+    if(domIds.join(',')!==wantIds.join(',')){
+      const tailEl=th.querySelector('#rtManualNote,#rtAnalyzing,#rtTyping,#rtClear');
+      msgs.forEach(m=>{const el=th.querySelector('.bubble[data-mid="'+CSS.escape(String(m.id))+'"]');
+        if(el)th.insertBefore(el,tailEl);});
+      changed=true;
     }
   }
   /* Tail markers: create once, keep node (CSS typing animation never restarts). */
@@ -6920,8 +7286,153 @@ window.__swTeam={loadTeam,refreshMeta,decorateConvList};
 })();
 </script>
 """
-ADMIN_HTML = ADMIN_HTML.replace("</body>", TEAM_OVERLAY + "</body>")
-PORTAL_HTML = PORTAL_HTML.replace("</body>", TEAM_OVERLAY + "</body>")
+
+# ------------------------------------------------------------ v13 sync + UX overlay
+V13_OVERLAY = r"""
+<style>
+.thread{background:radial-gradient(600px 300px at 20% 0%,rgba(20,211,162,.07),transparent 60%),radial-gradient(500px 260px at 90% 100%,rgba(56,189,248,.06),transparent 60%)}
+.bubble{border-radius:16px!important;box-shadow:0 2px 10px rgba(0,0,0,.18);line-height:1.45;max-width:76%}
+.bubble.user{border-bottom-left-radius:5px!important}
+.bubble.assistant,.bubble.manual{border-bottom-right-radius:5px!important}
+.bubble.risk-high{outline:1.5px solid rgba(245,158,11,.65)}
+.bubble.risk-critical{outline:1.5px solid rgba(239,68,68,.8)}
+.bubble.is-read small{color:#7dd3fc!important}
+.bubble.event{background:transparent!important;box-shadow:none!important;float:none!important;clear:both;text-align:center;max-width:100%!important;margin:8px auto!important;padding:0!important}
+.sys-pill{display:inline-block;background:rgba(148,163,184,.16);border:1px solid rgba(148,163,184,.25);color:var(--muted,#93a4c4);font-size:12px;padding:4px 12px;border-radius:999px}
+.bubble.note{background:rgba(250,204,21,.12)!important;border:1px dashed rgba(250,204,21,.5)}
+.date-sep{position:sticky;top:6px;z-index:3;width:fit-content;margin:10px auto;padding:3px 12px;border-radius:999px;background:rgba(15,23,42,.85);border:1px solid var(--line,#223254);font-size:12px;color:var(--muted,#93a4c4)}
+mark.rt-hit{background:#facc15;color:#111;border-radius:3px;padding:0 1px}
+.v13-bar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.v13-bar .chip{cursor:pointer}
+.v13-bar .chip.on{background:var(--accent,#14d3a2);color:#04241b;font-weight:800}
+#v13Emoji{position:absolute;bottom:64px;left:10px;z-index:60;background:var(--panel,#111a2e);border:1px solid var(--line,#223254);border-radius:14px;padding:10px;box-shadow:0 24px 60px rgba(0,0,0,.55);max-width:320px}
+#v13Emoji button{font-size:20px;background:none;border:0;cursor:pointer;padding:4px;border-radius:8px}
+#v13Emoji button:hover{background:rgba(148,163,184,.2)}
+@media(max-width:820px){.bubble{max-width:88%}}
+</style>
+<script>
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var API=IS_ADMIN?'/admin/api':'/portal/api';
+var filter=localStorage.getItem('sw_v13_filter')||'active';
+function $(id){return document.getElementById(id);}
+function token(){return localStorage.getItem(IS_ADMIN?'sw_admin_token':'sw_portal_token')||'';}
+function api(path,opts){opts=opts||{};opts.headers=Object.assign({'Content-Type':'application/json','Authorization':'Bearer '+token()},opts.headers||{});
+  return fetch(path,opts).then(function(r){return r.json().catch(function(){return{};}).then(function(d){if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d;});});}
+function openGuestNum(){
+  try{ if(IS_ADMIN){var g=JSON.parse(localStorage.getItem('sw_admin_guest')||'null');if(g&&g.guest)return g;}
+    else{var p=localStorage.getItem('sw_portal_guest');if(p)return{guest:p};} }catch(_){}
+  return null;}
+function convOf(guest){try{return (typeof convs!=='undefined'?convs:[]).find(function(c){return c.guest_number===guest;})||{};}catch(_){return{};}}
+function decorateComposer(){
+  var box=$(IS_ADMIN?'manualText':'replyText'); if(!box||box.dataset.v13)return;
+  box.dataset.v13='1';
+  var wrap=box.parentElement; if(wrap)wrap.style.position='relative';
+  var bar=document.createElement('div');bar.className='v13-bar';bar.id='v13ComposerBar';
+  bar.innerHTML='<button type="button" class="btn ghost sm" id="v13EmojiBtn" title="Emoji">😊</button>'+
+    '<button type="button" class="btn ghost sm" title="Media sending is coming soon" disabled>📎</button>'+
+    '<input id="v13ThreadSearch" placeholder="🔎 Search in this chat…" style="flex:1;min-width:140px;padding:7px 10px;border-radius:10px">'+
+    '<span id="v13Count" style="color:var(--muted,#93a4c4);font-size:12px"></span>'+
+    '<span id="v13Window" style="font-size:12px"></span>'+
+    '<button type="button" class="btn ghost sm" id="v13Pin" title="Pin chat">📌 Pin</button>'+
+    '<button type="button" class="btn ghost sm" id="v13Archive" title="Archive chat">🗄️ Archive</button>';
+  if(wrap&&wrap.parentElement)wrap.parentElement.insertBefore(bar,wrap);
+  var count=$('v13Count');
+  function upd(){var t=''+box.value.length+' / 4096';if(count&&count.textContent!==t)count.textContent=t;}
+  box.addEventListener('input',upd);upd();
+  var eb=$('v13EmojiBtn');
+  if(eb)eb.onclick=function(){
+    var old=$('v13Emoji'); if(old){old.remove();return;}
+    var d=document.createElement('div');d.id='v13Emoji';
+    d.innerHTML=['😊','😂','🙏','❤️','👍','🎉','⭐','🍽️','☕','🎂','✅','⏰','📍','💚','🔥','👋','😋','🥘','🍔','🍕'].map(function(e){
+      return '<button type="button">'+e+'</button>';}).join('');
+    (wrap||document.body).appendChild(d);
+    d.querySelectorAll('button').forEach(function(b){b.onclick=function(){
+      box.value+=b.textContent;box.focus();upd();d.remove();};});
+  };
+  var search=$('v13ThreadSearch');
+  if(search)search.addEventListener('input',function(){
+    var q=search.value.trim().toLowerCase();
+    document.querySelectorAll('#thread .bubble[data-mid]').forEach(function(el){
+      el.querySelectorAll('mark.rt-hit').forEach(function(m){m.replaceWith(m.textContent);});
+      if(!q){el.style.opacity='';return;}
+      var hit=el.textContent.toLowerCase().includes(q);
+      el.style.opacity=hit?'':'0.35';
+      if(hit){var node=el.childNodes[0];
+        if(node&&node.nodeType===3){var i=node.textContent.toLowerCase().indexOf(q);
+          if(i>=0){var r=document.createRange();r.setStart(node,i);r.setEnd(node,i+q.length);
+            var mk=document.createElement('mark');mk.className='rt-hit';
+            try{r.surroundContents(mk);}catch(_){}}}}
+    });
+  });
+  function chatToggle(kind){
+    var g=openGuestNum(); if(!g||!g.guest)return;
+    var c=convOf(g.guest); var cur=kind==='pin'?!!c.pinned:!!c.archived;
+    var body={guest:g.guest,value:!cur}; if(IS_ADMIN)body.business_id=g.bid||c.business_id;
+    api(API+'/chat/'+kind,{method:'POST',body:JSON.stringify(body)}).then(function(){
+      c[kind==='pin'?'pinned':'archived']=!cur; lastListSig='';decorateList(true);
+      if(window.toast)toast(!cur?(kind==='pin'?'Chat pinned 📌':'Chat archived 🗄️'):(kind==='pin'?'Chat unpinned':'Chat unarchived'));
+    }).catch(function(e){if(window.toast)toast(e.message,true);});
+  }
+  var pin=$('v13Pin'),arc=$('v13Archive');
+  if(pin)pin.onclick=function(){chatToggle('pin');};
+  if(arc)arc.onclick=function(){chatToggle('archive');};
+}
+function tickWindow(){
+  var el=$('v13Window'); if(!el)return;
+  var meta=window.RT&&RT.syncMeta; var txt='';
+  if(meta&&meta.last_guest_at){
+    var exp=new Date(meta.last_guest_at).getTime()+24*3600*1000;
+    var left=exp-Date.now();
+    if(left>0){var h=Math.floor(left/3600000),m=Math.floor(left%3600000/60000);
+      txt='🟢 24h window: '+h+'h '+m+'m left';}
+    else txt='🔴 24h window closed — use a template';
+  }
+  if(el.textContent!==txt)el.textContent=txt;
+  var g=openGuestNum(); var pin=$('v13Pin'),arc=$('v13Archive');
+  if(g&&g.guest){var c=convOf(g.guest);
+    if(pin){var pt=c.pinned?'📌 Unpin':'📌 Pin';if(pin.textContent!==pt)pin.textContent=pt;}
+    if(arc){var at=c.archived?'🗄️ Unarchive':'🗄️ Archive';if(arc.textContent!==at)arc.textContent=at;}}
+}
+var lastListSig='';
+function decorateList(force){
+  var list=$('convList'); if(!list)return;
+  var items=[].slice.call(list.querySelectorAll('.guest'));
+  var sig=filter+'|'+items.map(function(e){return e.textContent.slice(0,60);}).join('~');
+  if(!force&&sig===lastListSig)return; lastListSig=sig;
+  if(!$('v13Filters')){
+    var bar=document.createElement('div');bar.className='v13-bar';bar.id='v13Filters';
+    var labels={active:'Active',pinned:'📌 Pinned',archived:'🗄️ Archived',all:'All'};
+    bar.innerHTML=['active','pinned','archived','all'].map(function(f){
+      return '<button type="button" class="chip'+(filter===f?' on':'')+'" data-f="'+f+'">'+labels[f]+'</button>';}).join('');
+    list.parentElement.insertBefore(bar,list);
+    bar.querySelectorAll('.chip').forEach(function(ch){ch.onclick=function(){
+      filter=ch.dataset.f;localStorage.setItem('sw_v13_filter',filter);
+      bar.querySelectorAll('.chip').forEach(function(x){x.classList.toggle('on',x===ch);});
+      lastListSig='';decorateList(true);};});
+  }
+  items.forEach(function(el){
+    var m=el.textContent.match(/\+?(\d{9,15})/); if(!m)return;
+    var c=convOf(m[1]);
+    var show=filter==='all'||(filter==='active'&&!c.archived)||
+      (filter==='pinned'&&c.pinned)||(filter==='archived'&&c.archived);
+    el.style.display=show?'':'none';
+    if(c.pinned&&!el.querySelector('.pin-chip')){
+      var s=document.createElement('span');s.className='pin-chip';s.textContent=' 📌';
+      var name=el.querySelector('.name')||el; name.appendChild(s);}
+  });
+}
+setInterval(function(){decorateComposer();decorateList(false);tickWindow();},1000);
+document.addEventListener('keydown',function(e){
+  if(e.key==='?'&&e.shiftKey&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName)){
+    if(window.toast)toast('Shortcuts: Enter send · Shift+Enter new line · / search · Esc close');}
+});
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", TEAM_OVERLAY + V13_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", TEAM_OVERLAY + V13_OVERLAY + "</body>")
 
 if __name__ == "__main__":
     init_db()
