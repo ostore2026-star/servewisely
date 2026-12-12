@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ServeWisely WhatsApp server v13 — real-time portal, notifications, — super admin + business owner portals.
+"""ServeWisely WhatsApp server v17 — real-time portal, notifications, — super admin + business owner portals.
 
 One server serves many restaurants/cafés/hotels. Each business has its own
 WhatsApp phone_number_id, menu, hours, manager number and AI personality.
@@ -54,6 +54,8 @@ ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "servewisely-admin")
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "") or ("servewisely-session:" + ADMIN_PASSWORD)
 SEED_PHONE_NUMBER_ID = os.environ.get("PHONE_NUMBER_ID", "")
 SEED_MANAGER_NUMBER = os.environ.get("MANAGER_NUMBER", "971562324669")
+GRAPH_BASE = os.environ.get("GRAPH_BASE", "https://graph.facebook.com/v21.0").rstrip("/")
+GROQ_BASE = os.environ.get("GROQ_BASE", "https://api.groq.com/openai/v1").rstrip("/")
 PORT = int(os.environ.get("PORT", "8080"))
 DB_PATH = os.environ.get("DB_PATH") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "servewisely.db")
 
@@ -257,6 +259,21 @@ def init_db():
                 conn.execute(f"ALTER TABLE chat_assignments ADD COLUMN {_col} INTEGER DEFAULT 0")
         if "auto_assign" not in bcols:
             conn.execute("ALTER TABLE businesses ADD COLUMN auto_assign TEXT DEFAULT 'off'")
+        if "auto_pause_on_human_reply" not in bcols:
+            conn.execute("ALTER TABLE businesses ADD COLUMN auto_pause_on_human_reply INTEGER DEFAULT 1")
+        mcols=[r[1] for r in conn.execute("PRAGMA table_info(messages)").fetchall()]
+        for _col,_ddl in [("media_file_id","INTEGER"),("media_mime","TEXT"),
+                          ("media_filename","TEXT"),("media_size","INTEGER"),
+                          ("media_caption","TEXT")]:
+            if _col not in mcols:
+                conn.execute(f"ALTER TABLE messages ADD COLUMN {_col} {_ddl}")
+        conn.execute("""CREATE TABLE IF NOT EXISTS media_files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL,
+            guest_number TEXT, message_id INTEGER, wa_media_id TEXT,
+            mime TEXT, filename TEXT, size INTEGER, data BLOB,
+            direction TEXT DEFAULT 'in', created_at TEXT)""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_media_msg ON media_files(message_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_media_wa ON media_files(wa_media_id)")
         ucols=[r[1] for r in conn.execute("PRAGMA table_info(business_users)").fetchall()]
         if "token_version" not in ucols:
             conn.execute("ALTER TABLE business_users ADD COLUMN token_version INTEGER DEFAULT 1")
@@ -582,16 +599,17 @@ def get_business_by_phone(phone_number_id):
         return dict(row) if row else None
 
 
-def store_message(business_id, guest, role, text, risk=None, issue=None, manual_mode=0, status=None, author=None, wa_inbound_id=None, msg_type="text", media_id=None):
+def store_message(business_id, guest, role, text, risk=None, issue=None, manual_mode=0, status=None, author=None, wa_inbound_id=None, msg_type="text", media_id=None, media_file_id=None, media_mime=None, media_filename=None, media_size=None, media_caption=None):
     author = author or {}
     guest = norm_guest(guest)
     with _db_lock, db() as conn:
         cur = conn.execute(
-            "INSERT INTO messages (business_id,guest_number,role,text,risk,issue,created_at,manual_mode,status,author_type,author_id,author_name,author_key,wa_inbound_id,msg_type,media_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO messages (business_id,guest_number,role,text,risk,issue,created_at,manual_mode,status,author_type,author_id,author_name,author_key,wa_inbound_id,msg_type,media_id,media_file_id,media_mime,media_filename,media_size,media_caption) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (business_id, guest, role, text, risk, issue, now_iso(), 1 if manual_mode else 0,
              status or ("received" if role == "user" else "sending"),
              author.get("type"), author.get("id"), author.get("name"), author.get("key"),
-             wa_inbound_id, msg_type or "text", media_id),
+             wa_inbound_id, msg_type or "text", media_id, media_file_id,
+             media_mime, media_filename, media_size, media_caption),
         )
         return cur.lastrowid
 
@@ -714,20 +732,75 @@ def mark_read(business_id, guest, reader):
                      (business_id, guest, reader, now_iso()))
 
 
+def _like_escape(q):
+    return q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
 def search_messages(q, business_id=None, limit=50):
-    like = f"%{q}%"
-    cond = "(m.text LIKE ? OR m.guest_number LIKE ? OR COALESCE(m.issue,'') LIKE ?)"
-    params = [like, like, like]
-    if business_id:
-        cond += " AND m.business_id=?"
-        params.append(business_id)
+    """Grouped global search: guests/customers, messages, issues/alerts.
+    Root-cause fix: old search only scanned message text, so searching a
+    guest NAME or tag found nothing and results looked broken."""
+    q = (q or "").strip()
+    empty = {"guests": [], "customers": [], "messages": [], "issues": [], "alerts": [], "query": q}
+    if len(q) < 2:
+        return empty
+    like = f"%{_like_escape(q)}%"
+    digits = re.sub(r"\D", "", q)
+    dlike = f"%{digits}%" if digits else like
+    bf = " AND m.business_id=?" if business_id else ""
+    bp = (business_id,) if business_id else ()
+    cbf = " AND c.business_id=?" if business_id else ""
     with _db_lock, db() as conn:
-        rows = conn.execute(
-            f"""SELECT m.*, b.name AS business_name FROM messages m
-                LEFT JOIN businesses b ON b.id=m.business_id
-                WHERE {cond} ORDER BY m.id DESC LIMIT ?""",
-            (*params, limit)).fetchall()
-    return [dict(r) for r in rows]
+        msgs = [dict(r) for r in conn.execute(
+            f"""SELECT m.*, b.name AS business_name, c.name AS guest_name
+                FROM messages m LEFT JOIN businesses b ON b.id=m.business_id
+                LEFT JOIN customers c ON c.business_id=m.business_id AND c.phone=m.guest_number
+                WHERE m.role!='alert' AND (m.text LIKE ? ESCAPE '\\'
+                  OR m.guest_number LIKE ? OR COALESCE(m.issue,'') LIKE ? ESCAPE '\\'
+                  OR COALESCE(c.name,'') LIKE ? ESCAPE '\\'
+                  OR COALESCE(c.tags,'') LIKE ? ESCAPE '\\'){bf}
+                ORDER BY m.id DESC LIMIT ?""",
+            (like, dlike, like, like, like, *bp, limit)).fetchall()]
+        custs = [dict(r) for r in conn.execute(
+            f"""SELECT c.*, b.name AS business_name FROM customers c
+                LEFT JOIN businesses b ON b.id=c.business_id
+                WHERE (c.name LIKE ? ESCAPE '\\' OR c.phone LIKE ?
+                  OR c.email LIKE ? ESCAPE '\\' OR c.tags LIKE ? ESCAPE '\\'
+                  OR c.notes LIKE ? ESCAPE '\\'){cbf}
+                ORDER BY c.last_seen DESC LIMIT 30""",
+            (like, dlike, like, like, like, *bp)).fetchall()]
+        issues = [dict(r) for r in conn.execute(
+            f"""SELECT m.*, b.name AS business_name, c.name AS guest_name
+                FROM messages m LEFT JOIN businesses b ON b.id=m.business_id
+                LEFT JOIN customers c ON c.business_id=m.business_id AND c.phone=m.guest_number
+                WHERE m.role='user' AND COALESCE(m.issue,'')!=''
+                  AND m.issue!='No issue'
+                  AND (m.issue LIKE ? ESCAPE '\\' OR m.text LIKE ? ESCAPE '\\'){bf}
+                ORDER BY m.risk DESC, m.id DESC LIMIT 30""",
+            (like, like, *bp)).fetchall()]
+    # strip any blob-ish fields defensively
+    for group in (msgs, custs, issues):
+        for r in group:
+            r.pop("data", None)
+    guests = []
+    seen = set()
+    for c in custs:
+        key = (c["business_id"], c["phone"])
+        if key in seen: continue
+        seen.add(key)
+        guests.append({"business_id": c["business_id"], "guest_number": c["phone"],
+                       "guest_name": c.get("name") or "", "business_name": c.get("business_name"),
+                       "tags": c.get("tags") or "", "vip": c.get("vip"),
+                       "last_risk": c.get("last_risk"), "last_seen": c.get("last_seen")})
+    for m in msgs:
+        key = (m["business_id"], m["guest_number"])
+        if key in seen: continue
+        seen.add(key)
+        guests.append({"business_id": m["business_id"], "guest_number": m["guest_number"],
+                       "guest_name": m.get("guest_name") or "",
+                       "business_name": m.get("business_name"), "tags": "",
+                       "last_risk": m.get("risk"), "last_seen": m.get("created_at")})
+    return {"guests": guests[:30], "customers": custs, "messages": msgs,
+            "issues": issues, "alerts": issues, "query": q}
 
 
 
@@ -782,7 +855,7 @@ def ai_reply(biz, guest, text):
         "response_format": {"type": "json_object"},
     }
     req = urllib.request.Request(
-        "https://api.groq.com/openai/v1/chat/completions",
+        f"{GROQ_BASE}/chat/completions",
         data=json.dumps(body).encode(),
         headers={
             "Content-Type": "application/json",
@@ -792,7 +865,7 @@ def ai_reply(biz, guest, text):
         method="POST",
     )
     if USE_SURROGATE:
-        add_surrogate_to_request(req, "custom.groq", allowed_hosts=["api.groq.com"])
+        add_surrogate_to_request(req, "custom.groq", allowed_hosts=[urlparse(GROQ_BASE).hostname or "api.groq.com"])
     with urllib.request.urlopen(req, timeout=20) as resp:
         data = json.loads(resp.read())
     return json.loads(data["choices"][0]["message"]["content"])
@@ -815,14 +888,14 @@ def _digits(number):
 
 def _graph_request(method, path, body=None, timeout=15):
     req = urllib.request.Request(
-        f"https://graph.facebook.com/v21.0/{path}",
+        f"{GRAPH_BASE}/{path}",
         data=json.dumps(body).encode() if body is not None else None,
         headers={"Content-Type": "application/json",
                  "Authorization": f"Bearer {WHATSAPP_TOKEN}",
                  "User-Agent": "ServeWisely/7.0"},
         method=method)
     if USE_SURROGATE:
-        add_surrogate_to_request(req, "custom.whatsapp", allowed_hosts=["graph.facebook.com"])
+        add_surrogate_to_request(req, "custom.whatsapp", allowed_hosts=[urlparse(GRAPH_BASE).hostname or "graph.facebook.com"])
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read() or b"{}")
@@ -930,9 +1003,10 @@ def send_whatsapp_template(phone_number_id, to, template="hello_world", language
                          "language": {"code": language or "en_US"}}}
     return _graph_request("POST", f"{phone_number_id}/messages", body)
 
-def deliver_template(biz, guest, template="hello_world", language="en_US"):
+def deliver_template(biz, guest, template="hello_world", language="en_US", actor=None):
     text = f"[Template sent: {template or 'hello_world'}]"
-    mid = store_message(biz["id"], guest, "manual", text, status="sending")
+    mid = store_message(biz["id"], guest, "manual", text, status="sending", author=actor)
+    paused_now = maybe_auto_pause(biz, guest, actor) if actor else False
     publish("manual_reply", biz["id"], {"guest": guest, "text": text, "message_id": mid,
             "business_name": biz["name"], "role": "manual", "status": "sending",
             "template": template})
@@ -944,7 +1018,7 @@ def deliver_template(biz, guest, template="hello_world", language="en_US"):
         publish("delivery_update", biz["id"], {"guest": guest, "message_id": mid,
                 "status": "sent", "wa_message_id": wamid, "kind": "template",
                 "business_name": biz["name"]})
-        return {"ok": True, "status": "sent", "message_id": mid, "wa_message_id": wamid}
+        return {"ok": True, "status": "sent", "message_id": mid, "wa_message_id": wamid, "paused": paused_now or is_paused(biz["id"], guest)}
     except WhatsAppError as exc:
         update_delivery(mid, "failed", error=exc)
         if exc.is_auth:
@@ -956,7 +1030,7 @@ def deliver_template(biz, guest, template="hello_world", language="en_US"):
                 "status": "failed", "error_code": exc.code, "error_message": str(exc),
                 "kind": "template", "business_name": biz["name"]})
         return {"ok": False, "status": "failed", "message_id": mid,
-                "error_code": exc.code, "error": str(exc)}
+                "error_code": exc.code, "error": str(exc), "paused": paused_now or is_paused(biz["id"], guest)}
 
 def deliver_outgoing(biz, guest, message_id, text, kind="reply"):
     """Attempt WhatsApp delivery for an already-stored outgoing message.
@@ -1356,7 +1430,7 @@ def business_login_info(conn, business_id):
 
 BIZ_FIELDS = ["name", "type", "phone_number_id", "manager_number", "menu",
               "hours", "location", "policies", "tone", "ai_enabled", "quick_replies",
-              "logo", "brand_color"]
+              "logo", "brand_color", "auto_pause_on_human_reply"]
 
 
 def thread_payload(business_id, guest, since=0, before=0, limit=200):
@@ -1393,7 +1467,8 @@ def thread_payload(business_id, guest, since=0, before=0, limit=200):
             "meta": {"server_count": total, "last_message_id": last,
                      "oldest_id": msgs[0]["id"] if msgs else None,
                      "window_count": len(msgs), "last_guest_at": last_guest,
-                     "guest": guest, "business_id": business_id}}
+                     "guest": guest, "business_id": business_id,
+                     "paused": is_paused(business_id, guest)}}
 
 def sync_health(business_id=None):
     with _db_lock, db() as conn:
@@ -1406,7 +1481,7 @@ def sync_health(business_id=None):
     p95_ms = round(times[int(len(times)*0.95)-1],1) if len(times)>=20 else None
     return {"server_messages": total, "last_message_id": last,
             "last_webhook_at": kv_get("last_webhook_at"),
-            "live_subscribers": subscriber_count(), "version": "16.0",
+            "live_subscribers": subscriber_count(), "version": "17.0",
             "perf": {"avg_response_ms": avg_ms, "p95_response_ms": p95_ms,
                      "samples": len(times)}}
 
@@ -1612,7 +1687,7 @@ def customer_detail(business_id, customer_id=None, phone=None):
                ORDER BY id DESC LIMIT 20""", (business_id, d["phone"])).fetchall()]
         return d
 
-def customer_post(business_id, path, data):
+def customer_post(business_id, path, data, actor=None):
     """Shared portal/admin customer mutations. business_id already scoped
     by caller (portal: session; admin: chosen business). Returns (code, obj)."""
     if not business_id:
@@ -1692,7 +1767,8 @@ def customer_post(business_id, path, data):
                         source="manual")
         result = deliver_template(biz, phone,
                                   str(data.get("template") or "hello_world")[:80],
-                                  str(data.get("language") or "en_US")[:20])
+                                  str(data.get("language") or "en_US")[:20],
+                                  actor=actor)
         return 200, {"ok": result["ok"], **result, "guest": phone}
     return 404, {"error": "not found"}
 
@@ -2094,6 +2170,7 @@ def portal_perm_for(path, method="GET"):
         ("/portal/api/chat/note","inbox.view"), ("/portal/api/chat/pin","inbox.view"),
         ("/portal/api/chat/archive","inbox.view"), ("/portal/api/sync-health","inbox.view"),
         ("/portal/api/reply","inbox.reply"), ("/portal/api/retry","inbox.reply"),
+        ("/portal/api/attachment","inbox.reply"), ("/portal/api/media","inbox.view"),
         ("/portal/api/start-chat","inbox.reply"), ("/portal/api/template-send","inbox.reply"),
         ("/portal/api/pause","inbox.pause_ai"), ("/portal/api/resume","inbox.pause_ai"),
         ("/portal/api/mark-read","inbox.view"),
@@ -2115,6 +2192,266 @@ def portal_perm_for(path, method="GET"):
                 return "team.manage"
             return perm
     return None
+
+
+
+# ------------------------------------------------------------ v17 pause + media
+def set_pause(business_id, guest, paused, actor=None, reason=""):
+    """Single authoritative pause/resume path. Normalizes guest (root cause
+    of button/state mismatch: pause stored un-normalized number while
+    is_paused() looked up normalized). Publishes live state to all viewers."""
+    guest = norm_guest(guest)
+    actor = actor or {"type":"system","id":None,"name":"System","key":"system"}
+    was = is_paused(business_id, guest)
+    with _db_lock, db() as conn:
+        if paused:
+            conn.execute("INSERT OR REPLACE INTO paused_guests VALUES (?,?,?)",
+                         (business_id, guest, time.time() + 24*3600))
+        else:
+            conn.execute("DELETE FROM paused_guests WHERE business_id=? AND guest_number=?",
+                         (business_id, guest))
+    if was != bool(paused):
+        detail = reason or (f"⏸ AI paused — {actor.get('name','')} took over" if paused
+                            else f"▶ AI resumed by {actor.get('name','')}")
+        record_chat_event(business_id, guest, actor,
+                          "ai_paused" if paused else "ai_resumed", detail)
+    publish("pause_changed", business_id,
+            {"guest": guest, "paused": bool(paused),
+             "actor_name": actor.get("name",""), "reason": reason})
+    return bool(paused)
+
+def maybe_auto_pause(biz, guest, actor):
+    """Human reply = takeover. Default ON per business; Radar still monitors.
+    Internal notes never call this."""
+    if not actor:
+        return is_paused(biz["id"], guest)
+    if not biz.get("auto_pause_on_human_reply", 1):
+        return is_paused(biz["id"], guest)
+    if is_paused(biz["id"], guest):
+        return True
+    return set_pause(biz["id"], guest, True, actor,
+                     f"⏸ AI paused — {actor.get('name','Team')} took over")
+
+MEDIA_LIMITS = {  # WhatsApp Cloud API limits (server cap for documents lower)
+    "image": (5*1024*1024, {"image/jpeg","image/png","image/webp"}),
+    "audio": (16*1024*1024, {"audio/ogg","audio/mpeg","audio/mp4","audio/aac","audio/amr","audio/x-m4a"}),
+    "video": (16*1024*1024, {"video/mp4","video/3gpp"}),
+    "document": (25*1024*1024, {"application/pdf","application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.ms-excel",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "text/plain","text/csv"}),
+    "sticker": (500*1024, {"image/webp"}),
+}
+def media_kind(mime, filename=""):
+    mime = (mime or "").split(";")[0].strip().lower()
+    for kind, (_lim, mimes) in MEDIA_LIMITS.items():
+        if mime in mimes:
+            return kind
+    ext = (filename or "").rsplit(".",1)[-1].lower() if "." in (filename or "") else ""
+    return {"jpg":"image","jpeg":"image","png":"image","webp":"image",
+            "mp3":"audio","ogg":"audio","m4a":"audio","aac":"audio",
+            "mp4":"video","3gp":"video","pdf":"document","doc":"document",
+            "docx":"document","xls":"document","xlsx":"document",
+            "txt":"document","csv":"document"}.get(ext)
+
+def validate_media(mime, filename, size):
+    kind = media_kind(mime, filename)
+    if not kind:
+        return None, (f"File type not supported by WhatsApp ({mime or filename}). "
+                      "Use JPG/PNG/WebP image, PDF/Word/Excel/text document, "
+                      "MP3/OGG audio or MP4 video.")
+    limit, _ = MEDIA_LIMITS[kind]
+    if size <= 0:
+        return None, "File is empty"
+    if size > limit:
+        return None, f"{kind.capitalize()} too large for WhatsApp: {size/1048576:.1f}MB (max {limit//1048576}MB)"
+    return kind, ""
+
+def _graph_raw(method, url, data=None, headers=None, timeout=30):
+    req = urllib.request.Request(url, data=data, method=method, headers={
+        "Authorization": f"Bearer {WHATSAPP_TOKEN}",
+        "User-Agent": "ServeWisely/17.0", **(headers or {})})
+    if USE_SURROGATE:
+        add_surrogate_to_request(req, "custom.whatsapp",
+            allowed_hosts=[urlparse(GRAPH_BASE).hostname or "graph.facebook.com"])
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read(), resp.headers.get("Content-Type","")
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode(errors="replace")
+        code, message = None, f"WhatsApp API error (HTTP {exc.code})"
+        try:
+            err = json.loads(raw).get("error", {})
+            code, message = err.get("code"), err.get("message") or message
+        except Exception:
+            if raw: message = raw[:300]
+        raise WhatsAppError(message, code=code, http_status=exc.code, detail=raw[:1000])
+    except WhatsAppError:
+        raise
+    except Exception as exc:
+        raise WhatsAppError(f"Could not reach WhatsApp: {exc}")
+
+def upload_whatsapp_media(phone_number_id, data, mime, filename):
+    if not WHATSAPP_TOKEN and not USE_SURROGATE:
+        raise WhatsAppError("WHATSAPP_TOKEN is not set in Render Environment", code="190", http_status=401)
+    boundary = "----ServeWisely" + secrets.token_hex(12)
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", filename or "attachment")[:120]
+    parts = []
+    for name, value in (("messaging_product","whatsapp"),("type",mime)):
+        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n".encode())
+    parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+                  f"filename=\"{safe_name}\"\r\nContent-Type: {mime}\r\n\r\n").encode())
+    body = b"".join(parts) + data + f"\r\n--{boundary}--\r\n".encode()
+    raw, _ = _graph_raw("POST", f"{GRAPH_BASE}/{phone_number_id}/media", data=body,
+                        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                        timeout=60)
+    out = json.loads(raw or b"{}")
+    if not out.get("id"):
+        raise WhatsAppError("WhatsApp media upload did not return a media id")
+    return out["id"]
+
+def send_whatsapp_media(phone_number_id, to, kind, media_id, caption="", filename=""):
+    media = {"id": media_id}
+    if caption and kind in ("image","video","document"):
+        media["caption"] = caption[:1024]
+    if kind == "document" and filename:
+        media["filename"] = re.sub(r"[^A-Za-z0-9._-]", "_", filename)[:120]
+    body = {"messaging_product":"whatsapp","recipient_type":"individual",
+            "to":_digits(to),"type":kind,kind:media}
+    return _graph_request("POST", f"{phone_number_id}/messages", body, timeout=30)
+
+def store_media_file(business_id, guest, message_id, data, mime, filename,
+                     wa_media_id=None, direction="in"):
+    with _db_lock, db() as conn:
+        cur = conn.execute(
+            "INSERT INTO media_files (business_id,guest_number,message_id,wa_media_id,"
+            "mime,filename,size,data,direction,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (business_id, norm_guest(guest), message_id, wa_media_id, mime,
+             re.sub(r"[^A-Za-z0-9._-]", "_", filename or "attachment")[:160],
+             len(data), data, direction, now_iso()))
+        fid = cur.lastrowid
+        if message_id:
+            conn.execute("UPDATE messages SET media_file_id=?,media_mime=?,"
+                         "media_filename=?,media_size=? WHERE id=?",
+                         (fid, mime, filename, len(data), message_id))
+    return fid
+
+def deliver_media_message(biz, guest, message_id, kind, data, mime, filename, caption=""):
+    """Upload + send an already-stored outgoing media message. Never raises."""
+    update_delivery(message_id, "sending")
+    publish("delivery_update", biz["id"], {"guest":guest,"message_id":message_id,
+            "status":"sending","kind":"attachment","business_name":biz["name"]})
+    try:
+        wa_media_id = upload_whatsapp_media(biz["phone_number_id"], data, mime, filename)
+        with _db_lock, db() as conn:
+            conn.execute("UPDATE messages SET media_id=? WHERE id=?", (wa_media_id, message_id))
+            conn.execute("UPDATE media_files SET wa_media_id=? WHERE message_id=?",
+                         (wa_media_id, message_id))
+        resp = send_whatsapp_media(biz["phone_number_id"], guest, kind, wa_media_id,
+                                   caption=caption, filename=filename)
+        wamid = ((resp.get("messages") or [{}])[0]).get("id")
+        update_delivery(message_id, "sent", wa_message_id=wamid)
+        _record_token_result(True, biz["phone_number_id"])
+        publish("delivery_update", biz["id"], {"guest":guest,"message_id":message_id,
+                "status":"sent","wa_message_id":wamid,"kind":"attachment",
+                "business_name":biz["name"]})
+        return {"ok":True,"status":"sent","message_id":message_id,"wa_message_id":wamid}
+    except WhatsAppError as exc:
+        update_delivery(message_id, "failed", error=exc)
+        if exc.is_auth:
+            _record_token_result(False, biz["phone_number_id"], exc)
+            publish("token_health", biz["id"], {"status":"invalid","error_code":exc.code,
+                    "error_message":str(exc),"fix_steps":TOKEN_FIX_STEPS,
+                    "business_name":biz["name"]})
+        publish("delivery_update", biz["id"], {"guest":guest,"message_id":message_id,
+                "status":"failed","error_code":exc.code,"error_message":str(exc),
+                "kind":"attachment","business_name":biz["name"]})
+        return {"ok":False,"status":"failed","message_id":message_id,
+                "error_code":exc.code,"error":str(exc)}
+
+def send_attachment(biz, guest, actor, data):
+    """JSON base64 attachment from portal/admin. Returns (code,obj)."""
+    guest = norm_guest(guest)
+    filename = str(data.get("filename") or "attachment")[:160]
+    mime = str(data.get("mime") or "application/octet-stream").split(";")[0].strip().lower()
+    caption = str(data.get("caption") or "").strip()[:1024]
+    b64 = data.get("data_base64") or ""
+    if "," in b64[:80] and b64.startswith("data:"):
+        b64 = b64.split(",",1)[1]
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except Exception:
+        return 400, {"error":"Attachment data is invalid — please choose the file again"}
+    kind, err = validate_media(mime, filename, len(raw))
+    if err:
+        return 400, {"error":err}
+    upsert_customer(biz["id"], guest, source="manual")
+    icon = {"image":"🖼️ Photo","video":"🎬 Video","audio":"🎤 Audio",
+            "document":"📄 Document","sticker":"🌟 Sticker"}[kind]
+    text = icon + (f": {filename}" if kind=="document" else "") + (f" — {caption}" if caption else "")
+    mid = store_message(biz["id"], guest, "manual", text, status="sending",
+                        author=actor, msg_type=kind, media_mime=mime,
+                        media_filename=filename, media_size=len(raw),
+                        media_caption=caption)
+    fid = store_media_file(biz["id"], guest, mid, raw, mime, filename, direction="out")
+    record_chat_event(biz["id"], guest, actor, "replied",
+                      f"{actor.get('name','Team')} sent an attachment")
+    paused = maybe_auto_pause(biz, guest, actor)
+    row = message_row(mid) or {}
+    publish("manual_reply", biz["id"], {"guest":guest,"text":text,"message_id":mid,
+            "business_name":biz["name"],"role":"manual","author_name":actor.get("name"),
+            "author_key":actor.get("key"),"status":"sending","msg_type":kind,
+            "media_file_id":fid,"media_mime":mime,"media_filename":filename,
+            "media_caption":caption,"message":row})
+    result = deliver_media_message(biz, guest, mid, kind, raw, mime, filename, caption)
+    result.update({"paused":paused,"media_file_id":fid,"msg_type":kind})
+    return 200, result
+
+def download_inbound_media(biz, guest, message_id, wa_media_id, msg_type):
+    """Guest media: Graph media id -> temporary URL -> binary -> stored blob.
+    Failure leaves placeholder + media_error event; thread poll can retry."""
+    if not wa_media_id:
+        return
+    try:
+        meta = _graph_request("GET", str(wa_media_id), timeout=20)
+        url, mime = meta.get("url"), meta.get("mime_type") or "application/octet-stream"
+        if not url:
+            raise WhatsAppError("WhatsApp did not return a media download URL")
+        raw, ctype = _graph_raw("GET", url, timeout=60)
+        if len(raw) > 25*1024*1024:
+            raise WhatsAppError("Guest attachment larger than 25MB server cap")
+        mime = (mime or ctype or "application/octet-stream").split(";")[0]
+        ext = {"image/jpeg":"jpg","image/png":"png","image/webp":"webp",
+               "audio/ogg":"ogg","audio/mpeg":"mp3","video/mp4":"mp4",
+               "application/pdf":"pdf"}.get(mime, "bin")
+        row = message_row(message_id) or {}
+        filename = row.get("media_filename") or f"guest-{msg_type}-{message_id}.{ext}"
+        fid = store_media_file(biz["id"], guest, message_id, raw, mime, filename,
+                               wa_media_id=wa_media_id, direction="in")
+        publish("media_ready", biz["id"], {"guest":guest,"message_id":message_id,
+                "media_file_id":fid,"media_mime":mime,"media_filename":filename,
+                "msg_type":msg_type,"business_name":biz["name"]})
+        print(f"MEDIA DOWNLOADED msg={message_id} type={msg_type} bytes={len(raw)}", flush=True)
+    except Exception as exc:
+        print(f"MEDIA DOWNLOAD FAILED msg={message_id}: {exc}", flush=True)
+        publish("media_error", biz["id"], {"guest":guest,"message_id":message_id,
+                "error_message":str(exc),"business_name":biz["name"]})
+
+def retry_message(biz, msg):
+    """Retry text or media outgoing message from stored data."""
+    if msg.get("media_file_id"):
+        with _db_lock, db() as conn:
+            f = conn.execute("SELECT * FROM media_files WHERE id=? AND business_id=?",
+                             (msg["media_file_id"], biz["id"])).fetchone()
+        if f and f["data"]:
+            kind = msg.get("msg_type") or media_kind(f["mime"], f["filename"]) or "document"
+            return deliver_media_message(biz, msg["guest_number"], msg["id"], kind,
+                                         bytes(f["data"]), f["mime"], f["filename"],
+                                         msg.get("media_caption") or "")
+    return deliver_outgoing(biz, msg["guest_number"], msg["id"], msg["text"], kind="retry")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -2272,6 +2609,35 @@ class Handler(BaseHTTPRequestHandler):
                 if sub in _subscribers:
                     _subscribers.remove(sub)
 
+    def serve_media(self, q, scoped_business_id):
+        """Authenticated, business-scoped media download. No public URLs."""
+        fid = q.get("id", [""])[0]
+        mid = q.get("message_id", [""])[0]
+        with _db_lock, db() as conn:
+            if fid.isdigit():
+                row = conn.execute("SELECT * FROM media_files WHERE id=?", (int(fid),)).fetchone()
+            elif mid.isdigit():
+                row = conn.execute("SELECT * FROM media_files WHERE message_id=? ORDER BY id DESC",
+                                   (int(mid),)).fetchone()
+            else:
+                row = None
+        if not row or not row["data"]:
+            return self.send_json(404, {"error": "attachment not found or not downloaded yet"})
+        if scoped_business_id and row["business_id"] != scoped_business_id:
+            return self.send_json(403, {"error": "attachment belongs to another business"})
+        data = bytes(row["data"])
+        mime = row["mime"] or "application/octet-stream"
+        inline = mime.startswith(("image/","audio/","video/")) or mime == "application/pdf"
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "private, max-age=3600")
+        self.send_header("Content-Disposition",
+                         f"{'inline' if inline else 'attachment'}; filename=\"{row['filename'] or 'attachment'}\"")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
     def admin_get(self, path, q):
         bid = q.get("business_id", [""])[0]
         bid = int(bid) if bid.isdigit() else None
@@ -2316,6 +2682,8 @@ class Handler(BaseHTTPRequestHandler):
                 "per_guest": {f"{k[0]}:{k[1]}": v for k, v in per.items()}})
         if path == "/admin/api/search":
             return self.send_json(200, search_messages(q.get("q", [""])[0], bid))
+        if path == "/admin/api/media":
+            return self.serve_media(q, None)
         if path == "/admin/api/guest":
             return self.send_json(200, guest_profile(int(q.get("business_id", ["0"])[0] or 0),
                                                       q.get("guest", [""])[0]))
@@ -2403,6 +2771,18 @@ class Handler(BaseHTTPRequestHandler):
                                 wa_inbound_id=msg.get("id"),
                                 msg_type=mtype, media_id=media_id,
                                 guest_name=names.get(guest, ""))
+                            if ctx and media_id and mtype in ("image","video","audio","voice","document","sticker"):
+                                _m = msg.get(mtype) or {}
+                                with _db_lock, db() as _conn:
+                                    _conn.execute(
+                                        "UPDATE messages SET media_caption=?,media_filename=?,media_mime=? WHERE id=?",
+                                        ((_m.get("caption") or "")[:1024],
+                                         (_m.get("filename") or "")[:160],
+                                         _m.get("mime_type"), ctx["mid"]))
+                                threading.Thread(
+                                    target=download_inbound_media,
+                                    args=(ctx["biz"], guest, ctx["mid"], media_id, mtype),
+                                    daemon=True).start()
                             if ctx and mtype not in ("reaction", "system"):
                                 contexts.append(ctx)
                             elif ctx:
@@ -2463,7 +2843,15 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/admin/api/customers/") or path in (
                     "/admin/api/start-chat", "/admin/api/template-send"):
                 bid = data.get("business_id") or data.get("id_business")
-                code, obj = customer_post(int(bid) if str(bid).isdigit() else None, path, data)
+                code, obj = customer_post(int(bid) if str(bid).isdigit() else None, path, data, actor=_actor)
+                return self.send_json(code, obj)
+            if path == "/admin/api/attachment":
+                bid = data.get("business_id")
+                with _db_lock, db() as conn:
+                    biz = conn.execute("SELECT * FROM businesses WHERE id=?", (bid,)).fetchone()
+                if not biz:
+                    return self.send_json(404, {"error": "business not found"})
+                code, obj = send_attachment(dict(biz), data.get("guest",""), _actor, data)
                 return self.send_json(code, obj)
             if path == "/admin/api/retry":
                 with _db_lock, db() as conn:
@@ -2472,8 +2860,7 @@ class Handler(BaseHTTPRequestHandler):
                                        (msg["business_id"],)).fetchone() if msg else None
                 if not msg or msg["role"] not in ("assistant", "manual", "alert") or not biz:
                     return self.send_json(404, {"error": "message not found or not retryable"})
-                return self.send_json(200, deliver_outgoing(dict(biz), msg["guest_number"],
-                                      msg["id"], msg["text"], kind="retry"))
+                return self.send_json(200, retry_message(dict(biz), dict(msg)))
             if path == "/admin/api/mark-read":
                 mark_read(data.get("business_id"), data.get("guest", ""), "admin")
                 return self.send_json(200, {"ok": True})
@@ -2492,6 +2879,7 @@ class Handler(BaseHTTPRequestHandler):
                 data["brand_color"] = validate_color(data.get("brand_color"))
                 vals = [data.get(f, "") for f in BIZ_FIELDS]
                 vals[BIZ_FIELDS.index("ai_enabled")] = 1 if data.get("ai_enabled", True) else 0
+                vals[BIZ_FIELDS.index("auto_pause_on_human_reply")] = 1 if data.get("auto_pause_on_human_reply", True) else 0
                 with _db_lock, db() as conn:
                     cur = conn.execute(
                         f"INSERT INTO businesses ({','.join(BIZ_FIELDS)},created_at) VALUES ({','.join('?' * len(BIZ_FIELDS))},?)",
@@ -2507,6 +2895,7 @@ class Handler(BaseHTTPRequestHandler):
                 sets = ",".join(f"{f}=?" for f in BIZ_FIELDS)
                 vals = [data.get(f, "") for f in BIZ_FIELDS]
                 vals[BIZ_FIELDS.index("ai_enabled")] = 1 if data.get("ai_enabled", True) else 0
+                vals[BIZ_FIELDS.index("auto_pause_on_human_reply")] = 1 if data.get("auto_pause_on_human_reply", True) else 0
                 with _db_lock, db() as conn:
                     conn.execute(f"UPDATE businesses SET {sets} WHERE id=?", (*vals, bid))
                 return self.send_json(200, {"ok": True})
@@ -2613,31 +3002,21 @@ class Handler(BaseHTTPRequestHandler):
                 upsert_customer(bid, guest, source="manual")
                 mid = store_message(bid, guest, "manual", text, status="sending", author=_actor)
                 record_chat_event(bid, guest, _actor, "replied", f"{_actor['name']} replied")
+                _paused = maybe_auto_pause(biz, guest, _actor)
                 publish("manual_reply", bid, {"guest": guest, "text": text, "message_id": mid,
                         "business_name": biz["name"], "role": "manual", "by": "admin",
                         "author_name": _actor["name"], "author_key": "admin",
                         "status": "sending"})
                 result = deliver_outgoing(biz, guest, mid, text, kind="manual_reply")
+                result["paused"] = _paused
                 print("MANUAL REPLY", result["status"], biz["name"], "to", guest, flush=True)
                 return self.send_json(200, result)
-            if path == "/admin/api/pause":
-                bid, guest = data.get("business_id"), data.get("guest", "")
-                hours = float(data.get("hours", 24))
-                with _db_lock, db() as conn:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO paused_guests VALUES (?,?,?)",
-                        (bid, guest, time.time() + hours * 3600))
-                record_chat_event(bid, data.get("guest",""), actor if 'actor' in dir() else _actor, "ai_paused", f"AI paused by {(actor if 'actor' in dir() else _actor)['name']}")
-                publish("pause_changed", bid, {"guest": data.get("guest",""), "paused": True})
-                return self.send_json(200, {"ok": True, "paused": True})
-            if path == "/admin/api/resume":
-                with _db_lock, db() as conn:
-                    conn.execute(
-                        "DELETE FROM paused_guests WHERE business_id=? AND guest_number=?",
-                        (data.get("business_id"), data.get("guest", "")))
-                record_chat_event(data.get("business_id"), data.get("guest",""), _actor, "ai_resumed", f"AI resumed by {_actor['name']}")
-                publish("pause_changed", data.get("business_id"), {"guest": data.get("guest",""), "paused": False})
-                return self.send_json(200, {"ok": True, "paused": False})
+            if path in ("/admin/api/pause", "/admin/api/resume"):
+                bid = data.get("business_id")
+                paused = set_pause(bid, data.get("guest",""),
+                                   path.endswith("/pause"), _actor)
+                return self.send_json(200, {"ok": True, "paused": paused,
+                                            "guest": norm_guest(data.get("guest",""))})
         except urllib.error.HTTPError as exc:
             body = exc.read().decode(errors="replace")[:500]
             print("ADMIN HTTP ERROR:", exc.code, body, flush=True)
@@ -2717,6 +3096,8 @@ class Handler(BaseHTTPRequestHandler):
                 "per_guest": {k[1]: v for k, v in per.items()}})
         if path == "/portal/api/search":
             return self.send_json(200, search_messages(q.get("q", [""])[0], bid))
+        if path == "/portal/api/media":
+            return self.serve_media(q, bid)
         if path == "/portal/api/guest":
             return self.send_json(200, guest_profile(bid, q.get("guest", [""])[0]))
         if path == "/portal/api/thread/export":
@@ -2792,7 +3173,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(code, obj)
             if path.startswith("/portal/api/customers/") or path in (
                     "/portal/api/start-chat", "/portal/api/template-send"):
-                code, obj = customer_post(bid, path, data)
+                code, obj = customer_post(bid, path, data, actor=actor)
+                return self.send_json(code, obj)
+            if path == "/portal/api/attachment":
+                with _db_lock, db() as conn:
+                    biz = conn.execute("SELECT * FROM businesses WHERE id=?", (bid,)).fetchone()
+                if not biz:
+                    return self.send_json(404, {"error": "business not found"})
+                code, obj = send_attachment(dict(biz), data.get("guest",""), actor, data)
                 return self.send_json(code, obj)
             if path == "/portal/api/retry":
                 with _db_lock, db() as conn:
@@ -2801,8 +3189,7 @@ class Handler(BaseHTTPRequestHandler):
                     biz = conn.execute("SELECT * FROM businesses WHERE id=?", (bid,)).fetchone()
                 if not msg or msg["role"] not in ("assistant", "manual", "alert") or not biz:
                     return self.send_json(404, {"error": "message not found or not retryable"})
-                return self.send_json(200, deliver_outgoing(dict(biz), msg["guest_number"],
-                                      msg["id"], msg["text"], kind="retry"))
+                return self.send_json(200, retry_message(dict(biz), dict(msg)))
             if path == "/portal/api/mark-read":
                 mark_read(bid, data.get("guest", ""), "portal")
                 return self.send_json(200, {"ok": True})
@@ -2824,28 +3211,20 @@ class Handler(BaseHTTPRequestHandler):
                 upsert_customer(bid, guest, source="manual")
                 mid = store_message(bid, guest, "manual", text, status="sending", author=actor)
                 record_chat_event(bid, guest, actor, "replied", f"{actor['name']} replied")
+                _paused = maybe_auto_pause(biz, guest, actor)
                 publish("manual_reply", bid, {"guest": guest, "text": text, "message_id": mid,
                         "business_name": biz["name"], "role": "manual", "by": "portal",
                         "author_name": actor["name"], "author_key": actor["key"],
                         "status": "sending"})
                 result = deliver_outgoing(biz, guest, mid, text, kind="manual_reply")
+                result["paused"] = _paused
                 print("PORTAL MANUAL REPLY", result["status"], biz["name"], "to", guest, flush=True)
                 return self.send_json(200, result)
-            if path == "/portal/api/pause":
-                hours = float(data.get("hours", 24))
-                with _db_lock, db() as conn:
-                    conn.execute("INSERT OR REPLACE INTO paused_guests VALUES (?,?,?)",
-                                 (bid, data.get("guest", ""), time.time() + hours * 3600))
-                record_chat_event(bid, data.get("guest",""), actor if 'actor' in dir() else _actor, "ai_paused", f"AI paused by {(actor if 'actor' in dir() else _actor)['name']}")
-                publish("pause_changed", bid, {"guest": data.get("guest",""), "paused": True})
-                return self.send_json(200, {"ok": True, "paused": True})
-            if path == "/portal/api/resume":
-                with _db_lock, db() as conn:
-                    conn.execute("DELETE FROM paused_guests WHERE business_id=? AND guest_number=?",
-                                 (bid, data.get("guest", "")))
-                record_chat_event(bid, data.get("guest",""), actor, "ai_resumed", f"AI resumed by {actor['name']}")
-                publish("pause_changed", bid, {"guest": data.get("guest",""), "paused": False})
-                return self.send_json(200, {"ok": True, "paused": False})
+            if path in ("/portal/api/pause", "/portal/api/resume"):
+                paused = set_pause(bid, data.get("guest",""),
+                                   path.endswith("/pause"), actor)
+                return self.send_json(200, {"ok": True, "paused": paused,
+                                            "guest": norm_guest(data.get("guest",""))})
             if path == "/portal/api/alerts/resolve":
                 with _db_lock, db() as conn:
                     cur = conn.execute(
@@ -2858,7 +3237,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/portal/api/profile/update":
                 safe = ["name", "type", "manager_number", "menu", "hours",
                         "location", "policies", "tone", "ai_enabled", "quick_replies",
-                        "logo", "brand_color"]
+                        "logo", "brand_color", "auto_pause_on_human_reply"]
                 if "logo" in data:
                     ok, err = validate_logo(data.get("logo", ""))
                     if not ok:
@@ -2870,7 +3249,7 @@ class Handler(BaseHTTPRequestHandler):
                 for f in safe:
                     if f in data:
                         sets.append(f"{f}=?")
-                        vals.append((1 if data[f] else 0) if f == "ai_enabled" else str(data[f]).strip())
+                        vals.append((1 if data[f] else 0) if f in ("ai_enabled","auto_pause_on_human_reply") else str(data[f]).strip())
                 if not sets:
                     return self.send_json(400, {"error": "nothing to update"})
                 if "name" in data and not str(data["name"]).strip():
@@ -7799,7 +8178,389 @@ setInterval(function(){refresh(false);},600);
 ADMIN_HTML = ADMIN_HTML.replace("</body>", V16_OVERLAY + "</body>")
 PORTAL_HTML = PORTAL_HTML.replace("</body>", V16_OVERLAY + "</body>")
 
+V17_OVERLAY = r"""<style>
+/* v17 taller chat */
+main{padding-top:12px!important}
+.topbar{margin-bottom:10px!important}.topbar h1{font-size:20px!important}.topbar .sub{display:none}
+.chat-layout,.chatwrap{height:calc(100dvh - 112px)!important;min-height:520px}
+body.sw-fullscreen main{position:fixed;inset:0;z-index:90;background:var(--bg,#0b1220);max-width:none!important;padding:8px!important;overflow:auto}
+body.sw-fullscreen .chat-layout,body.sw-fullscreen .chatwrap{height:calc(100dvh - 64px)!important}
+body.sw-fullscreen aside{display:none}
+#v16Filters.sw-collapsed .row2{display:none}
+.thread{padding:10px 14px!important}
+#threadCard textarea,#manualText{max-height:72px!important}
+.quick{padding-top:3px!important}
+@media(max-width:820px){.chat-layout,.chatwrap{height:auto!important}
+ #threadCard{height:calc(100dvh - 150px)!important;min-height:420px}
+ body.sw-fullscreen #threadCard{height:calc(100dvh - 110px)!important}}
+.sw-media{margin:4px 0 6px}.sw-media img,.sw-media video{max-width:min(340px,100%);max-height:320px;border-radius:12px;display:block;cursor:zoom-in}
+.sw-media audio{width:min(300px,100%)}
+.sw-doc{display:inline-flex;gap:8px;align-items:center;background:rgba(148,163,184,.16);padding:9px 12px;border-radius:11px;color:inherit;text-decoration:none;font-weight:700}
+#swAttachBar{display:flex;gap:8px;align-items:center;margin:6px 16px;padding:8px 10px;border:1px dashed var(--line,#223254);border-radius:12px;background:rgba(20,211,162,.06)}
+#swAttachBar img{width:52px;height:52px;object-fit:cover;border-radius:9px}
+#swSearchBox{position:fixed;top:64px;right:18px;z-index:200;width:min(480px,95vw);max-height:72vh;overflow:auto;background:var(--panel,#111a2e);border:1px solid var(--line,#223254);border-radius:16px;padding:10px;box-shadow:0 28px 70px rgba(0,0,0,.6)}
+#swSearchBox h4{margin:10px 8px 5px;font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted,#93a4c4)}
+.sw-hit{padding:9px 10px;border-radius:11px;cursor:pointer}
+.sw-hit:hover,.sw-hit.sel{background:rgba(20,211,162,.13)}
+.sw-hit .t{font-weight:700}.sw-hit .s{color:var(--muted,#93a4c4);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bubble.sw-flash{outline:3px solid #facc15!important;transition:outline .3s}
+</style>
+<script>
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var API=IS_ADMIN?'/admin/api':'/portal/api';
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function token(){try{return window.rtAdapter?window.rtAdapter.token():'';}catch(_){return '';}}
+function authH(){try{return window.rtAdapter?window.rtAdapter.authHeaders():{};}catch(_){return {};}}
+function api(path,opts){opts=opts||{};opts.headers=Object.assign({'Content-Type':'application/json'},authH(),opts.headers||{});
+ return fetch(path,opts).then(function(r){return r.json().catch(function(){return{};}).then(function(d){
+  if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d;});});}
+function cur(){try{return (typeof current!=='undefined')?current:null;}catch(_){return null;}}
+function curBid(){var c=cur();if(c&&c.bid!=null)return c.bid;
+ try{return (typeof MY_BID!=='undefined')?MY_BID:null;}catch(_){return null;}}
+function say(m,err){if(window.toast)toast(m,err);}
+
+/* ---------- pause/resume state: one sync function, optimistic + rollback ---------- */
+function pauseBtns(){return [$('pauseBtn'),$('pauseBtnP')].filter(Boolean);}
+function syncPauseUI(){
+ var c=cur();if(!c)return;
+ var paused=!!c.paused;
+ pauseBtns().forEach(function(b){
+   var label=paused?'▶ Resume AI':'⏸ Pause AI & take over';
+   if(b.textContent.trim()!==label)b.textContent=label;
+   b.classList.toggle('danger',!paused);
+   b.disabled=false;
+   b.title=paused?'AI is paused for this guest — Radar still monitoring. Tap to resume AI replies.'
+                 :'Pause AI replies for this guest and take over manually. Radar keeps monitoring.';
+ });
+ var badge=$('thPaused');
+ if(badge){var h=paused?'<span class="badge off">⏸ AI paused — human takeover</span>'
+                       :'<span class="badge">AI active</span>';
+   if(badge.innerHTML!==h)badge.innerHTML=h;}
+}
+window.__swSyncPause=syncPauseUI;
+var _pauseBusy=false;
+window.togglePause=async function(){
+ var c=cur();if(!c||_pauseBusy)return;
+ var target=!c.paused, prev=c.paused;
+ _pauseBusy=true;
+ c.paused=target;syncPauseUI(); /* optimistic: button flips instantly */
+ if(window.RT&&typeof rtPauseNote==='function')rtPauseNote(target);
+ try{
+   var body={guest:c.guest};if(IS_ADMIN)body.business_id=curBid();
+   var r=await api(API+(target?'/pause':'/resume'),{method:'POST',body:JSON.stringify(body)});
+   c.paused=!!r.paused;syncPauseUI();
+   if(window.RT&&typeof rtPauseNote==='function')rtPauseNote(c.paused);
+   say(c.paused?'⏸ AI paused — you have taken over. Radar still monitoring.'
+               :'▶ AI resumed for this guest');
+   if(window.rtAdapter)window.rtAdapter.softRefresh();
+ }catch(e){
+   c.paused=prev;syncPauseUI();
+   if(window.RT&&typeof rtPauseNote==='function')rtPauseNote(prev);
+   say('Could not '+(target?'pause':'resume')+' AI: '+e.message,true);
+ }finally{_pauseBusy=false;syncPauseUI();}
+};
+/* keep button truthful from conv data / other viewers / auto-pause */
+setInterval(function(){
+ var c=cur();if(!c)return;
+ try{var list=(typeof convs!=='undefined')?convs:[];
+   var row=list.find(function(x){return x.guest_number===c.guest&&
+     (curBid()==null||x.business_id===curBid());});
+   if(row&&typeof row.paused==='boolean'&&row.paused!==c.paused&&!_pauseBusy){
+     c.paused=row.paused;
+     if(window.RT&&typeof rtPauseNote==='function')rtPauseNote(c.paused);
+   }}catch(_){}
+ syncPauseUI();
+},900);
+
+/* ---------- fullscreen + collapsible filters (more chat height) ---------- */
+function ensureChrome(){
+ var bar=$('rtBar');
+ if(bar&&!$('swFsBtn')){
+   var b=document.createElement('button');b.id='swFsBtn';b.className='btn ghost sm';
+   b.textContent='⛶ Fullscreen chat';b.title='Expand inbox to full screen';
+   b.onclick=function(){document.body.classList.toggle('sw-fullscreen');
+     b.textContent=document.body.classList.contains('sw-fullscreen')?'⛶ Exit fullscreen':'⛶ Fullscreen chat';};
+   bar.appendChild(b);
+ }
+ var f=$('v16Filters');
+ if(f&&!$('swFilterToggle')){
+   var t=document.createElement('button');t.id='swFilterToggle';
+   t.className='btn ghost sm';t.textContent='⚙ Filters';
+   t.title='Show/hide status, priority and assignee filters';
+   t.onclick=function(){f.classList.toggle('sw-collapsed');
+     try{localStorage.setItem('sw_filters_collapsed',f.classList.contains('sw-collapsed')?'1':'0');}catch(_){}};
+   var row=f.querySelector('.row1');if(row)row.appendChild(t);
+   try{if(localStorage.getItem('sw_filters_collapsed')==='1')f.classList.add('sw-collapsed');}catch(_){}
+ }
+}
+
+/* ---------- attachments: picker, drag-drop, paste, preview, send ---------- */
+var pendingFile=null;
+function composer(){return $(IS_ADMIN?'manualText':'replyText');}
+function fmtSize(n){return n>1048576?(n/1048576).toFixed(1)+'MB':Math.max(1,Math.round(n/1024))+'KB';}
+function validateFile(file){
+ var lim={'image/':5,'audio/':16,'video/':16};
+ var max=25;
+ Object.keys(lim).forEach(function(k){if(file.type.indexOf(k)===0)max=lim[k];});
+ if(file.size>max*1048576)return 'File too large for WhatsApp: '+fmtSize(file.size)+' (max '+max+'MB for this type)';
+ if(!/^(image\/(jpeg|png|webp)|audio\/|video\/(mp4|3gpp)|application\/(pdf|msword|vnd\.|ms-)|text\/(plain|csv))/.test(file.type||''))
+   return 'File type not supported by WhatsApp ('+(file.type||file.name)+'). Use image, PDF/Word/Excel/text, audio or MP4 video.';
+ return '';
+}
+function showPreview(file){
+ pendingFile=file;
+ var box=composer();if(!box)return;
+ var old=$('swAttachBar');if(old)old.remove();
+ var bar=document.createElement('div');bar.id='swAttachBar';
+ var icon=file.type.indexOf('image/')===0?'🖼️':file.type.indexOf('audio/')===0?'🎤':
+          file.type.indexOf('video/')===0?'🎬':'📄';
+ bar.innerHTML=(file.type.indexOf('image/')===0?'<img alt="">':'<span style="font-size:26px">'+icon+'</span>')+
+  '<span style="flex:1;min-width:0"><b>'+esc(file.name)+'</b><br><small style="color:var(--muted,#93a4c4)">'+
+  esc(file.type||'file')+' · '+fmtSize(file.size)+' — caption = message box text (optional)</small></span>'+
+  '<button type="button" class="btn sm" id="swAttachSend">Send attachment</button>'+
+  '<button type="button" class="btn ghost sm" id="swAttachCancel">✕</button>';
+ var wrap=box.closest('.row')||box.parentElement;
+ wrap.parentElement.insertBefore(bar,wrap);
+ if(file.type.indexOf('image/')===0){
+   var img=bar.querySelector('img');img.src=URL.createObjectURL(file);}
+ $('swAttachCancel').onclick=function(){pendingFile=null;bar.remove();};
+ $('swAttachSend').onclick=sendAttachment;
+}
+async function sendAttachment(){
+ var file=pendingFile,c=cur(),box=composer();
+ if(!file||!c)return;
+ var btn=$('swAttachSend');btn.disabled=true;btn.textContent='Uploading…';
+ try{
+   var buf=await file.arrayBuffer();
+   var bytes=new Uint8Array(buf),bin='';
+   for(var i=0;i<bytes.length;i+=32768)
+     bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+32768));
+   var body={guest:c.guest,filename:file.name,mime:file.type||'application/octet-stream',
+             caption:box?box.value.trim():'',data_base64:btoa(bin)};
+   if(IS_ADMIN)body.business_id=curBid();
+   var r=await api(API+'/attachment',{method:'POST',body:JSON.stringify(body)});
+   pendingFile=null;var bar=$('swAttachBar');if(bar)bar.remove();
+   if(box)box.value='';
+   if(typeof r.paused==='boolean'){c.paused=r.paused;syncPauseUI();
+     if(window.RT&&typeof rtPauseNote==='function')rtPauseNote(r.paused);}
+   if(r.status==='sent')say('Attachment sent on WhatsApp ✓✓'+(r.paused?' · AI paused, you took over':''));
+   else say('Attachment delivery failed: '+(r.error||'unknown error')+' — use Retry on the bubble',true);
+   if(window.rtAdapter){window.rtAdapter.softRefresh();}
+   if(typeof rtPollThread==='function')rtPollThread(true);
+ }catch(e){btn.disabled=false;btn.textContent='Send attachment';
+   say('Attachment failed: '+e.message,true);}
+}
+function pickFile(file){
+ if(!file)return;
+ var err=validateFile(file);
+ if(err){say(err,true);return;}
+ showPreview(file);
+}
+function ensureAttach(){
+ var box=composer();if(!box||box.dataset.swAttach)return;
+ box.dataset.swAttach='1';
+ var btns=[].slice.call(document.querySelectorAll('#threadCard button'));
+ var btn=btns.find(function(b){return b.textContent.trim()==='📎';});
+ if(!btn){
+   btn=document.createElement('button');btn.type='button';
+   btn.className='btn ghost sm';btn.textContent='📎';
+   var wrap=box.closest('.row')||box.parentElement;
+   if(wrap)wrap.insertBefore(btn,box);
+ }
+ btn.disabled=false;btn.title='Attach image, document, audio or video';
+ btn.onclick=function(){
+   var inp=document.createElement('input');inp.type='file';
+   inp.accept='image/jpeg,image/png,image/webp,audio/*,video/mp4,video/3gpp,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv';
+   inp.onchange=function(){pickFile(inp.files&&inp.files[0]);};
+   inp.click();
+ };
+ var card=$('threadCard');
+ if(card&&!card.dataset.swDrop){
+   card.dataset.swDrop='1';
+   card.addEventListener('dragover',function(e){e.preventDefault();});
+   card.addEventListener('drop',function(e){e.preventDefault();
+     pickFile(e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files[0]);});
+ }
+ box.addEventListener('paste',function(e){
+   var items=(e.clipboardData||{}).items||[];
+   for(var i=0;i<items.length;i++)
+     if(items[i].kind==='file'){pickFile(items[i].getAsFile());break;}
+ });
+}
+
+/* ---------- media rendering in bubbles ---------- */
+var mediaCache={};
+async function mediaUrl(fid){
+ if(mediaCache[fid])return mediaCache[fid];
+ var r=await fetch(API+'/media?id='+fid,{headers:authH()});
+ if(!r.ok)throw new Error('HTTP '+r.status);
+ var u=URL.createObjectURL(await r.blob());
+ mediaCache[fid]=u;return u;
+}
+function decorateMedia(){
+ if(!window.RT||!RT.thread||!RT.thread.msgs)return;
+ document.querySelectorAll('#thread .bubble[data-mid]').forEach(function(el){
+   var m=RT.thread.msgs.get(+el.dataset.mid)||RT.thread.msgs.get(el.dataset.mid);
+   if(!m||!m.media_file_id||el.querySelector('.sw-media'))return;
+   var kind=m.msg_type||'document';
+   var div=document.createElement('div');div.className='sw-media';
+   div.innerHTML='<small style="color:var(--muted,#93a4c4)">Loading attachment…</small>';
+   el.insertBefore(div,el.firstChild);
+   mediaUrl(m.media_file_id).then(function(u){
+     var name=esc(m.media_filename||'attachment');
+     if(kind==='image'||kind==='sticker')
+       div.innerHTML='<img alt="'+name+'" src="'+u+'" onclick="window.open(this.src,\'_blank\')">';
+     else if(kind==='video')div.innerHTML='<video controls src="'+u+'"></video>';
+     else if(kind==='audio'||kind==='voice')div.innerHTML='<audio controls src="'+u+'"></audio>';
+     else div.innerHTML='<a class="sw-doc" href="'+u+'" download="'+name+'">📄 '+name+
+       (m.media_size?' <small>('+fmtSize(m.media_size)+')</small>':'')+'</a>';
+     var th=$('thread');
+     if(th&&window.RT&&RT.threadNearBottom)requestAnimationFrame(function(){th.scrollTop=th.scrollHeight;});
+   }).catch(function(){
+     div.innerHTML='<small>⚠ Attachment not downloaded yet — it will appear when sync completes.</small>';
+   });
+ });
+}
+
+/* ---------- global search: grouped, keyboard, click-to-open+highlight ---------- */
+var searchSeq=0,searchItems=[],searchSel=-1;
+function hideSearch(){var b=$('swSearchBox');if(b)b.remove();searchItems=[];searchSel=-1;}
+function highlightMsg(mid){
+ var tries=0;
+ var iv=setInterval(function(){
+   var el=document.querySelector('#thread .bubble[data-mid="'+mid+'"]');
+   if(el){clearInterval(iv);el.scrollIntoView({block:'center',behavior:'smooth'});
+     el.classList.add('sw-flash');setTimeout(function(){el.classList.remove('sw-flash');},2600);}
+   if(++tries>20)clearInterval(iv);
+ },300);
+}
+function openHit(it){
+ hideSearch();
+ if(!it)return;
+ if(window.rtAdapter)window.rtAdapter.openGuest(it.business_id,it.guest_number);
+ if(it.message_id)setTimeout(function(){highlightMsg(it.message_id);},450);
+}
+function renderSearch(data,q){
+ hideSearch();
+ var box=document.createElement('div');box.id='swSearchBox';
+ searchItems=[];
+ function section(title,rows,fn){
+   if(!rows||!rows.length)return '';
+   var h='<h4>'+title+'</h4>';
+   rows.forEach(function(r){var it=fn(r);var idx=searchItems.length;searchItems.push(it);
+     h+='<div class="sw-hit" data-i="'+idx+'"><div class="t">'+it.title+'</div>'+
+        '<div class="s">'+it.sub+'</div></div>';});
+   return h;
+ }
+ var html=section('Guests / customers',data.guests,function(g){return{
+   business_id:g.business_id,guest_number:g.guest_number,
+   title:'👤 '+esc(g.guest_name||('Guest +'+g.guest_number))+(g.vip?' ⭐':''),
+   sub:'+'+esc(g.guest_number)+(g.business_name?' · '+esc(g.business_name):'')+
+       (g.tags?' · '+esc(g.tags):'')};});
+ html+=section('Messages',data.messages,function(m){return{
+   business_id:m.business_id,guest_number:m.guest_number,message_id:m.id,
+   title:'💬 '+esc(m.guest_name||('+'+m.guest_number)),
+   sub:esc((m.role==='user'?'Guest':m.role==='manual'?'You':'AI')+': '+(m.text||''))};});
+ html+=section('Issues / Radar',data.issues,function(m){return{
+   business_id:m.business_id,guest_number:m.guest_number,message_id:m.id,
+   title:'⚠️ '+esc(m.issue||'Issue')+' · '+(m.risk!=null?m.risk+'% risk':''),
+   sub:'+'+esc(m.guest_number)+' — '+esc(m.text||'')};});
+ box.innerHTML=html||'<div style="padding:16px;color:var(--muted,#93a4c4)">No results for “'+esc(q)+'”. Try a name, number, word from a message, or an issue like “cold”.</div>';
+ document.body.appendChild(box);
+ box.querySelectorAll('.sw-hit').forEach(function(el){
+   el.onclick=function(){openHit(searchItems[+el.dataset.i]);};});
+}
+async function doSearch(q){
+ var seq=++searchSeq;
+ if(!q||q.length<2){hideSearch();return;}
+ var box=$('swSearchBox');
+ if(!box){box=document.createElement('div');box.id='swSearchBox';document.body.appendChild(box);}
+ box.innerHTML='<div style="padding:16px;color:var(--muted,#93a4c4)">Searching guests, messages and issues…</div>';
+ try{
+   var data=await api(API+'/search?q='+encodeURIComponent(q));
+   if(seq!==searchSeq)return;
+   /* back-compat if server returns a bare list */
+   if(Array.isArray(data))data={guests:[],messages:data,issues:[]};
+   renderSearch(data,q);
+ }catch(e){
+   if(seq!==searchSeq)return;
+   box.innerHTML='<div style="padding:16px;color:#f87171">Search failed: '+esc(e.message)+
+     '<br><button class="btn ghost sm" id="swSearchRetry" style="margin-top:8px">Retry</button></div>';
+   var r=$('swSearchRetry');if(r)r.onclick=function(){doSearch(q);};
+ }
+}
+function ensureSearch(){
+ var input=$(IS_ADMIN?'globalSearch':'search');
+ if(!input||input.dataset.swSearch)return;
+ /* Clone to drop inline oninput (renderPage per keystroke) + stale listeners:
+    that fight was why search felt broken. */
+ var clone=input.cloneNode(true);
+ clone.dataset.swSearch='1';clone.removeAttribute('oninput');
+ clone.placeholder='Search guests, messages, issues…';
+ input.parentNode.replaceChild(clone,input);
+ var deb=null;
+ clone.addEventListener('input',function(){
+   clearTimeout(deb);var q=clone.value.trim();
+   deb=setTimeout(function(){doSearch(q);},250);});
+ clone.addEventListener('keydown',function(e){
+   var hits=[].slice.call(document.querySelectorAll('#swSearchBox .sw-hit'));
+   if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+     e.preventDefault();
+     searchSel=e.key==='ArrowDown'?Math.min(hits.length-1,searchSel+1):Math.max(0,searchSel-1);
+     hits.forEach(function(h,i){h.classList.toggle('sel',i===searchSel);});
+     if(hits[searchSel])hits[searchSel].scrollIntoView({block:'nearest'});
+   }else if(e.key==='Enter'){
+     e.preventDefault();
+     openHit(searchItems[searchSel>=0?searchSel:0]);
+   }else if(e.key==='Escape'){hideSearch();clone.blur();}
+ });
+ document.addEventListener('click',function(e){
+   var box=$('swSearchBox');
+   if(box&&!box.contains(e.target)&&e.target!==clone)hideSearch();});
+}
+
+/* ---------- auto-pause toggle in portal profile ---------- */
+function ensureAutoPauseToggle(){
+ if(IS_ADMIN)return;
+ var host=$('page');
+ if(!host||$('swAutoPauseCard'))return;
+ var onProfile=document.querySelector('#nav button[data-page="profile"].active');
+ if(!onProfile)return;
+ var prof=null;try{prof=(typeof profile!=='undefined')?profile:null;}catch(_){}
+ var card=document.createElement('div');card.className='card';card.id='swAutoPauseCard';
+ var on=!prof||prof.auto_pause_on_human_reply==null||!!prof.auto_pause_on_human_reply;
+ card.innerHTML='<h3>Human takeover</h3>'+
+  '<label style="display:flex;gap:10px;align-items:flex-start;cursor:pointer">'+
+  '<input type="checkbox" id="swAutoPause" style="width:auto;margin-top:3px" '+(on?'checked':'')+'>'+
+  '<span><b>Auto-pause AI when a human replies</b><br>'+
+  '<span style="color:var(--muted,#93a4c4)">When you or your team reply manually (including templates and attachments), '+
+  'AI pauses for that guest and your team takes over. Radar still monitors. Tap Resume AI in the chat when AI should reply again.</span></span></label>';
+ host.appendChild(card);
+ $('swAutoPause').onchange=async function(){
+   try{await api('/portal/api/profile/update',{method:'POST',
+     body:JSON.stringify({auto_pause_on_human_reply:this.checked})});
+     if(prof)prof.auto_pause_on_human_reply=this.checked?1:0;
+     say(this.checked?'Auto-pause on human reply: ON':'Auto-pause on human reply: OFF');
+   }catch(e){this.checked=!this.checked;say('Could not save: '+e.message,true);}
+ };
+}
+
+setInterval(function(){
+ try{ensureChrome();ensureAttach();ensureSearch();decorateMedia();
+     ensureAutoPauseToggle();}catch(e){console.error('[ServeWisely v17]',e);}
+},700);
+window.__swV17={syncPauseUI:syncPauseUI,doSearch:doSearch,validateFile:validateFile,
+  pickFile:pickFile,decorateMedia:decorateMedia};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V17_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V17_OVERLAY + "</body>")
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v16 filters+speed no-flicker real-time on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v17 auto-pause+attachments+search no-flicker real-time on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
