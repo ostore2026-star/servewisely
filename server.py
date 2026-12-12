@@ -3598,6 +3598,7 @@ async function loadAll(manual){
     [stats,businesses,convs,alerts]=await Promise.all([
       api('/admin/api/stats'+bp),api('/admin/api/businesses'),
       api('/admin/api/conversations'+bp),api('/admin/api/alerts'+bp)]);
+    try{RT.lastPoll=new Date();rtMarkSync();}catch(_){} /* v20 pill truth from first load */
     const sel=$('bizFilter'),cur=sel.value;
     if(setHtml(sel,'<option value="">All businesses</option>'+businesses.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('')))
       sel.value=cur||localStorage.getItem('sw_admin_bizFilter')||'';
@@ -3838,7 +3839,8 @@ function renderConversations(){
       <div class="meta"><div class="name">${c.vip?'⭐ ':''}${c.guest_name?esc(c.guest_name)+' · ':''}+${esc(c.guest_number)} ${riskBadge(c.latest_risk)} ${c.unread?`<span class="badge red">${c.unread} new</span>`:''} ${c.paused?'<span class="badge off">AI paused</span>':''}</div>
       <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':esc(c.business_name||'')+' · '+(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(c.last_text)}</div></div>
       <span class="when" data-time="${c.last_at}">${fmtTime(c.last_at)}</span></div>`).join('')
-    :'<div class="empty"><div class="big">💬</div>No conversations match.</div>';
+    :(convs.length?'<div class="empty"><div class="big">💬</div>No guest chats match these filters.<br><button class="btn ghost sm" style="margin-top:10px" onclick="var b=document.getElementById(\'v16Clear\');if(b)b.click();">Clear filters</button></div>'
+      :'<div class="empty"><div class="big">💬</div>No guest chats yet — when a guest messages your WhatsApp number, the chat will appear here live.</div>');
   const _el=$('convList');if(!_el)return;
   const _sig=_html.replace(/data-time="[^"]*">[^<]*/g,'data-time="">');
   if(_el.dataset.sig===_sig)return; /* only relative-time text changed: clock updates it in place */
@@ -4099,7 +4101,7 @@ async function rtCheckToken(){
   catch(_){return null;}
 }
 function rtMarkSync(){
-  RT.lastSync=new Date();RT.lastError='';const el=rtEl('rtSync');
+  RT.lastSync=new Date();RT.lastPollOk=Date.now();RT.lastError='';const el=rtEl('rtSync');
   const txt='synced '+RT.lastSync.toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'});
   if(el&&el.textContent!==txt)el.textContent=txt; /* text-only update, no layout blink */
   const w=rtEl('rtWarn');if(w&&w.textContent)w.textContent='';
@@ -4172,11 +4174,13 @@ function rtMergeEvents(bid,guest,events){
 }
 
 function rtSetStatus(on){
-  if(RT.connected===on&&RT.mode===(on?'live':'polling')&&rtEl('rtLive'))return;
-  RT.connected=on;RT.mode=on?'live':'polling';const el=rtEl('rtLive');if(!el)return;
-  el.textContent=on?'● Live (SSE)':'● Polling (3s)';el.className='badge '+(on?'':'amber');
-  el.title=on?'Real-time stream connected; polling backup also on':'Live stream reconnecting; polling every 3 seconds';
-  const ls=rtEl('liveStatus');if(ls)ls.textContent=on?'Live · real-time connected':'Polling backup · reconnecting…';
+  RT.connected=on;RT.mode=on?'live':'polling';
+  if(on)RT.sseDownAt=null;else if(!RT.sseDownAt)RT.sseDownAt=Date.now();
+  if(window.__swPillEval){window.__swPillEval();return;}
+  const el=rtEl('rtLive');if(!el)return;
+  el.textContent=on?'● Live (SSE)':'● Live (polling)';el.className='badge '+(on?'':'amber');
+  el.title=on?'Real-time stream connected; polling backup also on':'Live stream reconnecting in background; polling keeps messages live';
+  const ls=rtEl('liveStatus');if(ls)ls.textContent=on?'Live · real-time connected':'Live · polling backup';
 }
 function rtConnect(){
   const tok=window.rtAdapter.token();if(!tok)return;
@@ -4197,7 +4201,7 @@ function rtStartPoll(){
   if(RT.poll)return;
   let tick=0;
   RT.poll=setInterval(()=>{if(document.hidden)return;tick++;
-    rtPollThread();if(tick%2===0)window.rtAdapter.softRefresh();},2500);
+    rtPollThread();window.rtAdapter.softRefresh();},2500); /* v20: list sync every 2.5s, signature-guarded */
 }
 function rtStopPoll(){/* polling is a permanent safety net in v7 */}
 function rtStartClock(){
@@ -4801,6 +4805,7 @@ window.rtAdapter={isAdmin:true,by:'admin',apiBase:'/admin/api',searchId:'globalS
    const fresh=await Promise.all([api('/admin/api/stats'+bp),
      api('/admin/api/businesses'),api('/admin/api/conversations'+bp),api('/admin/api/alerts'+bp)]);
    if(seq!==RT.refreshSeq)return; /* stale list response: ignore */
+   RT.lastPoll=new Date();rtMarkSync(); /* list sync OK: pill truth even with no chat open */
    [stats,businesses,convs,alerts]=fresh;
    const ac=$('alertCount');if(ac){const t=String(stats.unresolved_alerts);
      if(ac.textContent!==t)ac.textContent=t;
@@ -4812,7 +4817,7 @@ window.rtAdapter={isAdmin:true,by:'admin',apiBase:'/admin/api',searchId:'globalS
    else if(view==='businesses'&&!$('modalRoot').innerHTML)renderBusinesses();
    else if(view==='conversations')renderConversations();
    else if(view==='alerts')renderAlerts();
-  }catch(_){}}};
+  }catch(e){RT.lastError='list sync failed: '+(e&&e.message||e);}}};
 const _enter=enter;
 enter=async function(){_enter();
   if(!ADMIN_TOKEN&&PW){try{const r=await fetch('/admin/api/login',{method:'POST',
@@ -5629,6 +5634,7 @@ async function loadAll(){
     [stats,convs,alerts,profile]=await Promise.all([
       api('/portal/api/stats'),api('/portal/api/conversations'),
       api('/portal/api/alerts'),api('/portal/api/profile')]);
+    try{RT.lastPoll=new Date();rtMarkSync();}catch(_){} /* v20 pill truth from first load */
     if(profile&&profile.id!=null)MY_BID=profile.id;
     $('bizName').textContent=profile.name;
     $('bizMeta').textContent=(profile.type||'')+(profile.location?' · '+profile.location:'');
@@ -5757,7 +5763,8 @@ function renderConvList(){
         ${c.paused?'<span class="badge off">AI paused</span>':''}</div>
       <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(c.last_text)}</div></div>
       <span class="when" data-time="${c.last_at}">${fmtTime(c.last_at)}</span></div>`).join('')
-    :'<div class="empty"><div class="big">💬</div>No guest chats match.</div>';
+    :(convs.length?'<div class="empty"><div class="big">💬</div>No guest chats match these filters.<br><button class="btn ghost sm" style="margin-top:10px" onclick="var b=document.getElementById(\'v16Clear\');if(b)b.click();">Clear filters</button></div>'
+      :'<div class="empty"><div class="big">💬</div>No guest chats yet — when a guest messages your WhatsApp number, the chat will appear here live.</div>');
   const _el=$('convList');if(!_el)return;
   const _sig=_html.replace(/data-time="[^"]*">[^<]*/g,'data-time="">');
   if(_el.dataset.sig===_sig)return; /* only relative-time text changed: clock updates it in place */
@@ -6054,7 +6061,7 @@ async function rtCheckToken(){
   catch(_){return null;}
 }
 function rtMarkSync(){
-  RT.lastSync=new Date();RT.lastError='';const el=rtEl('rtSync');
+  RT.lastSync=new Date();RT.lastPollOk=Date.now();RT.lastError='';const el=rtEl('rtSync');
   const txt='synced '+RT.lastSync.toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'});
   if(el&&el.textContent!==txt)el.textContent=txt; /* text-only update, no layout blink */
   const w=rtEl('rtWarn');if(w&&w.textContent)w.textContent='';
@@ -6127,11 +6134,13 @@ function rtMergeEvents(bid,guest,events){
 }
 
 function rtSetStatus(on){
-  if(RT.connected===on&&RT.mode===(on?'live':'polling')&&rtEl('rtLive'))return;
-  RT.connected=on;RT.mode=on?'live':'polling';const el=rtEl('rtLive');if(!el)return;
-  el.textContent=on?'● Live (SSE)':'● Polling (3s)';el.className='badge '+(on?'':'amber');
-  el.title=on?'Real-time stream connected; polling backup also on':'Live stream reconnecting; polling every 3 seconds';
-  const ls=rtEl('liveStatus');if(ls)ls.textContent=on?'Live · real-time connected':'Polling backup · reconnecting…';
+  RT.connected=on;RT.mode=on?'live':'polling';
+  if(on)RT.sseDownAt=null;else if(!RT.sseDownAt)RT.sseDownAt=Date.now();
+  if(window.__swPillEval){window.__swPillEval();return;}
+  const el=rtEl('rtLive');if(!el)return;
+  el.textContent=on?'● Live (SSE)':'● Live (polling)';el.className='badge '+(on?'':'amber');
+  el.title=on?'Real-time stream connected; polling backup also on':'Live stream reconnecting in background; polling keeps messages live';
+  const ls=rtEl('liveStatus');if(ls)ls.textContent=on?'Live · real-time connected':'Live · polling backup';
 }
 function rtConnect(){
   const tok=window.rtAdapter.token();if(!tok)return;
@@ -6152,7 +6161,7 @@ function rtStartPoll(){
   if(RT.poll)return;
   let tick=0;
   RT.poll=setInterval(()=>{if(document.hidden)return;tick++;
-    rtPollThread();if(tick%2===0)window.rtAdapter.softRefresh();},2500);
+    rtPollThread();window.rtAdapter.softRefresh();},2500); /* v20: list sync every 2.5s, signature-guarded */
 }
 function rtStopPoll(){/* polling is a permanent safety net in v7 */}
 function rtStartClock(){
@@ -6755,6 +6764,7 @@ window.rtAdapter={isAdmin:false,by:'portal',apiBase:'/portal/api',searchId:'sear
    const fresh=await Promise.all([api('/portal/api/stats'),
      api('/portal/api/conversations'),api('/portal/api/alerts'),api('/portal/api/profile')]);
    if(seq!==RT.refreshSeq)return;
+   RT.lastPoll=new Date();rtMarkSync(); /* list sync OK: pill truth even with no chat open */
    [stats,convs,alerts,profile]=fresh;if(profile&&profile.id!=null)MY_BID=profile.id;
    const _na=$('navAlerts'),_t=String(stats.unresolved_alerts);
    if(_na.textContent!==_t)_na.textContent=_t;
@@ -6764,7 +6774,7 @@ window.rtAdapter={isAdmin:false,by:'portal',apiBase:'/portal/api',searchId:'sear
    RT.lastListSig=_sig;RT.lastListRender=Date.now();
    if(page==='overview'||page==='alerts')renderPage();
    else if(page==='inbox'&&$('convList'))renderConvList();
-  }catch(_){}}};
+  }catch(e){RT.lastError='list sync failed: '+(e&&e.message||e);}}};
 const _enter=enter;
 enter=async function(){await _enter();rtInit();};
 const _logout=logout;
@@ -7638,6 +7648,12 @@ function ensureTeamNav(){
 
 /* ---------- Inbox assignment bar + event pills ---------- */
 function openGuest(){
+  /* v20: selection is authoritative — no chat selected means NO
+     assignment card, even if a stale guest sits in localStorage. */
+  try{if(typeof current!=='undefined'){
+    if(!current||!current.guest)return null;
+    if(IS_ADMIN&&current.bid)BIZ_ID=current.bid;
+    return current.guest;}}catch(_){}
   if(IS_ADMIN){try{const g=JSON.parse(localStorage.getItem('sw_admin_guest')||'null');
     if(g&&g.guest){BIZ_ID=g.bid||BIZ_ID;return g.guest;}}catch(_){}}
   else{const g=localStorage.getItem('sw_portal_guest');if(g)return g;}
@@ -7787,30 +7803,13 @@ async function decorateConvList(){
   if(!Array.isArray(convs))return;
   const byGuest={};convs.forEach(c=>{byGuest[c.guest_number]=c;});
   const meKey=ME&&ME.actor?ME.actor.key:(IS_ADMIN?'admin':null);
-  /* filter bar */
-  let fb=$('assignFilterBar');
-  if(!fb&&list.parentElement){
-    fb=document.createElement('div');fb.id='assignFilterBar';
-    fb.style.cssText='display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px';
-    fb.innerHTML=[['all','All chats'],['mine','📌 Mine'],['unassigned','Unassigned'],
-      ['open','Open'],['resolved','Resolved']].map(([v,l])=>
-      '<button class="btn ghost sm" data-af="'+v+'">'+l+'</button>').join('');
-    list.parentElement.insertBefore(fb,list);
-    fb.querySelectorAll('[data-af]').forEach(b=>b.onclick=()=>{
-      ASSIGN_FILTER=b.dataset.af;localStorage.setItem('sw_assign_filter',ASSIGN_FILTER);
-      decorateConvList();});
-  }
-  if(fb)fb.querySelectorAll('[data-af]').forEach(b=>
-    b.style.outline=b.dataset.af===ASSIGN_FILTER?'2px solid var(--teal)':'');
+  /* v20: legacy assign filter bar retired — unified v16 filters own
+     Mine/Unassigned/Status. Remove any leftover node. */
+  const fb=$('assignFilterBar');if(fb)fb.remove();
   list.querySelectorAll(':scope > *').forEach(item=>{
     const m=item.textContent.match(/\+?(\d{9,15})/);if(!m)return;
     const c=byGuest[m[1]];if(!c)return;
-    let show=true;
-    if(ASSIGN_FILTER==='mine')show=c.assigned_key===meKey;
-    else if(ASSIGN_FILTER==='unassigned')show=!c.assigned_key;
-    else if(ASSIGN_FILTER==='open')show=(c.chat_status||'open')!=='resolved';
-    else if(ASSIGN_FILTER==='resolved')show=c.chat_status==='resolved';
-    item.style.display=show?'':'none';
+    /* v20: visibility owned by unified filters only; tags only here. */
     const sig=(c.assigned_key||'')+c.chat_status+c.priority+(c.last_actor_name||'');
     let tag=item.querySelector('.assign-tag');
     if(!tag){tag=document.createElement('div');tag.className='assign-tag';
@@ -7847,7 +7846,7 @@ setInterval(()=>{init();
   if(token()&&token()===INIT_TOKEN){refreshMeta(false);
     /* Filter bar must exist whenever inbox list exists, even before
        any chat is opened or after inbox DOM rebuilds. */
-    if($('convList')&&!$('assignFilterBar'))decorateConvList();}
+    if($('convList'))decorateConvList();}
 },2500);
 document.addEventListener('click',()=>setTimeout(()=>refreshMeta(false),350));
 window.__swTeam={loadTeam,refreshMeta,decorateConvList};
@@ -7889,8 +7888,9 @@ function token(){return localStorage.getItem(IS_ADMIN?'sw_admin_token':'sw_porta
 function api(path,opts){opts=opts||{};opts.headers=Object.assign({'Content-Type':'application/json','Authorization':'Bearer '+token()},opts.headers||{});
   return fetch(path,opts).then(function(r){return r.json().catch(function(){return{};}).then(function(d){if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d;});});}
 function openGuestNum(){
-  try{ if(IS_ADMIN){var g=JSON.parse(localStorage.getItem('sw_admin_guest')||'null');if(g&&g.guest)return g;}
-    else{var p=localStorage.getItem('sw_portal_guest');if(p)return{guest:p};} }catch(_){}
+  try{ if(typeof current!=='undefined'){
+    if(!current||!current.guest)return null;
+    return{guest:current.guest,bid:current.bid};} }catch(_){}
   return null;}
 function convOf(guest){try{return (typeof convs!=='undefined'?convs:[]).find(function(c){return c.guest_number===guest;})||{};}catch(_){return{};}}
 function decorateComposer(){
@@ -7971,24 +7971,14 @@ function decorateList(force){
   var list=$('convList'); if(!list)return;
   var items=[].slice.call(list.querySelectorAll('.guest'));
   var sig=filter+'|'+items.map(function(e){return e.textContent.slice(0,60);}).join('~');
-  if(!force&&sig===lastListSig&&$('v13Filters'))return; lastListSig=sig;
-  if(!$('v13Filters')){
-    var bar=document.createElement('div');bar.className='v13-bar';bar.id='v13Filters';
-    var labels={active:'Active',pinned:'📌 Pinned',archived:'🗄️ Archived',all:'All'};
-    bar.innerHTML=['active','pinned','archived','all'].map(function(f){
-      return '<button type="button" class="chip'+(filter===f?' on':'')+'" data-f="'+f+'">'+labels[f]+'</button>';}).join('');
-    list.parentElement.insertBefore(bar,list);
-    bar.querySelectorAll('.chip').forEach(function(ch){ch.onclick=function(){
-      filter=ch.dataset.f;localStorage.setItem('sw_v13_filter',filter);
-      bar.querySelectorAll('.chip').forEach(function(x){x.classList.toggle('on',x===ch);});
-      lastListSig='';decorateList(true);};});
-  }
+  if(!force&&sig===lastListSig)return; lastListSig=sig;
+  /* v20: legacy Active/Pinned/Archived/All chips retired — the unified
+     filter bar's View dropdown owns pin/archive filtering. */
+  var legacy=$('v13Filters');if(legacy)legacy.remove();
   items.forEach(function(el){
     var m=el.textContent.match(/\+?(\d{9,15})/); if(!m)return;
     var c=convOf(m[1]);
-    var show=filter==='all'||(filter==='active'&&!c.archived)||
-      (filter==='pinned'&&c.pinned)||(filter==='archived'&&c.archived);
-    el.style.display=show?'':'none';
+    /* v20: visibility owned by unified filters only. */
     var _chip=el.querySelector('.pin-chip');
     if(c.pinned&&!_chip){
       var s=document.createElement('span');s.className='pin-chip';s.textContent=' 📌';
@@ -8793,16 +8783,12 @@ function dedupeHeader(){
 /* ---- fit inbox to viewport: thread scrolls, composer never cut off ---- */
 var lastFitH=0;
 function fitLayout(){
+  /* v20: CSS flex layout owns inbox height. The old JS fit
+     (innerHeight - rect.top) fed back on scroll: scrolled page ->
+     negative top -> taller layout -> longer page -> endless growth. */
   var layout=document.querySelector('.chat-layout,.chatwrap');
-  if(!layout||!inboxVisible()||window.innerWidth<=820)return;
-  var top=layout.getBoundingClientRect().top;
-  var h=Math.floor(window.innerHeight-top-14);
-  if(h<380)h=380;
-  if(Math.abs(h-lastFitH)>2){
-    lastFitH=h;
-    layout.style.setProperty('height',h+'px','important');
-    layout.style.setProperty('min-height','0','important');
-  }
+  if(layout&&layout.style.height){layout.style.removeProperty('height');
+    layout.style.removeProperty('min-height');}
 }
 /* ---- right column: populate for open/restored chat, placeholder only if none ---- */
 var panelTry={key:'',at:0};
@@ -8856,7 +8842,214 @@ ADMIN_HTML = ADMIN_HTML.replace("</body>", V19_OVERLAY + "</body>")
 PORTAL_HTML = PORTAL_HTML.replace("</body>", V19_OVERLAY + "</body>")
 
 
+# ------------------------------------------------------------ v20 fixed viewport + pill truth + selection reset
+V20_OVERLAY = r"""
+<style>
+/* v20: inbox is a fixed-viewport app screen. Page never scrolls/grows;
+   guest list, thread and right panel scroll internally only. */
+#v13Filters,#assignFilterBar{display:none!important}
+@media(min-width:821px){
+  body.sw-inbox{overflow:hidden!important;height:100dvh}
+  body.sw-inbox #shell{height:100dvh;min-height:0!important}
+  body.sw-inbox main{display:flex;flex-direction:column;height:100dvh;min-height:0;
+    overflow:hidden;padding-bottom:12px}
+  body.sw-inbox main>.topbar,body.sw-inbox #swInboxHead,
+  body.sw-inbox #swSyncBanner,body.sw-inbox #tokenBanner{flex:0 0 auto}
+  body.sw-inbox #page{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+  body.sw-inbox #view-conversations{flex:1 1 auto;min-height:0;
+    display:flex;flex-direction:column}
+  body.sw-inbox #view-conversations>.row{flex:0 0 auto}
+  body.sw-inbox .chat-layout,body.sw-inbox .chatwrap{
+    flex:1 1 auto;height:auto!important;min-height:0!important;max-height:100%}
+  body.sw-inbox .chat-layout>.card,body.sw-inbox .chatwrap>.card{
+    min-height:0!important;height:auto!important;max-height:100%;margin-bottom:0!important}
+  /* left column: header+filters fixed, list scrolls */
+  body.sw-inbox .chat-layout>.card:first-child,
+  body.sw-inbox .chatwrap>.card:first-child{
+    display:flex;flex-direction:column;overflow:hidden!important}
+  body.sw-inbox #convList{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+  body.sw-inbox #v16Filters,body.sw-inbox #v16Empty,body.sw-inbox #v16More{flex:0 0 auto}
+  /* center: header/composer fixed, thread scrolls */
+  body.sw-inbox #threadCard{display:flex;flex-direction:column;overflow:hidden!important;min-height:0}
+  body.sw-inbox #threadWrap{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+  body.sw-inbox #threadCard .thread{flex:1 1 auto;min-height:0!important;
+    overflow-y:auto!important;overscroll-behavior:contain}
+  body.sw-inbox #threadCard .quick,body.sw-inbox #threadCard .row,
+  body.sw-inbox #threadCard label,body.sw-inbox #threadCard textarea,
+  body.sw-inbox #threadCard p{flex:0 0 auto}
+  /* right column scrolls internally */
+  body.sw-inbox #guestDetailsCard{overflow-y:auto!important;min-height:0;overscroll-behavior:contain}
+  body.sw-fullscreen main{overflow:hidden!important}
+  body.sw-fullscreen .chat-layout,body.sw-fullscreen .chatwrap{height:auto!important}
+}
+@media(max-width:820px){
+  body.sw-inbox{overflow:hidden!important;height:100dvh}
+  body.sw-inbox #shell{height:100dvh;min-height:0!important}
+  body.sw-inbox main{display:flex;flex-direction:column;height:100dvh;min-height:0;
+    overflow:hidden;padding-bottom:86px}
+  body.sw-inbox main>.topbar,body.sw-inbox #swInboxHead,
+  body.sw-inbox #swSyncBanner{flex:0 0 auto}
+  body.sw-inbox #page,body.sw-inbox #view-conversations{
+    flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+  body.sw-inbox .chat-layout,body.sw-inbox .chatwrap{
+    flex:1 1 auto;min-height:0!important;height:auto!important;
+    display:flex!important;flex-direction:column;gap:10px}
+  body.sw-inbox .chat-layout>.card:first-child,
+  body.sw-inbox .chatwrap>.card:first-child{
+    flex:0 1 auto;max-height:36dvh;display:flex;flex-direction:column;
+    overflow:hidden!important;margin-bottom:0!important}
+  body.sw-inbox #convList{flex:1 1 auto;min-height:0;overflow-y:auto}
+  body.sw-inbox #threadCard{flex:1 1 auto;min-height:0!important;height:auto!important;
+    display:flex;flex-direction:column;overflow:hidden!important;margin-bottom:0!important}
+  body.sw-inbox #threadWrap{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+  body.sw-inbox #threadCard .thread{flex:1 1 auto;min-height:0!important;overflow-y:auto!important}
+}
+</style>
+<script>
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var INBOX=IS_ADMIN?'conversations':'inbox';
+function $(id){return document.getElementById(id);}
+function rtObj(){try{return (typeof RT!=='undefined')?RT:null;}catch(_){return null;}}
+function curGuest(){try{return (typeof current!=='undefined'&&current&&current.guest)?
+  String(current.guest):null;}catch(_){return null;}}
+function inboxVisible(){
+  if(IS_ADMIN){var v=$('view-conversations');return !!(v&&!v.classList.contains('hidden'));}
+  try{return typeof page!=='undefined'&&page==='inbox';}catch(_){return false;}
+}
+/* No auto-restore of previous chat on login/reload: inbox starts
+   unselected until the user clicks a contact (or search/notification). */
+window._restoredGuest=true;
+try{localStorage.removeItem('sw_portal_guest');
+    localStorage.removeItem('sw_admin_guest');
+    localStorage.removeItem('sw_v13_filter');
+    localStorage.removeItem('sw_assign_filter');}catch(_){}
+
+/* ---------- selection reset ---------- */
+function clearSelection(){
+  try{current=null;}catch(_){}
+  var rt=rtObj();
+  if(rt&&rt.thread){rt.thread.key=null;rt.paintedKey=null;rt.panelKey=null;
+    rt.typingFor=null;}
+  try{localStorage.removeItem('sw_portal_guest');
+      localStorage.removeItem('sw_admin_guest');}catch(_){}
+  var card=$('threadCard');
+  if(card){delete card.dataset.guest;
+    if(IS_ADMIN){
+      var te=$('threadEmpty'),tw=$('threadWrap'),th=$('thread');
+      if(te)te.classList.remove('hidden');
+      if(tw)tw.classList.add('hidden');
+      if(th)th.innerHTML='';
+    }else{
+      card.innerHTML='<div class="empty"><div class="big">💬</div>'+
+        'Select a guest chat to read and reply.</div>';
+    }}
+  var bar=$('assignBar');if(bar)bar.remove();
+  var hb=$('assignHeadBtn');if(hb)hb.remove();
+  var slot=$('assignSlot');if(slot)slot.innerHTML='';
+  var gp=$('rtGuestPanel');
+  if(gp)gp.innerHTML='<div class="empty">Select a guest chat — assignment '+
+    'and guest details will appear here.</div>';
+  /* drop selected highlight in list */
+  try{if(IS_ADMIN){if(typeof renderConversations==='function')renderConversations();}
+      else if(typeof renderConvList==='function')renderConvList();}catch(_){}
+}
+/* Leaving Inbox clears the chat; returning shows placeholders until a
+   contact is clicked. Direct opens (search, notification, new chat,
+   alert button) call openGuest/openThread after show(), so they work. */
+try{
+  var _show=show;
+  show=function(p){
+    var prev=IS_ADMIN?(typeof view!=='undefined'?view:null)
+                     :(typeof page!=='undefined'?page:null);
+    var r=_show(p);
+    if(prev!==p&&(prev===INBOX||p===INBOX))clearSelection();
+    document.body.classList.toggle('sw-inbox',inboxVisible());
+    return r;
+  };
+}catch(e){console.error('[ServeWisely v20] show wrap',e);}
+
+/* ---------- pill truth: Connecting only briefly ---------- */
+var pillInitAt=Date.now(),pillState='';
+function fmtT(t){return t?new Date(t).toLocaleTimeString([],{hour:'numeric',
+  minute:'2-digit',second:'2-digit'}):'never';}
+function pillEval(){
+  var rt=rtObj(),el=$('rtLive');
+  if(!rt||!el)return pillState;
+  var now=Date.now();
+  var pollOk=rt.lastPollOk||
+    (rt.lastSync?new Date(rt.lastSync).getTime():0)||
+    (rt.lastPoll?new Date(rt.lastPoll).getTime():0);
+  if(rt.connected||pollOk)rt.everLive=true;
+  var state;
+  if(rt.connected)state='live';
+  else if(pollOk&&now-pollOk<9000)state='polling';
+  else if(now-pillInitAt<6000&&!rt.everLive)state='connecting';
+  else state='reconnecting';
+  var labels={live:'● Live (SSE)',polling:'● Live (polling)',
+    connecting:'● Connecting…',reconnecting:'● Reconnecting…'};
+  var classes={live:'badge',polling:'badge amber',
+    connecting:'badge grey',reconnecting:'badge amber'};
+  var title='Real-time: '+state+
+    ' · stream '+(rt.connected?'connected':'down'+
+      (rt.sseDownAt?' since '+fmtT(rt.sseDownAt):''))+
+    ' · last sync '+fmtT(pollOk)+
+    (rt.lastError?' · last error: '+rt.lastError:'')+
+    (state==='polling'?' · stream reconnects in background; polling keeps messages live':'');
+  if(state!==pillState){
+    pillState=state;
+    el.textContent=labels[state];el.className=classes[state];
+    var ls=$('liveStatus');
+    if(ls)ls.textContent={live:'Live · real-time connected',
+      polling:'Live · polling backup',connecting:'Connecting…',
+      reconnecting:'Reconnecting…'}[state];
+  }
+  if(el.title!==title)el.title=title;
+  return state;
+}
+window.__swPillEval=pillEval;
+
+/* ---------- guard tick: legacy nodes, no-guest panel, body class ---------- */
+function tick(){
+  try{
+    /* Root cause of stuck "Connecting…": auto-login enter() runs before
+       the rtInit wrapper is defined, so SSE/polling never started until
+       the v18 watchdog healed ~12s later. Start RT as soon as logged in. */
+    var rt=rtObj(),shell=$('shell');
+    if(rt&&!rt.inited&&shell&&!shell.classList.contains('hidden')&&
+       window.rtAdapter&&window.rtAdapter.token()&&window.rtInit){
+      try{rtInit();}catch(e){console.error('[ServeWisely v20] rtInit',e);}
+    }
+    document.body.classList.toggle('sw-inbox',inboxVisible());
+    ['v13Filters','assignFilterBar'].forEach(function(id){
+      var el=$(id);if(el)el.remove();});
+    if(inboxVisible()&&!curGuest()){
+      /* placeholder ONLY on the right when no chat is selected */
+      var bar=$('assignBar');if(bar)bar.remove();
+      var hb=$('assignHeadBtn');if(hb)hb.remove();
+      var gp=$('rtGuestPanel');
+      if(gp&&$('gp_save'))gp.innerHTML='<div class="empty">Select a guest '+
+        'chat — assignment and guest details will appear here.</div>';
+    }
+    pillEval();
+  }catch(e){console.error('[ServeWisely v20]',e);}
+}
+setInterval(tick,700);
+window.__swV20={clearSelection:clearSelection,pillEval:pillEval,
+  inboxVisible:inboxVisible,
+  _pillState:function(){return pillState;},
+  _setPillInit:function(t){pillInitAt=t;pillState='';}};
+setTimeout(tick,200);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V20_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V20_OVERLAY + "</body>")
+
+
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v19 polish (single header, banner truth, right panel populate, viewport fit) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v20 (fixed viewport inbox, pill truth, selection reset, unified filters only) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
