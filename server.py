@@ -1552,7 +1552,7 @@ def sync_health(business_id=None):
     p95_ms = round(times[int(len(times)*0.95)-1],1) if len(times)>=20 else None
     return {"server_messages": total, "last_message_id": last,
             "last_webhook_at": kv_get("last_webhook_at"),
-            "live_subscribers": subscriber_count(), "version": "27.0",
+            "live_subscribers": subscriber_count(), "version": APP_VERSION,
             "voice_converter": bool(find_ffmpeg()),
             "perf": {"avg_response_ms": avg_ms, "p95_response_ms": p95_ms,
                      "samples": len(times)}}
@@ -1614,6 +1614,15 @@ def admin_stats(business_id=None):
                    "PHONE_NUMBER_ID":bool(SEED_PHONE_NUMBER_ID),"MANAGER_NUMBER":bool(SEED_MANAGER_NUMBER)}}
 
 
+def _coerce_risk(v):
+    """Risk may be stored as int, '75', '75%' or NULL in old rows."""
+    if v is None or v == "":
+        return None
+    try:
+        return int(round(float(str(v).strip().rstrip("%"))))
+    except Exception:
+        return None
+
 def admin_conversations(business_id=None, reader='admin'):
     """Conversation list in 2 queries total (was 1 + 8 per guest).
     Filter semantics exposed to UI:
@@ -1652,7 +1661,7 @@ def admin_conversations(business_id=None, reader='admin'):
             LEFT JOIN messages lm ON lm.id=a.last_id
             LEFT JOIN messages lr ON lr.id=(SELECT id FROM messages
               WHERE business_id=a.business_id AND guest_number=a.guest_number
-              AND role IN ('user','assistant')
+              AND role IN ('user','assistant','manual')
               AND risk IS NOT NULL ORDER BY id DESC LIMIT 1)
             LEFT JOIN paused_guests pg ON pg.business_id=a.business_id AND pg.guest_number=a.guest_number
             LEFT JOIN guest_notes gn ON gn.business_id=a.business_id AND gn.guest_number=a.guest_number
@@ -1675,7 +1684,7 @@ def admin_conversations(business_id=None, reader='admin'):
             d["ai_paused"]=bool(d["paused"] or d["ai_off"])
             d["needs_reply"]=bool(d.get("last_role")=="user")
             d["needs_attention"]=d["needs_reply"]
-            d["high_risk"]=bool((d.get("latest_risk") or 0)>60)
+            d["high_risk"]=bool((_coerce_risk(d.get("latest_risk")) or 0)>60)
             d["risk"]=d.get("latest_risk")
             d["pinned"]=bool(d.get("pinned")); d["archived"]=bool(d.get("archived"))
             d["vip"]=bool(d.get("vip")); d["guest_name"]=d.get("guest_name") or ""
@@ -1701,6 +1710,24 @@ def admin_conversations(business_id=None, reader='admin'):
                 d["assigned_online"]=bool(_la and now-float(_la)<120)
             for _k in ("owner_name","owner_avatar","owner_title"):
                 d.pop(_k,None)
+        # v28: variant-number maps — paused/assignment/customer rows stored
+        # under +971..., 971... or 058... must still match the canonical chat
+        _vcond = " WHERE business_id=?" if business_id else ""
+        _vmaps = {"paused": {}, "assign": {}, "cust": {}}
+        for _r in conn.execute(
+                f"SELECT business_id,guest_number,paused_until FROM paused_guests{_vcond}", bp):
+            _k = (_r["business_id"], norm_guest(_r["guest_number"]))
+            _vmaps["paused"][_k] = max(_vmaps["paused"].get(_k, 0), _r["paused_until"] or 0)
+        for _r in conn.execute(
+                f"SELECT * FROM chat_assignments{_vcond}", bp):
+            _k = (_r["business_id"], norm_guest(_r["guest_number"]))
+            if _k not in _vmaps["assign"] or _r["guest_number"] == _k[1]:
+                _vmaps["assign"][_k] = dict(_r)
+        for _r in conn.execute(
+                f"SELECT business_id,phone,name,tags,vip,avatar,wa_name FROM customers{_vcond}", bp):
+            _k = (_r["business_id"], norm_guest(_r["phone"]))
+            if _k not in _vmaps["cust"] or _r["phone"] == _k[1]:
+                _vmaps["cust"][_k] = dict(_r)
         seen={(c["business_id"],c["guest_number"]) for c in out}
         cust_rows=conn.execute(
             """SELECT c.*, b.name business_name, b.ai_enabled,
@@ -1726,7 +1753,7 @@ def admin_conversations(business_id=None, reader='admin'):
                 "max_risk":c["max_risk"],"latest_risk":c["last_risk"],"latest_issue":None,
                 "last_text":"New customer — start the conversation","last_role":"",
                 "last_at":c["created_at"] or "","needs_attention":False,"needs_reply":False,
-                "high_risk":bool((c["last_risk"] or 0)>60),"risk":c["last_risk"],
+                "high_risk":bool((_coerce_risk(c["last_risk"]) or 0)>60),"risk":_coerce_risk(c["last_risk"]),
                 "paused":paused,"ai_off":ai_off,"ai_paused":bool(paused or ai_off),
                 "is_new_customer":True,
                 "assigned_key":c["assigned_key"],"assigned_name":c["assigned_name"] or "",
@@ -1736,8 +1763,186 @@ def admin_conversations(business_id=None, reader='admin'):
                 "labels":c["labels"] or "","pinned":bool(c["pinned"]),
                 "archived":bool(c["archived"]),"last_actor_name":"","last_actor_key":"",
                 "last_status":None})
+    # v28: canonicalize + merge duplicate guest rows stored under number
+    # variants; coerce risk/status/priority/assignee/pinned/archived so
+    # filter fields are explicit and trustworthy for every chat.
+    _risk = _coerce_risk
+    def _bool(v):
+        if isinstance(v, str):
+            return v.strip().lower() in ("1", "true", "yes", "y")
+        return bool(v)
+    merged = {}
+    for d in out:
+        canon = norm_guest(d.get("guest_number")) or str(d.get("guest_number") or "")
+        d["guest_number"] = canon
+        key = (d.get("business_id"), canon)
+        pu = _vmaps["paused"].get(key, 0)
+        if pu and pu > now:
+            d["paused"] = True
+        asg = _vmaps["assign"].get(key)
+        if asg and not d.get("assigned_key"):
+            d["assigned_key"] = asg.get("assigned_key") or ""
+            d["assigned_name"] = d.get("assigned_name") or asg.get("assigned_name") or ""
+            if (asg.get("status") or "open") != "open":
+                d["chat_status"] = asg.get("status")
+            if (asg.get("priority") or "normal") != "normal":
+                d["priority"] = asg.get("priority")
+            d["pinned"] = _bool(d.get("pinned")) or _bool(asg.get("pinned"))
+            d["archived"] = _bool(d.get("archived")) or _bool(asg.get("archived"))
+            d["labels"] = d.get("labels") or asg.get("labels") or ""
+        cu = _vmaps["cust"].get(key)
+        if cu:
+            d["guest_name"] = d.get("guest_name") or cu.get("name") or ""
+            d["guest_avatar"] = d.get("guest_avatar") or cu.get("avatar") or ""
+            d["guest_wa_name"] = d.get("guest_wa_name") or cu.get("wa_name") or ""
+            d["tags"] = d.get("tags") or cu.get("tags") or ""
+            d["vip"] = _bool(d.get("vip")) or _bool(cu.get("vip"))
+        for _rk in ("latest_risk", "risk", "max_risk"):
+            d[_rk] = _risk(d.get(_rk))
+        if d["risk"] is None:
+            d["risk"] = d["latest_risk"]
+        st = str(d.get("chat_status") or d.get("status") or "open").strip().lower()
+        d["chat_status"] = d["status"] = st if st in ("open", "pending", "resolved") else "open"
+        pr = str(d.get("priority") or "normal").strip().lower()
+        d["priority"] = pr if pr in ("urgent", "high", "normal", "low") else "normal"
+        ak = str(d.get("assigned_key") or "").strip()
+        if ak.lower() == "owner":
+            ak = "owner:0"
+        d["assigned_key"] = d["assignee_key"] = ak
+        d["pinned"] = _bool(d.get("pinned"))
+        d["archived"] = _bool(d.get("archived"))
+        d["paused"] = _bool(d.get("paused"))
+        d["ai_off"] = _bool(d.get("ai_off"))
+        d["ai_paused"] = bool(d["paused"] or d["ai_off"])
+        d["needs_reply"] = bool(d.get("last_role") == "user")
+        d["needs_attention"] = d["needs_reply"]
+        d["high_risk"] = bool(d["risk"] is not None and d["risk"] > 60)
+        prev = merged.get(key)
+        if prev is None:
+            merged[key] = d
+        else:
+            base, other = (d, prev) if (d.get("last_id") or 0) >= (prev.get("last_id") or 0) else (prev, d)
+            base["msg_count"] = (base.get("msg_count") or 0) + (other.get("msg_count") or 0)
+            base["unread"] = (base.get("unread") or 0) + (other.get("unread") or 0)
+            base["pinned"] = bool(base["pinned"] or other["pinned"])
+            base["archived"] = bool(base["archived"] and other["archived"]) \
+                if (base.get("msg_count") and other.get("msg_count")) else bool(base["archived"] or other["archived"])
+            base["paused"] = bool(base["paused"] or other["paused"])
+            base["ai_paused"] = bool(base["paused"] or base["ai_off"])
+            for _f in ("guest_name", "guest_avatar", "guest_wa_name", "tags",
+                       "assigned_key", "assignee_key", "assigned_name", "labels"):
+                if not base.get(_f) and other.get(_f):
+                    base[_f] = other[_f]
+            if base.get("risk") is None:
+                base["risk"] = base["latest_risk"] = other.get("risk")
+                base["high_risk"] = bool(base["risk"] is not None and base["risk"] > 60)
+            merged[key] = base
+    out = list(merged.values())
     out.sort(key=lambda c:(0 if c.get("pinned") else 1, -(c.get("last_id") or 0)))
     return out
+
+# ------------------------------------------------------------ v28 server-side filtering
+FILTER_DEFAULTS = {"quick": "all", "view": "active", "status": "all",
+                   "priority": "all", "assignee": "all", "search": ""}
+
+def sanitize_filters(q):
+    """q: parse_qs dict or plain dict. Returns validated filter dict."""
+    def one(k):
+        v = q.get(k, "")
+        if isinstance(v, (list, tuple)):
+            v = v[0] if v else ""
+        return str(v or "").strip()
+    f = dict(FILTER_DEFAULTS)
+    if one("quick").lower() in ("all", "needs", "high", "paused"):
+        f["quick"] = one("quick").lower()
+    if one("view").lower() in ("active", "pinned", "archived", "all"):
+        f["view"] = one("view").lower()
+    if one("status").lower() in ("all", "open", "pending", "resolved"):
+        f["status"] = one("status").lower()
+    if one("priority").lower() in ("all", "urgent", "high", "normal", "low"):
+        f["priority"] = one("priority").lower()
+    a = one("assignee")
+    if a.lower() in ("all", "any", "anyone", ""):
+        f["assignee"] = "all"
+    elif a.lower() in ("mine", "unassigned"):
+        f["assignee"] = a.lower()
+    elif re.fullmatch(r"(owner|member):\d+|admin", a):
+        f["assignee"] = a
+    f["search"] = one("search")[:120]
+    return f
+
+def _is_mine(c, actor):
+    key = c.get("assigned_key") or ""
+    if not key or not actor:
+        return False
+    if key == actor.get("key"):
+        return True
+    if actor.get("type") == "owner":
+        return (key.startswith("owner:") or key == "owner"
+                or key == (actor.get("username") or "\0"))
+    if actor.get("type") == "admin":
+        return key == "admin"
+    return False
+
+def conv_matches(c, f, actor=None):
+    """Single authoritative filter predicate (v27 strict semantics)."""
+    if f["view"] == "active" and c.get("archived"):
+        return False
+    if f["view"] == "pinned" and (not c.get("pinned") or c.get("archived")):
+        return False
+    if f["view"] == "archived" and not c.get("archived"):
+        return False
+    if f["quick"] == "needs" and not c.get("needs_reply"):
+        return False
+    if f["quick"] == "high" and not c.get("high_risk"):
+        return False
+    if f["quick"] == "paused" and not c.get("ai_paused"):
+        return False
+    if f["status"] != "all" and (c.get("status") or "open") != f["status"]:
+        return False
+    if f["priority"] != "all" and (c.get("priority") or "normal") != f["priority"]:
+        return False
+    if f["assignee"] == "mine" and not _is_mine(c, actor):
+        return False
+    if f["assignee"] == "unassigned" and (c.get("assigned_key") or ""):
+        return False
+    if f["assignee"] not in ("all", "mine", "unassigned"):
+        key = c.get("assigned_key") or ""
+        if key != f["assignee"] and not (
+                f["assignee"].startswith("owner:") and
+                (key.startswith("owner:") or
+                 (key and ":" not in key and key != "admin"))):
+            return False
+    q = (f.get("search") or "").strip().lower()
+    if q:
+        hay = " ".join(str(c.get(k) or "") for k in (
+            "guest_number", "guest_name", "guest_wa_name", "business_name",
+            "last_text", "latest_issue", "tags", "assigned_name",
+            "status", "priority", "labels")).lower()
+        hay += " +" + str(c.get("guest_number") or "")
+        if not all(w in hay for w in q.split()):
+            return False
+    return True
+
+def filtered_conversations(business_id, reader, q, actor=None):
+    """Server-side authoritative filtering: returns ONLY matching chats,
+    pure quick-chip counts, total, and the applied filter echo."""
+    rows = admin_conversations(business_id, reader)
+    f = sanitize_filters(q)
+    counts = {}
+    for quick in ("all", "needs", "high", "paused"):
+        pure = dict(FILTER_DEFAULTS, quick=quick)
+        counts[quick] = sum(1 for c in rows if conv_matches(c, pure, actor))
+    matched = [c for c in rows if conv_matches(c, f, actor)]
+    return {"conversations": matched, "counts": counts,
+            "total": len(rows), "returned": len(matched),
+            "filters": f, "version": APP_VERSION,
+            "ai_off": any(c.get("ai_off") for c in rows)}
+
+def _filter_requested(q):
+    return any(k in q for k in
+               ("filtered", "quick", "view", "status", "priority",
+                "assignee", "search"))
 
 def admin_alerts(business_id=None, include_resolved=True):
     cond="m.risk>=60"; params=[]
@@ -2851,6 +3056,9 @@ def retry_message(biz, msg):
                 "error_code": err.code, "error": str(err)}
 
 
+APP_VERSION = "28.0"
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # keep-alive: fewer TLS/TCP handshakes
     def handle_one_request(self):
@@ -2874,7 +3082,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("If-None-Match") == etag:
                 self.send_response(304)
                 self.send_header("ETag", etag)
-                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+                self.send_header("X-ServeWisely-Version", APP_VERSION)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
@@ -2890,8 +3099,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Vary", "Accept-Encoding")
         if getattr(self, "_etag", None):
             self.send_header("ETag", self._etag)
-            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+            self.send_header("X-ServeWisely-Version", APP_VERSION)
             self._etag = None
+        if ctype.startswith("application/json"):
+            self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         if self.command != "HEAD":
@@ -3043,7 +3255,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/admin/api/settings":
             st = admin_stats()
             return self.send_json(200, {"env": st["env"], "verify_token_hint": (VERIFY_TOKEN[:4] + "…" if VERIFY_TOKEN else ""),
-                                        "webhook_path": "/webhook", "version": "13.0",
+                                        "webhook_path": "/webhook", "version": APP_VERSION,
                                         "token_health": token_health()})
         if path == "/admin/api/export":
             kind = q.get("kind", ["businesses"])[0]
@@ -3072,6 +3284,10 @@ class Handler(BaseHTTPRequestHandler):
                     out.append(d)
             return self.send_json(200, out)
         if path == "/admin/api/conversations":
+            if _filter_requested(q):
+                return self.send_json(200, filtered_conversations(
+                    bid, "admin", q,
+                    {"type": "admin", "key": "admin", "username": "admin"}))
             return self.send_json(200, admin_conversations(bid, "admin"))
         if path == "/admin/api/unread":
             per, total = unread_counts(bid, "admin")
@@ -3494,6 +3710,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/portal/api/stats":
             return self.send_json(200, admin_stats(bid))
         if path == "/portal/api/conversations":
+            if _filter_requested(q):
+                return self.send_json(200, filtered_conversations(
+                    bid, "portal", q, actor))
             return self.send_json(200, admin_conversations(bid, "portal"))
         if path == "/portal/api/unread":
             per, total = unread_counts(bid, "portal")
@@ -8584,10 +8803,13 @@ function match(c,ignore){
     if(f.assignee==='unassigned'&&c.assigned_key)return false;}
   if(!pure&&ignore!=='search'&&!searchMatch(c,searchText()))return false;
   return true;}
-function visible(){return allConvs().filter(function(c){return match(c);});}
+function visible(){
+  if(window.__swV28&&__swV28.visibleConvs)return __swV28.visibleConvs();
+  return allConvs().filter(function(c){return match(c);});}
 /* Pure counts (v27): chip count = chats that WILL show when clicked,
    because clicking resets dropdowns+search to defaults. */
 function counts(){
+  if(window.__swV28&&__swV28.counts)return __swV28.counts();
   var out={};
   ['all','needs','high','paused'].forEach(function(q){
     var pure=Object.assign({},DEFAULTS,{quick:q,__pure:true});
@@ -8724,9 +8946,11 @@ function convForItem(el){
     return String(c.guest_number)===String(guest)&&
       (bid==null||Number(c.business_id)===bid);})||null;}
 function expectedShown(){
+  if(window.__swV28&&__swV28.expectedShown)return __swV28.expectedShown();
   var n=visible().length;
   return expanded?n:Math.min(n,100);}
 function refresh(force){
+  if(window.__swV28){window.__swV28.onLegacyRefresh(force);return;}
   var list=$('convList');if(!list)return;
   ['riskFilter','assignFilterBar','v13Filters'].forEach(function(id){
     var el=$(id);if(el)el.style.display='none';});
@@ -8805,7 +9029,8 @@ window.__swFilters={refresh:refresh,get state(){return F;},
   counts:counts,visible:visible,visibleCount:function(){return visible().length;},
   expectedShown:expectedShown,activeFilters:activeFilters,
   reset:reset,removeFilter:removeFilter,definitions:DEFINITIONS,strict:true,
-  ownsEmpty:true,ownsSummary:true,
+  ownsEmpty:true,ownsSummary:true,buildBar:buildBar,syncControls:syncControls,
+  serverSide:function(){return !!window.__swV28;},
   setState:function(patch){Object.assign(F,patch||{});sanitize();
     expanded=false;save();refresh(true);}};
 /* debounce global search for speed; typing also filters the list live */
@@ -11143,8 +11368,9 @@ document.addEventListener('click',function(e){
   var t=e.target;
   if(!t||!t.closest)return;
   if(t.closest('#v16Filters [data-q="all"]')||t.closest('#v16Clear')){
-    /* let the v16 handler run too, then reset search/legacy + force paint */
-    setTimeout(function(){resetAll('all-or-clear-click');},0);
+    /* v28: synchronous reset — a deferred reset could fire after the
+       user already picked another filter and silently wipe it */
+    resetAll('all-or-clear-click');
   }
 },true);
 /* ---- login sanity: filters hiding ALL chats auto-reset once per load ---- */
@@ -11300,7 +11526,374 @@ ADMIN_HTML = ADMIN_HTML.replace("</body>", V26_OVERLAY + "</body>")
 PORTAL_HTML = PORTAL_HTML.replace("</body>", V26_OVERLAY + "</body>")
 
 
+
+# ------------------------------------------------------------ v28 server-side filters
+# Client renders EXACTLY the rows the server returns for the applied
+# filters. No client-side hiding/showing passes (v16/v24/v25 delegate
+# here). Cache per filter signature for instant page return; live
+# updates refetch membership (debounced, race-guarded).
+V28_OVERLAY = r"""
+<style>
+#swVersionBadge{position:fixed;left:10px;bottom:8px;z-index:60;font-size:11px;
+  color:var(--muted,#93a4c4);background:rgba(10,16,32,.72);border:1px solid var(--line,#223254);
+  border-radius:999px;padding:3px 9px;pointer-events:none}
+#v28Debug{margin:0 0 10px;padding:10px;border:1px dashed var(--amber,#f59e0b);
+  border-radius:14px;font-size:12px;overflow-x:auto;background:rgba(245,158,11,.05)}
+#v28Debug table{border-collapse:collapse;width:100%;white-space:nowrap}
+#v28Debug th,#v28Debug td{border-bottom:1px solid var(--line,#223254);
+  padding:4px 6px;text-align:left}
+#v28DebugBtn{opacity:.75}
+</style>
+<script>
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var API=IS_ADMIN?'/admin/api':'/portal/api';
+var DEFAULTS={view:'active',quick:'all',status:'all',priority:'all',assignee:'all'};
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+  return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function F(){return (window.__swFilters&&__swFilters.state)||DEFAULTS;}
+function searchText(){
+  var q='';
+  try{q=(typeof searchQ!=='undefined'&&searchQ)?String(searchQ):'';}catch(_){}
+  if(!q){var inp=$(IS_ADMIN?'globalSearch':'search');
+    if(inp&&inp.value)q=inp.value;}
+  return q.trim();}
+function bizId(){
+  if(!IS_ADMIN)return '';
+  var sel=$('bizFilter');return sel&&sel.value?sel.value:'';}
+function signature(){
+  var f=F();
+  return [f.quick,f.view,f.status,f.priority,f.assignee,
+    searchText().toLowerCase(),bizId()].join('|');}
+function token(){
+  try{return localStorage.getItem(IS_ADMIN?'sw_admin_token':'sw_portal_token')||'';}
+  catch(_){return '';}}
+function authHeaders(){
+  try{if(window.rtAdapter&&rtAdapter.authHeaders)return rtAdapter.authHeaders();}
+  catch(_){}
+  var h={'Authorization':'Bearer '+token()};
+  if(IS_ADMIN){try{h['X-Admin-Password']=localStorage.getItem('sw_pw')||'';}catch(_){}}
+  return h;}
+var cache={},lastResp=null,lastCounts=null,lastSig='',expanded=false;
+var seq=0,fetchTimer=null,lastFetchAt=0,loginChecked=false,debugOn=false;
+try{debugOn=localStorage.getItem('sw_v28_debug')==='1';}catch(_){}
+function rows(){return lastResp?(lastResp.conversations||[]):[];}
+function allConvs(){try{return (typeof convs!=='undefined'&&Array.isArray(convs))?convs:[];}catch(_){return[];}}
+function visibleConvs(){
+  if(!lastResp){
+    /* before first server response: legacy estimate so login sanity
+       and banners don't act on an empty list */
+    if(window.__swFilters&&__swFilters.match)
+      return allConvs().filter(function(c){return __swFilters.match(c);});
+    return allConvs().slice();}
+  var byKey={};
+  allConvs().forEach(function(c){byKey[c.business_id+':'+c.guest_number]=c;});
+  return rows().map(function(r){
+    return byKey[r.business_id+':'+r.guest_number]||r;});}
+function expectedShown(){
+  if(!lastResp)return Math.min(visibleConvs().length,100);
+  return expanded?rows().length:Math.min(rows().length,100);}
+function counts(){
+  if(lastCounts)return lastCounts;
+  var out={all:0,needs:0,high:0,paused:0};
+  if(window.__swFilters&&__swFilters.match){
+    ['all','needs','high','paused'].forEach(function(q){
+      var pure=Object.assign({},DEFAULTS,{quick:q,__pure:true});
+      out[q]=allConvs().filter(function(c){
+        return __swFilters.match(c,pure);}).length;});}
+  return out;}
+function fmt(iso){
+  try{if(typeof fmtTime==='function')return fmtTime(iso);}catch(_){}
+  return iso?String(iso).slice(0,16).replace('T',' '):'';}
+function badge(r){
+  try{if(typeof riskBadge==='function')return riskBadge(r);}catch(_){}
+  return r==null?'<span class="badge grey">no score</span>':
+    '<span class="badge '+(r>=85?'red':r>=60?'amber':'')+'">'+r+'% risk</span>';}
+function rowHTML(c){
+  var sel=false;
+  try{sel=!!(typeof current!=='undefined'&&current&&
+    current.guest===c.guest_number&&
+    (!IS_ADMIN||current.bid===c.business_id));}catch(_){}
+  var typing=false;
+  try{typing=!!(window.RT&&RT.typingFor===c.guest_number);}catch(_){}
+  var last=typing?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':
+    (IS_ADMIN?esc(c.business_name||'')+' · ':'')+
+    (c.last_role==='user'?'':c.last_role==='manual'?'You: ':
+     c.last_role==='assistant'?'AI: ':'')+
+    esc(String(c.last_text||'').replace(/^\[Template sent: (.+)\]$/,'Template: $1'));
+  var tagSig=(c.assigned_key||'')+(c.chat_status||c.status||'open')+
+    (c.priority||'normal')+(c.last_actor_name||'');
+  var tag='<div class="assign-tag" style="margin-top:4px" data-sig="'+esc(tagSig)+'">'+
+    (c.assigned_name?'<span class="tagchip">📌 '+esc(c.assigned_name)+'</span>':
+      '<span class="tagchip" style="opacity:.65">Unassigned</span>')+
+    ((c.chat_status||c.status)==='resolved'?'<span class="tagchip resolved">✅ Resolved</span>':'')+
+    ((c.priority==='urgent'||c.priority==='high')?
+      '<span class="tagchip pri-'+esc(c.priority)+'">'+esc(c.priority)+'</span>':'')+
+    (c.last_actor_name?'<span class="tagchip">↩️ '+esc(c.last_actor_name)+'</span>':'')+
+    '</div>';
+  var open=IS_ADMIN?("openThread("+c.business_id+",'"+c.guest_number+"')"):
+    ("openGuest('"+c.guest_number+"')");
+  return '<div class="guest'+(sel?' sel':'')+'" tabindex="0" data-bid="'+
+    esc(c.business_id)+'" data-guest="'+esc(c.guest_number)+
+    '" data-v28="1" onclick="'+open+'" onkeydown="if(event.key===\'Enter\')'+open+'">'+
+    '<div class="avatar">'+esc(String(c.guest_number||'?').slice(-2))+
+    (c.needs_reply||c.needs_attention?'<span class="unread"></span>':'')+'</div>'+
+    '<div class="meta"><div class="name">'+(c.vip?'⭐ ':'')+
+    (c.guest_name?esc(c.guest_name)+' · ':'')+'+'+esc(c.guest_number)+' '+
+    badge(c.risk!=null?c.risk:c.latest_risk)+
+    (c.pinned?' <span class="pin-chip" title="Pinned chat">📌</span>':'')+
+    (c.unread?' <span class="badge red">'+c.unread+' new</span>':'')+
+    (c.ai_paused?' <span class="badge off">AI paused</span>':'')+'</div>'+
+    '<div class="last">'+last+'</div>'+tag+'</div>'+
+    '<span class="when" data-time="'+esc(c.last_at||'')+'">'+fmt(c.last_at)+'</span></div>';
+}
+var lastPaintSig='';
+function paint(resp){
+  var list=$('convList');if(!list||!resp)return;
+  if(window.__swFilters&&__swFilters.buildBar)__swFilters.buildBar(list);
+  ensureBarExtras();
+  var rs=resp.conversations||[];
+  var shown=expanded?rs:rs.slice(0,100);
+  var html=shown.map(rowHTML).join('');
+  var sig=signature()+'|'+expanded+'|'+html.replace(/data-time="[^"]*">[^<]*/g,'');
+  /* DOM must EXACTLY equal server rows: core renders/keep-alive/
+     decoration may have re-shown non-matching chats since last paint,
+     so never signature-skip unless the DOM already matches. */
+  var domKeys=[].slice.call(list.querySelectorAll(':scope > .guest'))
+    .map(function(el){return el.dataset.bid+':'+el.dataset.guest;}).join(',');
+  var wantKeys=shown.map(function(c){
+    return c.business_id+':'+c.guest_number;}).join(',');
+  if(sig!==lastPaintSig||domKeys!==wantKeys){
+    lastPaintSig=sig;
+    var st=list.scrollTop,pst=list.parentElement?list.parentElement.scrollTop:0;
+    list.dataset.sig='v28:'+sig;
+    list.innerHTML=html;
+    list.scrollTop=st;if(list.parentElement)list.parentElement.scrollTop=pst;
+  }
+  var gc=$('guestCount');
+  if(gc&&resp.total!=null&&gc.textContent!==String(resp.total))
+    gc.textContent=String(resp.total);
+  /* empty / hidden box: server truth only */
+  var empty=$('v16Empty');
+  if(rs.length===0){
+    if(!empty){empty=document.createElement('div');empty.id='v16Empty';
+      list.parentElement.insertBefore(empty,list.nextSibling);}
+    var act=(window.__swFilters&&__swFilters.activeFilters)?
+      __swFilters.activeFilters():[];
+    var names=act.map(function(a){return a.label;}).join(' · ')||
+      'Active view (archived chats are hidden)';
+    var body=resp.total>0?
+      '<div style="font-size:26px">💬</div><b>No chats available</b>'+
+      '<div style="margin:6px 0 4px">No chats match: '+esc(names)+'</div>'+
+      '<div style="margin:0 0 10px;font-size:12px">'+resp.total+' guest chat'+
+      (resp.total===1?' exists':'s exist')+' outside this filter.</div>'+
+      '<button type="button" class="btn sm" id="v16ShowAll">Show all chats</button>'
+      :'<div style="font-size:26px">💬</div><b>No guest chats yet</b>'+
+       '<div style="margin:6px 0 4px">When a guest messages your WhatsApp '+
+       'number, the chat will appear here live.</div>';
+    if(empty.innerHTML!==body){empty.innerHTML=body;
+      var sb=$('v16ShowAll');
+      if(sb)sb.onclick=function(){resetAll();};}
+    empty.style.display='';
+  }else if(empty)empty.style.display='none';
+  var legacy=$('v24Empty');if(legacy)legacy.style.display='none';
+  var more=$('v16More');
+  if(rs.length>100&&!expanded){
+    if(!more){more=document.createElement('button');more.id='v16More';
+      more.className='btn ghost sm';list.parentElement.appendChild(more);
+      more.onclick=function(){expanded=true;lastPaintSig='';paint(lastResp);};}
+    var mt='Show all '+rs.length+' chats (showing first 100 for speed)';
+    if(more.textContent!==mt)more.textContent=mt;
+    more.style.display='';
+  }else if(more)more.style.display='none';
+  if(window.__swFilters&&__swFilters.syncControls)__swFilters.syncControls();
+  paintDebug(resp);
+}
+function resetAll(){
+  var f=F();
+  Object.keys(DEFAULTS).forEach(function(k){f[k]=DEFAULTS[k];});
+  expanded=false;
+  try{searchQ='';}catch(_){}
+  ['search','globalSearch'].forEach(function(id){
+    var el=$(id);if(el&&el.value)el.value='';});
+  try{localStorage.setItem('sw_v16_filters',JSON.stringify(f));}catch(_){}
+  fetchFiltered(true);
+}
+function fetchFiltered(force){
+  var list=$('convList');
+  if(!list||!token())return Promise.resolve(null);
+  var sig=signature();
+  if(sig!==lastSig){lastSig=sig;expanded=false;
+    if(cache[sig]){lastResp=cache[sig];lastCounts=cache[sig].counts;paint(cache[sig]);}}
+  var mySeq=++seq;
+  lastFetchAt=Date.now();
+  var f=F(),p=new URLSearchParams();
+  p.set('filtered','1');p.set('quick',f.quick);p.set('view',f.view);
+  p.set('status',f.status);p.set('priority',f.priority);
+  p.set('assignee',f.assignee);
+  var q=searchText();if(q)p.set('search',q);
+  if(IS_ADMIN&&bizId())p.set('business_id',bizId());
+  return fetch(API+'/conversations?'+p.toString(),
+      {headers:Object.assign({'Content-Type':'application/json'},authHeaders())})
+    .then(function(r){return r.json().catch(function(){return{};})
+      .then(function(d){if(!r.ok)throw new Error(d.error||('HTTP '+r.status));
+        return d;});})
+    .then(function(resp){
+      if(mySeq!==seq||sig!==signature())return null; /* stale response */
+      if(!resp||!Array.isArray(resp.conversations))return null;
+      cache[sig]=resp;lastResp=resp;lastCounts=resp.counts||lastCounts;
+      /* login sanity: persisted filters hiding everything auto-reset once */
+      if(!loginChecked){
+        loginChecked=true;
+        var act=(window.__swFilters&&__swFilters.activeFilters)?
+          __swFilters.activeFilters():[];
+        if(resp.returned===0&&resp.total>0&&act.length){
+          if(window.toast)toast('Filters were hiding your guest chats — reset so they are visible.');
+          resetAll();return resp;
+        }
+      }
+      paint(resp);
+      return resp;
+    })
+    .catch(function(e){
+      if(mySeq===seq)console.warn('[ServeWisely v28] filter fetch',e);
+      return null;});
+}
+function scheduleFetch(ms){
+  clearTimeout(fetchTimer);
+  fetchTimer=setTimeout(function(){fetchFiltered(false);},ms==null?300:ms);
+}
+function inboxVisible(){
+  if(!$('convList'))return false;
+  try{
+    if(IS_ADMIN)return typeof view!=='undefined'&&view==='conversations';
+    return typeof page!=='undefined'&&page==='inbox';
+  }catch(_){return true;}
+}
+function onLegacyRefresh(force){
+  ensureBadge();
+  var list=$('convList');if(!list)return;
+  if(window.__swFilters&&__swFilters.buildBar)__swFilters.buildBar(list);
+  ensureBarExtras();
+  var sig=signature();
+  if(cache[sig]){
+    lastSig=sig;lastResp=cache[sig];lastCounts=cache[sig].counts;
+    paint(cache[sig]); /* DOM-verified: corrects core re-shows */}
+  if(force){fetchFiltered(true);return;}
+  /* live membership: refetch at most every 2.5s while inbox visible */
+  if(inboxVisible()&&Date.now()-lastFetchAt>2500)scheduleFetch(60);
+}
+/* ---- debug panel (owner/admin) ---- */
+function canDebug(){
+  if(IS_ADMIN)return true;
+  try{var a=window.__swMe&&__swMe.actor;
+    return !a||a.type==='owner';}catch(_){return true;}
+}
+function ensureBarExtras(){
+  var bar=$('v16Filters');if(!bar)return;
+  if(canDebug()&&!$('v28DebugBtn')){
+    var b=document.createElement('button');
+    b.type='button';b.id='v28DebugBtn';b.className='btn ghost sm';
+    b.textContent='🐞 Filter debug';
+    b.title='Show applied filters and exactly what the server returned';
+    b.onclick=function(){
+      debugOn=!debugOn;
+      try{localStorage.setItem('sw_v28_debug',debugOn?'1':'0');}catch(_){}
+      paintDebug(lastResp);};
+    var row2=bar.querySelector('.row2')||bar;
+    row2.appendChild(b);
+  }
+  if(debugOn&&!$('v28Debug')){
+    var d=document.createElement('div');d.id='v28Debug';
+    bar.parentElement.insertBefore(d,bar.nextSibling);
+  }
+}
+function paintDebug(resp){
+  ensureBarExtras();
+  var host=$('v28Debug');if(!host)return;
+  if(!debugOn||!canDebug()){host.style.display='none';return;}
+  host.style.display='';
+  if(!resp){host.innerHTML='<b>Filter debug (v28)</b> — waiting for server…';return;}
+  var f=resp.filters||{};
+  var head='<b>Filter debug (v28, server-side)</b><br>Applied: quick='+
+    esc(f.quick)+' · view='+esc(f.view)+' · status='+esc(f.status)+
+    ' · priority='+esc(f.priority)+' · assignee='+esc(f.assignee)+
+    (f.search?' · search="'+esc(f.search)+'"':'')+
+    '<br>Server returned <b>'+resp.returned+'</b> of '+resp.total+
+    ' chats · counts All('+((resp.counts||{}).all||0)+') Needs('+
+    ((resp.counts||{}).needs||0)+') High('+((resp.counts||{}).high||0)+
+    ') Paused('+((resp.counts||{}).paused||0)+')';
+  var body=(resp.conversations||[]).map(function(c){
+    return '<tr><td>+'+esc(c.guest_number)+'</td><td>'+esc(c.guest_name||'')+
+      '</td><td>'+(c.risk==null?'—':c.risk+'%')+'</td><td>'+
+      (c.ai_paused?'⏸ paused':'▶ active')+'</td><td>'+
+      (c.needs_reply?'↩️ needs':'—')+'</td><td>'+esc(c.status||'open')+
+      '</td><td>'+esc(c.priority||'normal')+'</td><td>'+
+      esc(c.assigned_key||'unassigned')+'</td><td>'+
+      (c.pinned?'📌':'')+(c.archived?' 🗄️':'')+'</td></tr>';}).join('');
+  host.innerHTML=head+(body?
+    '<table><tr><th>Guest</th><th>Name</th><th>Risk</th><th>AI</th>'+
+    '<th>Reply</th><th>Status</th><th>Priority</th><th>Assignee</th>'+
+    '<th>Pin/Arch</th></tr>'+body+'</table>'
+    :'<div>No chats returned for these filters.</div>');
+}
+/* ---- version badge: proves which build is actually running ---- */
+function ensureBadge(){
+  if($('swVersionBadge'))return;
+  var b=document.createElement('div');b.id='swVersionBadge';
+  b.textContent='ServeWisely v28 · server filters';
+  b.title='If you do not see v28, the old version is still deployed or cached.';
+  document.body.appendChild(b);
+}
+/* ---- wrap core list renders: they paint all chats, we repaint exact
+        server rows from cache synchronously, then refetch membership ---- */
+function wrapCore(){
+  ['renderConvList','renderConversations'].forEach(function(name){
+    try{
+      var orig=window[name]||eval(name);
+      if(typeof orig!=='function'||orig.__v28)return;
+      var wrapped=function(){
+        var r=orig.apply(this,arguments);
+        var sig=signature();
+        if(cache[sig]){lastSig=sig;lastResp=cache[sig];
+          lastCounts=cache[sig].counts;paint(cache[sig]);}
+        else if(lastResp&&sig===lastSig)paint(lastResp);
+        scheduleFetch(300);
+        return r;};
+      wrapped.__v28=true;
+      window[name]=wrapped;
+      eval(name+'=wrapped');
+    }catch(_){}
+  });
+}
+document.addEventListener('input',function(e){
+  if(e.target&&e.target.id===(IS_ADMIN?'globalSearch':'search'))
+    scheduleFetch(250); /* debounced server search */
+});
+document.addEventListener('change',function(e){
+  if(e.target&&e.target.id==='bizFilter')scheduleFetch(60);
+});
+window.__swV28={fetchFiltered:fetchFiltered,scheduleFetch:scheduleFetch,
+  onLegacyRefresh:onLegacyRefresh,paint:paint,counts:counts,
+  visibleConvs:visibleConvs,expectedShown:expectedShown,resetAll:resetAll,
+  state:function(){return{signature:signature(),returned:rows().length,
+    total:lastResp?lastResp.total:null,counts:lastCounts,
+    filters:lastResp?lastResp.filters:null,debug:debugOn};},
+  version:'28.0'};
+ensureBadge();wrapCore();
+setInterval(function(){ensureBadge();wrapCore();onLegacyRefresh(false);},2500);
+scheduleFetch(60);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V28_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V28_OVERLAY + "</body>")
+
+
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v27 (strict filter semantics) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v28 (server-side filters) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
