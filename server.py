@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ServeWisely WhatsApp server v24 — real-time portal, notifications, — super admin + business owner portals.
+"""ServeWisely WhatsApp server v25 — real-time portal, notifications, — super admin + business owner portals.
 
 One server serves many restaurants/cafés/hotels. Each business has its own
 WhatsApp phone_number_id, menu, hours, manager number and AI personality.
@@ -18,7 +18,7 @@ Environment (Render -> Environment; never commit real values):
   MANAGER_NUMBER   Demo/first business manager number (seed)
   PORT             Provided by Render
 
-Run: python3 server.py   (Python stdlib only, no dependencies)
+Run: python3 server.py   (stdlib + imageio-ffmpeg for voice-note transcoding)
 Webhook URL for Meta: https://<your-host>/webhook
 Super admin:          https://<your-host>/admin
 Business portal:      https://<your-host>/portal
@@ -38,7 +38,10 @@ import os
 import queue
 import re
 import secrets
+import shutil
 import sqlite3
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -1549,7 +1552,8 @@ def sync_health(business_id=None):
     p95_ms = round(times[int(len(times)*0.95)-1],1) if len(times)>=20 else None
     return {"server_messages": total, "last_message_id": last,
             "last_webhook_at": kv_get("last_webhook_at"),
-            "live_subscribers": subscriber_count(), "version": "17.0",
+            "live_subscribers": subscriber_count(), "version": "25.0",
+            "voice_converter": bool(find_ffmpeg()),
             "perf": {"avg_response_ms": avg_ms, "p95_response_ms": p95_ms,
                      "samples": len(times)}}
 
@@ -2105,6 +2109,7 @@ def set_assignment(business_id, guest, assigned_key, actor, status=None,
                 return None, "Invalid assignee"
     with _db_lock, db() as conn:
         cur = assignment_view(conn, business_id, guest)
+        _prev_key = cur.get("assigned_key") or None
         new_status = status or cur.get("status") or "open"
         new_priority = priority or cur.get("priority") or "normal"
         new_labels = labels if labels is not None else cur.get("labels") or ""
@@ -2120,7 +2125,7 @@ def set_assignment(business_id, guest, assigned_key, actor, status=None,
              (actor or {}).get("name",""), now_iso(), new_status, new_priority,
              new_labels, now_iso()))
         view = assignment_view(conn, business_id, guest)
-    if event:
+    if event and (assigned_key or None) != _prev_key:
         if assigned_key:
             record_chat_event(business_id, guest, actor, "assigned",
                               f"Assigned to {name} by {(actor or {}).get('name','')}")
@@ -2352,11 +2357,11 @@ def chat_action(business_id, path, data, actor):
                                    status=status, priority=priority,
                                    labels=data.get("labels"), event=False)
         if err: return 400, {"error":err}
-        if status:
+        if status and status != (cur.get("status") or "open"):
             record_chat_event(business_id, guest, actor, "status_changed",
                 ("✅ Marked resolved by " if status=="resolved" else f"Status → {status} by ")
                 + actor.get("name",""))
-        if priority:
+        if priority and priority != (cur.get("priority") or "normal"):
             record_chat_event(business_id, guest, actor, "priority_changed",
                               f"Priority → {priority} by {actor.get('name','')}")
         publish("assignment_changed", business_id, {"guest":guest,"assignment":view})
@@ -2463,7 +2468,8 @@ def maybe_auto_pause(biz, guest, actor):
 
 MEDIA_LIMITS = {  # WhatsApp Cloud API limits (server cap for documents lower)
     "image": (5*1024*1024, {"image/jpeg","image/png","image/webp"}),
-    "audio": (16*1024*1024, {"audio/ogg","audio/mpeg","audio/mp4","audio/aac","audio/amr","audio/x-m4a"}),
+    "audio": (16*1024*1024, {"audio/ogg","audio/mpeg","audio/mp4","audio/aac","audio/amr","audio/x-m4a",
+                             "audio/webm","audio/wav","audio/x-wav","audio/wave","audio/opus"}),
     "video": (16*1024*1024, {"video/mp4","video/3gpp"}),
     "document": (25*1024*1024, {"application/pdf","application/msword",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -2482,20 +2488,19 @@ def media_kind(mime, filename=""):
     ext = (filename or "").rsplit(".",1)[-1].lower() if "." in (filename or "") else ""
     return {"jpg":"image","jpeg":"image","png":"image","webp":"image",
             "mp3":"audio","ogg":"audio","m4a":"audio","aac":"audio",
+            "webm":"audio","wav":"audio","opus":"audio","amr":"audio",
             "mp4":"video","3gp":"video","pdf":"document","doc":"document",
             "docx":"document","xls":"document","xlsx":"document",
             "txt":"document","csv":"document"}.get(ext)
 
 def validate_media(mime, filename, size):
-    if (mime or "").split(";")[0].strip().lower() == "audio/webm":
-        return None, ("This browser recorded the voice note as WebM, which "
-                      "WhatsApp does not accept. Please record from Chrome/Edge "
-                      "(OGG) or Safari (MP4), or attach an MP3/OGG/M4A file.")
+    # v25: WebM/WAV/etc. voice recordings are accepted and transcoded to
+    # OGG/Opus server-side (see prepare_audio_for_whatsapp) — no dead end.
     kind = media_kind(mime, filename)
     if not kind:
         return None, (f"File type not supported by WhatsApp ({mime or filename}). "
                       "Use JPG/PNG/WebP image, PDF/Word/Excel/text document, "
-                      "MP3/OGG audio or MP4 video.")
+                      "audio (MP3/OGG/M4A/WebM/WAV) or MP4 video.")
     limit, _ = MEDIA_LIMITS[kind]
     if size <= 0:
         return None, "File is empty"
@@ -2527,6 +2532,105 @@ def _graph_raw(method, url, data=None, headers=None, timeout=30):
     except Exception as exc:
         raise WhatsAppError(f"Could not reach WhatsApp: {exc}")
 
+
+# ------------------------------------------------------------ v25 voice transcode
+# Chrome/Edge MediaRecorder produces WebM/Opus, which WhatsApp Cloud API
+# rejects. v25 transcodes voice notes (and non-accepted audio) to
+# audio/ogg;codecs=opus with ffmpeg from the imageio-ffmpeg pip package
+# (requirements.txt), falling back to a system ffmpeg, then to sending an
+# already-accepted format as audio or anything else as a labelled document
+# instead of failing silently.
+WA_AUDIO_OK = {"audio/ogg", "audio/mpeg", "audio/mp4", "audio/aac",
+               "audio/amr", "audio/x-m4a"}
+_ffmpeg_cache = [None, False]  # [path, probed]
+
+def find_ffmpeg():
+    if _ffmpeg_cache[1]:
+        return _ffmpeg_cache[0]
+    _ffmpeg_cache[1] = True
+    cand = os.environ.get("FFMPEG_PATH", "")
+    if cand and os.path.isfile(cand):
+        _ffmpeg_cache[0] = cand
+        return cand
+    try:
+        import imageio_ffmpeg
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and os.path.isfile(exe):
+            _ffmpeg_cache[0] = exe
+            return exe
+    except Exception as exc:
+        print("imageio-ffmpeg unavailable:", repr(exc), flush=True)
+    _ffmpeg_cache[0] = shutil.which("ffmpeg")
+    return _ffmpeg_cache[0]
+
+def transcode_to_ogg_opus(data, filename="voice-note"):
+    """Audio bytes (webm/mp4/m4a/mp3/wav/ogg/...) -> OGG/Opus bytes.
+    Raises WhatsAppError with the real reason on failure."""
+    exe = find_ffmpeg()
+    if not exe:
+        raise WhatsAppError(
+            "Voice-note converter (ffmpeg) is not available on the server — "
+            "check requirements.txt is deployed (imageio-ffmpeg)")
+    ext = re.sub(r"[^a-z0-9]", "", (filename or "").rsplit(".", 1)[-1].lower())[:8] or "bin"
+    tmpdir = tempfile.mkdtemp(prefix="sw-voice-")
+    try:
+        src = os.path.join(tmpdir, f"in.{ext}")
+        dst = os.path.join(tmpdir, "out.ogg")
+        with open(src, "wb") as fh:
+            fh.write(data)
+        cmd = [exe, "-hide_banner", "-loglevel", "error", "-y", "-i", src,
+               "-vn", "-c:a", "libopus", "-b:a", "32k", "-ar", "16000",
+               "-ac", "1", "-application", "voip", dst]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=90)
+        except subprocess.TimeoutExpired:
+            raise WhatsAppError("Voice-note conversion timed out — record a shorter note")
+        if proc.returncode != 0 or not os.path.isfile(dst) or os.path.getsize(dst) == 0:
+            tail = (proc.stderr or b"").decode(errors="replace").strip()[-300:]
+            raise WhatsAppError(
+                "Could not convert this voice recording to WhatsApp format"
+                + (f": {tail}" if tail else ""))
+        with open(dst, "rb") as fh:
+            out = fh.read()
+        if not out.startswith(b"OggS"):
+            raise WhatsAppError("Voice-note conversion produced an invalid file")
+        if len(out) > 16 * 1024 * 1024:
+            raise WhatsAppError("Voice note too large for WhatsApp after conversion (max 16MB)")
+        return out
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+def prepare_audio_for_whatsapp(data, mime, filename, voice=False):
+    """Return dict(kind,data,mime,filename,voice,transcoded,fallback).
+    Voice notes always become OGG/Opus (true WhatsApp voice note) unless
+    already OGG/Opus. Non-voice audio already accepted by WhatsApp is sent
+    untouched. If ffmpeg is unavailable: accepted format -> audio, else
+    labelled document fallback (guest still receives the recording)."""
+    base = (mime or "").split(";")[0].strip().lower()
+    already_opus = base == "audio/ogg" and "opus" in (mime or "").lower()
+    if already_opus:
+        return {"kind": "audio", "data": data, "mime": "audio/ogg;codecs=opus",
+                "filename": filename, "voice": bool(voice),
+                "transcoded": False, "fallback": ""}
+    if not voice and base in WA_AUDIO_OK:
+        return {"kind": "audio", "data": data, "mime": mime,
+                "filename": filename, "voice": False,
+                "transcoded": False, "fallback": ""}
+    if find_ffmpeg():
+        out = transcode_to_ogg_opus(data, filename)
+        stem = re.sub(r"\.[A-Za-z0-9]+$", "", filename or "voice-note") or "voice-note"
+        return {"kind": "audio", "data": out, "mime": "audio/ogg;codecs=opus",
+                "filename": stem + ".ogg", "voice": bool(voice),
+                "transcoded": True, "fallback": ""}
+    if base in WA_AUDIO_OK:
+        return {"kind": "audio", "data": data, "mime": mime,
+                "filename": filename, "voice": False, "transcoded": False,
+                "fallback": "sent as audio file (converter unavailable)"}
+    return {"kind": "document", "data": data, "mime": base or "application/octet-stream",
+            "filename": filename or "voice-note.webm", "voice": False,
+            "transcoded": False,
+            "fallback": "sent as document (converter unavailable)"}
+
 def upload_whatsapp_media(phone_number_id, data, mime, filename):
     if not WHATSAPP_TOKEN and not USE_SURROGATE:
         raise WhatsAppError("WHATSAPP_TOKEN is not set in Render Environment", code="190", http_status=401)
@@ -2546,8 +2650,10 @@ def upload_whatsapp_media(phone_number_id, data, mime, filename):
         raise WhatsAppError("WhatsApp media upload did not return a media id")
     return out["id"]
 
-def send_whatsapp_media(phone_number_id, to, kind, media_id, caption="", filename=""):
+def send_whatsapp_media(phone_number_id, to, kind, media_id, caption="", filename="", voice=False):
     media = {"id": media_id}
+    if kind == "audio" and voice:
+        media["voice"] = True  # true WhatsApp voice-note rendering (OGG/Opus)
     if caption and kind in ("image","video","document"):
         media["caption"] = caption[:1024]
     if kind == "document" and filename:
@@ -2572,27 +2678,42 @@ def store_media_file(business_id, guest, message_id, data, mime, filename,
                          (fid, mime, filename, len(data), message_id))
     return fid
 
-def deliver_media_message(biz, guest, message_id, kind, data, mime, filename, caption=""):
-    """Upload + send an already-stored outgoing media message. Never raises."""
+def deliver_media_message(biz, guest, message_id, kind, data, mime, filename, caption="", voice=False):
+    """Upload + send an already-stored outgoing media message. Never raises.
+    v25: audio is prepared (transcoded to OGG/Opus for voice notes) here so
+    first send and Retry share the exact same pipeline."""
     update_delivery(message_id, "sending")
     publish("delivery_update", biz["id"], {"guest":guest,"message_id":message_id,
             "status":"sending","kind":"attachment","business_name":biz["name"]})
+    prep = {"transcoded": False, "fallback": ""}
     try:
+        if kind == "audio":
+            prep = prepare_audio_for_whatsapp(data, mime, filename, voice=voice)
+            kind, data, mime, filename = (prep["kind"], prep["data"],
+                                          prep["mime"], prep["filename"])
+            if prep["kind"] == "document" and not caption:
+                caption = "🎤 Voice note (audio file)"
         wa_media_id = upload_whatsapp_media(biz["phone_number_id"], data, mime, filename)
         with _db_lock, db() as conn:
             conn.execute("UPDATE messages SET media_id=? WHERE id=?", (wa_media_id, message_id))
             conn.execute("UPDATE media_files SET wa_media_id=? WHERE message_id=?",
                          (wa_media_id, message_id))
         resp = send_whatsapp_media(biz["phone_number_id"], guest, kind, wa_media_id,
-                                   caption=caption, filename=filename)
+                                   caption=caption, filename=filename,
+                                   voice=bool(prep.get("voice")))
         wamid = ((resp.get("messages") or [{}])[0]).get("id")
         update_delivery(message_id, "sent", wa_message_id=wamid)
         _record_token_result(True, biz["phone_number_id"])
         publish("delivery_update", biz["id"], {"guest":guest,"message_id":message_id,
                 "status":"sent","wa_message_id":wamid,"kind":"attachment",
                 "business_name":biz["name"]})
-        return {"ok":True,"status":"sent","message_id":message_id,"wa_message_id":wamid}
-    except WhatsAppError as exc:
+        return {"ok":True,"status":"sent","message_id":message_id,"wa_message_id":wamid,
+                "transcoded":bool(prep.get("transcoded")),"fallback":prep.get("fallback","")}
+    except Exception as _raw_exc:
+        # Never surface a generic "unexpected error": wrap with real reason.
+        exc = _raw_exc if isinstance(_raw_exc, WhatsAppError) else WhatsAppError(
+            f"{type(_raw_exc).__name__}: {_raw_exc}")
+        print(f"MEDIA DELIVERY FAILED msg={message_id}: {exc!r}", flush=True)
         update_delivery(message_id, "failed", error=exc)
         if exc.is_auth:
             _record_token_result(False, biz["phone_number_id"], exc)
@@ -2651,7 +2772,8 @@ def send_attachment(biz, guest, actor, data):
             "author_key":actor.get("key"),"status":"sending","msg_type":kind,
             "media_file_id":fid,"media_mime":mime,"media_filename":filename,
             "media_caption":caption,"message":row})
-    result = deliver_media_message(biz, guest, mid, kind, raw, mime, filename, caption)
+    result = deliver_media_message(biz, guest, mid, kind, raw, mime, filename, caption,
+                                   voice=bool(kind == "audio" and data.get("voice")))
     result.update({"paused":paused,"media_file_id":fid,"msg_type":kind})
     return 200, result
 
@@ -2686,17 +2808,40 @@ def download_inbound_media(biz, guest, message_id, wa_media_id, msg_type):
                 "error_message":str(exc),"business_name":biz["name"]})
 
 def retry_message(biz, msg):
-    """Retry text or media outgoing message from stored data."""
-    if msg.get("media_file_id"):
-        with _db_lock, db() as conn:
-            f = conn.execute("SELECT * FROM media_files WHERE id=? AND business_id=?",
-                             (msg["media_file_id"], biz["id"])).fetchone()
-        if f and f["data"]:
-            kind = msg.get("msg_type") or media_kind(f["mime"], f["filename"]) or "document"
-            return deliver_media_message(biz, msg["guest_number"], msg["id"], kind,
-                                         bytes(f["data"]), f["mime"], f["filename"],
-                                         msg.get("media_caption") or "")
-    return deliver_outgoing(biz, msg["guest_number"], msg["id"], msg["text"], kind="retry")
+    """Retry text or media outgoing message from stored data. v25: stored
+    original audio goes through the same transcode/send pipeline as first
+    send; failures return the real reason, never a generic error."""
+    try:
+        if msg.get("media_file_id"):
+            with _db_lock, db() as conn:
+                f = conn.execute("SELECT * FROM media_files WHERE id=? AND business_id=?",
+                                 (msg["media_file_id"], biz["id"])).fetchone()
+            if f and f["data"]:
+                kind = msg.get("msg_type") or media_kind(f["mime"], f["filename"]) or "document"
+                if kind == "voice":
+                    kind = "audio"
+                is_voice = kind == "audio" and str(msg.get("text") or "").startswith("🎤 Voice note")
+                return deliver_media_message(biz, msg["guest_number"], msg["id"], kind,
+                                             bytes(f["data"]), f["mime"], f["filename"],
+                                             msg.get("media_caption") or "",
+                                             voice=is_voice)
+            raise WhatsAppError("Stored attachment data is missing — please attach/send it again")
+        return deliver_outgoing(biz, msg["guest_number"], msg["id"], msg["text"], kind="retry")
+    except Exception as exc:
+        err = exc if isinstance(exc, WhatsAppError) else WhatsAppError(
+            f"{type(exc).__name__}: {exc}")
+        print(f"RETRY FAILED msg={msg.get('id')}: {err!r}", flush=True)
+        try:
+            update_delivery(msg["id"], "failed", error=err)
+            publish("delivery_update", biz["id"],
+                    {"guest": msg.get("guest_number"), "message_id": msg.get("id"),
+                     "status": "failed", "error_code": err.code,
+                     "error_message": str(err), "kind": "retry",
+                     "business_name": biz.get("name")})
+        except Exception:
+            pass
+        return {"ok": False, "status": "failed", "message_id": msg.get("id"),
+                "error_code": err.code, "error": str(err)}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -8101,13 +8246,15 @@ async function refreshMeta(force){
       toast2('You joined the chat 👤');META_SIG='';refreshMeta(true);
     }catch(e){toast2(e.message,true);}};
   const statusSel=$('chatStatus'),priSel=$('chatPriority');
-  const sendStatus=async()=>{try{
-      await api('/chat/status',{method:'POST',body:JSON.stringify(bizBody(
-        {guest,status:statusSel.value,priority:priSel.value}))});
+  /* v25: send ONLY the field that changed — sending both logged a
+     phantom "Priority -> normal" pill on a status-only change */
+  const sendField=async(field,value)=>{try{
+      const body={guest};body[field]=value;
+      await api('/chat/status',{method:'POST',body:JSON.stringify(bizBody(body))});
       META_SIG='';refreshMeta(true);
     }catch(e){toast2(e.message,true);}};
-  if(statusSel)statusSel.onchange=sendStatus;
-  if(priSel)priSel.onchange=sendStatus;
+  if(statusSel)statusSel.onchange=()=>sendField('status',statusSel.value);
+  if(priSel)priSel.onchange=()=>sendField('priority',priSel.value);
   const noteBtn=$('noteBtn');
   if(noteBtn)noteBtn.onclick=async()=>{
     const text=prompt('Internal note (only your team sees this, guest does NOT):');
@@ -8445,7 +8592,18 @@ function refresh(force){
       c.chat_status,c.priority,c.assigned_key||'',needsReply(c)?1:0,
       highRisk(c)?1:0,aiPaused(c)?1:0,c.unread||0].join(':');}).join('~');
   var items=[].slice.call(list.querySelectorAll('.guest'));
-  if(!force&&sig===lastSig&&items.length)return;
+  if(!force&&sig===lastSig&&items.length){
+    /* v25: core re-renders replace list items all-visible; the signature
+       guard must not skip re-filtering the NEW DOM (that left a guest
+       visible under Pinned+High-risk while the hidden-box showed).
+       Verify DOM visibility matches the filter result; only skip if so. */
+    var _shown=0,_ok=true;
+    items.forEach(function(el){
+      var c=convForItem(el),want=c?match(c):true;
+      if(want){_shown++;if(_shown>100&&!expanded)want=false;}
+      if((el.style.display!=='none')!==want)_ok=false;});
+    if(_ok)return;
+  }
   lastSig=sig;
   var shown=0,matched=0;
   items.forEach(function(el){
@@ -9953,12 +10111,11 @@ function finishRecording(){
   if(VOICE.url)URL.revokeObjectURL(VOICE.url);
   VOICE.url=URL.createObjectURL(VOICE.blob);
   var bar=voiceBar();if(!bar)return;
-  var webm=/webm/i.test(VOICE.mime);
+  /* v25: WebM recordings are transcoded to OGG/Opus on the server */
   bar.innerHTML='<span style="font-size:20px">🎤</span>'+
     '<audio controls src="'+VOICE.url+'"></audio>'+
     '<span style="color:var(--muted,#93a4c4);font-size:13px">'+
-      fmtDur(VOICE.duration)+
-      (webm?' · ⚠ WebM — WhatsApp may reject this format':'')+'</span>'+
+      fmtDur(VOICE.duration)+'</span>'+
     '<button type="button" class="btn sm" id="swVoiceSend">Send voice note</button>'+
     '<button type="button" class="btn ghost sm" id="swVoiceDelete">🗑 Delete</button>';
   $('swVoiceSend').onclick=sendVoice;
@@ -10705,7 +10862,11 @@ function paintEmpty(){
   var total=convsAll().length,vis=visibleConvs().length;
   var act=activeFilters();
   var host=$('v24Empty');
-  if(total>0&&vis===0){
+  /* v25: never show the hidden-box while a guest item is visible in DOM */
+  var domShown=0;
+  list.querySelectorAll(':scope > .guest').forEach(function(el){
+    if(el.style.display!=='none')domShown++;});
+  if(total>0&&vis===0&&domShown===0){
     var names=act.map(function(a){return a.label;}).join(' · ')||'current filters';
     var sig=total+'|'+names;
     if(!host){host=document.createElement('div');host.id='v24Empty';
@@ -10715,10 +10876,9 @@ function paintEmpty(){
       host.innerHTML='<div style="font-size:26px">💬</div>'+
         '<b>'+total+' guest chat'+(total===1?' is':'s are')+' hidden by filters</b>'+
         '<div style="margin:6px 0 10px">'+esc(names)+'</div>'+
-        '<button type="button" class="btn sm" id="v24ShowAll">Show all chats</button>'+
-        '<div style="font-size:11px;margin-top:10px;opacity:.75">Diagnostic: '+
-        total+' chat(s) in data · 0 visible · search "'+esc(getSearch())+
-        '" · filters '+esc(JSON.stringify(F()||{}))+'</div>';
+        '<button type="button" class="btn sm" id="v24ShowAll">Show all chats</button>';
+      console.info('[ServeWisely v25] hidden by filters',total,'search',
+        getSearch(),'filters',F());
       $('v24ShowAll').onclick=function(){resetAll('empty-show-all');};
     }
     host.style.display='';
@@ -10864,7 +11024,47 @@ ADMIN_HTML = ADMIN_HTML.replace("</body>", V24_OVERLAY + "</body>")
 PORTAL_HTML = PORTAL_HTML.replace("</body>", V24_OVERLAY + "</body>")
 
 
+# ------------------------------------------------------------ v25 fixes
+# 1) Voice notes: server-side transcode to OGG/Opus (above).
+# 2) Filter contradiction: visible DOM items must exactly equal the filter
+#    result; hidden/empty boxes only when zero items are visible.
+# 3) Status/priority/assignee pills only for fields actually changed.
+V25_OVERLAY = r"""
+<script>
+(function(){
+"use strict";
+function $(id){return document.getElementById(id);}
+function reconcile(){
+  var list=$('convList');if(!list)return;
+  var items=[].slice.call(list.querySelectorAll(':scope > .guest'));
+  if(!items.length)return;
+  var shown=items.filter(function(el){return el.style.display!=='none';}).length;
+  var expected=null;
+  try{
+    if(window.__swV24&&__swV24.visibleConvs)
+      expected=Math.min(__swV24.visibleConvs().length,100);
+  }catch(_){}
+  if(expected!==null&&shown!==expected&&window.__swFilters){
+    /* DOM disagrees with filter result: force the one filter pass */
+    __swFilters.refresh(true);
+    shown=items.filter(function(el){return el.style.display!=='none';}).length;
+  }
+  if(shown>0){
+    ['v24Empty','v16Empty'].forEach(function(id){
+      var el=$(id);if(el&&el.style.display!=='none')el.style.display='none';});
+  }
+}
+setInterval(function(){try{reconcile();}catch(e){}},500);
+document.addEventListener('click',function(){setTimeout(reconcile,300);});
+window.__swV25={reconcile:reconcile};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V25_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V25_OVERLAY + "</body>")
+
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v24 (hidden-guest filter fix, profiles & round avatars) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v25 (voice-note transcode, filter consistency, change-only pills) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
