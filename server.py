@@ -2017,7 +2017,7 @@ function renderConversations(){
     if(rf==='attention'&&!c.needs_attention)return false;
     if(rf==='paused'&&!c.paused)return false;
     return true;});
-  $('convList').innerHTML=list.length?list.map(c=>`
+  const _html=list.length?list.map(c=>`
     <div class="guest ${current&&current.bid===c.business_id&&current.guest===c.guest_number?'sel':''}" tabindex="0"
       onclick="openThread(${c.business_id},'${c.guest_number}')" onkeydown="if(event.key==='Enter')openThread(${c.business_id},'${c.guest_number}')">
       <div class="avatar">${esc((c.business_name||'?')[0].toUpperCase())}${c.needs_attention?'<span class="unread"></span>':''}</div>
@@ -2025,6 +2025,10 @@ function renderConversations(){
       <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':esc(c.business_name||'')+' · '+(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(c.last_text)}</div></div>
       <span class="when">${fmtTime(c.last_at)}</span></div>`).join('')
     :'<div class="empty"><div class="big">💬</div>No conversations match.</div>';
+  const _el=$('convList');if(!_el||_el.dataset.sig===_html)return;
+  const _st=_el.scrollTop,_pst=_el.parentElement?_el.parentElement.scrollTop:0;
+  _el.dataset.sig=_html;_el.innerHTML=_html;
+  _el.scrollTop=_st;if(_el.parentElement)_el.parentElement.scrollTop=_pst;
 }
 async function openThread(bid,guest){
   const c=convs.find(x=>x.business_id===bid&&x.guest_number===guest)||{};
@@ -2171,7 +2175,7 @@ if(PW){api('/admin/api/stats').then(enter).catch(()=>{});}
 /* ===== ServeWisely v5 real-time engine (SSE + notifications) ===== */
 const RT={es:null,connected:false,retry:1000,poll:null,sound:localStorage.getItem('sw_sound')!=='0',
   audio:null,baseTitle:document.title,seen:new Set(),typing:false,analyzing:false,manualNote:false,
-  refreshSeq:0,lastSync:null,lastEvent:null,lastPoll:null,lastError:'',inited:false,typingFor:null,typingTimer:null,analyzingTimer:null,mode:'connecting',unreadFrom:null,thread:{key:null,msgs:new Map(),seq:0}};
+  refreshSeq:0,lastSync:null,lastEvent:null,lastPoll:null,lastError:'',inited:false,typingFor:null,typingTimer:null,analyzingTimer:null,mode:'connecting',unreadFrom:null,renderSig:'',lastMergeChanged:false,lastListSig:'',lastListRender:0,lastBadgeN:null,diagAt:0,thread:{key:null,msgs:new Map(),seq:0}};
 function rtEl(id){return document.getElementById(id);}
 function rtControls(){
   if(rtEl('rtBar'))return;
@@ -2219,9 +2223,10 @@ function rtInjectLayout(){
   #threadWrap{display:flex;flex-direction:column;height:100%;min-height:0}
   .thread{flex:1;min-height:0!important;max-height:none!important;overflow:auto;padding:20px 22px!important;
     border-radius:0!important;scroll-behavior:smooth}
-  .bubble{max-width:min(72%,720px);font-size:15.5px;padding:11px 15px;animation:bubbleIn .22s ease;
+  .bubble{max-width:min(72%,720px);font-size:15.5px;padding:11px 15px;
     box-shadow:0 4px 16px rgba(0,0,0,.22);position:relative}
   @keyframes bubbleIn{from{opacity:0;transform:translateY(7px) scale(.98)}}
+  .bubble.rt-new{animation:bubbleIn .22s ease}
   .typingDots{display:inline-flex;gap:4px;vertical-align:middle;margin-right:7px}
   .typingDots i{width:7px;height:7px;border-radius:50%;background:var(--teal,#14d3a2);animation:tdot 1.1s infinite}
   .typingDots i:nth-child(2){animation-delay:.18s}.typingDots i:nth-child(3){animation-delay:.36s}
@@ -2268,9 +2273,10 @@ async function rtCheckToken(){
 }
 function rtMarkSync(){
   RT.lastSync=new Date();RT.lastError='';const el=rtEl('rtSync');
-  if(el)el.textContent='synced '+RT.lastSync.toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'});
-  const w=rtEl('rtWarn');if(w)w.textContent='';
-  rtRenderDiag();
+  const txt='synced '+RT.lastSync.toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'});
+  if(el&&el.textContent!==txt)el.textContent=txt; /* text-only update, no layout blink */
+  const w=rtEl('rtWarn');if(w&&w.textContent)w.textContent='';
+  if(Date.now()-RT.diagAt>10000)rtRenderDiag();
 }
 function rtSyncWarn(msg){
   RT.lastError=msg;console.error('[ServeWisely RT]',msg);
@@ -2290,7 +2296,11 @@ function rtDiagHtml(){
 }
 function rtRenderDiag(){
   const el=rtEl('rtDiag');if(!el)return;
-  el.innerHTML=rtDiagHtml();
+  RT.diagAt=Date.now();
+  const html=rtDiagHtml();
+  if(el.dataset.sig===html)return; /* unchanged diagnostics: no redraw */
+  el.dataset.sig=html;
+  el.innerHTML=html;
   const tk=rtEl('rtDiagToken');
   if(tk)rtCheckToken().then(h=>{const e2=rtEl('rtDiagToken');if(e2)e2.textContent=
     !h?'unknown':h.status==='ok'?'Valid ✓':h.status==='invalid'?'Expired / invalid ⚠':'Not checked yet';});
@@ -2311,6 +2321,7 @@ async function rtPollThread(force){
 }
 
 function rtSetStatus(on){
+  if(RT.connected===on&&RT.mode===(on?'live':'polling')&&rtEl('rtLive'))return;
   RT.connected=on;RT.mode=on?'live':'polling';const el=rtEl('rtLive');if(!el)return;
   el.textContent=on?'● Live (SSE)':'● Polling (3s)';el.className='badge '+(on?'':'amber');
   el.title=on?'Real-time stream connected; polling backup also on':'Live stream reconnecting; polling every 3 seconds';
@@ -2385,6 +2396,7 @@ function rtToast(title,body,openFn,urgent){
   wrap.appendChild(t);setTimeout(()=>t.remove(),urgent?12000:7000);
 }
 function rtTitleBadge(n){
+  if(RT.lastBadgeN===n)return;RT.lastBadgeN=n;
   document.title=(n>0?'('+n+') ':'')+RT.baseTitle;
   try{const c=document.createElement('canvas');c.width=c.height=64;const x=c.getContext('2d');
     x.fillStyle='#0fb98c';x.beginPath();x.arc(32,32,30,0,7);x.fill();
@@ -2404,7 +2416,7 @@ function rtNormBid(bid){
 function rtKey(bid,guest){const b=rtNormBid(bid);return (b==null?'portal':b)+':'+guest;}
 function rtBeginThread(bid,guest){
   const k=rtKey(bid,guest);
-  if(RT.thread.key!==k){RT.thread.key=k;RT.thread.msgs.clear();RT.typing=false;RT.analyzing=false;}
+  if(RT.thread.key!==k){RT.thread.key=k;RT.thread.msgs.clear();RT.typing=false;RT.analyzing=false;RT.renderSig='';}
   return ++RT.thread.seq;
 }
 function rtSortedMsgs(){
@@ -2413,15 +2425,22 @@ function rtSortedMsgs(){
     const bi=typeof b.id==='number'?b.id:1e15+(b._ts||0);
     return ai-bi;});
 }
+const RT_MSG_FIELDS=['role','text','status','_status','risk','issue','error_code','error_message','created_at','manual_mode','wa_message_id'];
+function rtMsgChanged(prev,msg){
+  if(!prev||!Object.keys(prev).length)return true;
+  return RT_MSG_FIELDS.some(f=>msg[f]!==undefined&&prev[f]!==msg[f]);
+}
 function rtUpsertMsg(bid,guest,msg){
   bid=rtNormBid(bid);
   if(RT.thread.key!==rtKey(bid,guest)){
     console.error('[ServeWisely RT] upsert key mismatch',RT.thread.key,rtKey(bid,guest));return false;}
   const id=msg.id!=null?msg.id:msg.message_id;
   if(id==null)return false;
-  const prev=RT.thread.msgs.get(id)||{};
-  RT.thread.msgs.set(id,{...prev,...msg,id});
-  rtRenderThread();
+  const prev=RT.thread.msgs.get(id);
+  const changed=rtMsgChanged(prev,msg);
+  RT.thread.msgs.set(id,{...(prev||{}),...msg,id});
+  RT.lastMergeChanged=changed;
+  if(changed)rtRenderThread(); /* identical re-delivery: zero DOM work, no blink */
   return true;
 }
 function rtMergeRows(bid,guest,rows,seq){
@@ -2431,10 +2450,13 @@ function rtMergeRows(bid,guest,rows,seq){
   bid=rtNormBid(bid);
   if(RT.thread.key!==rtKey(bid,guest)){
     console.error('[ServeWisely RT] merge key mismatch',RT.thread.key,rtKey(bid,guest));return false;}
+  let changed=false;
   (rows||[]).forEach(m=>{if(m&&m.id!=null){
-    const prev=RT.thread.msgs.get(m.id)||{};
-    RT.thread.msgs.set(m.id,{...prev,...m});}});
-  rtRenderThread();
+    const prev=RT.thread.msgs.get(m.id);
+    if(rtMsgChanged(prev,m))changed=true;
+    RT.thread.msgs.set(m.id,{...(prev||{}),...m});}});
+  RT.lastMergeChanged=changed;
+  if(changed)rtRenderThread(); /* poll with nothing new: no re-render, no blink */
   return true;
 }
 function rtBubbleMeta(m){
@@ -2451,47 +2473,146 @@ function rtBubbleMeta(m){
   }
   return meta;
 }
+function rtMsgSig(m){
+  return [m.id,m.role,m.text,m._status||m.status||'',m.risk??'',m.issue||'',
+    m.error_code||'',m.error_message||'',m.created_at||''].join('|');
+}
+function rtThreadSig(msgs){
+  return RT.thread.key+'#'+msgs.map(rtMsgSig).join('~')+
+    '#t'+(RT.typing?1:0)+'a'+(RT.analyzing?1:0)+'m'+(RT.manualNote?1:0)+
+    'u'+(RT.unreadFrom??'');
+}
+function rtBubbleInner(m){
+  const st=m._status||m.status;
+  const retry=st==='failed'
+    ?' <button class="btn ghost sm" style="padding:2px 10px;margin-left:6px" onclick="rtRetrySend(\''+esc(String(m.id))+'\')">↻ Retry</button>':'';
+  return esc(m.text)+'<small>'+esc(rtBubbleMeta(m))+
+    '<button class="copyBtn" title="Copy message" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.parentElement.parentElement.childNodes[0].textContent);toast(\'Copied\')">⧉</button>'+
+    retry+'</small>';
+}
+function rtDayLabel(m){
+  if(!m.created_at)return'';
+  const day=new Date(m.created_at).toDateString();
+  return day===new Date().toDateString()?'Today':new Date(m.created_at)
+    .toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'});
+}
+function rtTailNode(th,id,make){
+  let n=rtEl(id);
+  if(!n){n=make();n.id=id;}
+  return n;
+}
 function rtRenderThread(){
-  const th=rtEl('thread');if(!th)return;
-  const near=rtNearBottom(th)||!th.innerHTML;
+  const th=rtEl('thread');if(!th)return false;
   const msgs=rtSortedMsgs();
-  let lastDay='';
-  th.innerHTML=msgs.length?msgs.map(m=>{
-    let pre='';
-    const day=m.created_at?new Date(m.created_at).toDateString():'';
-    if(day&&day!==lastDay){lastDay=day;
-      const label=day===new Date().toDateString()?'Today':new Date(m.created_at)
-        .toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'});
-      pre+='<div class="date-sep">'+esc(label)+'</div>';}
-    if(RT.unreadFrom!=null&&m.id===RT.unreadFrom)
-      pre+='<div class="unread-sep">New messages</div>';
-    const st=m._status||m.status;
-    const retry=st==='failed'
-      ?' <button class="btn ghost sm" style="padding:2px 10px;margin-left:6px" onclick="rtRetrySend(\''+esc(String(m.id))+'\')">↻ Retry</button>':'';
-    return pre+'<div class="bubble '+esc(m.role)+'" data-mid="'+esc(String(m.id))+'">'+esc(m.text)+
-      '<small>'+esc(rtBubbleMeta(m))+
-      '<button class="copyBtn" title="Copy message" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.parentElement.parentElement.childNodes[0].textContent);toast(\'Copied\')">⧉</button>'+
-      retry+'</small></div>';
-  }).join(''):'<div class="empty">No messages yet.</div>';
-  if(RT.manualNote){
-    const n=document.createElement('div');n.id='rtManualNote';
+  const sig=rtThreadSig(msgs);
+  /* Nothing changed since last paint: perfectly still, no blink. */
+  if(sig===RT.renderSig&&th.dataset.rtKey===String(RT.thread.key))return false;
+  const near=rtNearBottom(th)||!th.querySelector('.bubble');
+  const sameThread=th.dataset.rtKey===String(RT.thread.key)&&th.dataset.rtBuilt==='1';
+  let appended=false,changed=false;
+  if(!sameThread){
+    /* First paint for this guest: build once, history gets NO entrance animation. */
+    let lastDay='';
+    th.innerHTML=msgs.length?msgs.map(m=>{
+      let pre='';
+      const day=m.created_at?new Date(m.created_at).toDateString():'';
+      if(day&&day!==lastDay){lastDay=day;
+        pre+='<div class="date-sep" data-sep="day-'+esc(day)+'">'+esc(rtDayLabel(m))+'</div>';}
+      if(RT.unreadFrom!=null&&m.id===RT.unreadFrom)
+        pre+='<div class="unread-sep" data-sep="unread">New messages</div>';
+      return pre+'<div class="bubble '+esc(m.role)+'" data-mid="'+esc(String(m.id))+
+        '" data-sig="'+esc(rtMsgSig(m))+'">'+rtBubbleInner(m)+'</div>';
+    }).join(''):'<div class="empty" data-rt-empty>No messages yet.</div>';
+    th.dataset.rtKey=String(RT.thread.key);
+    th.dataset.rtBuilt='1';
+    changed=true;appended=true;
+  }else{
+    /* Incremental: append only new bubbles, patch only changed meta in place. */
+    const empty=th.querySelector('[data-rt-empty]');if(empty&&msgs.length)empty.remove();
+    const existing=new Map();
+    th.querySelectorAll('.bubble[data-mid]').forEach(el=>existing.set(el.dataset.mid,el));
+    const wanted=new Set(msgs.map(m=>String(m.id)));
+    existing.forEach((el,mid)=>{if(!wanted.has(mid)){el.remove();changed=true;}});
+    const tail=th.querySelector('#rtManualNote,#rtAnalyzing,#rtTyping,#rtClear');
+    let prevDay='';
+    msgs.forEach((m,i)=>{
+      const mid=String(m.id),msig=rtMsgSig(m);
+      const day=m.created_at?new Date(m.created_at).toDateString():'';
+      let el=existing.get(mid);
+      if(!el){
+        el=document.createElement('div');
+        el.className='bubble '+m.role+' rt-new'; /* animation once, only for new */
+        el.dataset.mid=mid;el.dataset.sig=msig;
+        el.innerHTML=rtBubbleInner(m);
+        el.addEventListener('animationend',()=>el.classList.remove('rt-new'),{once:true});
+        /* insert in sorted position, before tail markers */
+        let ref=tail;
+        for(let j=i+1;j<msgs.length;j++){
+          const nxt=existing.get(String(msgs[j].id));
+          if(nxt){ref=nxt;break;}
+        }
+        if(day&&day!==prevDay&&!th.querySelector('[data-sep="day-'+CSS.escape(day)+'"]')){
+          const sep=document.createElement('div');sep.className='date-sep';
+          sep.dataset.sep='day-'+day;sep.textContent=rtDayLabel(m);
+          th.insertBefore(sep,ref);
+        }
+        if(RT.unreadFrom!=null&&m.id===RT.unreadFrom&&!th.querySelector('[data-sep="unread"]')){
+          const sep=document.createElement('div');sep.className='unread-sep';
+          sep.dataset.sep='unread';sep.textContent='New messages';
+          th.insertBefore(sep,ref);
+        }
+        th.insertBefore(el,ref);
+        existing.set(mid,el);
+        appended=true;changed=true;
+      }else if(el.dataset.sig!==msig){
+        el.dataset.sig=msig;
+        el.className='bubble '+m.role; /* status/meta patch in place, no animation */
+        el.innerHTML=rtBubbleInner(m);
+        changed=true;
+      }
+      if(day)prevDay=day;
+    });
+    if(!msgs.length&&!th.querySelector('[data-rt-empty]')){
+      const e=document.createElement('div');e.className='empty';e.dataset.rtEmpty='1';
+      e.textContent='No messages yet.';th.insertBefore(e,tail);changed=true;
+    }
+  }
+  /* Tail markers: create once, keep node (CSS typing animation never restarts). */
+  const wantTail=[];
+  if(RT.manualNote)wantTail.push(rtTailNode(th,'rtManualNote',()=>{
+    const n=document.createElement('div');
     n.style.cssText='clear:both;text-align:center;color:var(--muted,#93a4c4);font-size:12.5px;padding:8px 0';
-    n.textContent='⏸ AI paused — Radar still monitoring this guest';th.appendChild(n);}
-  if(RT.analyzing){
-    const n=document.createElement('div');n.id='rtAnalyzing';
+    n.textContent='⏸ AI paused — Radar still monitoring this guest';return n;}));
+  if(RT.analyzing)wantTail.push(rtTailNode(th,'rtAnalyzing',()=>{
+    const n=document.createElement('div');
     n.style.cssText='clear:both;color:var(--muted,#93a4c4);font-size:12.5px;padding:4px 0';
-    n.innerHTML='<i>◎ Radar analyzing…</i>';th.appendChild(n);}
-  if(RT.typing){
-    const t=document.createElement('div');t.id='rtTyping';t.className='bubble assistant';
-    t.innerHTML='<span class="typingDots"><i></i><i></i><i></i></span><i>ServeWisely AI is replying…</i>';th.appendChild(t);}
-  const c=document.createElement('div');c.style.clear='both';th.appendChild(c);
+    n.innerHTML='<i>◎ Radar analyzing…</i>';return n;}));
+  if(RT.typing)wantTail.push(rtTailNode(th,'rtTyping',()=>{
+    const t=document.createElement('div');t.className='bubble assistant';
+    t.innerHTML='<span class="typingDots"><i></i><i></i><i></i></span><i>ServeWisely AI is replying…</i>';
+    return t;}));
+  wantTail.push(rtTailNode(th,'rtClear',()=>{
+    const c=document.createElement('div');c.style.clear='both';return c;}));
+  ['rtManualNote','rtAnalyzing','rtTyping'].forEach(id=>{
+    const n=rtEl(id);
+    if(n&&!wantTail.includes(n)){n.remove();changed=true;}
+  });
+  wantTail.forEach(n=>{
+    if(n.parentElement!==th){th.appendChild(n);changed=true;}
+    else if(th.lastElementChild!==n&&n.id==='rtClear'){th.appendChild(n);}
+  });
+  RT.renderSig=sig;
   let btn=rtEl('scrollBottomBtn');
   if(!btn){btn=document.createElement('button');btn.id='scrollBottomBtn';
     btn.className='btn ghost sm hidden';btn.textContent='↓ New messages';
-    btn.onclick=()=>{th.scrollTop=th.scrollHeight;RT.unreadFrom=null;btn.classList.add('hidden');};
+    btn.onclick=()=>{th.scrollTop=th.scrollHeight;RT.unreadFrom=null;RT.renderSig='';
+      btn.classList.add('hidden');};
     const card=rtEl('threadCard');if(card){card.style.position='relative';card.appendChild(btn);}}
-  if(near){th.scrollTop=th.scrollHeight;if(btn)btn.classList.add('hidden');}
-  else if(btn)btn.classList.remove('hidden');
+  if(appended){
+    if(near){th.scrollTop=th.scrollHeight;btn.classList.add('hidden');}
+    else btn.classList.remove('hidden');
+  }
+  return changed;
 }
 function rtAppendBubble(role,text,meta,mid){
   /* Back-compat shim: route through thread state so redraws keep it. */
@@ -2503,19 +2624,23 @@ function rtAppendBubble(role,text,meta,mid){
   return false;
 }
 function rtTyping(show,guest){
+  const was=RT.typing,wasFor=RT.typingFor;
   RT.typing=!!show;RT.typingFor=show?(guest||RT.typingFor):null;
   clearTimeout(RT.typingTimer);
   if(show)RT.typingTimer=setTimeout(()=>{RT.typing=false;RT.typingFor=null;rtRenderThread();
     if(window.rtAdapter&&window.rtAdapter.onTyping)window.rtAdapter.onTyping(null,false);},30000);
-  rtRenderThread();
-  if(window.rtAdapter&&window.rtAdapter.onTyping)window.rtAdapter.onTyping(RT.typingFor,!!show);
+  if(was!==RT.typing||wasFor!==RT.typingFor){
+    rtRenderThread();
+    if(window.rtAdapter&&window.rtAdapter.onTyping)window.rtAdapter.onTyping(RT.typingFor,!!show);
+  }
 }
 function rtAnalyzing(show){
+  const was=RT.analyzing;
   RT.analyzing=!!show;clearTimeout(RT.analyzingTimer);
   if(show)RT.analyzingTimer=setTimeout(()=>{RT.analyzing=false;rtRenderThread();},30000);
-  rtRenderThread();
+  if(was!==RT.analyzing)rtRenderThread();
 }
-function rtPauseNote(paused){RT.manualNote=!!paused;rtRenderThread();}
+function rtPauseNote(paused){if(RT.manualNote===!!paused)return;RT.manualNote=!!paused;rtRenderThread();}
 async function rtOptimisticSend(bid,guest,text,sendFn,tempId){
   const tid=tempId||('tmp-'+Date.now()+'-'+Math.random().toString(36).slice(2,8));
   rtUpsertMsg(bid,guest,{id:tid,role:'manual',text,_status:'sending',_ts:Date.now()});
@@ -2709,8 +2834,12 @@ window.rtAdapter={isAdmin:true,by:'admin',apiBase:'/admin/api',searchId:'globalS
      api('/admin/api/businesses'),api('/admin/api/conversations'+bp),api('/admin/api/alerts'+bp)]);
    if(seq!==RT.refreshSeq)return; /* stale list response: ignore */
    [stats,businesses,convs,alerts]=fresh;
-   const ac=$('alertCount');if(ac){ac.textContent=stats.unresolved_alerts;
+   const ac=$('alertCount');if(ac){const t=String(stats.unresolved_alerts);
+     if(ac.textContent!==t)ac.textContent=t;
      ac.classList.toggle('hidden',!stats.unresolved_alerts);}
+   const _sig=JSON.stringify(fresh)+'|'+view+'|'+searchQ;
+   if(_sig===RT.lastListSig&&Date.now()-RT.lastListRender<60000)return;
+   RT.lastListSig=_sig;RT.lastListRender=Date.now();
    if(view==='overview')renderOverview();
    else if(view==='businesses'&&!$('modalRoot').innerHTML)renderBusinesses();
    else if(view==='conversations')renderConversations();
@@ -3007,7 +3136,7 @@ function renderConvList(){
     if(rf==='attention'&&!c.needs_attention)return false;
     if(rf==='paused'&&!c.paused)return false;
     return true;});
-  $('convList').innerHTML=list.length?list.map(c=>`
+  const _html=list.length?list.map(c=>`
     <div class="guest ${current&&current.guest===c.guest_number?'sel':''}" tabindex="0"
       onclick="openGuest('${c.guest_number}')" onkeydown="if(event.key==='Enter')openGuest('${c.guest_number}')">
       <div class="avatar">${esc(c.guest_number.slice(-2))}${c.needs_attention?'<span class="unread"></span>':''}</div>
@@ -3017,6 +3146,10 @@ function renderConvList(){
       <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(c.last_text)}</div></div>
       <span class="when">${fmtTime(c.last_at)}</span></div>`).join('')
     :'<div class="empty"><div class="big">💬</div>No guest chats match.</div>';
+  const _el=$('convList');if(!_el||_el.dataset.sig===_html)return;
+  const _st=_el.scrollTop,_pst=_el.parentElement?_el.parentElement.scrollTop:0;
+  _el.dataset.sig=_html;_el.innerHTML=_html;
+  _el.scrollTop=_st;if(_el.parentElement)_el.parentElement.scrollTop=_pst;
 }
 async function openGuest(guest){
   const c=convs.find(x=>x.guest_number===guest)||{};
@@ -3196,7 +3329,7 @@ if(TOKEN){enter().catch(()=>{TOKEN='';localStorage.removeItem('sw_portal_token')
 /* ===== ServeWisely v5 real-time engine (SSE + notifications) ===== */
 const RT={es:null,connected:false,retry:1000,poll:null,sound:localStorage.getItem('sw_sound')!=='0',
   audio:null,baseTitle:document.title,seen:new Set(),typing:false,analyzing:false,manualNote:false,
-  refreshSeq:0,lastSync:null,lastEvent:null,lastPoll:null,lastError:'',inited:false,typingFor:null,typingTimer:null,analyzingTimer:null,mode:'connecting',unreadFrom:null,thread:{key:null,msgs:new Map(),seq:0}};
+  refreshSeq:0,lastSync:null,lastEvent:null,lastPoll:null,lastError:'',inited:false,typingFor:null,typingTimer:null,analyzingTimer:null,mode:'connecting',unreadFrom:null,renderSig:'',lastMergeChanged:false,lastListSig:'',lastListRender:0,lastBadgeN:null,diagAt:0,thread:{key:null,msgs:new Map(),seq:0}};
 function rtEl(id){return document.getElementById(id);}
 function rtControls(){
   if(rtEl('rtBar'))return;
@@ -3244,9 +3377,10 @@ function rtInjectLayout(){
   #threadWrap{display:flex;flex-direction:column;height:100%;min-height:0}
   .thread{flex:1;min-height:0!important;max-height:none!important;overflow:auto;padding:20px 22px!important;
     border-radius:0!important;scroll-behavior:smooth}
-  .bubble{max-width:min(72%,720px);font-size:15.5px;padding:11px 15px;animation:bubbleIn .22s ease;
+  .bubble{max-width:min(72%,720px);font-size:15.5px;padding:11px 15px;
     box-shadow:0 4px 16px rgba(0,0,0,.22);position:relative}
   @keyframes bubbleIn{from{opacity:0;transform:translateY(7px) scale(.98)}}
+  .bubble.rt-new{animation:bubbleIn .22s ease}
   .typingDots{display:inline-flex;gap:4px;vertical-align:middle;margin-right:7px}
   .typingDots i{width:7px;height:7px;border-radius:50%;background:var(--teal,#14d3a2);animation:tdot 1.1s infinite}
   .typingDots i:nth-child(2){animation-delay:.18s}.typingDots i:nth-child(3){animation-delay:.36s}
@@ -3293,9 +3427,10 @@ async function rtCheckToken(){
 }
 function rtMarkSync(){
   RT.lastSync=new Date();RT.lastError='';const el=rtEl('rtSync');
-  if(el)el.textContent='synced '+RT.lastSync.toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'});
-  const w=rtEl('rtWarn');if(w)w.textContent='';
-  rtRenderDiag();
+  const txt='synced '+RT.lastSync.toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'});
+  if(el&&el.textContent!==txt)el.textContent=txt; /* text-only update, no layout blink */
+  const w=rtEl('rtWarn');if(w&&w.textContent)w.textContent='';
+  if(Date.now()-RT.diagAt>10000)rtRenderDiag();
 }
 function rtSyncWarn(msg){
   RT.lastError=msg;console.error('[ServeWisely RT]',msg);
@@ -3315,7 +3450,11 @@ function rtDiagHtml(){
 }
 function rtRenderDiag(){
   const el=rtEl('rtDiag');if(!el)return;
-  el.innerHTML=rtDiagHtml();
+  RT.diagAt=Date.now();
+  const html=rtDiagHtml();
+  if(el.dataset.sig===html)return; /* unchanged diagnostics: no redraw */
+  el.dataset.sig=html;
+  el.innerHTML=html;
   const tk=rtEl('rtDiagToken');
   if(tk)rtCheckToken().then(h=>{const e2=rtEl('rtDiagToken');if(e2)e2.textContent=
     !h?'unknown':h.status==='ok'?'Valid ✓':h.status==='invalid'?'Expired / invalid ⚠':'Not checked yet';});
@@ -3336,6 +3475,7 @@ async function rtPollThread(force){
 }
 
 function rtSetStatus(on){
+  if(RT.connected===on&&RT.mode===(on?'live':'polling')&&rtEl('rtLive'))return;
   RT.connected=on;RT.mode=on?'live':'polling';const el=rtEl('rtLive');if(!el)return;
   el.textContent=on?'● Live (SSE)':'● Polling (3s)';el.className='badge '+(on?'':'amber');
   el.title=on?'Real-time stream connected; polling backup also on':'Live stream reconnecting; polling every 3 seconds';
@@ -3410,6 +3550,7 @@ function rtToast(title,body,openFn,urgent){
   wrap.appendChild(t);setTimeout(()=>t.remove(),urgent?12000:7000);
 }
 function rtTitleBadge(n){
+  if(RT.lastBadgeN===n)return;RT.lastBadgeN=n;
   document.title=(n>0?'('+n+') ':'')+RT.baseTitle;
   try{const c=document.createElement('canvas');c.width=c.height=64;const x=c.getContext('2d');
     x.fillStyle='#0fb98c';x.beginPath();x.arc(32,32,30,0,7);x.fill();
@@ -3429,7 +3570,7 @@ function rtNormBid(bid){
 function rtKey(bid,guest){const b=rtNormBid(bid);return (b==null?'portal':b)+':'+guest;}
 function rtBeginThread(bid,guest){
   const k=rtKey(bid,guest);
-  if(RT.thread.key!==k){RT.thread.key=k;RT.thread.msgs.clear();RT.typing=false;RT.analyzing=false;}
+  if(RT.thread.key!==k){RT.thread.key=k;RT.thread.msgs.clear();RT.typing=false;RT.analyzing=false;RT.renderSig='';}
   return ++RT.thread.seq;
 }
 function rtSortedMsgs(){
@@ -3438,15 +3579,22 @@ function rtSortedMsgs(){
     const bi=typeof b.id==='number'?b.id:1e15+(b._ts||0);
     return ai-bi;});
 }
+const RT_MSG_FIELDS=['role','text','status','_status','risk','issue','error_code','error_message','created_at','manual_mode','wa_message_id'];
+function rtMsgChanged(prev,msg){
+  if(!prev||!Object.keys(prev).length)return true;
+  return RT_MSG_FIELDS.some(f=>msg[f]!==undefined&&prev[f]!==msg[f]);
+}
 function rtUpsertMsg(bid,guest,msg){
   bid=rtNormBid(bid);
   if(RT.thread.key!==rtKey(bid,guest)){
     console.error('[ServeWisely RT] upsert key mismatch',RT.thread.key,rtKey(bid,guest));return false;}
   const id=msg.id!=null?msg.id:msg.message_id;
   if(id==null)return false;
-  const prev=RT.thread.msgs.get(id)||{};
-  RT.thread.msgs.set(id,{...prev,...msg,id});
-  rtRenderThread();
+  const prev=RT.thread.msgs.get(id);
+  const changed=rtMsgChanged(prev,msg);
+  RT.thread.msgs.set(id,{...(prev||{}),...msg,id});
+  RT.lastMergeChanged=changed;
+  if(changed)rtRenderThread(); /* identical re-delivery: zero DOM work, no blink */
   return true;
 }
 function rtMergeRows(bid,guest,rows,seq){
@@ -3456,10 +3604,13 @@ function rtMergeRows(bid,guest,rows,seq){
   bid=rtNormBid(bid);
   if(RT.thread.key!==rtKey(bid,guest)){
     console.error('[ServeWisely RT] merge key mismatch',RT.thread.key,rtKey(bid,guest));return false;}
+  let changed=false;
   (rows||[]).forEach(m=>{if(m&&m.id!=null){
-    const prev=RT.thread.msgs.get(m.id)||{};
-    RT.thread.msgs.set(m.id,{...prev,...m});}});
-  rtRenderThread();
+    const prev=RT.thread.msgs.get(m.id);
+    if(rtMsgChanged(prev,m))changed=true;
+    RT.thread.msgs.set(m.id,{...(prev||{}),...m});}});
+  RT.lastMergeChanged=changed;
+  if(changed)rtRenderThread(); /* poll with nothing new: no re-render, no blink */
   return true;
 }
 function rtBubbleMeta(m){
@@ -3476,47 +3627,146 @@ function rtBubbleMeta(m){
   }
   return meta;
 }
+function rtMsgSig(m){
+  return [m.id,m.role,m.text,m._status||m.status||'',m.risk??'',m.issue||'',
+    m.error_code||'',m.error_message||'',m.created_at||''].join('|');
+}
+function rtThreadSig(msgs){
+  return RT.thread.key+'#'+msgs.map(rtMsgSig).join('~')+
+    '#t'+(RT.typing?1:0)+'a'+(RT.analyzing?1:0)+'m'+(RT.manualNote?1:0)+
+    'u'+(RT.unreadFrom??'');
+}
+function rtBubbleInner(m){
+  const st=m._status||m.status;
+  const retry=st==='failed'
+    ?' <button class="btn ghost sm" style="padding:2px 10px;margin-left:6px" onclick="rtRetrySend(\''+esc(String(m.id))+'\')">↻ Retry</button>':'';
+  return esc(m.text)+'<small>'+esc(rtBubbleMeta(m))+
+    '<button class="copyBtn" title="Copy message" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.parentElement.parentElement.childNodes[0].textContent);toast(\'Copied\')">⧉</button>'+
+    retry+'</small>';
+}
+function rtDayLabel(m){
+  if(!m.created_at)return'';
+  const day=new Date(m.created_at).toDateString();
+  return day===new Date().toDateString()?'Today':new Date(m.created_at)
+    .toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'});
+}
+function rtTailNode(th,id,make){
+  let n=rtEl(id);
+  if(!n){n=make();n.id=id;}
+  return n;
+}
 function rtRenderThread(){
-  const th=rtEl('thread');if(!th)return;
-  const near=rtNearBottom(th)||!th.innerHTML;
+  const th=rtEl('thread');if(!th)return false;
   const msgs=rtSortedMsgs();
-  let lastDay='';
-  th.innerHTML=msgs.length?msgs.map(m=>{
-    let pre='';
-    const day=m.created_at?new Date(m.created_at).toDateString():'';
-    if(day&&day!==lastDay){lastDay=day;
-      const label=day===new Date().toDateString()?'Today':new Date(m.created_at)
-        .toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'});
-      pre+='<div class="date-sep">'+esc(label)+'</div>';}
-    if(RT.unreadFrom!=null&&m.id===RT.unreadFrom)
-      pre+='<div class="unread-sep">New messages</div>';
-    const st=m._status||m.status;
-    const retry=st==='failed'
-      ?' <button class="btn ghost sm" style="padding:2px 10px;margin-left:6px" onclick="rtRetrySend(\''+esc(String(m.id))+'\')">↻ Retry</button>':'';
-    return pre+'<div class="bubble '+esc(m.role)+'" data-mid="'+esc(String(m.id))+'">'+esc(m.text)+
-      '<small>'+esc(rtBubbleMeta(m))+
-      '<button class="copyBtn" title="Copy message" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.parentElement.parentElement.childNodes[0].textContent);toast(\'Copied\')">⧉</button>'+
-      retry+'</small></div>';
-  }).join(''):'<div class="empty">No messages yet.</div>';
-  if(RT.manualNote){
-    const n=document.createElement('div');n.id='rtManualNote';
+  const sig=rtThreadSig(msgs);
+  /* Nothing changed since last paint: perfectly still, no blink. */
+  if(sig===RT.renderSig&&th.dataset.rtKey===String(RT.thread.key))return false;
+  const near=rtNearBottom(th)||!th.querySelector('.bubble');
+  const sameThread=th.dataset.rtKey===String(RT.thread.key)&&th.dataset.rtBuilt==='1';
+  let appended=false,changed=false;
+  if(!sameThread){
+    /* First paint for this guest: build once, history gets NO entrance animation. */
+    let lastDay='';
+    th.innerHTML=msgs.length?msgs.map(m=>{
+      let pre='';
+      const day=m.created_at?new Date(m.created_at).toDateString():'';
+      if(day&&day!==lastDay){lastDay=day;
+        pre+='<div class="date-sep" data-sep="day-'+esc(day)+'">'+esc(rtDayLabel(m))+'</div>';}
+      if(RT.unreadFrom!=null&&m.id===RT.unreadFrom)
+        pre+='<div class="unread-sep" data-sep="unread">New messages</div>';
+      return pre+'<div class="bubble '+esc(m.role)+'" data-mid="'+esc(String(m.id))+
+        '" data-sig="'+esc(rtMsgSig(m))+'">'+rtBubbleInner(m)+'</div>';
+    }).join(''):'<div class="empty" data-rt-empty>No messages yet.</div>';
+    th.dataset.rtKey=String(RT.thread.key);
+    th.dataset.rtBuilt='1';
+    changed=true;appended=true;
+  }else{
+    /* Incremental: append only new bubbles, patch only changed meta in place. */
+    const empty=th.querySelector('[data-rt-empty]');if(empty&&msgs.length)empty.remove();
+    const existing=new Map();
+    th.querySelectorAll('.bubble[data-mid]').forEach(el=>existing.set(el.dataset.mid,el));
+    const wanted=new Set(msgs.map(m=>String(m.id)));
+    existing.forEach((el,mid)=>{if(!wanted.has(mid)){el.remove();changed=true;}});
+    const tail=th.querySelector('#rtManualNote,#rtAnalyzing,#rtTyping,#rtClear');
+    let prevDay='';
+    msgs.forEach((m,i)=>{
+      const mid=String(m.id),msig=rtMsgSig(m);
+      const day=m.created_at?new Date(m.created_at).toDateString():'';
+      let el=existing.get(mid);
+      if(!el){
+        el=document.createElement('div');
+        el.className='bubble '+m.role+' rt-new'; /* animation once, only for new */
+        el.dataset.mid=mid;el.dataset.sig=msig;
+        el.innerHTML=rtBubbleInner(m);
+        el.addEventListener('animationend',()=>el.classList.remove('rt-new'),{once:true});
+        /* insert in sorted position, before tail markers */
+        let ref=tail;
+        for(let j=i+1;j<msgs.length;j++){
+          const nxt=existing.get(String(msgs[j].id));
+          if(nxt){ref=nxt;break;}
+        }
+        if(day&&day!==prevDay&&!th.querySelector('[data-sep="day-'+CSS.escape(day)+'"]')){
+          const sep=document.createElement('div');sep.className='date-sep';
+          sep.dataset.sep='day-'+day;sep.textContent=rtDayLabel(m);
+          th.insertBefore(sep,ref);
+        }
+        if(RT.unreadFrom!=null&&m.id===RT.unreadFrom&&!th.querySelector('[data-sep="unread"]')){
+          const sep=document.createElement('div');sep.className='unread-sep';
+          sep.dataset.sep='unread';sep.textContent='New messages';
+          th.insertBefore(sep,ref);
+        }
+        th.insertBefore(el,ref);
+        existing.set(mid,el);
+        appended=true;changed=true;
+      }else if(el.dataset.sig!==msig){
+        el.dataset.sig=msig;
+        el.className='bubble '+m.role; /* status/meta patch in place, no animation */
+        el.innerHTML=rtBubbleInner(m);
+        changed=true;
+      }
+      if(day)prevDay=day;
+    });
+    if(!msgs.length&&!th.querySelector('[data-rt-empty]')){
+      const e=document.createElement('div');e.className='empty';e.dataset.rtEmpty='1';
+      e.textContent='No messages yet.';th.insertBefore(e,tail);changed=true;
+    }
+  }
+  /* Tail markers: create once, keep node (CSS typing animation never restarts). */
+  const wantTail=[];
+  if(RT.manualNote)wantTail.push(rtTailNode(th,'rtManualNote',()=>{
+    const n=document.createElement('div');
     n.style.cssText='clear:both;text-align:center;color:var(--muted,#93a4c4);font-size:12.5px;padding:8px 0';
-    n.textContent='⏸ AI paused — Radar still monitoring this guest';th.appendChild(n);}
-  if(RT.analyzing){
-    const n=document.createElement('div');n.id='rtAnalyzing';
+    n.textContent='⏸ AI paused — Radar still monitoring this guest';return n;}));
+  if(RT.analyzing)wantTail.push(rtTailNode(th,'rtAnalyzing',()=>{
+    const n=document.createElement('div');
     n.style.cssText='clear:both;color:var(--muted,#93a4c4);font-size:12.5px;padding:4px 0';
-    n.innerHTML='<i>◎ Radar analyzing…</i>';th.appendChild(n);}
-  if(RT.typing){
-    const t=document.createElement('div');t.id='rtTyping';t.className='bubble assistant';
-    t.innerHTML='<span class="typingDots"><i></i><i></i><i></i></span><i>ServeWisely AI is replying…</i>';th.appendChild(t);}
-  const c=document.createElement('div');c.style.clear='both';th.appendChild(c);
+    n.innerHTML='<i>◎ Radar analyzing…</i>';return n;}));
+  if(RT.typing)wantTail.push(rtTailNode(th,'rtTyping',()=>{
+    const t=document.createElement('div');t.className='bubble assistant';
+    t.innerHTML='<span class="typingDots"><i></i><i></i><i></i></span><i>ServeWisely AI is replying…</i>';
+    return t;}));
+  wantTail.push(rtTailNode(th,'rtClear',()=>{
+    const c=document.createElement('div');c.style.clear='both';return c;}));
+  ['rtManualNote','rtAnalyzing','rtTyping'].forEach(id=>{
+    const n=rtEl(id);
+    if(n&&!wantTail.includes(n)){n.remove();changed=true;}
+  });
+  wantTail.forEach(n=>{
+    if(n.parentElement!==th){th.appendChild(n);changed=true;}
+    else if(th.lastElementChild!==n&&n.id==='rtClear'){th.appendChild(n);}
+  });
+  RT.renderSig=sig;
   let btn=rtEl('scrollBottomBtn');
   if(!btn){btn=document.createElement('button');btn.id='scrollBottomBtn';
     btn.className='btn ghost sm hidden';btn.textContent='↓ New messages';
-    btn.onclick=()=>{th.scrollTop=th.scrollHeight;RT.unreadFrom=null;btn.classList.add('hidden');};
+    btn.onclick=()=>{th.scrollTop=th.scrollHeight;RT.unreadFrom=null;RT.renderSig='';
+      btn.classList.add('hidden');};
     const card=rtEl('threadCard');if(card){card.style.position='relative';card.appendChild(btn);}}
-  if(near){th.scrollTop=th.scrollHeight;if(btn)btn.classList.add('hidden');}
-  else if(btn)btn.classList.remove('hidden');
+  if(appended){
+    if(near){th.scrollTop=th.scrollHeight;btn.classList.add('hidden');}
+    else btn.classList.remove('hidden');
+  }
+  return changed;
 }
 function rtAppendBubble(role,text,meta,mid){
   /* Back-compat shim: route through thread state so redraws keep it. */
@@ -3528,19 +3778,23 @@ function rtAppendBubble(role,text,meta,mid){
   return false;
 }
 function rtTyping(show,guest){
+  const was=RT.typing,wasFor=RT.typingFor;
   RT.typing=!!show;RT.typingFor=show?(guest||RT.typingFor):null;
   clearTimeout(RT.typingTimer);
   if(show)RT.typingTimer=setTimeout(()=>{RT.typing=false;RT.typingFor=null;rtRenderThread();
     if(window.rtAdapter&&window.rtAdapter.onTyping)window.rtAdapter.onTyping(null,false);},30000);
-  rtRenderThread();
-  if(window.rtAdapter&&window.rtAdapter.onTyping)window.rtAdapter.onTyping(RT.typingFor,!!show);
+  if(was!==RT.typing||wasFor!==RT.typingFor){
+    rtRenderThread();
+    if(window.rtAdapter&&window.rtAdapter.onTyping)window.rtAdapter.onTyping(RT.typingFor,!!show);
+  }
 }
 function rtAnalyzing(show){
+  const was=RT.analyzing;
   RT.analyzing=!!show;clearTimeout(RT.analyzingTimer);
   if(show)RT.analyzingTimer=setTimeout(()=>{RT.analyzing=false;rtRenderThread();},30000);
-  rtRenderThread();
+  if(was!==RT.analyzing)rtRenderThread();
 }
-function rtPauseNote(paused){RT.manualNote=!!paused;rtRenderThread();}
+function rtPauseNote(paused){if(RT.manualNote===!!paused)return;RT.manualNote=!!paused;rtRenderThread();}
 async function rtOptimisticSend(bid,guest,text,sendFn,tempId){
   const tid=tempId||('tmp-'+Date.now()+'-'+Math.random().toString(36).slice(2,8));
   rtUpsertMsg(bid,guest,{id:tid,role:'manual',text,_status:'sending',_ts:Date.now()});
@@ -3733,8 +3987,12 @@ window.rtAdapter={isAdmin:false,by:'portal',apiBase:'/portal/api',searchId:'sear
      api('/portal/api/conversations'),api('/portal/api/alerts'),api('/portal/api/profile')]);
    if(seq!==RT.refreshSeq)return;
    [stats,convs,alerts,profile]=fresh;if(profile&&profile.id!=null)MY_BID=profile.id;
-   $('navAlerts').textContent=stats.unresolved_alerts;
-   $('navAlerts').classList.toggle('hidden',!stats.unresolved_alerts);
+   const _na=$('navAlerts'),_t=String(stats.unresolved_alerts);
+   if(_na.textContent!==_t)_na.textContent=_t;
+   _na.classList.toggle('hidden',!stats.unresolved_alerts);
+   const _sig=JSON.stringify(fresh)+'|'+page+'|'+searchQ;
+   if(_sig===RT.lastListSig&&Date.now()-RT.lastListRender<60000)return;
+   RT.lastListSig=_sig;RT.lastListRender=Date.now();
    if(page==='overview'||page==='alerts')renderPage();
    else if(page==='inbox'&&$('convList'))renderConvList();
   }catch(_){}}};
@@ -3759,5 +4017,5 @@ drawThread=function(){_drawThread();if(!current)return;
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v8 real-time on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v9 no-blink real-time on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
