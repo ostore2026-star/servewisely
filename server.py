@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""ServeWisely WhatsApp server v3 — multi-business + admin panel.
+"""ServeWisely WhatsApp server v4 — super admin + business owner portals.
 
 One server serves many restaurants/cafés/hotels. Each business has its own
 WhatsApp phone_number_id, menu, hours, manager number and AI personality.
 Guest message -> routed by phone_number_id -> AI reply as that business ->
 Service Rescue Radar alert to that business's manager when risk is high.
-Admin panel at /admin manages everything from one dashboard.
+Super admin at /admin manages all businesses and generates owner logins.
+Each business owner logs in at /portal and sees only their own business.
 
 Environment (Render -> Environment; never commit real values):
   WHATSAPP_TOKEN   Meta access token
@@ -18,20 +19,25 @@ Environment (Render -> Environment; never commit real values):
 
 Run: python3 server.py   (Python stdlib only, no dependencies)
 Webhook URL for Meta: https://<your-host>/webhook
-Admin panel:          https://<your-host>/admin
+Super admin:          https://<your-host>/admin
+Business portal:      https://<your-host>/portal
 
 Note: SQLite file servewisely.db lives beside this file. On Render free tier
 the disk is ephemeral — data resets on redeploy/restart. Fine for demo/pilot;
 move to a persistent disk or hosted Postgres for production customers.
 """
+import hashlib
+import hmac
 import json
 import os
+import re
+import secrets
 import sqlite3
 import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -90,6 +96,22 @@ def init_db():
                 risk INTEGER,
                 issue TEXT,
                 created_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS business_users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                business_id INTEGER NOT NULL,
+                username TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                is_active INTEGER DEFAULT 1,
+                last_login TEXT,
+                created_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS sessions (
+                token TEXT PRIMARY KEY,
+                role TEXT NOT NULL,
+                business_id INTEGER,
+                username TEXT,
+                expires_at REAL
             );
             CREATE TABLE IF NOT EXISTS paused_guests (
                 business_id INTEGER,
@@ -203,7 +225,7 @@ def ai_reply(biz, guest, text):
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {GROQ_API_KEY}",
-            "User-Agent": "ServeWisely/3.0",
+            "User-Agent": "ServeWisely/4.0",
         },
         method="POST",
     )
@@ -227,7 +249,7 @@ def send_whatsapp(phone_number_id, to, text):
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {WHATSAPP_TOKEN}",
-            "User-Agent": "ServeWisely/3.0",
+            "User-Agent": "ServeWisely/4.0",
         },
         method="POST",
     )
@@ -276,6 +298,93 @@ def handle_guest_message(phone_number_id, guest, text):
         print("ERROR:", repr(exc), flush=True)
 
 
+
+# ---------------------------------------------------------------- auth
+
+_login_fails = {}  # (username, ip) -> [timestamps]
+_login_lock = threading.Lock()
+
+
+def hash_password(password, salt=None):
+    salt = salt or secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 200_000)
+    return f"pbkdf2${salt}${dk.hex()}"
+
+
+def check_password(password, stored):
+    try:
+        _, salt, _ = stored.split("$", 2)
+        return hmac.compare_digest(hash_password(password, salt), stored)
+    except Exception:
+        return False
+
+
+def gen_password():
+    words = ["Falcon", "Pearl", "Sahara", "Marina", "Cedar", "Oasis", "Amber", "Dune",
+             "Harbor", "Jasmine", "Quartz", "Saffron", "Willow", "Copper", "Lotus", "Summit"]
+    return f"{secrets.choice(words)}-{secrets.choice(words)}-{secrets.randbelow(90)+10}"
+
+
+def slugify(name):
+    slug = re.sub(r"[^a-z0-9]+", "-", (name or "business").lower()).strip("-")
+    return slug or "business"
+
+
+def create_session(role, business_id=None, username=""):
+    token = secrets.token_urlsafe(32)
+    expires = time.time() + 7 * 24 * 3600
+    with _db_lock, db() as conn:
+        conn.execute("DELETE FROM sessions WHERE expires_at<?", (time.time(),))
+        conn.execute("INSERT INTO sessions VALUES (?,?,?,?,?)",
+                     (token, role, business_id, username, expires))
+    return token
+
+
+def get_session(token):
+    if not token:
+        return None
+    with _db_lock, db() as conn:
+        row = conn.execute("SELECT * FROM sessions WHERE token=?", (token,)).fetchone()
+        if not row or row["expires_at"] < time.time():
+            if row:
+                conn.execute("DELETE FROM sessions WHERE token=?", (token,))
+            return None
+        sess = dict(row)
+        if sess["role"] == "business":
+            user = conn.execute(
+                "SELECT is_active FROM business_users WHERE username=? AND business_id=?",
+                (sess["username"], sess["business_id"])).fetchone()
+            if not user or not user["is_active"]:
+                conn.execute("DELETE FROM sessions WHERE token=?", (token,))
+                return None
+    return sess
+
+
+def login_rate_limited(username, ip):
+    now = time.time()
+    with _login_lock:
+        fails = [t for t in _login_fails.get((username, ip), []) if now - t < 600]
+        _login_fails[(username, ip)] = fails
+        return len(fails) >= 10
+
+
+def record_login_fail(username, ip):
+    with _login_lock:
+        _login_fails.setdefault((username, ip), []).append(time.time())
+
+
+def clear_login_fails(username, ip):
+    with _login_lock:
+        _login_fails.pop((username, ip), None)
+
+
+def business_login_info(conn, business_id):
+    row = conn.execute(
+        "SELECT username,is_active,last_login,created_at FROM business_users WHERE business_id=? ORDER BY id LIMIT 1",
+        (business_id,)).fetchone()
+    return dict(row) if row else None
+
+
 # ---------------------------------------------------------------- admin API
 
 BIZ_FIELDS = ["name", "type", "phone_number_id", "manager_number", "menu",
@@ -290,8 +399,12 @@ def admin_stats(business_id=None):
     bf = " AND business_id=?" if business_id else ""
     bp = (business_id,) if business_id else ()
     with _db_lock, db() as conn:
-        businesses = conn.execute("SELECT COUNT(*) c FROM businesses").fetchone()["c"]
-        ai_on = conn.execute("SELECT COUNT(*) c FROM businesses WHERE ai_enabled=1").fetchone()["c"]
+        if business_id:
+            businesses = 1
+            ai_on = conn.execute("SELECT COUNT(*) c FROM businesses WHERE ai_enabled=1 AND id=?", (business_id,)).fetchone()["c"]
+        else:
+            businesses = conn.execute("SELECT COUNT(*) c FROM businesses").fetchone()["c"]
+            ai_on = conn.execute("SELECT COUNT(*) c FROM businesses WHERE ai_enabled=1").fetchone()["c"]
         def count(sql, params):
             return conn.execute(sql, params).fetchone()["c"]
         msgs = count(f"SELECT COUNT(*) c FROM messages WHERE role='user' AND created_at LIKE ?{bf}", (today+"%",)+bp)
@@ -302,7 +415,10 @@ def admin_stats(business_id=None):
         manual = count(f"SELECT COUNT(*) c FROM messages WHERE role='manual' AND created_at LIKE ?{bf}", (today+"%",)+bp)
         unresolved = count(f"SELECT COUNT(*) c FROM messages WHERE risk>=60 AND COALESCE(resolved,0)=0{bf}", bp)
         avg = conn.execute(f"SELECT AVG(risk) a FROM messages WHERE risk IS NOT NULL AND created_at LIKE ?{bf}", (today+"%",)+bp).fetchone()["a"]
-        paused = conn.execute("SELECT COUNT(*) c FROM paused_guests WHERE paused_until>?", (time.time(),)).fetchone()["c"]
+        if business_id:
+            paused = conn.execute("SELECT COUNT(*) c FROM paused_guests WHERE paused_until>? AND business_id=?", (time.time(), business_id)).fetchone()["c"]
+        else:
+            paused = conn.execute("SELECT COUNT(*) c FROM paused_guests WHERE paused_until>?", (time.time(),)).fetchone()["c"]
         # risk distribution (today, assistant-scored)
         dist = {"low":0,"medium":0,"high":0,"critical":0}
         for r in conn.execute(f"SELECT risk FROM messages WHERE risk IS NOT NULL AND created_at LIKE ?{bf}", (today+"%",)+bp).fetchall():
@@ -312,7 +428,7 @@ def admin_stats(business_id=None):
         for r in conn.execute("""SELECT b.id,b.name,b.type,b.ai_enabled,
             (SELECT COUNT(*) FROM messages m WHERE m.business_id=b.id AND m.role='user' AND m.created_at LIKE ?) msgs,
             (SELECT COUNT(*) FROM messages m WHERE m.business_id=b.id AND m.risk>=60 AND m.created_at LIKE ?) alerts
-            FROM businesses b ORDER BY msgs DESC""",(today+"%",today+"%")).fetchall():
+            FROM businesses b WHERE (? IS NULL OR b.id=?) ORDER BY msgs DESC""",(today+"%",today+"%",business_id,business_id)).fetchall():
             by_biz.append(dict(r))
         recent_alerts=[dict(r) for r in conn.execute(
             f"""SELECT m.*, b.name AS business_name FROM messages m LEFT JOIN businesses b ON b.id=m.business_id
@@ -396,8 +512,26 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+    def bearer(self):
+        auth = self.headers.get("Authorization", "")
+        return auth[7:].strip() if auth.startswith("Bearer ") else ""
+
+    def session(self):
+        return get_session(self.bearer())
+
     def authed(self):
-        return self.headers.get("X-Admin-Password", "") == ADMIN_PASSWORD
+        if self.headers.get("X-Admin-Password", "") == ADMIN_PASSWORD:
+            return True
+        sess = self.session()
+        return bool(sess and sess["role"] == "admin")
+
+    def portal_session(self):
+        sess = self.session()
+        return sess if sess and sess["role"] == "business" else None
+
+    def client_ip(self):
+        return (self.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+                or self.client_address[0])
 
     # GET -----------------------------------------------------------------
     def do_HEAD(self):
@@ -407,7 +541,13 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path, q = parsed.path, parse_qs(parsed.query)
         if path == "/":
-            return self.send_bytes(200, "ServeWisely server OK. Admin: /admin")
+            return self.send_bytes(200, "ServeWisely server OK. Admin: /admin  Portal: /portal")
+        if path == "/login":
+            self.send_response(302)
+            self.send_header("Location", "/portal")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if path == "/webhook":
             if (q.get("hub.mode", [""])[0] == "subscribe"
                     and q.get("hub.verify_token", [""])[0] == VERIFY_TOKEN):
@@ -415,6 +555,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_bytes(403, "Forbidden")
         if path == "/admin":
             return self.send_bytes(200, ADMIN_HTML, "text/html; charset=utf-8")
+        if path == "/portal":
+            return self.send_bytes(200, PORTAL_HTML, "text/html; charset=utf-8")
+        if path.startswith("/portal/api/"):
+            sess = self.portal_session()
+            if not sess:
+                return self.send_json(401, {"error": "unauthorized"})
+            return self.portal_get(path, q, sess)
         if path.startswith("/admin/api/"):
             if not self.authed():
                 return self.send_json(401, {"error": "unauthorized"})
@@ -429,7 +576,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/admin/api/settings":
             st = admin_stats()
             return self.send_json(200, {"env": st["env"], "verify_token_hint": (VERIFY_TOKEN[:4] + "…" if VERIFY_TOKEN else ""),
-                                        "webhook_path": "/webhook", "version": "3.0"})
+                                        "webhook_path": "/webhook", "version": "4.0"})
         if path == "/admin/api/export":
             kind = q.get("kind", ["businesses"])[0]
             fmt = q.get("format", ["json"])[0]
@@ -447,7 +594,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/admin/api/businesses":
             with _db_lock, db() as conn:
                 rows = conn.execute("SELECT * FROM businesses ORDER BY id").fetchall()
-            return self.send_json(200, [dict(r) for r in rows])
+                out = []
+                for r in rows:
+                    d = dict(r)
+                    d["login"] = business_login_info(conn, d["id"])
+                    out.append(d)
+            return self.send_json(200, out)
         if path == "/admin/api/conversations":
             return self.send_json(200, admin_conversations(bid))
         if path == "/admin/api/thread":
@@ -481,6 +633,30 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 print("WEBHOOK ERROR:", repr(exc), flush=True)
             return
+        if path == "/admin/api/login":
+            data = self.read_json()
+            ip = self.client_ip()
+            if login_rate_limited("admin", ip):
+                return self.send_json(429, {"error": "Too many failed attempts. Try again in 10 minutes."})
+            if data.get("password", "") == ADMIN_PASSWORD:
+                clear_login_fails("admin", ip)
+                print("ADMIN LOGIN", flush=True)
+                return self.send_json(200, {"ok": True, "token": create_session("admin", None, "admin")})
+            record_login_fail("admin", ip)
+            return self.send_json(401, {"error": "Wrong password"})
+        if path == "/portal/api/login":
+            return self.portal_login(self.read_json())
+        if path in ("/admin/api/logout", "/portal/api/logout"):
+            token = self.bearer()
+            if token:
+                with _db_lock, db() as conn:
+                    conn.execute("DELETE FROM sessions WHERE token=?", (token,))
+            return self.send_json(200, {"ok": True})
+        if path.startswith("/portal/api/"):
+            sess = self.portal_session()
+            if not sess:
+                return self.send_json(401, {"error": "unauthorized"})
+            return self.portal_post(path, self.read_json(), sess)
         if path.startswith("/admin/api/"):
             if not self.authed():
                 return self.send_json(401, {"error": "unauthorized"})
@@ -508,6 +684,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"ok": True})
             if path == "/admin/api/businesses/delete":
                 with _db_lock, db() as conn:
+                    conn.execute("DELETE FROM sessions WHERE business_id=?", (data.get("id"),))
+                    conn.execute("DELETE FROM business_users WHERE business_id=?", (data.get("id"),))
                     conn.execute("DELETE FROM businesses WHERE id=?", (data.get("id"),))
                 return self.send_json(200, {"ok": True})
             if path == "/admin/api/businesses/duplicate":
@@ -534,6 +712,61 @@ class Handler(BaseHTTPRequestHandler):
                     conn.execute("UPDATE businesses SET ai_enabled=? WHERE id=?",
                                  (1 if data.get("ai_enabled") else 0, data.get("id")))
                 return self.send_json(200, {"ok": True})
+            if path in ("/admin/api/businesses/login/generate", "/admin/api/businesses/login/reset"):
+                bid = data.get("business_id") or data.get("id")
+                with _db_lock, db() as conn:
+                    biz = conn.execute("SELECT * FROM businesses WHERE id=?", (bid,)).fetchone()
+                    if not biz:
+                        return self.send_json(404, {"error": "business not found"})
+                    biz = dict(biz)
+                    existing = conn.execute(
+                        "SELECT * FROM business_users WHERE business_id=? ORDER BY id LIMIT 1", (bid,)).fetchone()
+                    password = (data.get("password") or "").strip() or gen_password()
+                    if len(password) < 8:
+                        return self.send_json(400, {"error": "Password must be at least 8 characters"})
+                    if existing and path.endswith("/reset") and not data.get("username"):
+                        username = existing["username"]
+                        conn.execute("UPDATE business_users SET password_hash=?, is_active=1 WHERE id=?",
+                                     (hash_password(password), existing["id"]))
+                        conn.execute("DELETE FROM sessions WHERE business_id=? AND role='business'", (bid,))
+                    else:
+                        username = (data.get("username") or "").strip().lower()
+                        if not username:
+                            base = slugify(biz["name"])
+                            username = base
+                            n = 2
+                            while conn.execute("SELECT 1 FROM business_users WHERE username=? AND business_id!=?",
+                                               (username, bid)).fetchone():
+                                username = f"{base}-{n}"; n += 1
+                        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,39}", username):
+                            return self.send_json(400, {"error": "Username: 3-40 chars, letters/numbers/._- only"})
+                        clash = conn.execute("SELECT business_id FROM business_users WHERE username=?", (username,)).fetchone()
+                        if clash and clash["business_id"] != bid:
+                            return self.send_json(409, {"error": "That username is already taken"})
+                        if existing:
+                            conn.execute("UPDATE business_users SET username=?, password_hash=?, is_active=1 WHERE id=?",
+                                         (username, hash_password(password), existing["id"]))
+                        else:
+                            conn.execute(
+                                "INSERT INTO business_users (business_id,username,password_hash,is_active,created_at) VALUES (?,?,?,1,?)",
+                                (bid, username, hash_password(password), now_iso()))
+                        conn.execute("DELETE FROM sessions WHERE business_id=? AND role='business'", (bid,))
+                print(f"LOGIN GENERATED business={biz['name']} username={username}", flush=True)
+                return self.send_json(200, {"ok": True, "business_id": bid, "business_name": biz["name"],
+                                            "username": username, "password": password,
+                                            "portal_path": "/portal"})
+            if path == "/admin/api/businesses/login/toggle":
+                bid = data.get("business_id") or data.get("id")
+                active = 1 if data.get("is_active") else 0
+                with _db_lock, db() as conn:
+                    cur = conn.execute("UPDATE business_users SET is_active=? WHERE business_id=?", (active, bid))
+                    if cur.rowcount == 0:
+                        return self.send_json(404, {"error": "No login account for this business yet"})
+                    if not active:
+                        conn.execute("DELETE FROM sessions WHERE business_id=? AND role='business'", (bid,))
+                    info = business_login_info(conn, bid)
+                print(f"LOGIN {'ENABLED' if active else 'DISABLED'} business_id={bid} username={info['username'] if info else ''}", flush=True)
+                return self.send_json(200, {"ok": True, "login": info})
             if path == "/admin/api/alerts/resolve":
                 with _db_lock, db() as conn:
                     conn.execute("UPDATE messages SET resolved=?, resolved_at=? WHERE id=?",
@@ -570,6 +803,142 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(502, {"error": f"WhatsApp API {exc.code}", "detail": body})
         except Exception as exc:
             print("ADMIN ERROR:", repr(exc), flush=True)
+            return self.send_json(500, {"error": str(exc)})
+        return self.send_json(404, {"error": "not found"})
+
+
+
+    # portal ---------------------------------------------------------------
+    def portal_login(self, data):
+        username = (data.get("username") or "").strip().lower()
+        password = data.get("password") or ""
+        ip = self.client_ip()
+        if login_rate_limited(username, ip):
+            return self.send_json(429, {"error": "Too many failed attempts. Try again in 10 minutes."})
+        with _db_lock, db() as conn:
+            user = conn.execute("SELECT * FROM business_users WHERE username=?", (username,)).fetchone()
+            biz = None
+            if user:
+                biz = conn.execute("SELECT id,name,type FROM businesses WHERE id=?",
+                                   (user["business_id"],)).fetchone()
+        if not user or not check_password(password, user["password_hash"]):
+            record_login_fail(username, ip)
+            return self.send_json(401, {"error": "Wrong username or password"})
+        if not user["is_active"]:
+            return self.send_json(403, {"error": "This login is disabled. Please contact ServeWisely."})
+        clear_login_fails(username, ip)
+        with _db_lock, db() as conn:
+            conn.execute("UPDATE business_users SET last_login=? WHERE id=?", (now_iso(), user["id"]))
+        print(f"PORTAL LOGIN username={username} business_id={user['business_id']}", flush=True)
+        return self.send_json(200, {"ok": True,
+                                    "token": create_session("business", user["business_id"], username),
+                                    "username": username,
+                                    "business": dict(biz) if biz else None})
+
+    def portal_get(self, path, q, sess):
+        bid = sess["business_id"]
+        if path == "/portal/api/me":
+            with _db_lock, db() as conn:
+                biz = conn.execute("SELECT * FROM businesses WHERE id=?", (bid,)).fetchone()
+            if not biz:
+                return self.send_json(404, {"error": "business not found"})
+            d = dict(biz)
+            d.pop("phone_number_id", None)
+            return self.send_json(200, {"username": sess["username"], "business": d})
+        if path == "/portal/api/stats":
+            return self.send_json(200, admin_stats(bid))
+        if path == "/portal/api/conversations":
+            return self.send_json(200, admin_conversations(bid))
+        if path == "/portal/api/thread":
+            guest = q.get("guest", [""])[0]
+            with _db_lock, db() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM messages WHERE business_id=? AND guest_number=? ORDER BY id",
+                    (bid, guest)).fetchall()
+            return self.send_json(200, [dict(r) for r in rows])
+        if path == "/portal/api/alerts":
+            return self.send_json(200, admin_alerts(bid))
+        if path == "/portal/api/profile":
+            with _db_lock, db() as conn:
+                biz = conn.execute("SELECT * FROM businesses WHERE id=?", (bid,)).fetchone()
+            if not biz:
+                return self.send_json(404, {"error": "business not found"})
+            d = dict(biz)
+            d.pop("phone_number_id", None)
+            return self.send_json(200, d)
+        return self.send_json(404, {"error": "not found"})
+
+    def portal_post(self, path, data, sess):
+        bid = sess["business_id"]  # always from session, never from client
+        try:
+            if path == "/portal/api/reply":
+                guest, text = data.get("guest", ""), (data.get("text") or "").strip()
+                if not guest or not text:
+                    return self.send_json(400, {"error": "guest and text required"})
+                with _db_lock, db() as conn:
+                    biz = conn.execute("SELECT * FROM businesses WHERE id=?", (bid,)).fetchone()
+                biz = dict(biz)
+                send_whatsapp(biz["phone_number_id"], guest, text)
+                store_message(bid, guest, "manual", text)
+                print("PORTAL MANUAL REPLY", biz["name"], "to", guest, flush=True)
+                return self.send_json(200, {"ok": True})
+            if path == "/portal/api/pause":
+                hours = float(data.get("hours", 24))
+                with _db_lock, db() as conn:
+                    conn.execute("INSERT OR REPLACE INTO paused_guests VALUES (?,?,?)",
+                                 (bid, data.get("guest", ""), time.time() + hours * 3600))
+                return self.send_json(200, {"ok": True, "paused": True})
+            if path == "/portal/api/resume":
+                with _db_lock, db() as conn:
+                    conn.execute("DELETE FROM paused_guests WHERE business_id=? AND guest_number=?",
+                                 (bid, data.get("guest", "")))
+                return self.send_json(200, {"ok": True, "paused": False})
+            if path == "/portal/api/alerts/resolve":
+                with _db_lock, db() as conn:
+                    cur = conn.execute(
+                        "UPDATE messages SET resolved=?, resolved_at=? WHERE id=? AND business_id=?",
+                        (0 if data.get("undo") else 1, now_iso(), data.get("id"), bid))
+                    if cur.rowcount == 0:
+                        return self.send_json(404, {"error": "alert not found"})
+                return self.send_json(200, {"ok": True})
+            if path == "/portal/api/profile/update":
+                safe = ["name", "type", "manager_number", "menu", "hours",
+                        "location", "policies", "tone", "ai_enabled"]
+                # phone_number_id intentionally not editable here
+                sets, vals = [], []
+                for f in safe:
+                    if f in data:
+                        sets.append(f"{f}=?")
+                        vals.append((1 if data[f] else 0) if f == "ai_enabled" else str(data[f]).strip())
+                if not sets:
+                    return self.send_json(400, {"error": "nothing to update"})
+                if "name" in data and not str(data["name"]).strip():
+                    return self.send_json(400, {"error": "Business name is required"})
+                with _db_lock, db() as conn:
+                    conn.execute(f"UPDATE businesses SET {','.join(sets)} WHERE id=?", (*vals, bid))
+                return self.send_json(200, {"ok": True})
+            if path == "/portal/api/change-password":
+                current = data.get("current_password") or ""
+                new = data.get("new_password") or ""
+                if len(new) < 8:
+                    return self.send_json(400, {"error": "New password must be at least 8 characters"})
+                with _db_lock, db() as conn:
+                    user = conn.execute("SELECT * FROM business_users WHERE username=? AND business_id=?",
+                                        (sess["username"], bid)).fetchone()
+                    if not user or not check_password(current, user["password_hash"]):
+                        return self.send_json(401, {"error": "Current password is wrong"})
+                    conn.execute("UPDATE business_users SET password_hash=? WHERE id=?",
+                                 (hash_password(new), user["id"]))
+                    conn.execute("DELETE FROM sessions WHERE username=? AND token!=?",
+                                 (sess["username"], self.bearer()))
+                print(f"PORTAL PASSWORD CHANGED username={sess['username']}", flush=True)
+                return self.send_json(200, {"ok": True})
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode(errors="replace")[:500]
+            print("PORTAL HTTP ERROR:", exc.code, body, flush=True)
+            return self.send_json(502, {"error": f"WhatsApp API {exc.code}", "detail": body})
+        except Exception as exc:
+            print("PORTAL ERROR:", repr(exc), flush=True)
             return self.send_json(500, {"error": str(exc)})
         return self.send_json(404, {"error": "not found"})
 
@@ -908,7 +1277,7 @@ function renderBusinesses(){
   const type=$('typeFilter')?$('typeFilter').value:'';
   let list=businesses.filter(b=>(!type||b.type===type)&&(!searchQ||(b.name+' '+b.type+' '+b.location).toLowerCase().includes(searchQ)));
   if(!list.length){$('bizList').innerHTML='<div class="card empty"><div class="big">▤</div>No businesses match. Add your first restaurant, café or hotel.</div>';return;}
-  $('bizList').innerHTML='<div class="card" style="overflow:auto"><table><tr><th>Business</th><th>Type</th><th>WhatsApp</th><th>Manager alerts</th><th>Profile</th><th>AI</th><th></th></tr>'+
+  $('bizList').innerHTML='<div class="card" style="overflow:auto"><table><tr><th>Business</th><th>Type</th><th>WhatsApp</th><th>Manager alerts</th><th>Profile</th><th>AI</th><th>Owner login</th><th></th></tr>'+
    list.map(b=>{const c=completeness(b);return `<tr>
     <td><b>${esc(b.name)}</b><div style="color:var(--muted);font-size:12.5px">${esc(b.location||'')} ${esc(b.hours?'· '+b.hours:'')}</div></td>
     <td><span class="badge blue">${esc(b.type)}</span></td>
@@ -916,9 +1285,71 @@ function renderBusinesses(){
     <td>${b.manager_number?'+'+esc(b.manager_number):'<span class="badge amber">not set</span>'}</td>
     <td><div class="progress"><i style="width:${c}%"></i></div><small style="color:var(--muted)">${c}% complete</small></td>
     <td><label class="switch" title="AI on/off"><input type="checkbox" ${b.ai_enabled?'checked':''} onchange="toggleBiz(${b.id},this.checked)"><i></i></label></td>
+    <td>${loginCell(b)}</td>
     <td><div class="row"><button class="btn ghost sm" onclick="openBizModal(${b.id})">Edit</button>
     <button class="btn ghost sm" onclick="duplicateBiz(${b.id})">Duplicate</button>
     <button class="btn danger sm" onclick="delBiz(${b.id})">Delete</button></div></td></tr>`;}).join('')+'</table></div>';
+}
+
+function loginCell(b){
+  const l=b.login;
+  if(!l)return `<span class="badge amber">no login yet</span>
+    <div class="row" style="margin-top:6px"><button class="btn sm" onclick="genLogin(${b.id},false)">Generate login</button>
+    <button class="btn ghost sm" onclick="customLogin(${b.id})">Custom…</button></div>`;
+  return `<b>${esc(l.username)}</b> ${l.is_active?'<span class="badge">active</span>':'<span class="badge off">disabled</span>'}
+    <div style="color:var(--muted);font-size:12.5px">Last login: ${l.last_login?fmtTime(l.last_login):'never'}</div>
+    <div class="row" style="margin-top:6px">
+    <button class="btn ghost sm" onclick="genLogin(${b.id},true)">Reset password</button>
+    <button class="btn ghost sm" onclick="customLogin(${b.id})">Custom…</button>
+    <button class="btn ${l.is_active?'danger':'ghost'} sm" onclick="toggleLogin(${b.id},${l.is_active?0:1})">${l.is_active?'Disable':'Enable'}</button></div>`;
+}
+function showCreds(d){
+  const url=location.origin+'/portal';
+  $('modalRoot').innerHTML=`<div class="overlay"><div class="modal" role="dialog" aria-modal="true" style="max-width:480px">
+    <h2>Owner login for ${esc(d.business_name)}</h2>
+    <p style="color:#fbbf24"><b>Copy these now — the password is shown only once and cannot be seen again.</b></p>
+    <label>Portal URL</label><div class="row"><input readonly id="credUrl" value="${esc(url)}">
+      <button class="btn ghost sm" onclick="copyVal('credUrl')">Copy</button></div>
+    <label style="margin-top:12px">Username</label><div class="row"><input readonly id="credUser" value="${esc(d.username)}">
+      <button class="btn ghost sm" onclick="copyVal('credUser')">Copy</button></div>
+    <label style="margin-top:12px">Password</label><div class="row"><input readonly id="credPass" value="${esc(d.password)}">
+      <button class="btn ghost sm" onclick="copyVal('credPass')">Copy</button></div>
+    <p style="color:var(--muted)">Share these with the business owner. They log in at the portal URL and see only their own business.</p>
+    <div class="row" style="justify-content:flex-end;margin-top:16px">
+      <button class="btn" onclick="closeModal()">Done — I copied them</button></div>
+  </div></div>`;
+}
+function copyVal(id){const el=$(id);el.select();
+  if(navigator.clipboard)navigator.clipboard.writeText(el.value);
+  else document.execCommand('copy');toast('Copied');}
+async function genLogin(id,reset){
+  if(reset&&!await confirmDialog('Reset owner password?','The owner\'s current password will stop working immediately. A new password will be shown once.','Reset password'))return;
+  try{const d=await api('/admin/api/businesses/login/'+(reset?'reset':'generate'),
+    {method:'POST',body:JSON.stringify({business_id:id})});
+    showCreds(d);loadAll();}
+  catch(e){toast(e.message,true);}
+}
+function customLogin(id){
+  const b=businesses.find(x=>x.id===id);
+  $('modalRoot').innerHTML=`<div class="overlay"><div class="modal" role="dialog" aria-modal="true" style="max-width:440px">
+    <h2>Custom owner login</h2><p style="color:var(--muted)">${esc(b?b.name:'')} — leave blank to auto-generate.</p>
+    <label>Username (optional)</label><input id="cl_user" value="${esc(b&&b.login?b.login.username:'')}" placeholder="e.g. karachi-darbar">
+    <label style="margin-top:12px">Password (optional, min 8 chars)</label><input id="cl_pass" placeholder="Leave blank to auto-generate">
+    <div class="row" style="justify-content:flex-end;margin-top:18px">
+      <button class="btn ghost" onclick="closeModal()">Cancel</button>
+      <button class="btn" onclick="saveCustomLogin(${id})">Save login</button></div>
+  </div></div>`;
+}
+async function saveCustomLogin(id){
+  const body={business_id:id,username:$('cl_user').value.trim(),password:$('cl_pass').value.trim()};
+  try{const d=await api('/admin/api/businesses/login/generate',{method:'POST',body:JSON.stringify(body)});
+    showCreds(d);loadAll();}
+  catch(e){toast(e.message,true);}
+}
+async function toggleLogin(id,active){
+  try{await api('/admin/api/businesses/login/toggle',{method:'POST',body:JSON.stringify({business_id:id,is_active:!!active})});
+    toast(active?'Owner login enabled':'Owner login disabled');loadAll();}
+  catch(e){toast(e.message,true);}
 }
 async function toggleBiz(id,on){
   try{await api('/admin/api/businesses/toggle',{method:'POST',body:JSON.stringify({id,ai_enabled:on})});
@@ -1126,7 +1557,423 @@ if(PW){api('/admin/api/stats').then(enter).catch(()=>{});}
 """
 
 
+PORTAL_HTML = r"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ServeWisely Portal — Business Dashboard</title>
+<style>
+:root{--bg:#0b1220;--panel:#111a2e;--panel2:#16223c;--line:#223254;--text:#e8eefc;--muted:#93a4c4;--teal:#14d3a2;--green:#22c55e;--red:#f0524f;--amber:#f5a623;--blue:#3b82f6;--radius:14px}
+*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{font-family:Inter,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;background:radial-gradient(1000px 500px at 80% -10%,#123a34 0,transparent 60%),var(--bg);color:var(--text);font-size:15px}
+button{font:inherit;cursor:pointer}:focus-visible{outline:2px solid var(--teal);outline-offset:2px;border-radius:6px}
+.hidden{display:none!important}
+#shell{display:flex;min-height:100vh}
+aside{width:232px;flex:0 0 232px;background:rgba(13,20,38,.92);border-right:1px solid var(--line);padding:20px 14px;display:flex;flex-direction:column;gap:6px;position:sticky;top:0;height:100vh}
+.logo{font-size:21px;font-weight:800;padding:2px 8px 4px}.logo span{color:var(--teal)}
+.logo small{display:block;font-size:11px;font-weight:600;color:var(--muted);letter-spacing:.08em;text-transform:uppercase;margin-top:2px}
+.bizhead{padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);margin:8px 0}
+.bizhead b{font-size:16px}.bizhead div{color:var(--muted);font-size:12.5px;margin-top:2px}
+nav button{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:none;border:0;color:var(--muted);padding:11px 12px;border-radius:10px;font-weight:600}
+nav button:hover{background:var(--panel2);color:var(--text)}
+nav button.active{background:linear-gradient(90deg,rgba(20,211,162,.18),rgba(20,211,162,.05));color:#fff;box-shadow:inset 3px 0 0 var(--teal)}
+nav .count{margin-left:auto;background:var(--red);color:#fff;font-size:11px;font-weight:800;border-radius:99px;padding:1px 7px}
+.side-foot{margin-top:auto;font-size:12px;color:var(--muted);padding:10px 8px;border-top:1px solid var(--line)}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--green);box-shadow:0 0 0 4px rgba(34,197,94,.18);margin-right:7px}
+main{flex:1;min-width:0;padding:22px 26px 60px;max-width:1180px;margin:0 auto;width:100%}
+.topbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:20px}
+.topbar h1{font-size:24px;margin:0}.topbar .sub{color:var(--muted);font-size:13px;width:100%}
+.search{flex:1;min-width:180px;max-width:360px;margin-left:auto}
+input,select,textarea{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:#0d1628;color:var(--text);font:inherit}
+label{font-size:12.5px;font-weight:600;color:var(--muted);display:block;margin:0 0 5px}
+.btn{background:linear-gradient(180deg,#1ce0ac,#0fb98c);color:#04241b;border:0;border-radius:10px;padding:10px 16px;font-weight:800}
+.btn.ghost{background:var(--panel2);color:var(--text);border:1px solid var(--line);font-weight:700}
+.btn.danger{background:#3a1620;color:#ff9a97;border:1px solid #6b2430;font-weight:700}
+.btn.sm{padding:6px 11px;font-size:13px;border-radius:8px}
+.card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin-bottom:16px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+.card h3{margin:0 0 12px;font-size:16px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:14px;margin-bottom:16px}
+.kpi{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:var(--radius);padding:16px}
+.kpi .label{color:var(--muted);font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.06em}
+.kpi .value{font-size:32px;font-weight:850;margin:6px 0 2px}.kpi .delta{font-size:12.5px;color:var(--muted)}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:900px){.cols{grid-template-columns:1fr}}
+.bar-row{display:grid;grid-template-columns:110px 1fr 42px;gap:10px;align-items:center;margin:9px 0;font-size:13px}
+.bar{height:10px;background:#0d1628;border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;border-radius:99px;background:var(--teal)}
+.badge{display:inline-flex;border-radius:99px;padding:2px 10px;font-size:12px;font-weight:700;background:#123a2e;color:#5eead4}
+.badge.off{background:#3a1620;color:#ff9a97}.badge.amber{background:#3d2c0d;color:#fbbf24}
+.badge.red{background:#4a1719;color:#fca5a5}.badge.grey{background:#1e2c47;color:var(--muted)}.badge.blue{background:#172f57;color:#93c5fd}
+.row{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media(max-width:700px){.grid2{grid-template-columns:1fr}}
+.empty{text-align:center;color:var(--muted);padding:34px 16px}.empty .big{font-size:34px;margin-bottom:8px}
+.chatwrap{display:grid;grid-template-columns:340px 1fr;gap:16px;align-items:start}
+@media(max-width:900px){.chatwrap{grid-template-columns:1fr}}
+.guest{display:flex;gap:11px;padding:12px;border-radius:12px;cursor:pointer;border:1px solid transparent}
+.guest:hover{background:var(--panel2)}.guest.sel{background:var(--panel2);border-color:var(--line)}
+.avatar{width:42px;height:42px;flex:0 0 42px;border-radius:50%;background:linear-gradient(135deg,#0fb98c,#2563eb);display:flex;align-items:center;justify-content:center;font-weight:800;position:relative}
+.unread{position:absolute;top:-2px;right:-2px;width:12px;height:12px;border-radius:50%;background:var(--red);border:2px solid var(--panel)}
+.guest .meta{flex:1;min-width:0}.guest .name{font-weight:700}
+.guest .last{color:var(--muted);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.when{color:var(--muted);font-size:11.5px;white-space:nowrap}
+.thread{display:flex;flex-direction:column;gap:8px;max-height:52vh;overflow:auto;padding:6px 2px}
+.bubble{max-width:78%;padding:10px 13px;border-radius:16px;line-height:1.45;white-space:pre-wrap;word-break:break-word}
+.bubble small{display:block;color:var(--muted);font-size:11px;margin-top:5px}
+.bubble.user{background:#1e2c47;align-self:flex-start;border-bottom-left-radius:5px}
+.bubble.assistant{background:#0c3a2f;align-self:flex-end;border-bottom-right-radius:5px}
+.bubble.manual{background:#173a63;align-self:flex-end;border-bottom-right-radius:5px}
+.quick{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.quick button{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:99px;padding:6px 12px;font-size:13px}
+.alert-card{border-left:4px solid var(--amber)}.alert-card.critical{border-left-color:var(--red)}
+.quote{background:#0d1628;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:8px 0;color:#cbd8f5}
+#login{max-width:420px;margin:9vh auto;padding:0 18px}
+#toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:#0c3a2f;color:#d1fae5;border:1px solid #14634f;padding:12px 18px;border-radius:12px;font-weight:700;box-shadow:0 16px 40px rgba(0,0,0,.45);z-index:60;max-width:92vw;text-align:center}
+#toast.err{background:#4a1719;color:#fecaca;border-color:#7f1d1d}
+@media(max-width:820px){aside{position:fixed;left:0;right:0;bottom:0;top:auto;width:auto;height:auto;flex-direction:row;align-items:center;padding:8px;z-index:40;border-right:0;border-top:1px solid var(--line)}
+aside .logo,aside .bizhead,.side-foot{display:none}nav{display:flex;flex:1}nav button{justify-content:center;padding:10px 4px;font-size:12px}
+main{padding:18px 14px 92px}}
+</style></head><body>
+
+<div id="login">
+  <div class="logo" style="text-align:center;font-size:30px">Serve<span>Wisely</span>
+    <small>Business Owner Portal</small></div>
+  <div class="card" style="margin-top:22px">
+    <h3>Welcome back</h3>
+    <p style="color:var(--muted);margin-top:0">Log in to see your guests, Radar alerts and AI replies. You only see your own business.</p>
+    <label>Username</label><input id="li_user" autocomplete="username" placeholder="Your username">
+    <label style="margin-top:12px">Password</label>
+    <input id="li_pass" type="password" autocomplete="current-password" placeholder="Your password"
+      onkeydown="if(event.key==='Enter')doLogin()">
+    <button class="btn" style="width:100%;margin-top:18px" onclick="doLogin()">Log in</button>
+    <p id="li_err" style="color:#fca5a5;min-height:20px"></p>
+    <p style="color:var(--muted);font-size:13px">No login yet? Ask ServeWisely to generate your owner account.</p>
+  </div>
+</div>
+
+<div id="shell" class="hidden">
+  <aside>
+    <div class="logo">Serve<span>Wisely</span><small>Owner Portal</small></div>
+    <div class="bizhead"><b id="bizName">My Business</b><div id="bizMeta"></div></div>
+    <nav id="nav">
+      <button data-page="overview" class="active" onclick="show('overview')">◈ Overview</button>
+      <button data-page="inbox" onclick="show('inbox')">💬 Inbox <span class="count hidden" id="navAttention"></span></button>
+      <button data-page="alerts" onclick="show('alerts')">⚠ Radar Alerts <span class="count hidden" id="navAlerts"></span></button>
+      <button data-page="profile" onclick="show('profile')">▤ My Business</button>
+      <button data-page="password" onclick="show('password')">🔑 Password</button>
+    </nav>
+    <div class="side-foot"><span class="dot"></span>AI assistant online<br>
+      <span id="whoami"></span><br><br>
+      <button class="btn ghost sm" onclick="logout()">Log out</button></div>
+  </aside>
+  <main>
+    <div class="topbar"><h1 id="pageTitle">Overview</h1>
+      <div class="search"><input id="search" placeholder="Search guests, messages, issues…"
+        oninput="searchQ=this.value.toLowerCase();renderPage()"></div>
+      <div class="sub" id="pageSub"></div></div>
+    <div id="page"></div>
+  </main>
+</div>
+<div id="toast" class="hidden"></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let TOKEN=localStorage.getItem('sw_portal_token')||'';
+let page='overview',searchQ='',stats=null,convs=[],alerts=[],profile=null,current=null,threadRows=[];
+const TITLES={overview:['Overview','Your business at a glance — today'],
+ inbox:['Inbox','Guest WhatsApp chats. AI replies first; jump in any time.'],
+ alerts:['Radar Alerts','Unhappy guests caught before the bad review.'],
+ profile:['My Business Profile','This is what your AI knows. Keep it updated.'],
+ password:['Change Password','Keep your portal secure.']};
+function toast(msg,err){const t=$('toast');t.textContent=msg;t.className=err?'err':'';
+  clearTimeout(t._h);t._h=setTimeout(()=>t.classList.add('hidden'),3400);}
+async function api(path,opts={}){
+  const r=await fetch(path,{...opts,headers:{'Content-Type':'application/json',
+    'Authorization':'Bearer '+TOKEN,...(opts.headers||{})}});
+  if(r.status===401&&TOKEN){logout(true);}
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(d.error||('HTTP '+r.status));
+  return d;
+}
+function fmtTime(iso){if(!iso)return'';const d=new Date(iso),now=new Date();
+  const mins=Math.round((now-d)/60000);
+  if(mins<1)return'now';if(mins<60)return mins+'m ago';
+  if(mins<1440)return Math.round(mins/60)+'h ago';
+  return d.toLocaleDateString(undefined,{day:'numeric',month:'short'})+' '+
+    d.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});}
+function riskBadge(r){if(r==null)return'';
+  const cls=r>=85?'red':r>=60?'amber':r>=40?'blue':'';
+  return `<span class="badge ${cls}">${r}% risk</span>`;}
+async function doLogin(){
+  $('li_err').textContent='';
+  try{
+    const r=await fetch('/portal/api/login',{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({username:$('li_user').value.trim(),password:$('li_pass').value})});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok)throw new Error(d.error||'Login failed');
+    TOKEN=d.token;localStorage.setItem('sw_portal_token',TOKEN);
+    await enter();
+  }catch(e){$('li_err').textContent=e.message;}
+}
+async function enter(){
+  const me=await api('/portal/api/me');
+  profile=me.business;
+  $('bizName').textContent=profile.name;
+  $('bizMeta').textContent=(profile.type||'')+(profile.location?' · '+profile.location:'');
+  $('whoami').textContent='Logged in as '+me.username;
+  $('login').classList.add('hidden');$('shell').classList.remove('hidden');
+  await loadAll();
+}
+function logout(silent){
+  if(TOKEN)fetch('/portal/api/logout',{method:'POST',
+    headers:{'Authorization':'Bearer '+TOKEN}}).catch(()=>{});
+  TOKEN='';localStorage.removeItem('sw_portal_token');
+  $('shell').classList.add('hidden');$('login').classList.remove('hidden');
+  if(!silent)toast('Logged out');
+}
+async function loadAll(){
+  try{
+    [stats,convs,alerts,profile]=await Promise.all([
+      api('/portal/api/stats'),api('/portal/api/conversations'),
+      api('/portal/api/alerts'),api('/portal/api/profile')]);
+    $('bizName').textContent=profile.name;
+    $('bizMeta').textContent=(profile.type||'')+(profile.location?' · '+profile.location:'');
+    const att=convs.filter(c=>c.needs_attention).length;
+    $('navAttention').textContent=att;$('navAttention').classList.toggle('hidden',!att);
+    $('navAlerts').textContent=stats.unresolved_alerts;
+    $('navAlerts').classList.toggle('hidden',!stats.unresolved_alerts);
+    renderPage();
+  }catch(e){if(TOKEN)toast(e.message,true);}
+}
+function show(p){page=p;searchQ='';$('search').value='';
+  document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===p));
+  renderPage();}
+function renderPage(){
+  $('pageTitle').textContent=TITLES[page][0];$('pageSub').textContent=TITLES[page][1];
+  ({overview:renderOverview,inbox:renderInbox,alerts:renderAlerts,
+    profile:renderProfile,password:renderPassword}[page])();
+}
+function renderOverview(){
+  if(!stats)return;
+  const d=stats.risk_distribution,total=Math.max(1,d.low+d.medium+d.high+d.critical);
+  const bar=(label,n,color)=>`<div class="bar-row"><span>${label}</span>
+    <div class="bar"><i style="width:${n/total*100}%;background:${color}"></i></div><b>${n}</b></div>`;
+  const recent=alerts.filter(a=>!a.resolved).slice(0,5).map(a=>`
+    <div class="row" style="justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--line)">
+      <span>${riskBadge(a.risk)} <b>${esc(a.issue||'Guest unhappy')}</b>
+      <div style="color:var(--muted);font-size:13px">+${esc(a.guest_number)} · ${fmtTime(a.created_at)}</div></span>
+      <button class="btn ghost sm" onclick="openGuest('${a.guest_number}')">Open chat</button></div>`).join('')
+    ||'<div class="empty">No open alerts. Guests are happy 🎉</div>';
+  const recentConvs=convs.slice(0,5).map(c=>`
+    <div class="guest" onclick="openGuest('${c.guest_number}')">
+      <div class="avatar">${esc(c.guest_number.slice(-2))}${c.needs_attention?'<span class="unread"></span>':''}</div>
+      <div class="meta"><div class="name">+${esc(c.guest_number)} ${riskBadge(c.latest_risk)}</div>
+      <div class="last">${esc(c.last_text)}</div></div><span class="when">${fmtTime(c.last_at)}</span></div>`).join('')
+    ||'<div class="empty">No guest chats yet.</div>';
+  $('page').innerHTML=`
+  <div class="kpis">
+    <div class="kpi"><div class="label">Guest messages today</div><div class="value">${stats.messages_today}</div>
+      <div class="delta">yesterday: ${stats.messages_yesterday}</div></div>
+    <div class="kpi"><div class="label">AI replies today</div><div class="value">${stats.ai_replies_today}</div>
+      <div class="delta">${stats.manual_today} manual replies by you</div></div>
+    <div class="kpi"><div class="label">Radar alerts today</div>
+      <div class="value" style="color:${stats.alerts_today?'#fbbf24':'inherit'}">${stats.alerts_today}</div>
+      <div class="delta">yesterday: ${stats.alerts_yesterday}</div></div>
+    <div class="kpi"><div class="label">Open alerts</div>
+      <div class="value" style="color:${stats.unresolved_alerts?'#f87171':'inherit'}">${stats.unresolved_alerts}</div>
+      <div class="delta">waiting for follow-up</div></div>
+    <div class="kpi"><div class="label">Avg bad-review risk</div><div class="value">${stats.avg_risk}%</div>
+      <div class="delta">${stats.paused_guests} guest(s) AI-paused</div></div>
+    <div class="kpi"><div class="label">AI assistant</div>
+      <div class="value" style="font-size:24px;padding-top:6px">${profile&&profile.ai_enabled?'🟢 On':'🔴 Off'}</div>
+      <div class="delta">${profile&&profile.ai_enabled?'Replying to guests automatically':'Guests are not getting AI replies'}</div></div>
+  </div>
+  <div class="cols">
+    <div class="card"><h3>Guest risk today</h3>
+      ${bar('Happy / low',d.low,'var(--green)')}${bar('Medium',d.medium,'var(--blue)')}
+      ${bar('High',d.high,'var(--amber)')}${bar('Critical',d.critical,'var(--red)')}</div>
+    <div class="card"><h3>How Radar protects you</h3>
+      <p style="color:var(--muted);line-height:1.6;margin:0">When a guest sounds unhappy, AI apologises instantly
+      and alerts your manager on WhatsApp with the exact issue — before it becomes a 1-star review.
+      Open alerts above need your follow-up.</p></div>
+  </div>
+  <div class="cols">
+    <div class="card"><h3>Open Radar alerts</h3>${recent}
+      <div style="margin-top:12px"><button class="btn ghost sm" onclick="show('alerts')">View all alerts</button></div></div>
+    <div class="card"><h3>Recent guest chats</h3>${recentConvs}
+      <div style="margin-top:12px"><button class="btn ghost sm" onclick="show('inbox')">Open inbox</button></div></div>
+  </div>`;
+}
+function renderInbox(){
+  $('page').innerHTML=`<div class="chatwrap">
+    <div class="card" style="padding:10px"><div class="row" style="padding:6px 6px 10px">
+      <b>Guests</b><span class="badge grey">${convs.length}</span>
+      <select id="riskFilter" style="width:auto;margin-left:auto" onchange="renderConvList()">
+        <option value="">All chats</option><option value="attention">Needs reply</option>
+        <option value="high">High risk</option><option value="paused">AI paused</option></select></div>
+      <div id="convList"></div></div>
+    <div class="card" id="threadCard"><div class="empty"><div class="big">💬</div>
+      Select a guest chat to read and reply.</div></div></div>`;
+  renderConvList();
+  if(current)drawThread();
+}
+function renderConvList(){
+  const rf=$('riskFilter')?$('riskFilter').value:'';
+  const list=convs.filter(c=>{
+    if(searchQ&&!(c.guest_number+' '+c.last_text+' '+(c.latest_issue||'')).toLowerCase().includes(searchQ))return false;
+    if(rf==='high'&&(c.max_risk||0)<60)return false;
+    if(rf==='attention'&&!c.needs_attention)return false;
+    if(rf==='paused'&&!c.paused)return false;
+    return true;});
+  $('convList').innerHTML=list.length?list.map(c=>`
+    <div class="guest ${current&&current.guest===c.guest_number?'sel':''}" tabindex="0"
+      onclick="openGuest('${c.guest_number}')" onkeydown="if(event.key==='Enter')openGuest('${c.guest_number}')">
+      <div class="avatar">${esc(c.guest_number.slice(-2))}${c.needs_attention?'<span class="unread"></span>':''}</div>
+      <div class="meta"><div class="name">+${esc(c.guest_number)} ${riskBadge(c.latest_risk)}
+        ${c.paused?'<span class="badge off">AI paused</span>':''}</div>
+      <div class="last">${c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: '}${esc(c.last_text)}</div></div>
+      <span class="when">${fmtTime(c.last_at)}</span></div>`).join('')
+    :'<div class="empty"><div class="big">💬</div>No guest chats match.</div>';
+}
+async function openGuest(guest){
+  const c=convs.find(x=>x.guest_number===guest)||{};
+  current={guest,paused:!!c.paused,risk:c.latest_risk,issue:c.latest_issue,count:c.msg_count};
+  if(page!=='inbox'){page='inbox';
+    document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page==='inbox'));
+    renderPage();}
+  threadRows=await api('/portal/api/thread?guest='+encodeURIComponent(guest));
+  drawThread();renderConvList();
+}
+function drawThread(){
+  if(!current)return;
+  const bubbles=threadRows.map(m=>`<div class="bubble ${esc(m.role)}">${esc(m.text)}
+    <small>${m.role==='user'?'Guest':m.role==='manual'?'You (manual)':'ServeWisely AI'} · ${fmtTime(m.created_at)}${m.risk!=null?' · '+m.risk+'% risk':''}</small></div>`).join('')
+    ||'<div class="empty">No messages yet.</div>';
+  $('threadCard').innerHTML=`
+    <div class="row" style="justify-content:space-between">
+      <div><b style="font-size:17px">+${esc(current.guest)}</b> ${riskBadge(current.risk)}
+        ${current.paused?'<span class="badge off">AI paused</span>':'<span class="badge">AI active</span>'}
+        <div style="color:var(--muted);font-size:13px">${current.count||threadRows.length} messages${current.issue?' · Latest issue: '+esc(current.issue):''}</div></div>
+      <button class="btn ${current.paused?'':'danger'} sm" onclick="togglePause()">
+        ${current.paused?'Resume AI':'Pause AI & take over'}</button></div>
+    <div class="thread" id="thread">${bubbles}</div>
+    <div class="quick">
+      <button onclick="quickReply('We are very sorry for the inconvenience. Our manager will make this right for you today.')">🙏 Apology</button>
+      <button onclick="quickReply('Your booking is confirmed. We look forward to welcoming you!')">✅ Booking confirmed</button>
+      <button onclick="quickReply('Thank you for visiting us. We hope to see you again soon!')">💚 Thank you</button>
+      <button onclick="quickReply('Our manager will call you shortly to resolve this.')">📞 Manager will call</button>
+    </div>
+    <div class="row" style="align-items:flex-end">
+      <textarea id="replyText" rows="2" style="flex:1" placeholder="Reply as ${esc(profile?profile.name:'your business')} on WhatsApp… (Ctrl+Enter to send)"
+        onkeydown="if(event.key==='Enter'&&(event.ctrlKey||event.metaKey))sendReply()"></textarea>
+      <button class="btn" onclick="sendReply()">Send</button></div>
+    <p style="color:var(--muted);font-size:12.5px">Manual replies send from your business WhatsApp number.
+    Tip: pause AI first so you and AI don't reply together.</p>`;
+  const th=$('thread');th.scrollTop=th.scrollHeight;
+}
+function quickReply(t){$('replyText').value=t;$('replyText').focus();}
+async function sendReply(){
+  const text=$('replyText').value.trim();if(!text)return;
+  try{await api('/portal/api/reply',{method:'POST',
+    body:JSON.stringify({guest:current.guest,text})});
+    toast('Reply sent on WhatsApp');await loadAll();await openGuest(current.guest);}
+  catch(e){toast('Send failed: '+e.message,true);}
+}
+async function togglePause(){
+  try{await api(current.paused?'/portal/api/resume':'/portal/api/pause',
+    {method:'POST',body:JSON.stringify({guest:current.guest,hours:24})});
+    current.paused=!current.paused;
+    toast(current.paused?'AI paused for this guest (24h)':'AI resumed for this guest');
+    await loadAll();drawThread();}
+  catch(e){toast(e.message,true);}
+}
+function renderAlerts(){
+  let list=alerts.filter(a=>!searchQ||
+    (a.guest_number+' '+(a.issue||'')+' '+(a.guest_words||'')).toLowerCase().includes(searchQ));
+  $('page').innerHTML=list.length?list.map(a=>`
+    <div class="card alert-card ${a.severity}" style="${a.resolved?'opacity:.62':''}">
+      <div class="row" style="justify-content:space-between">
+        <span>${riskBadge(a.risk)} <span class="badge ${a.severity==='critical'?'red':'amber'}">${a.severity}</span>
+        <b>${esc(a.issue||'Guest unhappy')}</b>
+        ${a.resolved?'<span class="badge">resolved</span>':'<span class="badge amber">open</span>'}</span>
+        <span class="when">${fmtTime(a.created_at)}</span></div>
+      <div style="color:var(--muted);margin-top:6px">Guest +${esc(a.guest_number)}</div>
+      ${a.guest_words?`<div class="quote">“${esc(a.guest_words)}”</div>`:''}
+      <div style="color:var(--muted)"><b style="color:var(--text)">AI replied:</b> ${esc(a.text)}</div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn ghost sm" onclick="openGuest('${a.guest_number}')">Open chat</button>
+        <button class="btn ${a.resolved?'ghost':'sm'} sm" onclick="resolveAlert(${a.id},${a.resolved?1:0})">
+          ${a.resolved?'Reopen':'Mark resolved'}</button></div>
+    </div>`).join('')
+    :'<div class="card empty"><div class="big">🛡️</div>No Radar alerts. Your guests are happy.</div>';
+}
+async function resolveAlert(id,undo){
+  try{await api('/portal/api/alerts/resolve',{method:'POST',
+    body:JSON.stringify({id,undo:!!undo})});
+    toast(undo?'Alert reopened':'Alert resolved — guest rescued 💚');loadAll();}
+  catch(e){toast(e.message,true);}
+}
+function renderProfile(){
+  const b=profile||{};
+  $('page').innerHTML=`<div class="card">
+    <h3>Your business profile</h3>
+    <p style="color:var(--muted);margin-top:0">Your AI assistant answers guests using exactly this information.
+    Update menu prices, hours and offers here any time.</p>
+    <div class="grid2">
+      <div><label>Business name *</label><input id="p_name" value="${esc(b.name||'')}"></div>
+      <div><label>Type</label><select id="p_type">${['restaurant','cafe','hotel'].map(t=>
+        `<option ${b.type===t?'selected':''}>${t}</option>`).join('')}</select></div>
+      <div><label>Location</label><input id="p_location" value="${esc(b.location||'')}"></div>
+      <div><label>Hours</label><input id="p_hours" value="${esc(b.hours||'')}"></div>
+      <div><label>Manager number for Radar alerts</label><input id="p_manager_number" value="${esc(b.manager_number||'')}" placeholder="9715…"></div>
+      <div><label>AI tone of voice</label><input id="p_tone" value="${esc(b.tone||'warm and friendly')}"></div>
+      <div><label>AI assistant</label><select id="p_ai_enabled">
+        <option value="1" ${b.ai_enabled?'selected':''}>On — auto-reply to guests</option>
+        <option value="0" ${b.ai_enabled?'':'selected'}>Off — manual only</option></select></div>
+    </div>
+    <label style="margin-top:14px">Menu / services with prices</label>
+    <textarea id="p_menu" rows="4">${esc(b.menu||'')}</textarea>
+    <label style="margin-top:12px">Policies / offers</label>
+    <textarea id="p_policies" rows="3">${esc(b.policies||'')}</textarea>
+    <div class="row" style="justify-content:flex-end;margin-top:18px">
+      <button class="btn" onclick="saveProfile()">Save profile</button></div>
+    <p style="color:var(--muted);font-size:13px">Your WhatsApp number connection is managed by ServeWisely and cannot be changed here.</p>
+  </div>`;
+}
+async function saveProfile(){
+  const d={};['name','type','location','hours','manager_number','tone','menu','policies']
+    .forEach(f=>d[f]=$('p_'+f).value.trim());
+  if(!d.name){toast('Business name is required',true);return;}
+  d.ai_enabled=$('p_ai_enabled').value==='1';
+  try{await api('/portal/api/profile/update',{method:'POST',body:JSON.stringify(d)});
+    toast('Profile saved — AI updated');loadAll();}
+  catch(e){toast('Save failed: '+e.message,true);}
+}
+function renderPassword(){
+  $('page').innerHTML=`<div class="card" style="max-width:520px">
+    <h3>Change your password</h3>
+    <label>Current password</label><input id="cp_cur" type="password" autocomplete="current-password">
+    <label style="margin-top:12px">New password (min 8 characters)</label>
+    <input id="cp_new" type="password" autocomplete="new-password">
+    <label style="margin-top:12px">Confirm new password</label>
+    <input id="cp_new2" type="password" autocomplete="new-password">
+    <button class="btn" style="margin-top:18px" onclick="changePassword()">Change password</button>
+  </div>`;
+}
+async function changePassword(){
+  if($('cp_new').value!==$('cp_new2').value){toast('New passwords do not match',true);return;}
+  try{await api('/portal/api/change-password',{method:'POST',body:JSON.stringify({
+      current_password:$('cp_cur').value,new_password:$('cp_new').value})});
+    toast('Password changed');show('overview');}
+  catch(e){toast(e.message,true);}
+}
+setInterval(()=>{if(!TOKEN||$('shell').classList.contains('hidden'))return;
+  const tag=document.activeElement&&document.activeElement.tagName;
+  if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return;
+  loadAll();},30000);
+if(TOKEN){enter().catch(()=>{TOKEN='';localStorage.removeItem('sw_portal_token');});}
+</script></body></html>
+"""
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v3 on port {PORT} — webhook /webhook, admin /admin", flush=True)
+    print(f"ServeWisely v4 on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
