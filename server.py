@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ServeWisely WhatsApp server v17 — real-time portal, notifications, — super admin + business owner portals.
+"""ServeWisely WhatsApp server v24 — real-time portal, notifications, — super admin + business owner portals.
 
 One server serves many restaurants/cafés/hotels. Each business has its own
 WhatsApp phone_number_id, menu, hours, manager number and AI personality.
@@ -3871,9 +3871,13 @@ async function login(){
 function logout(){if(window.RT&&RT.es)RT.es.close();localStorage.removeItem('sw_pw');localStorage.removeItem('sw_admin_token');location.reload();}
 function enter(){$('loginWrap').classList.add('hidden');$('shell').classList.remove('hidden');
   const sv=localStorage.getItem('sw_admin_view');
-  const sq=localStorage.getItem('sw_admin_search')||'';
-  if(sq){searchQ=sq.toLowerCase();const gs=$('globalSearch');if(gs)gs.value=sq;}
-  ['riskFilter','alertFilter','typeFilter'].forEach(id=>{const el=$(id),val=localStorage.getItem('sw_admin_'+id);
+  /* v24: never restore a persisted search/legacy risk filter on login —
+     it hid guest chats invisibly (empty search box, Guests 1, no chats) */
+  searchQ='';try{localStorage.removeItem('sw_admin_search');
+    localStorage.removeItem('sw_admin_riskFilter');}catch(_){}
+  const _gs=$('globalSearch');if(_gs)_gs.value='';
+  const _rf0=$('riskFilter');if(_rf0)_rf0.value='';
+  ['alertFilter','typeFilter'].forEach(id=>{const el=$(id),val=localStorage.getItem('sw_admin_'+id);
     if(el&&val!=null)el.value=val;});
   show(TITLES[sv]?sv:'overview');loadAll();}
 function show(v){
@@ -4127,12 +4131,9 @@ async function saveBusiness(){
   }catch(e){toast('Save failed: '+e.message,true);}
 }
 function renderConversations(){
-  const rf=$('riskFilter')?$('riskFilter').value:'';
+  /* v24: legacy riskFilter retired — unified v16 filters own visibility */
   let list=convs.filter(c=>{
     if(searchQ&&!(c.guest_number+' '+(c.business_name||'')+' '+c.last_text+' '+(c.latest_issue||'')).toLowerCase().includes(searchQ))return false;
-    if(rf==='high'&&(c.max_risk||0)<60)return false;
-    if(rf==='attention'&&!c.needs_attention)return false;
-    if(rf==='paused'&&!c.paused)return false;
     return true;});
   const _html=list.length?list.map(c=>`
     <div class="guest ${current&&current.bid===c.business_id&&current.guest===c.guest_number?'sel':''}" tabindex="0"
@@ -5923,8 +5924,10 @@ async function enter(){
   if(TITLES[_sp]){page=_sp;
     document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===page));
     $('pageTitle').textContent=TITLES[page][0];$('pageSub').textContent=TITLES[page][1];}
-  const _sq=localStorage.getItem('sw_portal_search')||'';
-  if(_sq){searchQ=_sq.toLowerCase();const _se=$('search');if(_se)_se.value=_sq;}
+  /* v24: never restore persisted search on login (invisible filter bug) */
+  searchQ='';try{localStorage.removeItem('sw_portal_search');
+    localStorage.removeItem('sw_portal_riskFilter');}catch(_){}
+  const _se=$('search');if(_se)_se.value='';
   await loadAll();
 }
 function logout(silent){
@@ -6046,18 +6049,14 @@ function renderInbox(){
       Select a guest chat to read and reply.</div></div>
     <div class="card" id="guestDetailsCard"><div id="assignSlot"></div><div id="rtGuestPanel">
       <div class="empty">Select a guest chat — assignment and guest details will appear here.</div></div></div></div>`);
-  const _rf=$('riskFilter'),_rv=localStorage.getItem('sw_portal_riskFilter');
-  if(_rf&&_rv!=null&&_rf.value!==_rv)_rf.value=_rv;
+  const _rf=$('riskFilter');if(_rf)_rf.value=''; /* v24 legacy filter retired */
   renderConvList();
   if(current)drawThread();
 }
 function renderConvList(){
-  const rf=$('riskFilter')?$('riskFilter').value:'';
+  /* v24: legacy riskFilter retired — unified v16 filters own visibility */
   const list=convs.filter(c=>{
     if(searchQ&&!(c.guest_number+' '+c.last_text+' '+(c.latest_issue||'')).toLowerCase().includes(searchQ))return false;
-    if(rf==='high'&&(c.max_risk||0)<60)return false;
-    if(rf==='attention'&&!c.needs_attention)return false;
-    if(rf==='paused'&&!c.paused)return false;
     return true;});
   const _html=list.length?list.map(c=>`
     <div class="guest ${current&&current.guest===c.guest_number?'sel':''}" tabindex="0"
@@ -8406,10 +8405,12 @@ function syncControls(){
     b.classList.toggle('on',b.dataset.q===F.quick);});
   [['v16View',F.view],['v16Status',F.status],['v16Priority',F.priority],['v16Assignee',F.assignee]]
    .forEach(function(pair){var el=$(pair[0]);if(el&&el.value!==pair[1])el.value=pair[1];});
-  var counts={all:countWhere(function(c){return match(c,'quick');}),
-    needs:countWhere(function(c){return match(c,'quick')&&needsReply(c);}),
-    high:countWhere(function(c){return match(c,'quick')&&highRisk(c);}),
-    paused:countWhere(function(c){return match(c,'quick')&&aiPaused(c);})};
+  /* v24: every chip count from the SAME dataset (all guest chats), so
+     Guests header, All chip and quick chips can never contradict */
+  var counts={all:allConvs().length,
+    needs:countWhere(needsReply),
+    high:countWhere(highRisk),
+    paused:countWhere(aiPaused)};
   bar.querySelectorAll('[data-cnt]').forEach(function(el){
     var t='('+counts[el.dataset.cnt]+')';if(el.textContent!==t)el.textContent=t;});
   var active=[];
@@ -10538,7 +10539,332 @@ window.__sw23={tick:tick,loadDir:loadDir,dir:DIR,avaHTML:avaHTML};
 ADMIN_HTML = ADMIN_HTML.replace("</body>", V23_OVERLAY + "</body>")
 PORTAL_HTML = PORTAL_HTML.replace("</body>", V23_OVERLAY + "</body>")
 
+# ------------------------------------------------------------ v24 hidden-guest filter fix
+# Root cause (Usama screenshot: Guests 1, All (1), Live synced, notification
+# arrived, but list empty and Clear filters did NOTHING):
+#  1. Persisted global search was restored into searchQ on login, then the
+#     v17 search upgrade CLONED the search input (clone loses the JS-set
+#     value), so the box looked empty while searchQ invisibly filtered the
+#     core guest list. Typing in the clone never cleared searchQ.
+#  2. Legacy riskFilter likewise persisted + hidden by the unified bar,
+#     double-filtering the core list; v16 cleared its value but never
+#     re-rendered the list.
+#  3. "Clear filters" / All chip only reset the unified v16 filters —
+#     neither touched searchQ/riskFilter nor forced a list re-render, so
+#     clicking them visibly did nothing.
+# v24: core no longer restores search/legacy filters and ignores riskFilter;
+# this overlay makes All/Clear reset EVERYTHING + force re-render, shows
+# active-filter summary chips even when collapsed, truthful empty state,
+# login auto-reset when filters hide all chats, hidden-new-guest banner,
+# notification/search opens bypass filters, consistent counts, and a
+# self-heal if list DOM ever disagrees with conversation data.
+V24_OVERLAY = r"""
+<style>
+#v24Summary{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+#v24Summary:empty{display:none}
+#v24Summary .v24chip{display:inline-flex;gap:6px;align-items:center;padding:4px 6px 4px 10px;
+  border:1px solid var(--amber,#f59e0b);color:#fcd34d;border-radius:999px;font-size:12px;font-weight:700}
+#v24Summary .v24chip button{background:none;border:0;color:inherit;cursor:pointer;
+  font-size:14px;line-height:1;padding:0 2px}
+#v24Empty,#v24Banner{padding:16px 14px;text-align:center;color:var(--muted,#93a4c4);
+  border:1px dashed var(--amber,#f59e0b);border-radius:14px;margin:10px 0}
+#v24Banner{text-align:left;display:flex;gap:10px;align-items:center;flex-wrap:wrap;
+  background:rgba(245,158,11,.08);color:var(--text,#e8eefc)}
+#v24Banner b{flex:1;min-width:180px}
+#convList .guest.v24-flash{outline:2px solid var(--accent,#14d3a2);outline-offset:-2px}
+</style>
+<script>
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+  return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function convsAll(){try{return (typeof convs!=='undefined'&&Array.isArray(convs))?convs:[];}catch(_){return[];}}
+function getSearch(){try{return (typeof searchQ!=='undefined')?searchQ:'';}catch(_){return '';}}
+function setSearch(v){try{searchQ=v;}catch(_){}}
+function F(){return window.__swFilters?__swFilters.state:null;}
+function say(m){if(window.toast)toast(m);}
+var LABELS={view:{pinned:'View: 📌 Pinned',archived:'View: 🗄️ Archived',all:'View: All views'},
+  quick:{needs:'↩️ Needs reply',high:'🔴 High risk 60+',paused:'⏸ AI paused'},
+  status:{open:'Status: Open',pending:'Status: Pending',resolved:'Status: Resolved'},
+  priority:{urgent:'Priority: 🔴 Urgent',high:'Priority: 🟠 High',
+    normal:'Priority: Normal',low:'Priority: Low'},
+  assignee:{mine:'📌 Mine',unassigned:'Unassigned'}};
+function activeFilters(){
+  var f=F(),out=[];
+  if(f){
+    if(f.view!=='active')out.push({key:'view',label:(LABELS.view[f.view]||('View: '+f.view))});
+    if(f.quick!=='all')out.push({key:'quick',label:(LABELS.quick[f.quick]||f.quick)});
+    if(f.status!=='all')out.push({key:'status',label:(LABELS.status[f.status]||('Status: '+f.status))});
+    if(f.priority!=='all')out.push({key:'priority',label:(LABELS.priority[f.priority]||('Priority: '+f.priority))});
+    if(f.assignee!=='all')out.push({key:'assignee',label:(LABELS.assignee[f.assignee]||f.assignee)});
+  }
+  var q=getSearch();
+  if(q)out.push({key:'search',label:'Search: "'+q+'"'});
+  var rf=$('riskFilter');
+  if(rf&&rf.value)out.push({key:'risk',label:'Legacy: '+rf.value});
+  return out;
+}
+function searchMatch(c){
+  var q=getSearch();if(!q)return true;
+  return (c.guest_number+' '+(c.business_name||'')+' '+(c.last_text||'')+' '+
+    (c.latest_issue||'')+' '+(c.guest_name||'')).toLowerCase().indexOf(q)>=0;
+}
+function visibleConvs(){
+  var f=window.__swFilters;
+  return convsAll().filter(function(c){
+    return searchMatch(c)&&(!f||f.match(c));});
+}
+function rerenderList(){
+  var list=$('convList');
+  if(list)delete list.dataset.sig; /* bypass signature guard: force paint */
+  try{
+    if(IS_ADMIN){if(typeof renderConversations==='function')renderConversations();}
+    else if(typeof renderConvList==='function')renderConvList();
+  }catch(e){console.error('[ServeWisely v24] rerender',e);}
+  if(window.__swFilters)__swFilters.refresh(true);
+}
+function persistF(){
+  var f=F();if(!f)return;
+  try{localStorage.setItem('sw_v16_filters',JSON.stringify(f));}catch(_){}
+}
+function syncSelects(){
+  var f=F();if(!f)return;
+  [['v16View',f.view],['v16Status',f.status],['v16Priority',f.priority],
+   ['v16Assignee',f.assignee]].forEach(function(p){
+    var el=$(p[0]);if(el&&el.value!==p[1])el.value=p[1];});
+  document.querySelectorAll('#v16Filters [data-q]').forEach(function(b){
+    b.classList.toggle('on',b.dataset.q===f.quick);});
+}
+function clearSearchAndLegacy(){
+  setSearch('');
+  ['search','globalSearch'].forEach(function(id){
+    var el=$(id);if(el&&el.value)el.value='';});
+  var rf=$('riskFilter');if(rf&&rf.value)rf.value='';
+  try{['sw_portal_search','sw_admin_search','sw_portal_riskFilter',
+       'sw_admin_riskFilter'].forEach(function(k){localStorage.removeItem(k);});}catch(_){}
+}
+function resetAll(reason){
+  var f=F();
+  if(f){f.view='active';f.quick='all';f.status='all';
+    f.priority='all';f.assignee='all';persistF();}
+  clearSearchAndLegacy();
+  syncSelects();
+  rerenderList();
+  paintSummary();paintEmpty();hideBanner();
+  console.info('[ServeWisely v24] filters reset',reason||'',
+    'convs',convsAll().length,'visible',visibleConvs().length);
+}
+function removeFilter(key){
+  var f=F();
+  if(key==='search'||key==='risk')clearSearchAndLegacy();
+  else if(f){
+    if(key==='view')f.view='active';
+    else if(key==='quick')f.quick='all';
+    else f[key]='all';
+    persistF();
+  }
+  syncSelects();rerenderList();paintSummary();paintEmpty();
+}
+/* ---- active-filter summary chips: visible even when Filters collapsed ---- */
+var lastSummarySig='';
+function paintSummary(){
+  var bar=$('v16Filters');if(!bar)return;
+  var act=activeFilters();
+  var sig=act.map(function(a){return a.key+'='+a.label;}).join('|');
+  var host=$('v24Summary');
+  if(!host){host=document.createElement('div');host.id='v24Summary';
+    var row1=bar.querySelector('.row1');
+    if(row1&&row1.nextSibling)bar.insertBefore(host,row1.nextSibling);
+    else bar.appendChild(host);
+    lastSummarySig='';}
+  if(sig!==lastSummarySig){
+    lastSummarySig=sig;
+    host.innerHTML=act.length?
+      '<span style="font-size:12px;color:var(--muted,#93a4c4);align-self:center">Active filters:</span>'+
+      act.map(function(a){
+        return '<span class="v24chip">'+esc(a.label)+
+          '<button type="button" data-v24rm="'+a.key+'" title="Remove this filter" '+
+          'aria-label="Remove filter '+esc(a.label)+'">×</button></span>';}).join('')+
+      '<button type="button" class="btn ghost sm" data-v24clear="1">Show all chats</button>'
+      :'';
+    host.querySelectorAll('[data-v24rm]').forEach(function(b){
+      b.onclick=function(){removeFilter(b.dataset.v24rm);};});
+    var cb=host.querySelector('[data-v24clear]');
+    if(cb)cb.onclick=function(){resetAll('summary-show-all');};
+  }
+  var t=$('swFilterToggle');
+  if(t){var want='⚙ Filters'+(act.length?' ('+act.length+' active)':'');
+    if(t.textContent!==want)t.textContent=want;}
+}
+/* ---- truthful empty state ---- */
+var lastEmptySig='';
+function paintEmpty(){
+  var list=$('convList');if(!list||!list.parentElement)return;
+  var total=convsAll().length,vis=visibleConvs().length;
+  var act=activeFilters();
+  var host=$('v24Empty');
+  if(total>0&&vis===0){
+    var names=act.map(function(a){return a.label;}).join(' · ')||'current filters';
+    var sig=total+'|'+names;
+    if(!host){host=document.createElement('div');host.id='v24Empty';
+      list.parentElement.insertBefore(host,list.nextSibling);lastEmptySig='';}
+    if(sig!==lastEmptySig){
+      lastEmptySig=sig;
+      host.innerHTML='<div style="font-size:26px">💬</div>'+
+        '<b>'+total+' guest chat'+(total===1?' is':'s are')+' hidden by filters</b>'+
+        '<div style="margin:6px 0 10px">'+esc(names)+'</div>'+
+        '<button type="button" class="btn sm" id="v24ShowAll">Show all chats</button>'+
+        '<div style="font-size:11px;margin-top:10px;opacity:.75">Diagnostic: '+
+        total+' chat(s) in data · 0 visible · search "'+esc(getSearch())+
+        '" · filters '+esc(JSON.stringify(F()||{}))+'</div>';
+      $('v24ShowAll').onclick=function(){resetAll('empty-show-all');};
+    }
+    host.style.display='';
+    /* suppress contradictory generic empties */
+    var core=list.querySelector(':scope > .empty');
+    if(core)core.style.display='none';
+    var v16=$('v16Empty');if(v16)v16.style.display='none';
+  }else{
+    if(host)host.style.display='none';
+    lastEmptySig='';
+  }
+}
+/* ---- hidden new-guest banner ---- */
+var known={},knownSeeded=false,bannerFor=null;
+function hideBanner(){var b=$('v24Banner');if(b)b.style.display='none';bannerFor=null;}
+function showBanner(c){
+  var list=$('convList');if(!list||!list.parentElement)return;
+  var b=$('v24Banner');
+  if(!b){b=document.createElement('div');b.id='v24Banner';
+    list.parentElement.insertBefore(b,list);}
+  bannerFor=c.business_id+':'+c.guest_number;
+  b.innerHTML='<b>💬 New guest message hidden by filters</b>'+
+    '<span>+'+esc(c.guest_number)+'</span>'+
+    '<button type="button" class="btn sm" id="v24BannerShow">Show</button>'+
+    '<button type="button" class="btn ghost sm" id="v24BannerX" aria-label="Dismiss">×</button>';
+  b.style.display='';
+  $('v24BannerShow').onclick=function(){
+    var bid=c.business_id,guest=c.guest_number;
+    resetAll('banner-show');openChat(bid,guest);};
+  $('v24BannerX').onclick=hideBanner;
+}
+function watchNewGuests(){
+  var cs=convsAll();
+  if(!knownSeeded){
+    cs.forEach(function(c){known[c.business_id+':'+c.guest_number]=c.last_id||0;});
+    if(cs.length||loginChecked)knownSeeded=true;
+    return;
+  }
+  cs.forEach(function(c){
+    var k=c.business_id+':'+c.guest_number,last=c.last_id||0;
+    var isNew=(known[k]==null&&last)||(last>(known[k]||0));
+    /* AI may already have replied (last_role='assistant'): key on new
+       guest / unread guest messages, not on last_role */
+    if(isNew&&(known[k]==null||(c.unread||0)>0||c.last_role==='user')){
+      var open=false;
+      try{open=!!(typeof current!=='undefined'&&current&&
+        current.guest===c.guest_number);}catch(_){}
+      if(!open&&visibleConvs().indexOf(c)<0)showBanner(c);
+    }
+    if(last>(known[k]||0))known[k]=last;
+  });
+}
+/* ---- notification / search opens bypass filters ---- */
+var origAdapterOpen=null;
+function openChat(bid,guest){
+  resetAll('open-chat');
+  if(origAdapterOpen)origAdapterOpen(bid,guest);
+  else if(window.rtAdapter&&rtAdapter.openGuest)rtAdapter.openGuest(bid,guest);
+  setTimeout(function(){
+    document.querySelectorAll('#convList .guest').forEach(function(el){
+      if(el.textContent.indexOf(guest)>=0){
+        el.classList.add('v24-flash');
+        try{el.scrollIntoView({block:'nearest'});}catch(_){}
+        setTimeout(function(){el.classList.remove('v24-flash');},2200);}});
+  },350);
+}
+function wrapAdapterOpen(){
+  if(!window.rtAdapter||origAdapterOpen)return;
+  origAdapterOpen=rtAdapter.openGuest;
+  rtAdapter.openGuest=function(bid,guest){openChat(bid,guest);};
+}
+/* ---- refresh icon: force paint, clear invisible search ---- */
+document.addEventListener('click',function(e){
+  var t=e.target;if(!t||!t.closest||!t.closest('#rtRefresh'))return;
+  setTimeout(function(){
+    var inp=$(IS_ADMIN?'globalSearch':'search');
+    if(inp&&!inp.value&&getSearch())clearSearchAndLegacy();
+    rerenderList();paintSummary();paintEmpty();selfHeal();
+    console.info('[ServeWisely v24] manual refresh paint',window.__swV24.state());
+  },60);
+},true);
+/* ---- All chip + Clear filters reset EVERYTHING ---- */
+document.addEventListener('click',function(e){
+  var t=e.target;
+  if(!t||!t.closest)return;
+  if(t.closest('#v16Filters [data-q="all"]')||t.closest('#v16Clear')){
+    /* let the v16 handler run too, then reset search/legacy + force paint */
+    setTimeout(function(){resetAll('all-or-clear-click');},0);
+  }
+},true);
+/* ---- login sanity: filters hiding ALL chats auto-reset once per load ---- */
+var loginChecked=false;
+function loginSanity(){
+  if(loginChecked)return;
+  var cs=convsAll();
+  if(!cs.length)return; /* wait until first data load */
+  loginChecked=true;
+  if(visibleConvs().length===0&&activeFilters().length){
+    resetAll('login-auto-reset');
+    say('Filters were hiding your guest chats — reset so they are visible.');
+  }
+}
+/* ---- self-heal: list DOM must agree with data when no filters active ---- */
+var healAt=0;
+function selfHeal(){
+  var list=$('convList');if(!list)return;
+  var cs=convsAll(),vis=visibleConvs();
+  var items=list.querySelectorAll(':scope > .guest');
+  var shown=0;items.forEach(function(el){
+    if(el.style.display!=='none')shown++;});
+  var expect=Math.min(vis.length,100);
+  if(cs.length&&vis.length&&shown<expect&&Date.now()-healAt>3000){
+    healAt=Date.now();
+    console.info('[ServeWisely v24] list self-heal: data',cs.length,
+      'visible',vis.length,'dom shown',shown);
+    rerenderList();
+  }
+  var gc=$('guestCount');
+  if(gc&&gc.textContent!==String(cs.length))gc.textContent=String(cs.length);
+}
+function tick(){
+  try{
+    wrapAdapterOpen();
+    loginSanity();
+    watchNewGuests();
+    paintSummary();
+    paintEmpty();
+    selfHeal();
+  }catch(e){console.error('[ServeWisely v24]',e);}
+}
+setInterval(tick,600);
+document.addEventListener('click',function(){setTimeout(tick,250);});
+window.__swV24={resetAll:resetAll,removeFilter:removeFilter,
+  activeFilters:activeFilters,visibleConvs:visibleConvs,openChat:openChat,
+  tick:tick,state:function(){return{total:convsAll().length,
+    visible:visibleConvs().length,active:activeFilters(),
+    search:getSearch()};}};
+tick();
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V24_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V24_OVERLAY + "</body>")
+
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v23 (team/owner/guest profiles & round avatars) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v24 (hidden-guest filter fix, profiles & round avatars) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
