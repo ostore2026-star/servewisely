@@ -3489,6 +3489,8 @@ code{background:#0d1628;border:1px solid var(--line);border-radius:7px;padding:2
             <span style="color:var(--muted);font-size:12.5px">Enter to send · Shift+Enter for new line</span></div>
           </div>
         </div>
+        <div class="card" id="guestDetailsCard"><div id="assignSlot"></div><div id="rtGuestPanel">
+          <div class="empty">Select a guest chat — assignment and guest details will appear here.</div></div></div>
       </div>
     </section>
 
@@ -5730,7 +5732,9 @@ function renderInbox(){
       <button class="btn sm" onclick="crmNewChat()">＋ New chat</button></div>
       <div id="convList"></div></div>
     <div class="card" id="threadCard"><div class="empty"><div class="big">💬</div>
-      Select a guest chat to read and reply.</div></div></div>`);
+      Select a guest chat to read and reply.</div></div>
+    <div class="card" id="guestDetailsCard"><div id="assignSlot"></div><div id="rtGuestPanel">
+      <div class="empty">Select a guest chat — assignment and guest details will appear here.</div></div></div></div>`);
   const _rf=$('riskFilter'),_rv=localStorage.getItem('sw_portal_riskFilter');
   if(_rf&&_rv!=null&&_rf.value!==_rv)_rf.value=_rv;
   renderConvList();
@@ -8181,7 +8185,7 @@ PORTAL_HTML = PORTAL_HTML.replace("</body>", V16_OVERLAY + "</body>")
 V17_OVERLAY = r"""<style>
 /* v17 taller chat */
 main{padding-top:12px!important}
-.topbar{margin-bottom:10px!important}.topbar h1{font-size:20px!important}.topbar .sub{display:none}
+.topbar{margin-bottom:10px!important}.topbar h1{font-size:20px!important}.topbar .sub{display:block!important}
 .chat-layout,.chatwrap{height:calc(100dvh - 112px)!important;min-height:520px}
 body.sw-fullscreen main{position:fixed;inset:0;z-index:90;background:var(--bg,#0b1220);max-width:none!important;padding:8px!important;overflow:auto}
 body.sw-fullscreen .chat-layout,body.sw-fullscreen .chatwrap{height:calc(100dvh - 64px)!important}
@@ -8560,7 +8564,179 @@ window.__swV17={syncPauseUI:syncPauseUI,doSearch:doSearch,validateFile:validateF
 ADMIN_HTML = ADMIN_HTML.replace("</body>", V17_OVERLAY + "</body>")
 PORTAL_HTML = PORTAL_HTML.replace("</body>", V17_OVERLAY + "</body>")
 
+
+# ------------------------------------------------------------ v18 deterministic stabilizer
+V18_OVERLAY = r"""
+<style>
+/* v18: deterministic inbox slots — header always on top, assignment always right */
+.topbar .sub{display:block!important}
+#swInboxHead{display:none;align-items:center;gap:10px;flex-wrap:wrap;margin:2px 0 12px}
+body.sw-inbox #swInboxHead{display:flex}
+#swInboxHead .sw-live-note{color:var(--muted,#93a4c4);font-size:13px}
+#rtBar{display:inline-flex!important;gap:8px;align-items:center;flex-wrap:wrap}
+.chat-layout,.chatwrap{grid-template-columns:320px minmax(0,1fr) 302px!important}
+.chat-layout.no-details,.chatwrap.no-details{grid-template-columns:320px minmax(0,1fr)!important}
+.chat-layout.no-details>#guestDetailsCard,.chatwrap.no-details>#guestDetailsCard{display:none!important}
+#guestDetailsCard{grid-column:3;min-width:0;overflow:auto}
+.chat-layout.no-details>#threadCard,.chatwrap.no-details>#threadCard{grid-column:2}
+#assignBar{position:static!important;width:auto!important;margin:0 0 14px!important}
+#swSyncBanner{display:none;background:#4a2b17;border:1px solid #f59e0b;color:#fde68a;
+  padding:10px 14px;border-radius:12px;margin:0 0 12px;font-size:13.5px}
+#swSyncBanner.show{display:block}
+/* guest list item: fixed grid, no overlap at any width */
+#convList .guest{display:grid!important;grid-template-columns:44px minmax(0,1fr) auto!important;
+  gap:10px;align-items:start;padding:11px 10px;border-radius:14px;cursor:pointer;min-width:0}
+#convList .guest .avatar{grid-column:1;flex:none}
+#convList .guest .meta{grid-column:2;min-width:0;overflow:hidden}
+#convList .guest .when{grid-column:3;white-space:nowrap;font-size:12px;color:var(--muted,#93a4c4);padding-top:2px}
+#convList .guest .name{display:flex;flex-wrap:wrap;gap:5px;align-items:center;min-width:0;
+  overflow-wrap:anywhere;line-height:1.35}
+#convList .guest .last{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted,#93a4c4);
+  font-size:13px;margin-top:3px}
+#convList .guest .assign-tag{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+#convList .guest .badge,#convList .guest .tagchip{white-space:nowrap}
+@media(max-width:1180px){
+  .chat-layout,.chatwrap{grid-template-columns:290px minmax(0,1fr)!important}
+  #guestDetailsCard{grid-column:auto}
+  .chat-layout.no-details>#guestDetailsCard,.chatwrap.no-details>#guestDetailsCard{display:block!important}}
+@media(max-width:820px){
+  .chat-layout,.chatwrap{grid-template-columns:1fr!important}
+  #swInboxHead{gap:6px}#swInboxHead .sw-live-note{display:none}}
+</style>
+<script>
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+function $(id){return document.getElementById(id);}
+function token(){try{return window.rtAdapter?window.rtAdapter.token():(localStorage.getItem(IS_ADMIN?'sw_admin_token':'sw_portal_token')||'');}catch(_){return '';}}
+function loggedIn(){var sh=$('shell');return !!token()&&sh&&!sh.classList.contains('hidden');}
+function inboxVisible(){
+  if(IS_ADMIN){var v=$('view-conversations');return !!(v&&!v.classList.contains('hidden'));}
+  try{return typeof page!=='undefined'&&page==='inbox';}catch(_){return !!$('convList');}
+}
+/* ---- deterministic header slot: Live/synced/refresh/bell/sound/fullscreen ---- */
+function ensureHeader(){
+  var main=document.querySelector('main');if(!main)return;
+  var head=$('swInboxHead');
+  if(!head){
+    head=document.createElement('div');head.id='swInboxHead';
+    head.innerHTML='<span class="sw-live-note">Guest WhatsApp chats. AI replies first; jump in any time.</span>'+
+      '<span id="swHeadSlot"></span>'+
+      '<button type="button" class="btn ghost sm" id="swFullscreen" title="Fullscreen chat">⛶ Fullscreen</button>';
+    var top=main.querySelector('.topbar');
+    if(top&&top.parentElement===main)main.insertBefore(head,top.nextSibling);
+    else main.insertBefore(head,main.firstChild);
+    var fs=$('swFullscreen');
+    if(fs)fs.onclick=function(){document.body.classList.toggle('sw-fullscreen');
+      fs.textContent=document.body.classList.contains('sw-fullscreen')?'⛶ Exit fullscreen':'⛶ Fullscreen';};
+  }
+  document.body.classList.toggle('sw-inbox',inboxVisible());
+  var sub=$('pageSub');
+  if(sub&&inboxVisible())sub.textContent='Guest WhatsApp chats. AI replies first; jump in any time.';
+  /* rtBar must live in the header slot; recreate controls if wiped */
+  var bar=$('rtBar'),slot=$('swHeadSlot');
+  if(!bar&&window.RT&&window.rtControls){
+    try{RT.inited=false;rtControls();}catch(e){console.error('[ServeWisely v18] rtControls',e);}
+    bar=$('rtBar');
+  }
+  if(bar&&slot&&bar.parentElement!==slot)slot.appendChild(bar);
+  /* sync error banner slot */
+  if(!$('swSyncBanner')){
+    var b=document.createElement('div');b.id='swSyncBanner';b.setAttribute('role','alert');
+    head.parentElement.insertBefore(b,head.nextSibling);
+  }
+}
+/* ---- deterministic 3 slots: left list / center thread / right details ---- */
+function ensureSlots(){
+  var layout=document.querySelector('.chat-layout,.chatwrap');
+  if(!layout||!inboxVisible())return;
+  var listCard=$('convList')?$('convList').closest('.card'):null;
+  var thread=$('threadCard');
+  var panel=$('guestDetailsCard');
+  if(!panel){
+    panel=document.createElement('div');panel.id='guestDetailsCard';panel.className='card';
+    panel.innerHTML='<div id="assignSlot"></div><div id="rtGuestPanel">'+
+      '<div class="empty">Select a guest chat — assignment and guest details will appear here.</div></div>';
+  }
+  if(!$('assignSlot')){
+    var slot=document.createElement('div');slot.id='assignSlot';
+    panel.insertBefore(slot,panel.firstChild);
+  }
+  if(!$('rtGuestPanel')){
+    var gp=document.createElement('div');gp.id='rtGuestPanel';panel.appendChild(gp);
+  }
+  /* order: list, thread, panel — panel NEVER wraps below left column */
+  [listCard,thread,panel].forEach(function(el){
+    if(el&&el.parentElement!==layout)layout.appendChild(el);});
+  if(listCard&&layout.children[0]!==listCard)layout.insertBefore(listCard,layout.firstChild);
+  if(thread&&listCard&&thread.previousElementSibling!==listCard)
+    layout.insertBefore(thread,listCard.nextSibling);
+  if(panel&&thread&&panel.previousElementSibling!==thread)
+    layout.insertBefore(panel,thread.nextSibling);
+  /* assignment card always inside right column, at its top */
+  var bar=$('assignBar'),aslot=$('assignSlot');
+  if(bar&&aslot&&bar.parentElement!==aslot)aslot.appendChild(bar);
+  if(window.rtApplyDetails)try{rtApplyDetails();}catch(_){}
+  /* duplicate-ID cleanup (overlay archaeology) */
+  ['rtBar','assignBar','guestDetailsCard','threadCard','convList'].forEach(function(id){
+    var all=document.querySelectorAll('#'+id);
+    for(var i=1;i<all.length;i++)all[i].remove();
+  });
+}
+/* ---- real-time watchdog: self-heal instead of silent stale ---- */
+var lastHeal=0,lastOkSync=Date.now();
+function banner(msg){
+  var b=$('swSyncBanner');if(!b)return;
+  if(msg){if(b.textContent!==msg)b.textContent=msg;b.classList.add('show');}
+  else b.classList.remove('show');
+}
+function watchdog(){
+  ensureHeader();ensureSlots();
+  if(!loggedIn())return;
+  var now=Date.now();
+  try{
+    if(window.RT){
+      if(RT.lastPoll)lastOkSync=Math.max(lastOkSync,new Date(RT.lastPoll).getTime()||0);
+      if(RT.lastSync)lastOkSync=Math.max(lastOkSync,new Date(RT.lastSync).getTime()||0);
+      if(RT.connected)lastOkSync=now;
+    }
+  }catch(_){}
+  var stale=now-lastOkSync>9000;
+  if(inboxVisible()&&stale&&now-lastHeal>8000){
+    lastHeal=now;
+    banner('⚠ Live sync reconnecting… messages will catch up automatically.');
+    try{
+      if(window.RT){RT.inited=false;}
+      if(window.rtInit)rtInit();
+      if(window.rtConnect)rtConnect();
+      if(window.rtStartPoll)rtStartPoll();
+      if(window.rtPollThread)rtPollThread(true);
+      if(window.rtAdapter&&window.rtAdapter.softRefresh)window.rtAdapter.softRefresh();
+    }catch(e){console.error('[ServeWisely v18] heal',e);}
+    setTimeout(function(){
+      try{if(window.RT&&(RT.connected||(RT.lastPoll&&Date.now()-new Date(RT.lastPoll).getTime()<9000))){
+        banner('');lastOkSync=Date.now();}}catch(_){}
+    },3500);
+  }else if(!stale)banner('');
+  /* authoritative reconcile while inbox open, independent of SSE state */
+  if(inboxVisible()&&!document.hidden){
+    try{if(window.rtPollThread)rtPollThread(false);}catch(_){}
+  }
+}
+setInterval(watchdog,2500);
+document.addEventListener('visibilitychange',function(){if(!document.hidden)watchdog();});
+window.addEventListener('focus',watchdog);
+window.addEventListener('online',watchdog);
+window.__swV18={ensureHeader:ensureHeader,ensureSlots:ensureSlots,watchdog:watchdog,
+  inboxVisible:inboxVisible};
+setTimeout(watchdog,300);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V18_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V18_OVERLAY + "</body>")
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v17 auto-pause+attachments+search no-flicker real-time on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v18 deterministic inbox + real-time watchdog on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
