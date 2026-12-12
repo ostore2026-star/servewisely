@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ServeWisely WhatsApp server v2 — multi-business + admin panel.
+"""ServeWisely WhatsApp server v3 — multi-business + admin panel.
 
 One server serves many restaurants/cafés/hotels. Each business has its own
 WhatsApp phone_number_id, menu, hours, manager number and AI personality.
@@ -99,6 +99,12 @@ def init_db():
             );
             """
         )
+        # safe migrations
+        cols=[r[1] for r in conn.execute("PRAGMA table_info(messages)").fetchall()]
+        if "resolved" not in cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN resolved INTEGER DEFAULT 0")
+        if "resolved_at" not in cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN resolved_at TEXT")
         count = conn.execute("SELECT COUNT(*) c FROM businesses").fetchone()["c"]
         if count == 0:
             conn.execute(
@@ -197,7 +203,7 @@ def ai_reply(biz, guest, text):
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {GROQ_API_KEY}",
-            "User-Agent": "ServeWisely/2.0",
+            "User-Agent": "ServeWisely/3.0",
         },
         method="POST",
     )
@@ -221,7 +227,7 @@ def send_whatsapp(phone_number_id, to, text):
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {WHATSAPP_TOKEN}",
-            "User-Agent": "ServeWisely/2.0",
+            "User-Agent": "ServeWisely/3.0",
         },
         method="POST",
     )
@@ -276,46 +282,91 @@ BIZ_FIELDS = ["name", "type", "phone_number_id", "manager_number", "menu",
               "hours", "location", "policies", "tone", "ai_enabled"]
 
 
-def admin_stats():
+def admin_stats(business_id=None):
     today = datetime.now(timezone.utc).date().isoformat()
+    yesterday = (datetime.now(timezone.utc).date().toordinal() - 1)
+    from datetime import date as _date
+    yday = _date.fromordinal(yesterday).isoformat()
+    bf = " AND business_id=?" if business_id else ""
+    bp = (business_id,) if business_id else ()
     with _db_lock, db() as conn:
         businesses = conn.execute("SELECT COUNT(*) c FROM businesses").fetchone()["c"]
-        msgs = conn.execute(
-            "SELECT COUNT(*) c FROM messages WHERE role='user' AND created_at LIKE ?",
-            (today + "%",)).fetchone()["c"]
-        alerts = conn.execute(
-            "SELECT COUNT(*) c FROM messages WHERE risk>=60 AND created_at LIKE ?",
-            (today + "%",)).fetchone()["c"]
-        avg = conn.execute(
-            "SELECT AVG(risk) a FROM messages WHERE risk IS NOT NULL AND created_at LIKE ?",
-            (today + "%",)).fetchone()["a"]
-    return {"businesses": businesses, "messages_today": msgs,
-            "alerts_today": alerts, "avg_risk": round(avg or 0)}
+        ai_on = conn.execute("SELECT COUNT(*) c FROM businesses WHERE ai_enabled=1").fetchone()["c"]
+        def count(sql, params):
+            return conn.execute(sql, params).fetchone()["c"]
+        msgs = count(f"SELECT COUNT(*) c FROM messages WHERE role='user' AND created_at LIKE ?{bf}", (today+"%",)+bp)
+        msgs_y = count(f"SELECT COUNT(*) c FROM messages WHERE role='user' AND created_at LIKE ?{bf}", (yday+"%",)+bp)
+        alerts = count(f"SELECT COUNT(*) c FROM messages WHERE risk>=60 AND created_at LIKE ?{bf}", (today+"%",)+bp)
+        alerts_y = count(f"SELECT COUNT(*) c FROM messages WHERE risk>=60 AND created_at LIKE ?{bf}", (yday+"%",)+bp)
+        ai_replies = count(f"SELECT COUNT(*) c FROM messages WHERE role='assistant' AND created_at LIKE ?{bf}", (today+"%",)+bp)
+        manual = count(f"SELECT COUNT(*) c FROM messages WHERE role='manual' AND created_at LIKE ?{bf}", (today+"%",)+bp)
+        unresolved = count(f"SELECT COUNT(*) c FROM messages WHERE risk>=60 AND COALESCE(resolved,0)=0{bf}", bp)
+        avg = conn.execute(f"SELECT AVG(risk) a FROM messages WHERE risk IS NOT NULL AND created_at LIKE ?{bf}", (today+"%",)+bp).fetchone()["a"]
+        paused = conn.execute("SELECT COUNT(*) c FROM paused_guests WHERE paused_until>?", (time.time(),)).fetchone()["c"]
+        # risk distribution (today, assistant-scored)
+        dist = {"low":0,"medium":0,"high":0,"critical":0}
+        for r in conn.execute(f"SELECT risk FROM messages WHERE risk IS NOT NULL AND created_at LIKE ?{bf}", (today+"%",)+bp).fetchall():
+            rk=r["risk"] or 0
+            dist["low" if rk<40 else "medium" if rk<60 else "high" if rk<85 else "critical"]+=1
+        by_biz=[]
+        for r in conn.execute("""SELECT b.id,b.name,b.type,b.ai_enabled,
+            (SELECT COUNT(*) FROM messages m WHERE m.business_id=b.id AND m.role='user' AND m.created_at LIKE ?) msgs,
+            (SELECT COUNT(*) FROM messages m WHERE m.business_id=b.id AND m.risk>=60 AND m.created_at LIKE ?) alerts
+            FROM businesses b ORDER BY msgs DESC""",(today+"%",today+"%")).fetchall():
+            by_biz.append(dict(r))
+        recent_alerts=[dict(r) for r in conn.execute(
+            f"""SELECT m.*, b.name AS business_name FROM messages m LEFT JOIN businesses b ON b.id=m.business_id
+                WHERE m.risk>=60{bf.replace('business_id','m.business_id')} ORDER BY m.id DESC LIMIT 5""", bp).fetchall()]
+    return {"businesses":businesses,"ai_on":ai_on,"messages_today":msgs,"messages_yesterday":msgs_y,
+            "alerts_today":alerts,"alerts_yesterday":alerts_y,"ai_replies_today":ai_replies,
+            "manual_today":manual,"unresolved_alerts":unresolved,"avg_risk":round(avg or 0),
+            "paused_guests":paused,"risk_distribution":dist,"by_business":by_biz,
+            "recent_alerts":recent_alerts,
+            "env":{"WHATSAPP_TOKEN":bool(WHATSAPP_TOKEN),"GROQ_API_KEY":bool(GROQ_API_KEY),
+                   "VERIFY_TOKEN":bool(VERIFY_TOKEN),"ADMIN_PASSWORD":ADMIN_PASSWORD!="servewisely-admin",
+                   "PHONE_NUMBER_ID":bool(SEED_PHONE_NUMBER_ID),"MANAGER_NUMBER":bool(SEED_MANAGER_NUMBER)}}
 
 
-def admin_conversations():
+def admin_conversations(business_id=None):
+    bf="WHERE m.business_id=?" if business_id else ""
+    bp=(business_id,) if business_id else ()
     with _db_lock, db() as conn:
         rows = conn.execute(
-            """SELECT m.business_id, b.name AS business_name, m.guest_number,
-                      COUNT(*) AS msg_count, MAX(m.id) AS last_id,
-                      MAX(m.risk) AS max_risk
-               FROM messages m LEFT JOIN businesses b ON b.id=m.business_id
-               GROUP BY m.business_id, m.guest_number
-               ORDER BY last_id DESC LIMIT 100""").fetchall()
-        out = []
+            f"""SELECT m.business_id, b.name AS business_name, m.guest_number,
+                      COUNT(*) AS msg_count, MAX(m.id) AS last_id, MAX(m.risk) AS max_risk
+               FROM messages m LEFT JOIN businesses b ON b.id=m.business_id {bf}
+               GROUP BY m.business_id, m.guest_number ORDER BY last_id DESC LIMIT 200""", bp).fetchall()
+        out=[]
         for r in rows:
-            last = conn.execute("SELECT text,created_at FROM messages WHERE id=?",
-                                (r["last_id"],)).fetchone()
-            paused = conn.execute(
-                "SELECT paused_until FROM paused_guests WHERE business_id=? AND guest_number=?",
-                (r["business_id"], r["guest_number"])).fetchone()
-            out.append({
-                "business_id": r["business_id"], "business_name": r["business_name"],
-                "guest_number": r["guest_number"], "msg_count": r["msg_count"],
-                "max_risk": r["max_risk"], "last_text": last["text"] if last else "",
-                "last_at": last["created_at"] if last else "",
-                "paused": bool(paused and paused["paused_until"] > time.time()),
-            })
+            last=conn.execute("SELECT text,role,created_at,risk,issue FROM messages WHERE id=?",(r["last_id"],)).fetchone()
+            latest_risk=conn.execute("""SELECT risk,issue FROM messages WHERE business_id=? AND guest_number=? AND risk IS NOT NULL ORDER BY id DESC LIMIT 1""",(r["business_id"],r["guest_number"])).fetchone()
+            paused=conn.execute("SELECT paused_until FROM paused_guests WHERE business_id=? AND guest_number=?",(r["business_id"],r["guest_number"])).fetchone()
+            out.append({"business_id":r["business_id"],"business_name":r["business_name"],
+                "guest_number":r["guest_number"],"msg_count":r["msg_count"],"max_risk":r["max_risk"],
+                "latest_risk":latest_risk["risk"] if latest_risk else None,
+                "latest_issue":latest_risk["issue"] if latest_risk else None,
+                "last_text":last["text"] if last else "","last_role":last["role"] if last else "",
+                "last_at":last["created_at"] if last else "",
+                "needs_attention": bool(last and last["role"]=="user"),
+                "paused":bool(paused and paused["paused_until"]>time.time())})
+    return out
+
+
+def admin_alerts(business_id=None, include_resolved=True):
+    cond="m.risk>=60"; params=[]
+    if business_id: cond+=" AND m.business_id=?"; params.append(business_id)
+    if not include_resolved: cond+=" AND COALESCE(m.resolved,0)=0"
+    with _db_lock, db() as conn:
+        rows=conn.execute(f"""SELECT m.*, b.name AS business_name FROM messages m
+            LEFT JOIN businesses b ON b.id=m.business_id WHERE {cond}
+            ORDER BY m.risk DESC, m.id DESC LIMIT 200""",params).fetchall()
+        out=[]
+        for r in rows:
+            d=dict(r)
+            guest_msg=conn.execute("""SELECT text FROM messages WHERE business_id=? AND guest_number=? AND role='user' AND id<? ORDER BY id DESC LIMIT 1""",(d["business_id"],d["guest_number"],d["id"])).fetchone()
+            d["guest_words"]=guest_msg["text"] if guest_msg else ""
+            d["severity"]="critical" if (d["risk"] or 0)>=85 else "high"
+            out.append(d)
     return out
 
 
@@ -371,14 +422,34 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_bytes(404, "Not found")
 
     def admin_get(self, path, q):
+        bid = q.get("business_id", [""])[0]
+        bid = int(bid) if bid.isdigit() else None
         if path == "/admin/api/stats":
-            return self.send_json(200, admin_stats())
+            return self.send_json(200, admin_stats(bid))
+        if path == "/admin/api/settings":
+            st = admin_stats()
+            return self.send_json(200, {"env": st["env"], "verify_token_hint": (VERIFY_TOKEN[:4] + "…" if VERIFY_TOKEN else ""),
+                                        "webhook_path": "/webhook", "version": "3.0"})
+        if path == "/admin/api/export":
+            kind = q.get("kind", ["businesses"])[0]
+            fmt = q.get("format", ["json"])[0]
+            with _db_lock, db() as conn:
+                if kind == "conversations":
+                    rows = [dict(r) for r in conn.execute(
+                        "SELECT m.*, b.name AS business_name FROM messages m LEFT JOIN businesses b ON b.id=m.business_id ORDER BY m.id").fetchall()]
+                else:
+                    rows = [dict(r) for r in conn.execute("SELECT * FROM businesses ORDER BY id").fetchall()]
+            if fmt == "csv" and rows:
+                import csv, io
+                buf = io.StringIO(); w = csv.DictWriter(buf, fieldnames=list(rows[0].keys())); w.writeheader(); w.writerows(rows)
+                return self.send_bytes(200, buf.getvalue(), "text/csv; charset=utf-8")
+            return self.send_json(200, rows)
         if path == "/admin/api/businesses":
             with _db_lock, db() as conn:
                 rows = conn.execute("SELECT * FROM businesses ORDER BY id").fetchall()
             return self.send_json(200, [dict(r) for r in rows])
         if path == "/admin/api/conversations":
-            return self.send_json(200, admin_conversations())
+            return self.send_json(200, admin_conversations(bid))
         if path == "/admin/api/thread":
             bid, guest = q.get("business_id", [""])[0], q.get("guest", [""])[0]
             with _db_lock, db() as conn:
@@ -387,12 +458,7 @@ class Handler(BaseHTTPRequestHandler):
                        ORDER BY id""", (bid, guest)).fetchall()
             return self.send_json(200, [dict(r) for r in rows])
         if path == "/admin/api/alerts":
-            with _db_lock, db() as conn:
-                rows = conn.execute(
-                    """SELECT m.*, b.name AS business_name FROM messages m
-                       LEFT JOIN businesses b ON b.id=m.business_id
-                       WHERE m.risk>=60 ORDER BY m.id DESC LIMIT 100""").fetchall()
-            return self.send_json(200, [dict(r) for r in rows])
+            return self.send_json(200, admin_alerts(bid))
         return self.send_json(404, {"error": "not found"})
 
     # POST / PUT / DELETE --------------------------------------------------
@@ -428,8 +494,7 @@ class Handler(BaseHTTPRequestHandler):
                 vals[BIZ_FIELDS.index("ai_enabled")] = 1 if data.get("ai_enabled", True) else 0
                 with _db_lock, db() as conn:
                     cur = conn.execute(
-                        f"INSERT INTO businesses ({','.join(BIZ_FIELDS)},created_at) "
-                        f"VALUES ({','.join('?' * len(BIZ_FIELDS))},?)",
+                        f"INSERT INTO businesses ({','.join(BIZ_FIELDS)},created_at) VALUES ({','.join('?' * len(BIZ_FIELDS))},?)",
                         (*vals, now_iso()))
                     bid = cur.lastrowid
                 return self.send_json(200, {"ok": True, "id": bid})
@@ -444,6 +509,35 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/admin/api/businesses/delete":
                 with _db_lock, db() as conn:
                     conn.execute("DELETE FROM businesses WHERE id=?", (data.get("id"),))
+                return self.send_json(200, {"ok": True})
+            if path == "/admin/api/businesses/duplicate":
+                with _db_lock, db() as conn:
+                    src = conn.execute("SELECT * FROM businesses WHERE id=?", (data.get("id"),)).fetchone()
+                    if not src:
+                        return self.send_json(404, {"error": "business not found"})
+                    src = dict(src)
+                    vals = []
+                    for f in BIZ_FIELDS:
+                        if f == "name":
+                            vals.append(src[f] + " (copy)")
+                        elif f == "phone_number_id":
+                            vals.append((src[f] or "phone") + "-copy-" + str(int(time.time())))
+                        else:
+                            vals.append(src[f])
+                    cur = conn.execute(
+                        f"INSERT INTO businesses ({','.join(BIZ_FIELDS)},created_at) VALUES ({','.join('?' * len(BIZ_FIELDS))},?)",
+                        (*vals, now_iso()))
+                    nid = cur.lastrowid
+                return self.send_json(200, {"ok": True, "id": nid})
+            if path == "/admin/api/businesses/toggle":
+                with _db_lock, db() as conn:
+                    conn.execute("UPDATE businesses SET ai_enabled=? WHERE id=?",
+                                 (1 if data.get("ai_enabled") else 0, data.get("id")))
+                return self.send_json(200, {"ok": True})
+            if path == "/admin/api/alerts/resolve":
+                with _db_lock, db() as conn:
+                    conn.execute("UPDATE messages SET resolved=?, resolved_at=? WHERE id=?",
+                                 (0 if data.get("undo") else 1, now_iso(), data.get("id")))
                 return self.send_json(200, {"ok": True})
             if path == "/admin/api/reply":
                 bid, guest, text = data.get("business_id"), data.get("guest", ""), data.get("text", "")
@@ -483,189 +577,556 @@ class Handler(BaseHTTPRequestHandler):
 ADMIN_HTML = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ServeWisely Admin</title>
+<title>ServeWisely Admin — Service Rescue Radar</title>
 <style>
-*{box-sizing:border-box}body{margin:0;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:#0f172a;color:#e2e8f0}
-header{background:#111827;padding:16px 20px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #1f2937}
-h1{font-size:20px;margin:0}h1 span{color:#22c55e}
-main{max-width:1100px;margin:0 auto;padding:20px}
-.card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:16px;margin-bottom:16px}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
-.stat{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:16px;text-align:center}
-.stat b{font-size:28px;display:block;color:#22c55e}.stat small{color:#94a3b8}
-.tabs{display:flex;gap:8px;margin:16px 0;flex-wrap:wrap}
-button{background:#22c55e;color:#052e16;border:0;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer}
-button.ghost{background:#334155;color:#e2e8f0}button.danger{background:#ef4444;color:#fff}
-button.active{background:#16a34a;color:#fff}
-input,select,textarea{width:100%;padding:9px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#e2e8f0;margin:4px 0 10px}
-label{font-size:13px;color:#94a3b8}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-@media(max-width:700px){.grid{grid-template-columns:1fr}}
-table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #334155;text-align:left;font-size:14px}
-.badge{background:#14532d;color:#86efac;border-radius:99px;padding:2px 9px;font-size:12px}
-.badge.off{background:#450a0a;color:#fca5a5}.badge.risk{background:#7f1d1d;color:#fecaca}
-.msg{max-width:75%;padding:9px 12px;border-radius:12px;margin:6px 0;white-space:pre-wrap}
-.msg.user{background:#334155}.msg.assistant{background:#14532d;margin-left:auto}
-.msg.manual{background:#1d4ed8;margin-left:auto}.msg small{display:block;color:#cbd5e1;font-size:11px;margin-top:4px}
-.warn{background:#713f12;color:#fde68a;padding:10px 14px;border-radius:8px;margin-bottom:14px}
-.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.hidden{display:none}
-#login{max-width:380px;margin:60px auto}
-a{color:#4ade80}
+:root{--bg:#0b1220;--panel:#111a2e;--panel2:#16223c;--line:#223254;--text:#e8eefc;--muted:#93a4c4;--teal:#14d3a2;--green:#22c55e;--red:#f0524f;--amber:#f5a623;--blue:#3b82f6;--radius:14px}
+*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{font-family:Inter,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;background:radial-gradient(1000px 500px at 80% -10%,#123a34 0,transparent 60%),var(--bg);color:var(--text);font-size:15px}
+a{color:var(--teal)}button{font:inherit;cursor:pointer}
+:focus-visible{outline:2px solid var(--teal);outline-offset:2px;border-radius:6px}
+.hidden{display:none!important}
+/* layout */
+#shell{display:flex;min-height:100vh}
+aside{width:232px;flex:0 0 232px;background:rgba(13,20,38,.92);border-right:1px solid var(--line);padding:20px 14px;display:flex;flex-direction:column;gap:6px;position:sticky;top:0;height:100vh}
+.logo{font-size:21px;font-weight:800;letter-spacing:-.02em;padding:2px 8px 4px}
+.logo span{color:var(--teal)}
+.logo small{display:block;font-size:11px;font-weight:600;color:var(--muted);letter-spacing:.08em;text-transform:uppercase;margin-top:2px}
+nav button{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:none;border:0;color:var(--muted);padding:11px 12px;border-radius:10px;font-weight:600}
+nav button:hover{background:var(--panel2);color:var(--text)}
+nav button.active{background:linear-gradient(90deg,rgba(20,211,162,.18),rgba(20,211,162,.05));color:#fff;box-shadow:inset 3px 0 0 var(--teal)}
+nav .count{margin-left:auto;background:var(--red);color:#fff;font-size:11px;font-weight:800;border-radius:99px;padding:1px 7px}
+.side-foot{margin-top:auto;font-size:12px;color:var(--muted);padding:10px 8px;border-top:1px solid var(--line)}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--green);box-shadow:0 0 0 4px rgba(34,197,94,.18);margin-right:7px;vertical-align:middle}
+main{flex:1;min-width:0;padding:22px 26px 60px;max-width:1280px;margin:0 auto;width:100%}
+.topbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:20px}
+.topbar h1{font-size:24px;margin:0;letter-spacing:-.02em}
+.topbar .sub{color:var(--muted);font-size:13px;width:100%}
+.search{flex:1;min-width:180px;max-width:380px;margin-left:auto}
+input,select,textarea{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:#0d1628;color:var(--text);font:inherit}
+input::placeholder,textarea::placeholder{color:#5f7196}
+label{font-size:12.5px;font-weight:600;color:var(--muted);display:block;margin:0 0 5px}
+.btn{background:linear-gradient(180deg,#1ce0ac,#0fb98c);color:#04241b;border:0;border-radius:10px;padding:10px 16px;font-weight:800}
+.btn:hover{filter:brightness(1.07)}
+.btn.ghost{background:var(--panel2);color:var(--text);border:1px solid var(--line);font-weight:700}
+.btn.danger{background:#3a1620;color:#ff9a97;border:1px solid #6b2430;font-weight:700}
+.btn.sm{padding:6px 11px;font-size:13px;border-radius:8px}
+.card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin-bottom:16px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+.card h3{margin:0 0 12px;font-size:16px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:14px;margin-bottom:16px}
+.kpi{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:var(--radius);padding:16px}
+.kpi .label{color:var(--muted);font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.06em}
+.kpi .value{font-size:32px;font-weight:850;letter-spacing:-.03em;margin:6px 0 2px}
+.kpi .delta{font-size:12.5px;color:var(--muted)}
+.up{color:var(--green);font-weight:700}.down{color:var(--red);font-weight:700}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:900px){.cols{grid-template-columns:1fr}}
+.bar-row{display:grid;grid-template-columns:110px 1fr 42px;gap:10px;align-items:center;margin:9px 0;font-size:13px}
+.bar{height:10px;background:#0d1628;border-radius:99px;overflow:hidden}
+.bar i{display:block;height:100%;border-radius:99px;background:var(--teal);transition:width .5s}
+.badge{display:inline-flex;align-items:center;gap:5px;border-radius:99px;padding:2px 10px;font-size:12px;font-weight:700;background:#123a2e;color:#5eead4}
+.badge.off{background:#3a1620;color:#ff9a97}.badge.amber{background:#3d2c0d;color:#fbbf24}
+.badge.red{background:#4a1719;color:#fca5a5}.badge.grey{background:#1e2c47;color:var(--muted)}
+.badge.blue{background:#172f57;color:#93c5fd}
+table{width:100%;border-collapse:collapse}td,th{padding:10px 8px;border-bottom:1px solid var(--line);text-align:left;font-size:14px;vertical-align:middle}
+th{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+tr:last-child td{border-bottom:0}
+.row{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media(max-width:700px){.grid2{grid-template-columns:1fr}}
+.empty{text-align:center;color:var(--muted);padding:34px 16px}
+.empty .big{font-size:34px;margin-bottom:8px}
+.skel{height:16px;border-radius:8px;background:linear-gradient(90deg,#16223c,#1e2c47,#16223c);background-size:200% 100%;animation:sh 1.2s infinite;margin:10px 0}
+@keyframes sh{to{background-position:-200% 0}}
+/* toggle */
+.switch{position:relative;width:44px;height:24px;flex:0 0 44px}
+.switch input{opacity:0;width:100%;height:100%;position:absolute;margin:0;cursor:pointer;z-index:2}
+.switch i{position:absolute;inset:0;background:#33456b;border-radius:99px;transition:.2s}
+.switch i:after{content:"";position:absolute;width:18px;height:18px;border-radius:50%;background:#fff;top:3px;left:3px;transition:.2s}
+.switch input:checked+i{background:var(--green)}
+.switch input:checked+i:after{left:23px}
+.progress{height:7px;background:#0d1628;border-radius:99px;overflow:hidden;min-width:80px}
+.progress i{display:block;height:100%;background:var(--teal)}
+/* conversations */
+.chat-layout{display:grid;grid-template-columns:340px 1fr;gap:16px;align-items:start}
+@media(max-width:900px){.chat-layout{grid-template-columns:1fr}}
+.guest{display:flex;gap:11px;padding:12px;border-radius:12px;cursor:pointer;border:1px solid transparent}
+.guest:hover{background:var(--panel2)}
+.guest.sel{background:var(--panel2);border-color:var(--teal)}
+.avatar{width:42px;height:42px;flex:0 0 42px;border-radius:50%;background:linear-gradient(135deg,#0fb98c,#2563eb);display:flex;align-items:center;justify-content:center;font-weight:800;color:#fff;position:relative}
+.avatar .unread{position:absolute;top:-2px;right:-2px;width:12px;height:12px;border-radius:50%;background:var(--amber);border:2px solid var(--panel)}
+.guest .meta{min-width:0;flex:1}
+.guest .name{font-weight:750;display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.guest .last{color:var(--muted);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.guest .when{color:var(--muted);font-size:11.5px;white-space:nowrap}
+.thread{background:#0a1424 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='60'%3E%3Ccircle cx='6' cy='6' r='1.4' fill='%2316233f'/%3E%3C/svg%3E");border-radius:12px;padding:16px;min-height:300px;max-height:52vh;overflow:auto}
+.bubble{max-width:76%;padding:9px 13px;border-radius:14px;margin:7px 0;white-space:pre-wrap;line-height:1.45;clear:both}
+.bubble.user{background:#223254;border-bottom-left-radius:4px;float:left}
+.bubble.assistant{background:#0d4a38;border-bottom-right-radius:4px;float:right}
+.bubble.manual{background:#1d4ed8;border-bottom-right-radius:4px;float:right}
+.bubble small{display:block;color:rgba(255,255,255,.65);font-size:11px;margin-top:5px;text-align:right}
+.quick{display:flex;gap:7px;flex-wrap:wrap;margin:10px 0}
+.chip{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:99px;padding:6px 12px;font-size:13px;font-weight:600}
+.chip:hover{border-color:var(--teal)}
+/* alerts */
+.alert-card{border:1px solid var(--line);border-left:5px solid var(--amber);border-radius:12px;padding:15px;margin-bottom:12px;background:var(--panel)}
+.alert-card.critical{border-left-color:var(--red)}
+.alert-card.resolved{opacity:.55}
+.alert-card blockquote{margin:9px 0;padding:10px 13px;background:#0d1628;border-radius:9px;color:#dbe7ff;font-style:italic}
+/* modal + toast */
+.overlay{position:fixed;inset:0;background:rgba(4,8,18,.72);display:flex;align-items:flex-start;justify-content:center;padding:28px 14px;z-index:50;overflow:auto}
+.modal{background:var(--panel);border:1px solid var(--line);border-radius:18px;max-width:760px;width:100%;padding:24px;box-shadow:0 30px 80px rgba(0,0,0,.5)}
+.modal h2{margin:0 0 4px}.modal .section{margin-top:20px}
+.modal .section h4{margin:0 0 12px;color:var(--teal);font-size:13px;text-transform:uppercase;letter-spacing:.07em}
+#toasts{position:fixed;bottom:20px;right:20px;z-index:99;display:flex;flex-direction:column;gap:9px}
+.toast{background:#0d2b22;border:1px solid #14532d;color:#bbf7d0;padding:12px 16px;border-radius:11px;font-weight:650;box-shadow:0 14px 40px rgba(0,0,0,.45);animation:in .25s}
+.toast.err{background:#3a1620;border-color:#6b2430;color:#fecaca}
+@keyframes in{from{transform:translateY(8px);opacity:0}}
+/* login */
+#loginWrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+.login-card{max-width:410px;width:100%;background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:20px;padding:32px;box-shadow:0 30px 80px rgba(0,0,0,.5)}
+.warn{background:#3d2c0d;color:#fde68a;padding:11px 14px;border-radius:10px;font-size:13.5px;margin:14px 0}
+.env-row{display:flex;justify-content:space-between;align-items:center;padding:11px 0;border-bottom:1px solid var(--line)}
+code{background:#0d1628;border:1px solid var(--line);border-radius:7px;padding:2px 8px;font-size:13px;word-break:break-all}
+@media(max-width:820px){
+  aside{position:fixed;left:0;right:0;bottom:0;top:auto;width:auto;height:auto;flex-direction:row;padding:8px;z-index:40;border-right:0;border-top:1px solid var(--line)}
+  .logo,.side-foot{display:none}
+  nav{display:flex;width:100%;justify-content:space-around}
+  nav button{flex-direction:column;gap:2px;font-size:11px;padding:8px 6px;width:auto}
+  nav .count{position:absolute;margin:0}
+  main{padding:18px 14px 96px}.search{margin-left:0;max-width:none}
+  .bubble{max-width:88%}
+}
 </style></head><body>
-<header><h1>Serve<span>Wisely</span> Admin</h1><button class="ghost" onclick="logout()">Logout</button></header>
-<main>
-<div id="login" class="card">
-  <h2>Login</h2>
-  <div class="warn">Default password is <b>servewisely-admin</b>. Change it by setting ADMIN_PASSWORD in Render Environment.</div>
-  <label>Admin password</label><input id="pw" type="password">
-  <button onclick="login()">Login</button><p id="loginErr" style="color:#f87171"></p>
-</div>
-<div id="app" class="hidden">
-  <div class="stats" id="stats"></div>
-  <div class="tabs">
-    <button id="tab-businesses" onclick="show('businesses')">Businesses</button>
-    <button id="tab-conversations" onclick="show('conversations')">Conversations</button>
-    <button id="tab-alerts" onclick="show('alerts')">Radar Alerts</button>
-    <button class="ghost" onclick="loadAll()">Refresh</button>
+
+<div id="loginWrap">
+  <div class="login-card">
+    <div class="logo" style="padding:0">Serve<span>Wisely</span><small>Service Rescue Radar · Admin</small></div>
+    <div class="warn">Default password is <b>servewisely-admin</b>. Set <b>ADMIN_PASSWORD</b> in Render Environment to change it.</div>
+    <label for="pw">Admin password</label>
+    <input id="pw" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')login()">
+    <p id="loginErr" style="color:#f87171;min-height:20px"></p>
+    <button class="btn" style="width:100%" onclick="login()">Open dashboard</button>
   </div>
-
-  <section id="view-businesses">
-    <div class="card"><h3 id="formTitle">Add business</h3>
-      <input type="hidden" id="f_id">
-      <div class="grid">
-        <div><label>Business name</label><input id="f_name"></div>
-        <div><label>Type</label><select id="f_type"><option>restaurant</option><option>cafe</option><option>hotel</option></select></div>
-        <div><label>WhatsApp Phone Number ID</label><input id="f_phone_number_id"></div>
-        <div><label>Manager WhatsApp number (digits, e.g. 9715...)</label><input id="f_manager_number"></div>
-        <div><label>Hours</label><input id="f_hours" placeholder="11am-11pm daily"></div>
-        <div><label>Location</label><input id="f_location"></div>
-        <div><label>Tone</label><input id="f_tone" placeholder="warm and friendly"></div>
-        <div><label>AI enabled</label><select id="f_ai_enabled"><option value="1">On</option><option value="0">Off</option></select></div>
-      </div>
-      <label>Menu / services with prices</label><textarea id="f_menu" rows="3"></textarea>
-      <label>Policies / offers</label><textarea id="f_policies" rows="2"></textarea>
-      <div class="row"><button onclick="saveBusiness()">Save business</button>
-      <button class="ghost" onclick="clearForm()">Clear</button></div>
-    </div>
-    <div class="card"><h3>Businesses</h3><div id="bizList"></div></div>
-  </section>
-
-  <section id="view-conversations" class="hidden">
-    <div class="card"><h3>Guest conversations</h3><div id="convList"></div></div>
-    <div class="card hidden" id="threadCard">
-      <h3 id="threadTitle"></h3><div id="thread"></div>
-      <label>Manual reply (sends from business number)</label>
-      <textarea id="manualText" rows="2"></textarea>
-      <div class="row">
-        <button onclick="manualReply()">Send manual reply</button>
-        <button class="ghost" id="pauseBtn" onclick="togglePause()">Pause AI 24h</button>
-      </div><p id="threadMsg"></p>
-    </div>
-  </section>
-
-  <section id="view-alerts" class="hidden">
-    <div class="card"><h3>Service Rescue Radar alerts (risk 60+)</h3><div id="alertList"></div></div>
-  </section>
 </div>
-</main>
+
+<div id="shell" class="hidden">
+  <aside>
+    <div class="logo">Serve<span>Wisely</span><small>Service Rescue Radar</small></div>
+    <nav id="nav" aria-label="Admin">
+      <button data-view="overview" onclick="show('overview')">▦ Overview</button>
+      <button data-view="businesses" onclick="show('businesses')">▤ Businesses</button>
+      <button data-view="conversations" onclick="show('conversations')">💬 Conversations</button>
+      <button data-view="alerts" onclick="show('alerts')">◎ Radar Alerts <span class="count hidden" id="alertCount"></span></button>
+      <button data-view="settings" onclick="show('settings')">⚙ Settings</button>
+    </nav>
+    <div class="side-foot"><span class="dot"></span><span id="liveStatus">Live · auto-refresh 30s</span>
+      <div style="margin-top:10px"><button class="btn ghost sm" onclick="logout()">Logout</button></div>
+    </div>
+  </aside>
+
+  <main>
+    <div class="topbar">
+      <div><h1 id="pageTitle">Overview</h1><div class="sub" id="pageSub">Your AI guest assistant at a glance</div></div>
+      <div class="search"><input id="globalSearch" type="search" placeholder="Search guests, businesses, issues…" aria-label="Search" oninput="onSearch()"></div>
+      <select id="bizFilter" style="width:auto" aria-label="Filter by business" onchange="loadAll()"><option value="">All businesses</option></select>
+      <button class="btn ghost" onclick="loadAll(true)">↻ Refresh</button>
+    </div>
+
+    <section id="view-overview"></section>
+
+    <section id="view-businesses" class="hidden">
+      <div class="row" style="margin-bottom:14px">
+        <select id="typeFilter" style="width:auto" onchange="renderBusinesses()"><option value="">All types</option><option>restaurant</option><option>cafe</option><option>hotel</option></select>
+        <button class="btn" style="margin-left:auto" onclick="openBizModal()">＋ Add business</button>
+      </div>
+      <div id="bizList"></div>
+    </section>
+
+    <section id="view-conversations" class="hidden">
+      <div class="row" style="margin-bottom:14px">
+        <select id="riskFilter" style="width:auto" onchange="renderConversations()">
+          <option value="">All risk levels</option><option value="high">High risk (60+)</option>
+          <option value="attention">Needs attention</option><option value="paused">AI paused</option>
+        </select>
+      </div>
+      <div class="chat-layout">
+        <div class="card" style="padding:10px"><div id="convList"></div></div>
+        <div class="card" id="threadCard">
+          <div class="empty" id="threadEmpty"><div class="big">💬</div>Select a guest conversation to view the thread, reply manually, or pause the AI.</div>
+          <div id="threadWrap" class="hidden">
+            <div class="row" style="justify-content:space-between">
+              <div><b id="threadTitle"></b><div id="guestInfo" style="color:var(--muted);font-size:13px;margin-top:3px"></div></div>
+              <button class="btn ghost sm" id="pauseBtn" onclick="togglePause()"></button>
+            </div>
+            <div class="thread" id="thread" style="margin-top:14px"></div>
+            <div class="quick">
+              <button class="chip" onclick="quickReply('apology')">🙏 Apology</button>
+              <button class="chip" onclick="quickReply('booking')">✅ Booking confirmed</button>
+              <button class="chip" onclick="quickReply('thanks')">💚 Thank you</button>
+              <button class="chip" onclick="quickReply('manager')">👤 Manager will call</button>
+            </div>
+            <label for="manualText">Manual reply — sends from the business WhatsApp number</label>
+            <textarea id="manualText" rows="2" placeholder="Type your reply…" onkeydown="if(event.key==='Enter'&&(event.ctrlKey||event.metaKey))manualReply()"></textarea>
+            <div class="row" style="margin-top:10px"><button class="btn" onclick="manualReply()">Send reply</button>
+            <span style="color:var(--muted);font-size:12.5px">Ctrl+Enter to send</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-alerts" class="hidden">
+      <div class="row" style="margin-bottom:14px">
+        <select id="alertFilter" style="width:auto" onchange="renderAlerts()">
+          <option value="">All alerts</option><option value="critical">Critical (85+)</option>
+          <option value="high">High (60–84)</option><option value="open">Open only</option><option value="resolved">Resolved</option>
+        </select>
+      </div>
+      <div id="alertList"></div>
+    </section>
+
+    <section id="view-settings" class="hidden"></section>
+  </main>
+</div>
+
+<div id="modalRoot"></div>
+<div id="toasts" aria-live="polite"></div>
+
 <script>
-let PW=localStorage.getItem('sw_pw')||'', businesses=[], current=null;
+let PW=localStorage.getItem('sw_pw')||'', businesses=[], convs=[], alerts=[], stats=null, current=null, view='overview', searchQ='';
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const TITLES={overview:['Overview','Your AI guest assistant at a glance'],businesses:['Businesses','Every restaurant, café and hotel ServeWisely serves'],conversations:['Conversations','WhatsApp guest chats — AI, manual replies and takeover'],alerts:['Radar Alerts','Unhappy guests caught before the 1-star review'],settings:['Settings','Connection, security and data']};
+function toast(msg,err){const t=document.createElement('div');t.className='toast'+(err?' err':'');t.textContent=msg;$('toasts').appendChild(t);setTimeout(()=>t.remove(),3600);}
 async function api(path,opts={}){
   const r=await fetch(path,{...opts,headers:{'Content-Type':'application/json','X-Admin-Password':PW}});
-  if(r.status===401) throw new Error('unauthorized');
-  return r.json();
+  if(r.status===401)throw new Error('unauthorized');
+  const data=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(data.error||('HTTP '+r.status));
+  return data;
+}
+function fmtTime(iso){
+  if(!iso)return'';
+  const d=new Date(iso),now=new Date(),mins=Math.round((now-d)/60000);
+  if(mins<1)return'just now';if(mins<60)return mins+'m ago';
+  if(mins<1440)return Math.round(mins/60)+'h ago';
+  return d.toLocaleDateString(undefined,{day:'numeric',month:'short'})+' '+d.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
+}
+function riskBadge(r){
+  if(r==null)return'<span class="badge grey">no score</span>';
+  const cls=r>=85?'red':r>=60?'amber':'';
+  return `<span class="badge ${cls}">${r}% risk</span>`;
 }
 async function login(){
   PW=$('pw').value;
   try{await api('/admin/api/stats');localStorage.setItem('sw_pw',PW);enter();}
-  catch(e){$('loginErr').textContent='Wrong password.';}
+  catch(e){$('loginErr').textContent='Wrong password. Try again.';}
 }
 function logout(){localStorage.removeItem('sw_pw');location.reload();}
-function enter(){$('login').classList.add('hidden');$('app').classList.remove('hidden');loadAll();}
+function enter(){$('loginWrap').classList.add('hidden');$('shell').classList.remove('hidden');show('overview');loadAll();}
 function show(v){
-  ['businesses','conversations','alerts'].forEach(x=>{
+  view=v;
+  Object.keys(TITLES).forEach(x=>{
     $('view-'+x).classList.toggle('hidden',x!==v);
-    $('tab-'+x).classList.toggle('active',x===v);});
+    document.querySelector(`nav button[data-view="${x}"]`).classList.toggle('active',x===v);
+  });
+  $('pageTitle').textContent=TITLES[v][0];$('pageSub').textContent=TITLES[v][1];
 }
-async function loadAll(){
-  const s=await api('/admin/api/stats');
-  $('stats').innerHTML=[['Businesses',s.businesses],['Messages today',s.messages_today],
-    ['Radar alerts today',s.alerts_today],['Avg risk today',s.avg_risk+'%']]
-    .map(x=>`<div class="stat"><b>${x[1]}</b><small>${x[0]}</small></div>`).join('');
-  businesses=await api('/admin/api/businesses');
-  $('bizList').innerHTML='<table><tr><th>Name</th><th>Type</th><th>Phone ID</th><th>Manager</th><th>AI</th><th></th></tr>'+
-    businesses.map(b=>`<tr><td>${esc(b.name)}</td><td>${esc(b.type)}</td><td>${esc(b.phone_number_id)}</td>
-    <td>+${esc(b.manager_number)}</td><td><span class="badge ${b.ai_enabled?'':'off'}">${b.ai_enabled?'On':'Off'}</span></td>
-    <td><button class="ghost" onclick="editBiz(${b.id})">Edit</button>
-    <button class="danger" onclick="delBiz(${b.id})">Delete</button></td></tr>`).join('')+'</table>';
-  const convs=await api('/admin/api/conversations');
-  $('convList').innerHTML=convs.length?'<table><tr><th>Business</th><th>Guest</th><th>Last message</th><th>Msgs</th><th>Max risk</th><th>AI</th><th></th></tr>'+
-    convs.map(c=>`<tr><td>${esc(c.business_name)}</td><td>+${esc(c.guest_number)}</td>
-    <td>${esc(c.last_text).slice(0,60)}</td><td>${c.msg_count}</td>
-    <td>${c.max_risk>=60?`<span class="badge risk">${c.max_risk}%</span>`:(c.max_risk??'-')}</td>
-    <td>${c.paused?'<span class="badge off">Paused</span>':'<span class="badge">On</span>'}</td>
-    <td><button class="ghost" onclick="openThread(${c.business_id},'${c.guest_number}',${c.paused})">Open</button></td></tr>`).join('')+'</table>'
-    :'<p>No conversations yet.</p>';
-  const alerts=await api('/admin/api/alerts');
-  $('alertList').innerHTML=alerts.length?'<table><tr><th>When</th><th>Business</th><th>Guest</th><th>Risk</th><th>Issue</th><th>AI reply</th></tr>'+
-    alerts.map(a=>`<tr><td>${esc(a.created_at).slice(0,16).replace('T',' ')}</td><td>${esc(a.business_name)}</td>
-    <td>+${esc(a.guest_number)}</td><td><span class="badge risk">${a.risk}%</span></td>
-    <td>${esc(a.issue)}</td><td>${esc(a.text).slice(0,80)}</td></tr>`).join('')+'</table>'
-    :'<p>No alerts yet. Good service!</p>';
+function onSearch(){searchQ=$('globalSearch').value.trim().toLowerCase();renderBusinesses();renderConversations();renderAlerts();}
+function bizParam(){const v=$('bizFilter').value;return v?`?business_id=${v}`:'';}
+async function loadAll(manual){
+  try{
+    const bp=bizParam();
+    [stats,businesses,convs,alerts]=await Promise.all([
+      api('/admin/api/stats'+bp),api('/admin/api/businesses'),
+      api('/admin/api/conversations'+bp),api('/admin/api/alerts'+bp)]);
+    const sel=$('bizFilter'),cur=sel.value;
+    sel.innerHTML='<option value="">All businesses</option>'+businesses.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('');
+    sel.value=cur;
+    const open=alerts.filter(a=>!a.resolved).length;
+    $('alertCount').textContent=open;$('alertCount').classList.toggle('hidden',!open);
+    $('liveStatus').textContent='Live · updated '+new Date().toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
+    renderOverview();renderBusinesses();renderConversations();renderAlerts();renderSettings();
+    if(manual)toast('Dashboard refreshed');
+  }catch(e){if(e.message==='unauthorized'){logout();}else toast('Could not load: '+e.message,true);}
 }
-function formData(){
-  const d={};['name','type','phone_number_id','manager_number','menu','hours','location','policies','tone']
-    .forEach(f=>d[f]=$('f_'+f).value);
-  d.ai_enabled=$('f_ai_enabled').value==='1'; return d;
+function delta(today,yday,invert){
+  if(!yday)return'<span class="delta">vs yesterday —</span>';
+  const diff=today-yday,good=invert?diff<=0:diff>=0;
+  return `<span class="${diff===0?'delta':good?'up':'down'}">${diff>0?'▲':diff<0?'▼':'■'} ${Math.abs(diff)} vs yesterday</span>`;
 }
-async function saveBusiness(){
-  const id=$('f_id').value, d=formData();
-  if(id){d.id=+id; await api('/admin/api/businesses/update',{method:'POST',body:JSON.stringify(d)});}
-  else await api('/admin/api/businesses',{method:'POST',body:JSON.stringify(d)});
-  clearForm(); loadAll();
+function renderOverview(){
+  if(!stats)return;
+  const d=stats.risk_distribution,total=Math.max(1,d.low+d.medium+d.high+d.critical);
+  const distRows=[['Low 0–39',d.low,'#22c55e'],['Medium 40–59',d.medium,'#f5a623'],['High 60–84',d.high,'#fb923c'],['Critical 85+',d.critical,'#f0524f']]
+    .map(([l,v,c])=>`<div class="bar-row"><span>${l}</span><div class="bar"><i style="width:${Math.round(v/total*100)}%;background:${c}"></i></div><b>${v}</b></div>`).join('');
+  const maxMsgs=Math.max(1,...stats.by_business.map(b=>b.msgs));
+  const bizRows=stats.by_business.length?stats.by_business.map(b=>
+    `<div class="bar-row"><span>${esc(b.name)}</span><div class="bar"><i style="width:${Math.round(b.msgs/maxMsgs*100)}%"></i></div><b>${b.msgs}</b></div>`).join('')
+    :'<div class="empty">No businesses yet.</div>';
+  const recent=stats.recent_alerts.length?stats.recent_alerts.map(a=>
+    `<div class="row" style="justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--line)">
+      <span>${riskBadge(a.risk)} <b>${esc(a.business_name||'')}</b> · ${esc(a.issue||'')}</span>
+      <span style="color:var(--muted);font-size:12.5px">${fmtTime(a.created_at)}</span></div>`).join('')
+    :'<div class="empty"><div class="big">◎</div>No Radar alerts. Guests are happy.</div>';
+  const recentConvs=convs.slice(0,5).map(c=>
+    `<div class="guest" onclick="show('conversations');openThread(${c.business_id},'${c.guest_number}')">
+      <div class="avatar">${esc((c.business_name||'?')[0])}${c.needs_attention?'<span class="unread"></span>':''}</div>
+      <div class="meta"><div class="name">+${esc(c.guest_number)} ${riskBadge(c.latest_risk)}</div>
+      <div class="last">${esc(c.business_name||'')} · ${esc(c.last_text)}</div></div>
+      <span class="when">${fmtTime(c.last_at)}</span></div>`).join('')
+    ||'<div class="empty">No conversations yet. Message your WhatsApp number to test.</div>';
+  $('view-overview').innerHTML=`
+  <div class="kpis">
+    <div class="kpi"><div class="label">Businesses</div><div class="value">${stats.businesses}</div><div class="delta">${stats.ai_on} with AI on</div></div>
+    <div class="kpi"><div class="label">Guest messages today</div><div class="value">${stats.messages_today}</div>${delta(stats.messages_today,stats.messages_yesterday)}</div>
+    <div class="kpi"><div class="label">AI replies today</div><div class="value">${stats.ai_replies_today}</div><div class="delta">${stats.manual_today} manual replies</div></div>
+    <div class="kpi"><div class="label">Radar alerts today</div><div class="value" style="color:${stats.alerts_today?'#fbbf24':'inherit'}">${stats.alerts_today}</div>${delta(stats.alerts_today,stats.alerts_yesterday,true)}</div>
+    <div class="kpi"><div class="label">Open alerts</div><div class="value" style="color:${stats.unresolved_alerts?'#f87171':'inherit'}">${stats.unresolved_alerts}</div><div class="delta">waiting for follow-up</div></div>
+    <div class="kpi"><div class="label">Avg bad-review risk</div><div class="value">${stats.avg_risk}%</div><div class="delta">${stats.paused_guests} guest(s) AI-paused</div></div>
+  </div>
+  <div class="cols">
+    <div class="card"><h3>Risk distribution today</h3>${distRows}</div>
+    <div class="card"><h3>Messages by business today</h3>${bizRows}</div>
+  </div>
+  <div class="cols">
+    <div class="card"><h3>Latest Radar alerts</h3>${recent}
+      <div style="margin-top:12px"><button class="btn ghost sm" onclick="show('alerts')">View all alerts</button></div></div>
+    <div class="card"><h3>Recent conversations</h3>${recentConvs}</div>
+  </div>
+  <div class="card"><h3>System health</h3>
+    <div class="env-row"><span><span class="dot"></span>Server</span><span class="badge">Online</span></div>
+    <div class="env-row"><span>Webhook URL for Meta</span><code>${location.origin}/webhook</code></div>
+    <div class="env-row"><span>WhatsApp token</span>${stats.env.WHATSAPP_TOKEN?'<span class="badge">Set</span>':'<span class="badge off">Missing</span>'}</div>
+    <div class="env-row"><span>AI engine (Groq)</span>${stats.env.GROQ_API_KEY?'<span class="badge">Connected</span>':'<span class="badge off">Missing key</span>'}</div>
+  </div>`;
 }
-function editBiz(id){
-  const b=businesses.find(x=>x.id===id); if(!b)return;
-  $('f_id').value=b.id;$('formTitle').textContent='Edit: '+b.name;
-  ['name','type','phone_number_id','manager_number','menu','hours','location','policies','tone']
-    .forEach(f=>$('f_'+f).value=b[f]??'');
-  $('f_ai_enabled').value=b.ai_enabled?'1':'0'; window.scrollTo(0,0);
+function completeness(b){
+  const checks=[b.menu,b.hours,b.manager_number,b.location,b.policies,b.phone_number_id];
+  return Math.round(checks.filter(x=>String(x||'').trim()).length/checks.length*100);
+}
+function renderBusinesses(){
+  const type=$('typeFilter')?$('typeFilter').value:'';
+  let list=businesses.filter(b=>(!type||b.type===type)&&(!searchQ||(b.name+' '+b.type+' '+b.location).toLowerCase().includes(searchQ)));
+  if(!list.length){$('bizList').innerHTML='<div class="card empty"><div class="big">▤</div>No businesses match. Add your first restaurant, café or hotel.</div>';return;}
+  $('bizList').innerHTML='<div class="card" style="overflow:auto"><table><tr><th>Business</th><th>Type</th><th>WhatsApp</th><th>Manager alerts</th><th>Profile</th><th>AI</th><th></th></tr>'+
+   list.map(b=>{const c=completeness(b);return `<tr>
+    <td><b>${esc(b.name)}</b><div style="color:var(--muted);font-size:12.5px">${esc(b.location||'')} ${esc(b.hours?'· '+b.hours:'')}</div></td>
+    <td><span class="badge blue">${esc(b.type)}</span></td>
+    <td><code>${esc(b.phone_number_id||'—')}</code></td>
+    <td>${b.manager_number?'+'+esc(b.manager_number):'<span class="badge amber">not set</span>'}</td>
+    <td><div class="progress"><i style="width:${c}%"></i></div><small style="color:var(--muted)">${c}% complete</small></td>
+    <td><label class="switch" title="AI on/off"><input type="checkbox" ${b.ai_enabled?'checked':''} onchange="toggleBiz(${b.id},this.checked)"><i></i></label></td>
+    <td><div class="row"><button class="btn ghost sm" onclick="openBizModal(${b.id})">Edit</button>
+    <button class="btn ghost sm" onclick="duplicateBiz(${b.id})">Duplicate</button>
+    <button class="btn danger sm" onclick="delBiz(${b.id})">Delete</button></div></td></tr>`;}).join('')+'</table></div>';
+}
+async function toggleBiz(id,on){
+  try{await api('/admin/api/businesses/toggle',{method:'POST',body:JSON.stringify({id,ai_enabled:on})});
+  toast(on?'AI turned on':'AI turned off');loadAll();}catch(e){toast(e.message,true);}
+}
+async function duplicateBiz(id){
+  try{await api('/admin/api/businesses/duplicate',{method:'POST',body:JSON.stringify({id})});
+  toast('Business duplicated — edit its WhatsApp Phone Number ID');loadAll();}catch(e){toast(e.message,true);}
+}
+function confirmDialog(title,body,actionLabel){
+  return new Promise(res=>{
+    $('modalRoot').innerHTML=`<div class="overlay"><div class="modal" role="dialog" aria-modal="true" style="max-width:440px">
+      <h2>${esc(title)}</h2><p style="color:var(--muted)">${esc(body)}</p>
+      <div class="row" style="justify-content:flex-end;margin-top:18px">
+      <button class="btn ghost" id="cfNo">Cancel</button><button class="btn danger" id="cfYes">${esc(actionLabel)}</button></div></div></div>`;
+    $('cfNo').onclick=()=>{$('modalRoot').innerHTML='';res(false);};
+    $('cfYes').onclick=()=>{$('modalRoot').innerHTML='';res(true);};
+  });
 }
 async function delBiz(id){
-  if(!confirm('Delete this business?'))return;
-  await api('/admin/api/businesses/delete',{method:'POST',body:JSON.stringify({id})}); loadAll();
+  const b=businesses.find(x=>x.id===id);
+  if(!await confirmDialog('Delete business?',`“${b?b.name:''}” and its AI profile will be removed. Guest message history stays in the database.`,'Delete'))return;
+  try{await api('/admin/api/businesses/delete',{method:'POST',body:JSON.stringify({id})});toast('Business deleted');loadAll();}
+  catch(e){toast(e.message,true);}
 }
-function clearForm(){$('f_id').value='';$('formTitle').textContent='Add business';
-  document.querySelectorAll('#view-businesses input,#view-businesses textarea').forEach(i=>i.value='');}
-async function openThread(bid,guest,paused){
-  current={bid,guest,paused};
-  $('threadCard').classList.remove('hidden');
+function openBizModal(id){
+  const b=id?businesses.find(x=>x.id===id):{type:'restaurant',tone:'warm and friendly',ai_enabled:1};
+  $('modalRoot').innerHTML=`<div class="overlay"><div class="modal" role="dialog" aria-modal="true">
+    <div class="row" style="justify-content:space-between"><h2>${id?'Edit':'Add'} business</h2>
+    <button class="btn ghost sm" onclick="closeModal()">✕ Close</button></div>
+    <p style="color:var(--muted);margin:0">The AI replies as this business, using exactly this profile.</p>
+    <input type="hidden" id="f_id" value="${id||''}">
+    <div class="section"><h4>Basic</h4><div class="grid2">
+      <div><label>Business name *</label><input id="f_name" value="${esc(b.name||'')}" placeholder="e.g. Karachi Darbar"></div>
+      <div><label>Type</label><select id="f_type">${['restaurant','cafe','hotel'].map(t=>`<option ${b.type===t?'selected':''}>${t}</option>`).join('')}</select></div>
+      <div><label>Location</label><input id="f_location" value="${esc(b.location||'')}" placeholder="Al Barsha, Dubai"></div>
+      <div><label>Hours</label><input id="f_hours" value="${esc(b.hours||'')}" placeholder="11am–11pm daily"></div>
+    </div></div>
+    <div class="section"><h4>WhatsApp</h4><div class="grid2">
+      <div><label>Phone Number ID (from Meta)</label><input id="f_phone_number_id" value="${esc(b.phone_number_id||'')}"></div>
+      <div><label>Manager number for Radar alerts</label><input id="f_manager_number" value="${esc(b.manager_number||'')}" placeholder="9715…"></div>
+    </div></div>
+    <div class="section"><h4>Menu &amp; policies</h4>
+      <label>Menu / services with prices</label><textarea id="f_menu" rows="3" placeholder="Biryani AED 45, Butter Chicken AED 52…">${esc(b.menu||'')}</textarea>
+      <label style="margin-top:10px">Policies / offers</label><textarea id="f_policies" rows="2" placeholder="Delivery AED 10, free above AED 100…">${esc(b.policies||'')}</textarea>
+    </div>
+    <div class="section"><h4>AI tone</h4><div class="grid2">
+      <div><label>Tone of voice</label><input id="f_tone" value="${esc(b.tone||'warm and friendly')}"></div>
+      <div><label>AI enabled</label><select id="f_ai_enabled"><option value="1" ${b.ai_enabled?'selected':''}>On</option><option value="0" ${b.ai_enabled?'':'selected'}>Off</option></select></div>
+    </div></div>
+    <div class="row" style="justify-content:flex-end;margin-top:22px">
+      <button class="btn ghost" onclick="closeModal()">Cancel</button>
+      <button class="btn" onclick="saveBusiness()">Save business</button></div>
+  </div></div>`;
+  $('f_name').focus();
+}
+function closeModal(){$('modalRoot').innerHTML='';}
+async function saveBusiness(){
+  const d={};['name','type','phone_number_id','manager_number','menu','hours','location','policies','tone']
+    .forEach(f=>d[f]=$('f_'+f).value.trim());
+  if(!d.name){toast('Business name is required',true);return;}
+  d.ai_enabled=$('f_ai_enabled').value==='1';
+  const id=$('f_id').value;
+  try{
+    if(id){d.id=+id;await api('/admin/api/businesses/update',{method:'POST',body:JSON.stringify(d)});}
+    else await api('/admin/api/businesses',{method:'POST',body:JSON.stringify(d)});
+    closeModal();toast('Business saved');loadAll();
+  }catch(e){toast('Save failed: '+e.message,true);}
+}
+function renderConversations(){
+  const rf=$('riskFilter')?$('riskFilter').value:'';
+  let list=convs.filter(c=>{
+    if(searchQ&&!(c.guest_number+' '+(c.business_name||'')+' '+c.last_text+' '+(c.latest_issue||'')).toLowerCase().includes(searchQ))return false;
+    if(rf==='high'&&(c.max_risk||0)<60)return false;
+    if(rf==='attention'&&!c.needs_attention)return false;
+    if(rf==='paused'&&!c.paused)return false;
+    return true;});
+  $('convList').innerHTML=list.length?list.map(c=>`
+    <div class="guest ${current&&current.bid===c.business_id&&current.guest===c.guest_number?'sel':''}" tabindex="0"
+      onclick="openThread(${c.business_id},'${c.guest_number}')" onkeydown="if(event.key==='Enter')openThread(${c.business_id},'${c.guest_number}')">
+      <div class="avatar">${esc((c.business_name||'?')[0].toUpperCase())}${c.needs_attention?'<span class="unread"></span>':''}</div>
+      <div class="meta"><div class="name">+${esc(c.guest_number)} ${riskBadge(c.latest_risk)} ${c.paused?'<span class="badge off">AI paused</span>':''}</div>
+      <div class="last">${esc(c.business_name||'')} · ${c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: '}${esc(c.last_text)}</div></div>
+      <span class="when">${fmtTime(c.last_at)}</span></div>`).join('')
+    :'<div class="empty"><div class="big">💬</div>No conversations match.</div>';
+}
+async function openThread(bid,guest){
+  const c=convs.find(x=>x.business_id===bid&&x.guest_number===guest)||{};
+  current={bid,guest,paused:!!c.paused};
+  $('threadEmpty').classList.add('hidden');$('threadWrap').classList.remove('hidden');
   $('threadTitle').textContent='Guest +'+guest;
-  $('pauseBtn').textContent=paused?'Resume AI':'Pause AI 24h';
-  const rows=await api(`/admin/api/thread?business_id=${bid}&guest=${guest}`);
-  $('thread').innerHTML=rows.map(m=>`<div class="msg ${m.role}">${esc(m.text)}
-    <small>${m.role}${m.risk!=null?' · risk '+m.risk+'%':''} · ${esc(m.created_at).slice(0,16).replace('T',' ')}</small></div>`).join('');
+  $('guestInfo').innerHTML=`${esc(c.business_name||'')} · ${c.msg_count||0} messages · latest ${riskBadge(c.latest_risk)} ${c.latest_issue?'· issue: '+esc(c.latest_issue):''}`;
+  $('pauseBtn').textContent=current.paused?'▶ Resume AI':'⏸ Pause AI 24h';
+  renderConversations();
+  const rows=await api(`/admin/api/thread?business_id=${bid}&guest=${encodeURIComponent(guest)}`);
+  $('thread').innerHTML=rows.map(m=>`<div class="bubble ${m.role}">${esc(m.text)}
+    <small>${m.role==='user'?'Guest':m.role==='manual'?'You (manual)':'ServeWisely AI'}${m.risk!=null?' · '+m.risk+'% risk':''} · ${fmtTime(m.created_at)}</small></div>`).join('')
+    +'<div style="clear:both"></div>';
+  $('thread').scrollTop=$('thread').scrollHeight;
 }
+const QUICK={apology:"We're very sorry about this experience. Thank you for telling us — our manager is looking into it right now and we will make it right.",
+booking:"✅ Your booking is confirmed. We look forward to welcoming you. If anything changes, just message us here.",
+thanks:"Thank you so much for visiting us! We hope to see you again soon. 💚",
+manager:"Our manager will personally call you shortly to resolve this. Thank you for your patience."};
+function quickReply(k){$('manualText').value=QUICK[k];$('manualText').focus();}
 async function manualReply(){
-  const text=$('manualText').value.trim(); if(!text||!current)return;
-  const r=await api('/admin/api/reply',{method:'POST',
-    body:JSON.stringify({business_id:current.bid,guest:current.guest,text})});
-  $('threadMsg').textContent=r.ok?'Sent.':('Error: '+(r.error||'failed'));
-  if(r.ok){$('manualText').value='';openThread(current.bid,current.guest,current.paused);}
+  const text=$('manualText').value.trim();
+  if(!text||!current)return;
+  try{
+    await api('/admin/api/reply',{method:'POST',body:JSON.stringify({business_id:current.bid,guest:current.guest,text})});
+    $('manualText').value='';toast('Manual reply sent');await loadAll();openThread(current.bid,current.guest);
+  }catch(e){toast('Send failed: '+e.message,true);}
 }
 async function togglePause(){
   if(!current)return;
-  const path=current.paused?'/admin/api/resume':'/admin/api/pause';
-  await api(path,{method:'POST',body:JSON.stringify({business_id:current.bid,guest:current.guest,hours:24})});
-  loadAll(); openThread(current.bid,current.guest,!current.paused);
+  try{
+    await api(current.paused?'/admin/api/resume':'/admin/api/pause',
+      {method:'POST',body:JSON.stringify({business_id:current.bid,guest:current.guest,hours:24})});
+    toast(current.paused?'AI resumed for this guest':'AI paused 24h — you have takeover');
+    await loadAll();openThread(current.bid,current.guest);
+  }catch(e){toast(e.message,true);}
 }
+function renderAlerts(){
+  const f=$('alertFilter')?$('alertFilter').value:'';
+  let list=alerts.filter(a=>{
+    if(searchQ&&!((a.business_name||'')+' '+a.guest_number+' '+(a.issue||'')+' '+(a.guest_words||'')).toLowerCase().includes(searchQ))return false;
+    if(f==='critical'&&a.severity!=='critical')return false;
+    if(f==='high'&&a.severity!=='high')return false;
+    if(f==='open'&&a.resolved)return false;
+    if(f==='resolved'&&!a.resolved)return false;
+    return true;});
+  $('alertList').innerHTML=list.length?list.map(a=>`
+    <div class="alert-card ${a.severity} ${a.resolved?'resolved':''}">
+      <div class="row" style="justify-content:space-between">
+        <span>${riskBadge(a.risk)} <span class="badge ${a.severity==='critical'?'red':'amber'}">${a.severity.toUpperCase()}</span>
+        <b>${esc(a.business_name||'')}</b> · guest +${esc(a.guest_number)}</span>
+        <span style="color:var(--muted);font-size:12.5px">${fmtTime(a.created_at)}${a.resolved?' · resolved':''}</span></div>
+      <div style="margin-top:8px"><b>Issue:</b> ${esc(a.issue||'Not specified')}</div>
+      ${a.guest_words?`<blockquote>“${esc(a.guest_words)}”</blockquote>`:''}
+      <div style="color:var(--muted)"><b>AI replied:</b> ${esc(a.text)}</div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn ghost sm" onclick="show('conversations');openThread(${a.business_id},'${a.guest_number}')">Open conversation</button>
+        <button class="btn ${a.resolved?'ghost':'sm'} sm" onclick="resolveAlert(${a.id},${a.resolved?1:0})">${a.resolved?'↩ Reopen':'✓ Mark resolved'}</button>
+      </div></div>`).join('')
+    :'<div class="card empty"><div class="big">◎</div>No Radar alerts match. Service is under control.</div>';
+}
+async function resolveAlert(id,undo){
+  try{await api('/admin/api/alerts/resolve',{method:'POST',body:JSON.stringify({id,undo:!!undo})});
+  toast(undo?'Alert reopened':'Alert marked resolved');loadAll();}catch(e){toast(e.message,true);}
+}
+function renderSettings(){
+  if(!stats)return;
+  const env=stats.env;
+  const envRow=(label,set,note)=>`<div class="env-row"><span><b>${label}</b><div style="color:var(--muted);font-size:12.5px">${note}</div></span>
+    ${set?'<span class="badge">Set</span>':'<span class="badge off">Missing</span>'}</div>`;
+  $('view-settings').innerHTML=`
+  <div class="cols">
+    <div class="card"><h3>Connection</h3>
+      <div class="env-row"><span>Webhook URL (paste in Meta)</span><code>${location.origin}/webhook</code></div>
+      <div class="env-row"><span>Admin panel</span><code>${location.origin}/admin</code></div>
+      <div class="env-row"><span>Verify token</span><span style="color:var(--muted)">set in Meta + Render (VERIFY_TOKEN)</span></div>
+      <p style="color:var(--muted)">In Meta app → WhatsApp → Configuration, subscribe the <b>messages</b> field to this webhook.</p>
+    </div>
+    <div class="card"><h3>Environment checklist</h3>
+      ${envRow('WHATSAPP_TOKEN',env.WHATSAPP_TOKEN,'Meta access token — secret, never shown here')}
+      ${envRow('GROQ_API_KEY',env.GROQ_API_KEY,'AI engine key — secret, never shown here')}
+      ${envRow('ADMIN_PASSWORD',env.ADMIN_PASSWORD,'Custom admin password set in Render')}
+      ${envRow('VERIFY_TOKEN',env.VERIFY_TOKEN,'Webhook verification token')}
+      ${envRow('PHONE_NUMBER_ID',env.PHONE_NUMBER_ID,'Seed/demo business number ID')}
+    </div>
+  </div>
+  <div class="cols">
+    <div class="card"><h3>Export data</h3>
+      <p style="color:var(--muted)">Download your business profiles and guest conversations for backup or reporting.</p>
+      <div class="row">
+        <button class="btn ghost" onclick="downloadExport('businesses','json')">Businesses JSON</button>
+        <button class="btn ghost" onclick="downloadExport('businesses','csv')">Businesses CSV</button>
+        <button class="btn ghost" onclick="downloadExport('conversations','json')">Conversations JSON</button>
+        <button class="btn ghost" onclick="downloadExport('conversations','csv')">Conversations CSV</button>
+      </div></div>
+    <div class="card"><h3>Security &amp; danger zone</h3>
+      <p style="color:var(--muted)">Admin password is controlled by the <code>ADMIN_PASSWORD</code> environment variable in Render — change it there and redeploy. Never share WhatsApp or Groq keys in chat.</p>
+      <p style="color:var(--muted)">On Render free tier, the database resets on redeploy/restart. Before onboarding paying customers, move to persistent storage so profiles and history are permanent.</p>
+    </div>
+  </div>`;
+}
+async function downloadExport(kind,fmt){
+  try{
+    const r=await fetch(`/admin/api/export?kind=${kind}&format=${fmt}`,{headers:{'X-Admin-Password':PW}});
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    const blob=await r.blob(),a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);a.download=`servewisely-${kind}.${fmt}`;a.click();
+    URL.revokeObjectURL(a.href);toast('Export downloaded');
+  }catch(e){toast('Export failed: '+e.message,true);}
+}
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal();});
+setInterval(()=>{
+  if($('shell').classList.contains('hidden'))return;
+  const tag=document.activeElement&&document.activeElement.tagName;
+  if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return;
+  if(!$('modalRoot').innerHTML)loadAll();
+},30000);
 if(PW){api('/admin/api/stats').then(enter).catch(()=>{});}
-show('businesses');
-</script></body></html>"""
+</script></body></html>
+"""
 
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v2 on port {PORT} — webhook /webhook, admin /admin", flush=True)
+    print(f"ServeWisely v3 on port {PORT} — webhook /webhook, admin /admin", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
