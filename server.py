@@ -3071,7 +3071,7 @@ def retry_message(biz, msg):
                 "error_code": err.code, "error": str(err)}
 
 
-APP_VERSION = "30.0"
+APP_VERSION = "31.0"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -4252,7 +4252,12 @@ async function login(){
 }
 function logout(){if(window.RT&&RT.es)RT.es.close();localStorage.removeItem('sw_pw');localStorage.removeItem('sw_admin_token');location.reload();}
 function enter(){$('loginWrap').classList.add('hidden');$('shell').classList.remove('hidden');
-  const sv=localStorage.getItem('sw_admin_view');
+  /* v31: login (manual or saved-session load) always lands on
+     Overview — never restore the last-visited page (it sent users
+     straight to Conversations/Inbox after login). Navigation after
+     login is unchanged. */
+  current=null;window._restoredGuest=false;
+  try{localStorage.removeItem('sw_admin_view');}catch(_){}
   /* v24: never restore a persisted search/legacy risk filter on login —
      it hid guest chats invisibly (empty search box, Guests 1, no chats) */
   searchQ='';try{localStorage.removeItem('sw_admin_search');
@@ -4261,7 +4266,9 @@ function enter(){$('loginWrap').classList.add('hidden');$('shell').classList.rem
   const _rf0=$('riskFilter');if(_rf0)_rf0.value='';
   ['alertFilter','typeFilter'].forEach(id=>{const el=$(id),val=localStorage.getItem('sw_admin_'+id);
     if(el&&val!=null)el.value=val;});
-  show(TITLES[sv]?sv:'overview');loadAll();}
+  if(!stats)setHtml($('view-overview'),
+    '<div class="card empty"><div class="big">▦</div>Loading overview…</div>');
+  show('overview');loadAll();}
 function show(v){
   if(!TITLES[v])v='overview';
   view=v;window._navSeq=(window._navSeq||0)+1;
@@ -6315,10 +6322,17 @@ async function enter(){
   $('bizMeta').textContent=(profile.type||'')+(profile.location?' · '+profile.location:'');
   $('whoami').textContent='Logged in as '+me.username;
   $('login').classList.add('hidden');$('shell').classList.remove('hidden');
-  const _sp=localStorage.getItem('sw_portal_page');
-  if(TITLES[_sp]){page=_sp;
-    document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===page));
-    $('pageTitle').textContent=TITLES[page][0];$('pageSub').textContent=TITLES[page][1];}
+  /* v31: login (manual or saved-session load) always lands on
+     Overview — never restore the last-visited page (it sent users
+     straight to Inbox after login). Navigation after login, inbox
+     keep-alive and selection-reset behaviour are unchanged. */
+  page='overview';current=null;window._restoredGuest=false;
+  try{localStorage.setItem('sw_portal_page','overview');}catch(_){}
+  document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page==='overview'));
+  $('pageTitle').textContent=TITLES.overview[0];$('pageSub').textContent=TITLES.overview[1];
+  if(stats&&profile)renderOverview();
+  else setHtml($('page'),
+    '<div class="card empty"><div class="big">◈</div>Loading overview…</div>');
   /* v24: never restore persisted search on login (invisible filter bug) */
   searchQ='';try{localStorage.removeItem('sw_portal_search');
     localStorage.removeItem('sw_portal_riskFilter');}catch(_){}
@@ -11903,8 +11917,8 @@ function paintDebug(resp){
 function ensureBadge(){
   if($('swVersionBadge'))return;
   var b=document.createElement('div');b.id='swVersionBadge';
-  b.textContent='ServeWisely v30 · server filters';
-  b.title='If you do not see v30, the old version is still deployed or cached.';
+  b.textContent='ServeWisely v31 · server filters';
+  b.title='If you do not see v31, the old version is still deployed or cached.';
   document.body.appendChild(b);
 }
 /* ---- wrap core list renders: they paint all chats, we repaint exact
@@ -12231,7 +12245,24 @@ ADMIN_HTML = ADMIN_HTML.replace("</body>", V30_OVERLAY + "</body>")
 PORTAL_HTML = PORTAL_HTML.replace("</body>", V30_OVERLAY + "</body>")
 
 
+# ------------------------------------------------------------ v31 login landing
+# Root cause: enter() restored the persisted last page
+# (sw_admin_view / sw_portal_page), so login landed on Inbox/
+# Conversations. Fixed at source in both enter() functions above:
+# manual login and saved-session load always show Overview;
+# navigation afterwards is untouched.
+V31_OVERLAY = r"""
+<script>
+(function(){"use strict";
+window.__swV31={version:'31.0',landing:'overview'};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V31_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V31_OVERLAY + "</body>")
+
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v30 (stable chip, message order, plain pills) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v31 (login lands on Overview) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
