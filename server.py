@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ServeWisely WhatsApp server v7 — real-time portal, notifications, — super admin + business owner portals.
+"""ServeWisely WhatsApp server v11 — real-time portal, notifications, — super admin + business owner portals.
 
 One server serves many restaurants/cafés/hotels. Each business has its own
 WhatsApp phone_number_id, menu, hours, manager number and AI personality.
@@ -28,6 +28,8 @@ the disk is ephemeral — data resets on redeploy/restart. Fine for demo/pilot;
 move to a persistent disk or hosted Postgres for production customers.
 """
 import base64
+import csv
+import io
 import hashlib
 import hmac
 import json
@@ -153,6 +155,20 @@ def init_db():
                 tags TEXT DEFAULT '', notes TEXT DEFAULT '', vip INTEGER DEFAULT 0,
                 updated_at TEXT, PRIMARY KEY (business_id, guest_number)
             );
+            CREATE TABLE IF NOT EXISTS customers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                business_id INTEGER NOT NULL,
+                phone TEXT NOT NULL,
+                name TEXT DEFAULT '', email TEXT DEFAULT '',
+                tags TEXT DEFAULT '', notes TEXT DEFAULT '',
+                vip INTEGER DEFAULT 0, source TEXT DEFAULT 'whatsapp',
+                first_seen TEXT, last_seen TEXT,
+                total_messages INTEGER DEFAULT 0,
+                last_risk INTEGER, max_risk INTEGER,
+                opt_in TEXT DEFAULT 'unknown',
+                created_at TEXT, updated_at TEXT,
+                UNIQUE(business_id, phone)
+            );
             CREATE TABLE IF NOT EXISTS paused_guests (
                 business_id INTEGER,
                 guest_number TEXT,
@@ -168,6 +184,10 @@ def init_db():
         bcols=[r[1] for r in conn.execute("PRAGMA table_info(businesses)").fetchall()]
         if "quick_replies" not in bcols:
             conn.execute("ALTER TABLE businesses ADD COLUMN quick_replies TEXT DEFAULT ''")
+        if "logo" not in bcols:
+            conn.execute("ALTER TABLE businesses ADD COLUMN logo TEXT DEFAULT ''")
+        if "brand_color" not in bcols:
+            conn.execute("ALTER TABLE businesses ADD COLUMN brand_color TEXT DEFAULT '#14d3a2'")
         if "resolved_at" not in cols:
             conn.execute("ALTER TABLE messages ADD COLUMN resolved_at TEXT")
         if "manual_mode" not in cols:
@@ -178,6 +198,34 @@ def init_db():
                 conn.execute(f"ALTER TABLE messages ADD COLUMN {_col} {_ddl}")
         conn.execute("UPDATE messages SET status='received' WHERE status IS NULL AND role='user'")
         conn.execute("UPDATE messages SET status='sent' WHERE status IS NULL AND role!='user'")
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS team_members (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                business_id INTEGER NOT NULL, name TEXT NOT NULL,
+                username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL,
+                role TEXT DEFAULT 'agent', permissions TEXT DEFAULT '[]',
+                is_active INTEGER DEFAULT 1, last_login TEXT, last_active REAL,
+                avatar_color TEXT DEFAULT '#38bdf8', created_at TEXT,
+                token_version INTEGER DEFAULT 1);
+            CREATE TABLE IF NOT EXISTS chat_assignments (
+                business_id INTEGER NOT NULL, guest_number TEXT NOT NULL,
+                assigned_key TEXT, assigned_name TEXT DEFAULT '',
+                assigned_by TEXT DEFAULT '', assigned_at TEXT,
+                status TEXT DEFAULT 'open', priority TEXT DEFAULT 'normal',
+                labels TEXT DEFAULT '', updated_at TEXT,
+                PRIMARY KEY (business_id, guest_number));
+            CREATE TABLE IF NOT EXISTS chat_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                business_id INTEGER, guest_number TEXT,
+                actor_type TEXT, actor_id INTEGER, actor_name TEXT,
+                event_type TEXT, detail TEXT, created_at TEXT);
+        """)
+        for _col,_ddl in [("author_type","TEXT"),("author_id","INTEGER"),
+                          ("author_name","TEXT"),("author_key","TEXT")]:
+            if _col not in cols:
+                conn.execute(f"ALTER TABLE messages ADD COLUMN {_col} {_ddl}")
+        if "auto_assign" not in bcols:
+            conn.execute("ALTER TABLE businesses ADD COLUMN auto_assign TEXT DEFAULT 'off'")
         ucols=[r[1] for r in conn.execute("PRAGMA table_info(business_users)").fetchall()]
         if "token_version" not in ucols:
             conn.execute("ALTER TABLE business_users ADD COLUMN token_version INTEGER DEFAULT 1")
@@ -202,7 +250,279 @@ def init_db():
                 ),
             )
             print("SEEDED demo business", flush=True)
+        _backfill_customers(conn)
     print("DB READY", DB_PATH, flush=True)
+
+
+# ------------------------------------------------------------ customers CRM
+def normalize_phone(raw):
+    """Normalize to international digits. UAE local 05x -> 9715x.
+    Returns '' if invalid (needs country code, 7-15 digits)."""
+    d = re.sub(r"\D", "", str(raw or ""))
+    if d.startswith("00"):
+        d = d[2:]
+    if re.fullmatch(r"05\d{8}", d):
+        d = "971" + d[1:]
+    elif re.fullmatch(r"5\d{8}", d):
+        d = "971" + d
+    if not (7 <= len(d) <= 15) or d.startswith("0"):
+        return ""
+    return d
+
+def validate_logo(value):
+    """Returns (ok, error). Logo stored as data URL, max ~200KB."""
+    v = str(value or "")
+    if not v:
+        return True, ""
+    m = re.match(r"^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$", v)
+    if not m:
+        return False, "Logo must be a PNG, JPG, WEBP or GIF image"
+    if len(v) > 280_000:
+        return False, "Logo is too large (max about 200KB after resize)"
+    try:
+        base64.b64decode(m.group(2), validate=True)
+    except Exception:
+        return False, "Logo image data is invalid"
+    return True, ""
+
+def validate_color(value):
+    v = str(value or "").strip()
+    return v if re.fullmatch(r"#[0-9a-fA-F]{6}", v) else "#14d3a2"
+
+def _sync_guest_note(conn, business_id, phone, name, tags, notes, vip):
+    conn.execute(
+        """INSERT INTO guest_notes VALUES (?,?,?,?,?,?,?)
+           ON CONFLICT(business_id,guest_number) DO UPDATE SET
+           name=excluded.name,tags=excluded.tags,notes=excluded.notes,
+           vip=excluded.vip,updated_at=excluded.updated_at""",
+        (business_id, phone, name or "", tags or "", notes or "",
+         1 if vip else 0, now_iso()))
+
+def _customer_row(conn, business_id, phone):
+    return conn.execute("SELECT * FROM customers WHERE business_id=? AND phone=?",
+                        (business_id, phone)).fetchone()
+
+def upsert_customer(business_id, phone_raw, name="", email="", tags="", notes="",
+                    vip=None, opt_in=None, source="whatsapp",
+                    count_message=False, risk=None, conn=None):
+    """Create or update a customer; returns (customer_dict, created_bool).
+    Empty fields never overwrite saved data. Keeps guest_notes in sync."""
+    phone = normalize_phone(phone_raw) or re.sub(r"\D", "", str(phone_raw or ""))
+    if not business_id or not phone:
+        return None, False
+    own = conn is None
+    if own:
+        ctx = _db_lock; ctx.acquire()
+        conn = db()
+    try:
+        row = _customer_row(conn, business_id, phone)
+        now = now_iso()
+        created = row is None
+        if created:
+            note = conn.execute("SELECT * FROM guest_notes WHERE business_id=? AND guest_number=?",
+                                (business_id, phone)).fetchone()
+            conn.execute(
+                """INSERT INTO customers (business_id,phone,name,email,tags,notes,vip,source,
+                   first_seen,last_seen,total_messages,last_risk,max_risk,opt_in,created_at,updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (business_id, phone, (name or (note["name"] if note else ""))[:80],
+                 (email or "")[:120], (tags or (note["tags"] if note else ""))[:300],
+                 (notes or (note["notes"] if note else ""))[:3000],
+                 1 if (vip if vip is not None else (note["vip"] if note else 0)) else 0,
+                 source or "whatsapp", now, now, 1 if count_message else 0,
+                 risk, risk, opt_in or "unknown", now, now))
+        else:
+            sets, vals = ["last_seen=?", "updated_at=?"], [now, now]
+            for field, val, cap in (("name", name, 80), ("email", email, 120),
+                                    ("tags", tags, 300), ("notes", notes, 3000)):
+                if val:
+                    sets.append(f"{field}=?"); vals.append(str(val)[:cap])
+            if vip is not None:
+                sets.append("vip=?"); vals.append(1 if vip else 0)
+            if opt_in:
+                sets.append("opt_in=?"); vals.append(opt_in)
+            if count_message:
+                sets.append("total_messages=COALESCE(total_messages,0)+1")
+            if risk is not None:
+                sets.append("last_risk=?"); vals.append(risk)
+                sets.append("max_risk=MAX(COALESCE(max_risk,0),?)"); vals.append(risk)
+            conn.execute(f"UPDATE customers SET {','.join(sets)} WHERE id=?",
+                         (*vals, row["id"]))
+        row = _customer_row(conn, business_id, phone)
+        _sync_guest_note(conn, business_id, phone, row["name"], row["tags"],
+                         row["notes"], row["vip"])
+        if own:
+            conn.commit()
+        return dict(row), created
+    finally:
+        if own:
+            conn.close(); _db_lock.release()
+
+def _backfill_customers(conn):
+    """Build customer list from existing chats + guest notes (idempotent)."""
+    try:
+        pairs = conn.execute(
+            """SELECT business_id, guest_number, COUNT(*) c, MIN(created_at) f,
+               MAX(created_at) l, MAX(risk) mr FROM messages
+               WHERE role!='alert' AND guest_number!='' GROUP BY business_id, guest_number"""
+        ).fetchall()
+        for r in pairs:
+            if _customer_row(conn, r["business_id"], r["guest_number"]):
+                continue
+            note = conn.execute("SELECT * FROM guest_notes WHERE business_id=? AND guest_number=?",
+                                (r["business_id"], r["guest_number"])).fetchone()
+            last_risk = conn.execute(
+                """SELECT risk FROM messages WHERE business_id=? AND guest_number=?
+                   AND risk IS NOT NULL ORDER BY id DESC LIMIT 1""",
+                (r["business_id"], r["guest_number"])).fetchone()
+            now = now_iso()
+            conn.execute(
+                """INSERT OR IGNORE INTO customers (business_id,phone,name,tags,notes,vip,source,
+                   first_seen,last_seen,total_messages,last_risk,max_risk,opt_in,created_at,updated_at)
+                   VALUES (?,?,?,?,?,?,'whatsapp',?,?,?,?,?,'unknown',?,?)""",
+                (r["business_id"], r["guest_number"],
+                 note["name"] if note else "", note["tags"] if note else "",
+                 note["notes"] if note else "", note["vip"] if note else 0,
+                 r["f"], r["l"], r["c"],
+                 last_risk["risk"] if last_risk else None, r["mr"], now, now))
+        for n in conn.execute("SELECT * FROM guest_notes").fetchall():
+            if not _customer_row(conn, n["business_id"], n["guest_number"]):
+                now = now_iso()
+                conn.execute(
+                    """INSERT OR IGNORE INTO customers (business_id,phone,name,tags,notes,vip,source,
+                       first_seen,last_seen,total_messages,opt_in,created_at,updated_at)
+                       VALUES (?,?,?,?,?,?,'manual',?,?,0,'unknown',?,?)""",
+                    (n["business_id"], n["guest_number"], n["name"], n["tags"],
+                     n["notes"], n["vip"], now, now, now, now))
+    except Exception as exc:
+        print("CUSTOMER BACKFILL ERROR:", repr(exc), flush=True)
+
+def customer_view(conn, row):
+    d = dict(row)
+    agg = conn.execute(
+        """SELECT COUNT(*) total, AVG(risk) avg_risk, MAX(risk) max_risk,
+           MIN(created_at) first_seen, MAX(created_at) last_seen FROM messages
+           WHERE business_id=? AND guest_number=? AND role!='alert'""",
+        (d["business_id"], d["phone"])).fetchone()
+    last_user = conn.execute(
+        """SELECT MAX(created_at) t FROM messages WHERE business_id=? AND guest_number=?
+           AND role='user'""", (d["business_id"], d["phone"])).fetchone()
+    last_issue = conn.execute(
+        """SELECT issue FROM messages WHERE business_id=? AND guest_number=?
+           AND issue IS NOT NULL AND issue!='No issue' ORDER BY id DESC LIMIT 1""",
+        (d["business_id"], d["phone"])).fetchone()
+    biz = conn.execute("SELECT name FROM businesses WHERE id=?", (d["business_id"],)).fetchone()
+    d["business_name"] = biz["name"] if biz else ""
+    d["msg_count"] = agg["total"]
+    d["avg_risk"] = round(agg["avg_risk"] or 0)
+    if agg["max_risk"] is not None:
+        d["max_risk"] = agg["max_risk"]
+    d["last_issue"] = last_issue["issue"] if last_issue else None
+    d["last_guest_at"] = last_user["t"]
+    within = False
+    if last_user["t"]:
+        try:
+            within = (datetime.now(timezone.utc) -
+                      datetime.fromisoformat(last_user["t"])) < timedelta(hours=24)
+        except Exception:
+            within = False
+    d["within_24h"] = within
+    d["vip"] = bool(d["vip"])
+    return d
+
+def list_customers(business_id=None, q="", tag="", vip=None, opt_in="",
+                   recent=False, high_risk=False, sort="recent"):
+    with _db_lock, db() as conn:
+        if business_id:
+            rows = conn.execute("SELECT * FROM customers WHERE business_id=?",
+                                (business_id,)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM customers").fetchall()
+        out = [customer_view(conn, r) for r in rows]
+    q = (q or "").lower()
+    week_ago = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    def keep(c):
+        if q and q not in (c["phone"] + " " + (c["name"] or "") + " " +
+                           (c["email"] or "") + " " + (c["tags"] or "") + " " +
+                           (c["business_name"] or "")).lower():
+            return False
+        if tag and tag.lower() not in [t.strip().lower() for t in (c["tags"] or "").split(",")]:
+            return False
+        if vip is not None and c["vip"] != vip:
+            return False
+        if opt_in and c["opt_in"] != opt_in:
+            return False
+        if recent and (c["created_at"] or "") < week_ago:
+            return False
+        if high_risk and (c["max_risk"] or 0) < 60:
+            return False
+        return True
+    out = [c for c in out if keep(c)]
+    if sort == "name":
+        out.sort(key=lambda c: (c["name"] or c["phone"]).lower())
+    elif sort == "risk":
+        out.sort(key=lambda c: -(c["max_risk"] or 0))
+    elif sort == "messages":
+        out.sort(key=lambda c: -c["msg_count"])
+    else:
+        out.sort(key=lambda c: c["last_seen"] or "", reverse=True)
+    return out
+
+def customer_stats(business_id=None):
+    custs = list_customers(business_id)
+    week_ago = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    tags = {}
+    for c in custs:
+        for t in (c["tags"] or "").split(","):
+            t = t.strip()
+            if t:
+                tags[t] = tags.get(t, 0) + 1
+    return {"customers_total": len(custs),
+            "customers_new_week": sum(1 for c in custs if (c["created_at"] or "") >= week_ago),
+            "customers_vip": sum(1 for c in custs if c["vip"]),
+            "customers_opted_in": sum(1 for c in custs if c["opt_in"] == "yes"),
+            "top_tags": sorted(({"tag": k, "count": v} for k, v in tags.items()),
+                               key=lambda x: -x["count"])[:8],
+            "recent_customers": custs[:5]}
+
+def import_customers(business_id, rows):
+    created = updated = skipped = 0
+    errors = []
+    for i, r in enumerate(rows[:5000]):
+        phone = normalize_phone(r.get("phone") or r.get("mobile") or
+                                r.get("whatsapp") or r.get("number") or "")
+        if not phone:
+            skipped += 1
+            if len(errors) < 20:
+                errors.append({"row": i + 2, "error": "Invalid phone (use country code, e.g. 9715…)"})
+            continue
+        vip_raw = str(r.get("vip") or "").strip().lower()
+        opt_raw = str(r.get("opt_in") or r.get("opt-in") or "").strip().lower()
+        _, was_created = upsert_customer(
+            business_id, phone, name=str(r.get("name") or "")[:80],
+            email=str(r.get("email") or "")[:120], tags=str(r.get("tags") or "")[:300],
+            notes=str(r.get("notes") or "")[:3000],
+            vip=(vip_raw in ("1", "yes", "true", "vip")) if vip_raw else None,
+            opt_in=opt_raw if opt_raw in ("yes", "no", "unknown") else None,
+            source="import")
+        if was_created:
+            created += 1
+        else:
+            updated += 1
+    return {"created": created, "updated": updated, "skipped": skipped, "errors": errors}
+
+def customers_csv(custs):
+    buf = io.StringIO()
+    fields = ["name", "phone", "email", "tags", "notes", "vip", "opt_in", "source",
+              "business_name", "first_seen", "last_seen", "total_messages", "max_risk"]
+    w = csv.DictWriter(buf, fieldnames=fields, extrasaction="ignore")
+    w.writeheader()
+    for c in custs:
+        row = dict(c)
+        row["vip"] = "yes" if c["vip"] else "no"
+        row["total_messages"] = c["msg_count"]
+        w.writerow(row)
+    return buf.getvalue()
 
 
 def get_business_by_phone(phone_number_id):
@@ -217,12 +537,14 @@ def get_business_by_phone(phone_number_id):
         return dict(row) if row else None
 
 
-def store_message(business_id, guest, role, text, risk=None, issue=None, manual_mode=0, status=None):
+def store_message(business_id, guest, role, text, risk=None, issue=None, manual_mode=0, status=None, author=None):
+    author = author or {}
     with _db_lock, db() as conn:
         cur = conn.execute(
-            "INSERT INTO messages (business_id,guest_number,role,text,risk,issue,created_at,manual_mode,status) VALUES (?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO messages (business_id,guest_number,role,text,risk,issue,created_at,manual_mode,status,author_type,author_id,author_name,author_key) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (business_id, guest, role, text, risk, issue, now_iso(), 1 if manual_mode else 0,
-             status or ("received" if role == "user" else "sending")),
+             status or ("received" if role == "user" else "sending"),
+             author.get("type"), author.get("id"), author.get("name"), author.get("key")),
         )
         return cur.lastrowid
 
@@ -289,8 +611,12 @@ def keyword_risk(text):
 
 def guest_profile(business_id, guest):
     with _db_lock, db() as conn:
+        cust = _customer_row(conn, business_id, guest)
         note = conn.execute("SELECT * FROM guest_notes WHERE business_id=? AND guest_number=?",
                             (business_id, guest)).fetchone()
+        if cust:
+            note = {"name": cust["name"], "tags": cust["tags"],
+                    "notes": cust["notes"], "vip": cust["vip"]}
         agg = conn.execute(
             """SELECT COUNT(*) total, MIN(created_at) first_seen, MAX(created_at) last_seen,
                AVG(risk) avg_risk, MAX(risk) max_risk FROM messages
@@ -301,6 +627,9 @@ def guest_profile(business_id, guest):
             (business_id, guest)).fetchone()
     d = dict(note) if note else {"business_id": business_id, "guest_number": guest,
                                   "name": "", "tags": "", "notes": "", "vip": 0}
+    if cust:
+        d.update({"customer_id": cust["id"], "email": cust["email"],
+                  "opt_in": cust["opt_in"], "source": cust["source"]})
     d.update({"total_messages": agg["total"], "first_seen": agg["first_seen"],
               "last_seen": agg["last_seen"],
               "avg_risk": round(agg["avg_risk"] or 0), "max_risk": agg["max_risk"],
@@ -531,6 +860,48 @@ def update_delivery(message_id, status, wa_message_id=None, error=None):
              str(error)[:500] if error else None, message_id))
 
 
+def send_whatsapp_template(phone_number_id, to, template="hello_world", language="en_US"):
+    to = _digits(to)
+    if not phone_number_id:
+        raise WhatsAppError("No WhatsApp phone_number_id configured for this business")
+    if not to:
+        raise WhatsAppError("Recipient number is empty")
+    if not WHATSAPP_TOKEN and not USE_SURROGATE:
+        raise WhatsAppError("WHATSAPP_TOKEN is not set in Render Environment", code="190", http_status=401)
+    body = {"messaging_product": "whatsapp", "recipient_type": "individual", "to": to,
+            "type": "template",
+            "template": {"name": template or "hello_world",
+                         "language": {"code": language or "en_US"}}}
+    return _graph_request("POST", f"{phone_number_id}/messages", body)
+
+def deliver_template(biz, guest, template="hello_world", language="en_US"):
+    text = f"[Template sent: {template or 'hello_world'}]"
+    mid = store_message(biz["id"], guest, "manual", text, status="sending")
+    publish("manual_reply", biz["id"], {"guest": guest, "text": text, "message_id": mid,
+            "business_name": biz["name"], "role": "manual", "status": "sending",
+            "template": template})
+    try:
+        resp = send_whatsapp_template(biz["phone_number_id"], guest, template, language)
+        wamid = ((resp.get("messages") or [{}])[0]).get("id")
+        update_delivery(mid, "sent", wa_message_id=wamid)
+        _record_token_result(True, biz["phone_number_id"])
+        publish("delivery_update", biz["id"], {"guest": guest, "message_id": mid,
+                "status": "sent", "wa_message_id": wamid, "kind": "template",
+                "business_name": biz["name"]})
+        return {"ok": True, "status": "sent", "message_id": mid, "wa_message_id": wamid}
+    except WhatsAppError as exc:
+        update_delivery(mid, "failed", error=exc)
+        if exc.is_auth:
+            _record_token_result(False, biz["phone_number_id"], exc)
+            publish("token_health", biz["id"], {"status": "invalid",
+                    "error_code": exc.code, "error_message": str(exc),
+                    "fix_steps": TOKEN_FIX_STEPS, "business_name": biz["name"]})
+        publish("delivery_update", biz["id"], {"guest": guest, "message_id": mid,
+                "status": "failed", "error_code": exc.code, "error_message": str(exc),
+                "kind": "template", "business_name": biz["name"]})
+        return {"ok": False, "status": "failed", "message_id": mid,
+                "error_code": exc.code, "error": str(exc)}
+
 def deliver_outgoing(biz, guest, message_id, text, kind="reply"):
     """Attempt WhatsApp delivery for an already-stored outgoing message.
     Updates status/wamid/error, publishes delivery_update, returns result dict.
@@ -575,6 +946,12 @@ def prepare_guest_message(phone_number_id, guest, text):
     manual_mode = paused or not biz["ai_enabled"]
     print(f"MSG biz={biz['name']} (id={biz['id']}) guest=+{guest} "
           f"manual_mode={manual_mode}: {text[:120]}", flush=True)
+    cust, cust_created = upsert_customer(biz["id"], guest, source="whatsapp",
+                                         count_message=True)
+    if cust_created:
+        publish("customer_created", biz["id"], {"guest": guest, "customer": cust,
+                "business_name": biz["name"]})
+    maybe_auto_assign(biz["id"], guest)
     mid = store_message(biz["id"], guest, "user", text, manual_mode=manual_mode)
     # Publish immediately, before any AI analysis, so dashboards never wait.
     publish("guest_message", biz["id"], {"guest": guest, "text": text, "message_id": mid,
@@ -617,6 +994,7 @@ def process_guest_analysis(ctx):
     # Risk lives on the guest message itself: one row = one alert, no double count,
     # and it works identically in AI mode and manual mode.
     update_message_risk(mid, risk, issue)
+    upsert_customer(biz["id"], guest, source="whatsapp", risk=risk)
     publish("risk_update", biz["id"], {"guest": guest, "message_id": mid, "risk": risk,
             "issue": issue, "business_name": biz["name"], "manual_mode": manual_mode})
 
@@ -706,18 +1084,24 @@ def _sign(payload_b64):
     return _b64e(hmac.new(SESSION_SECRET.encode(), payload_b64.encode(),
                           hashlib.sha256).digest())
 
-def create_session(role, business_id=None, username=""):
+def create_session(role, business_id=None, username="", member_id=None):
     """Stateless signed session: survives redeploy/DB reset on free tier.
     Business sessions embed token_version so password reset/change/disable
     (which bump it) invalidate old tokens immediately."""
     ver = 1
     if role == "business":
         with _db_lock, db() as conn:
-            row = conn.execute(
-                "SELECT token_version FROM business_users WHERE username=? AND business_id=?",
-                (username, business_id)).fetchone()
+            if member_id:
+                row = conn.execute(
+                    "SELECT token_version FROM team_members WHERE id=? AND business_id=?",
+                    (member_id, business_id)).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT token_version FROM business_users WHERE username=? AND business_id=?",
+                    (username, business_id)).fetchone()
             ver = (row["token_version"] if row and row["token_version"] else 1)
     payload = {"role": role, "business_id": business_id, "username": username,
+               "member_id": member_id,
                "exp": time.time() + 7 * 24 * 3600, "ver": ver,
                "jti": secrets.token_hex(8)}
     body = _b64e(json.dumps(payload, separators=(",", ":")).encode())
@@ -737,10 +1121,16 @@ def get_session(token):
                 return None
             if sess.get("role") == "business":
                 with _db_lock, db() as conn:
-                    user = conn.execute(
-                        "SELECT is_active, token_version FROM business_users "
-                        "WHERE username=? AND business_id=?",
-                        (sess.get("username"), sess.get("business_id"))).fetchone()
+                    if sess.get("member_id"):
+                        user = conn.execute(
+                            "SELECT is_active, token_version FROM team_members "
+                            "WHERE id=? AND business_id=?",
+                            (sess.get("member_id"), sess.get("business_id"))).fetchone()
+                    else:
+                        user = conn.execute(
+                            "SELECT is_active, token_version FROM business_users "
+                            "WHERE username=? AND business_id=?",
+                            (sess.get("username"), sess.get("business_id"))).fetchone()
                 if not user or not user["is_active"]:
                     return None
                 if int(sess.get("ver") or 1) != int(user["token_version"] or 1):
@@ -797,7 +1187,8 @@ def business_login_info(conn, business_id):
 # ---------------------------------------------------------------- admin API
 
 BIZ_FIELDS = ["name", "type", "phone_number_id", "manager_number", "menu",
-              "hours", "location", "policies", "tone", "ai_enabled", "quick_replies"]
+              "hours", "location", "policies", "tone", "ai_enabled", "quick_replies",
+              "logo", "brand_color"]
 
 
 def admin_stats(business_id=None):
@@ -846,7 +1237,7 @@ def admin_stats(business_id=None):
             "alerts_today":alerts,"alerts_yesterday":alerts_y,"ai_replies_today":ai_replies,
             "manual_today":manual,"unresolved_alerts":unresolved,"avg_risk":round(avg or 0),
             "paused_guests":paused,"risk_distribution":dist,"by_business":by_biz,
-            "recent_alerts":recent_alerts,
+            "recent_alerts":recent_alerts, **customer_stats(business_id),
             "env":{"WHATSAPP_TOKEN":bool(WHATSAPP_TOKEN),"GROQ_API_KEY":bool(GROQ_API_KEY),
                    "VERIFY_TOKEN":bool(VERIFY_TOKEN),"ADMIN_PASSWORD":ADMIN_PASSWORD!="servewisely-admin",
                    "PHONE_NUMBER_ID":bool(SEED_PHONE_NUMBER_ID),"MANAGER_NUMBER":bool(SEED_MANAGER_NUMBER)}}
@@ -869,7 +1260,16 @@ def admin_conversations(business_id=None, reader='admin'):
             note=conn.execute("SELECT name,tags,vip FROM guest_notes WHERE business_id=? AND guest_number=?",(r["business_id"],r["guest_number"])).fetchone()
             rd=conn.execute("SELECT last_read_at FROM guest_reads WHERE business_id=? AND guest_number=? AND reader=?",(r["business_id"],r["guest_number"],reader)).fetchone()
             unread=conn.execute("SELECT COUNT(*) c FROM messages WHERE business_id=? AND guest_number=? AND role='user' AND (? IS NULL OR created_at>?)",(r["business_id"],r["guest_number"],rd["last_read_at"] if rd else None,rd["last_read_at"] if rd else None)).fetchone()["c"]
+            asg=conn.execute("SELECT * FROM chat_assignments WHERE business_id=? AND guest_number=?",(r["business_id"],r["guest_number"])).fetchone()
+            last_actor=conn.execute("SELECT author_name,author_key,role FROM messages WHERE business_id=? AND guest_number=? AND role IN ('manual','note') ORDER BY id DESC LIMIT 1",(r["business_id"],r["guest_number"])).fetchone()
             out.append({"business_id":r["business_id"],"business_name":r["business_name"],
+                "assigned_key":asg["assigned_key"] if asg else None,
+                "assigned_name":asg["assigned_name"] if asg else "",
+                "chat_status":asg["status"] if asg else "open",
+                "priority":asg["priority"] if asg else "normal",
+                "labels":asg["labels"] if asg else "",
+                "last_actor_name":last_actor["author_name"] if last_actor else "",
+                "last_actor_key":last_actor["author_key"] if last_actor else "",
                 "guest_name":note["name"] if note else "","tags":note["tags"] if note else "",
                 "vip":bool(note["vip"]) if note else False,"unread":unread,
                 "guest_number":r["guest_number"],"msg_count":r["msg_count"],"max_risk":r["max_risk"],
@@ -879,6 +1279,22 @@ def admin_conversations(business_id=None, reader='admin'):
                 "last_at":last["created_at"] if last else "",
                 "needs_attention": bool(last and last["role"]=="user"),
                 "paused":bool(paused and paused["paused_until"]>time.time())})
+        seen = {(c["business_id"], c["guest_number"]) for c in out}
+        cust_rows = conn.execute(
+            "SELECT c.*, b.name AS business_name FROM customers c "
+            "LEFT JOIN businesses b ON b.id=c.business_id" +
+            (" WHERE c.business_id=?" if business_id else ""),
+            (business_id,) if business_id else ()).fetchall()
+        for c in cust_rows:
+            if (c["business_id"], c["phone"]) in seen:
+                continue
+            out.append({"business_id": c["business_id"], "business_name": c["business_name"],
+                "guest_name": c["name"], "tags": c["tags"], "vip": bool(c["vip"]),
+                "unread": 0, "guest_number": c["phone"], "msg_count": 0,
+                "max_risk": c["max_risk"], "latest_risk": c["last_risk"],
+                "latest_issue": None, "last_text": "New customer — start the conversation",
+                "last_role": "", "last_at": c["created_at"] or "",
+                "needs_attention": False, "paused": False, "is_new_customer": True})
     return out
 
 
@@ -901,6 +1317,523 @@ def admin_alerts(business_id=None, include_resolved=True):
             d["severity"]="critical" if (d["risk"] or 0)>=85 else "high"
             out.append(d)
     return out
+
+
+
+# ------------------------------------------------------------ customer APIs
+def _cust_filters(q):
+    return dict(q=q.get("q", [""])[0], tag=q.get("tag", [""])[0],
+                vip=(True if q.get("vip", [""])[0] == "1" else
+                     False if q.get("vip", [""])[0] == "0" else None),
+                opt_in=q.get("opt_in", [""])[0],
+                recent=q.get("recent", [""])[0] == "1",
+                high_risk=q.get("high_risk", [""])[0] == "1",
+                sort=q.get("sort", ["recent"])[0])
+
+def customer_detail(business_id, customer_id=None, phone=None):
+    with _db_lock, db() as conn:
+        if customer_id:
+            row = conn.execute("SELECT * FROM customers WHERE id=? AND business_id=?",
+                               (customer_id, business_id)).fetchone()
+        else:
+            row = _customer_row(conn, business_id, normalize_phone(phone) or phone or "")
+        if not row:
+            return None
+        d = customer_view(conn, row)
+        d["timeline"] = [dict(r) for r in conn.execute(
+            """SELECT id,role,text,risk,issue,status,created_at FROM messages
+               WHERE business_id=? AND guest_number=? AND role!='alert'
+               ORDER BY id DESC LIMIT 30""", (business_id, d["phone"])).fetchall()]
+        d["alerts"] = [dict(r) for r in conn.execute(
+            """SELECT id,text,risk,issue,resolved,created_at FROM messages
+               WHERE business_id=? AND guest_number=? AND risk>=60
+               ORDER BY id DESC LIMIT 20""", (business_id, d["phone"])).fetchall()]
+        return d
+
+def customer_post(business_id, path, data):
+    """Shared portal/admin customer mutations. business_id already scoped
+    by caller (portal: session; admin: chosen business). Returns (code, obj)."""
+    if not business_id:
+        return 400, {"error": "Choose a business first"}
+    with _db_lock, db() as conn:
+        biz_row = conn.execute("SELECT * FROM businesses WHERE id=?", (business_id,)).fetchone()
+    if not biz_row:
+        return 404, {"error": "business not found"}
+    biz = dict(biz_row)
+    if path.endswith("/customers/create") or path.endswith("/customers/update"):
+        phone = normalize_phone(data.get("phone") or data.get("guest") or "")
+        if not phone:
+            return 400, {"error": "Enter a valid WhatsApp number with country code, e.g. 9715… (UAE numbers starting 05… also work)"}
+        email = str(data.get("email") or "").strip()
+        if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            return 400, {"error": "Email address looks invalid"}
+        if path.endswith("/create"):
+            with _db_lock, db() as conn:
+                exists = _customer_row(conn, business_id, phone)
+            if exists:
+                return 409, {"error": f"Customer +{phone} already exists in your list",
+                             "customer": customer_detail(business_id, phone=phone)}
+        cust, created = upsert_customer(
+            business_id, phone, name=str(data.get("name") or "")[:80], email=email[:120],
+            tags=str(data.get("tags") or "")[:300], notes=str(data.get("notes") or "")[:3000],
+            vip=bool(data.get("vip")) if "vip" in data else None,
+            opt_in=data.get("opt_in") if data.get("opt_in") in ("yes", "no", "unknown") else None,
+            source=data.get("source") or "manual")
+        # explicit clears on update
+        if path.endswith("/update"):
+            with _db_lock, db() as conn:
+                conn.execute(
+                    "UPDATE customers SET name=?,email=?,tags=?,notes=? WHERE id=?",
+                    (str(data.get("name") or "")[:80], email[:120],
+                     str(data.get("tags") or "")[:300],
+                     str(data.get("notes") or "")[:3000], cust["id"]))
+                _sync_guest_note(conn, business_id, phone, str(data.get("name") or "")[:80],
+                                 str(data.get("tags") or "")[:300],
+                                 str(data.get("notes") or "")[:3000], cust["vip"])
+        publish("customer_updated", business_id, {"guest": phone, "created": created})
+        return 200, {"ok": True, "created": created,
+                     "customer": customer_detail(business_id, phone=phone)}
+    if path.endswith("/customers/delete"):
+        with _db_lock, db() as conn:
+            cur = conn.execute("DELETE FROM customers WHERE id=? AND business_id=?",
+                               (data.get("id"), business_id))
+            if cur.rowcount == 0:
+                return 404, {"error": "customer not found"}
+        publish("customer_updated", business_id, {"deleted": data.get("id")})
+        return 200, {"ok": True}
+    if path.endswith("/customers/import"):
+        rows = data.get("rows") or []
+        if not isinstance(rows, list) or not rows:
+            return 400, {"error": "No rows to import"}
+        if len(rows) > 5000:
+            return 400, {"error": "Import limit is 5,000 customers at a time"}
+        result = import_customers(business_id, rows)
+        publish("customer_updated", business_id, {"import": result})
+        return 200, {"ok": True, **result}
+    if path.endswith("/start-chat"):
+        phone = normalize_phone(data.get("phone") or data.get("guest") or "")
+        if not phone:
+            return 400, {"error": "Enter a valid WhatsApp number with country code, e.g. 9715…"}
+        cust, created = upsert_customer(business_id, phone,
+                                        name=str(data.get("name") or "")[:80],
+                                        source="manual")
+        detail = customer_detail(business_id, phone=phone)
+        publish("customer_updated", business_id, {"guest": phone, "created": created})
+        return 200, {"ok": True, "created": created, "customer": detail,
+                     "guest": phone, "within_24h": detail["within_24h"],
+                     "has_history": detail["msg_count"] > 0}
+    if path.endswith("/template-send"):
+        phone = normalize_phone(data.get("phone") or data.get("guest") or "")
+        if not phone:
+            return 400, {"error": "Enter a valid WhatsApp number with country code, e.g. 9715…"}
+        upsert_customer(business_id, phone, name=str(data.get("name") or "")[:80],
+                        source="manual")
+        result = deliver_template(biz, phone,
+                                  str(data.get("template") or "hello_world")[:80],
+                                  str(data.get("language") or "en_US")[:20])
+        return 200, {"ok": result["ok"], **result, "guest": phone}
+    return 404, {"error": "not found"}
+
+
+# ------------------------------------------------------------ team & assignment (v12)
+# Model: business_users row = Owner (all permissions). team_members rows =
+# staff logins for one business with granular permissions JSON.
+# Assignee key: "owner:<business_user_id>" | "member:<team_member_id>" | "admin".
+ALL_PERMISSIONS = ["inbox.view","inbox.reply","inbox.assign","inbox.pause_ai",
+    "customers.view","customers.edit","customers.import","customers.export",
+    "customers.delete","alerts.view","alerts.resolve","profile.view",
+    "profile.edit","team.view","team.manage","stats.view","settings.view"]
+PERMISSION_LABELS = {
+    "inbox.view":"View inbox chats","inbox.reply":"Reply to guests",
+    "inbox.assign":"Assign chats","inbox.pause_ai":"Pause / resume AI",
+    "customers.view":"View customers","customers.edit":"Add / edit customers",
+    "customers.import":"Import customers","customers.export":"Export customers",
+    "customers.delete":"Delete customers","alerts.view":"View Radar alerts",
+    "alerts.resolve":"Resolve Radar alerts","profile.view":"View business profile",
+    "profile.edit":"Edit business profile","team.view":"View team members",
+    "team.manage":"Add / manage team members","stats.view":"View overview & stats",
+    "settings.view":"View settings"}
+ROLE_PRESETS = {
+    "owner": ALL_PERMISSIONS,
+    "manager": [p for p in ALL_PERMISSIONS if p not in ("customers.delete",)],
+    "agent": ["inbox.view","inbox.reply","inbox.assign","customers.view",
+              "customers.edit","alerts.view","alerts.resolve","stats.view","profile.view"],
+    "viewer": ["inbox.view","customers.view","alerts.view","stats.view","profile.view"],
+    "custom": ["inbox.view"]}
+AVATAR_COLORS = ["#14d3a2","#38bdf8","#f59e0b","#f472b6","#a78bfa","#34d399","#fb7185","#60a5fa"]
+
+def clean_permissions(perms, role=None):
+    if perms is None and role in ROLE_PRESETS:
+        return list(ROLE_PRESETS[role])
+    if isinstance(perms, str):
+        try: perms = json.loads(perms)
+        except Exception: perms = []
+    return [p for p in ALL_PERMISSIONS if p in (perms or [])]
+
+def member_view(row, assigned_count=0):
+    d = dict(row); d.pop("password_hash", None)
+    d["permissions"] = clean_permissions(d.get("permissions"))
+    d["is_active"] = bool(d.get("is_active"))
+    d["assigned_chats"] = assigned_count
+    d["online"] = bool(d.get("last_active") and time.time() - float(d["last_active"]) < 120)
+    d["initials"] = "".join(w[0] for w in (d.get("name") or d.get("username") or "?").split()[:2]).upper()
+    d["assignee_key"] = f"member:{d['id']}"
+    return d
+
+def list_team(business_id):
+    with _db_lock, db() as conn:
+        owner = conn.execute("SELECT * FROM business_users WHERE business_id=? ORDER BY id LIMIT 1",
+                             (business_id,)).fetchone()
+        rows = conn.execute("SELECT * FROM team_members WHERE business_id=? ORDER BY id",
+                            (business_id,)).fetchall()
+        counts = {r["assigned_key"]: r["c"] for r in conn.execute(
+            "SELECT assigned_key, COUNT(*) c FROM chat_assignments WHERE business_id=? "
+            "AND assigned_key IS NOT NULL AND COALESCE(status,'open')!='resolved' "
+            "GROUP BY assigned_key", (business_id,)).fetchall()}
+        activity = [dict(r) for r in conn.execute(
+            "SELECT * FROM chat_events WHERE business_id=? ORDER BY id DESC LIMIT 30",
+            (business_id,)).fetchall()]
+    members = []
+    if owner:
+        members.append({"id": owner["id"], "business_id": business_id,
+            "name": owner["username"], "username": owner["username"], "role": "owner",
+            "permissions": list(ALL_PERMISSIONS), "is_active": bool(owner["is_active"]),
+            "last_login": owner["last_login"], "last_active": None, "online": False,
+            "avatar_color": "#14d3a2", "initials": (owner["username"][:2]).upper(),
+            "assigned_chats": counts.get(f"owner:{owner['id']}", 0),
+            "assignee_key": f"owner:{owner['id']}", "is_owner": True})
+    members += [member_view(r, counts.get(f"member:{r['id']}", 0)) for r in rows]
+    return {"members": members, "permissions": ALL_PERMISSIONS,
+            "permission_labels": PERMISSION_LABELS, "role_presets": ROLE_PRESETS,
+            "activity": activity}
+
+def actor_from_session(sess):
+    """Resolve portal session to actor with live permissions (never trust
+    permission snapshot alone; token_version + DB row checked in get_session)."""
+    if not sess: return None
+    if sess.get("role") == "admin":
+        return {"type":"admin","id":None,"key":"admin","name":"ServeWisely Admin",
+                "username":"admin","role":"admin","business_id":None,
+                "permissions":list(ALL_PERMISSIONS)}
+    bid, username = sess.get("business_id"), sess.get("username")
+    with _db_lock, db() as conn:
+        if sess.get("member_id"):
+            m = conn.execute("SELECT * FROM team_members WHERE id=? AND business_id=?",
+                             (sess["member_id"], bid)).fetchone()
+            if not m or not m["is_active"]: return None
+            return {"type":"member","id":m["id"],"key":f"member:{m['id']}",
+                    "name":m["name"],"username":m["username"],"role":m["role"],
+                    "business_id":bid,"permissions":clean_permissions(m["permissions"]),
+                    "avatar_color":m["avatar_color"]}
+        u = conn.execute("SELECT * FROM business_users WHERE username=? AND business_id=?",
+                         (username, bid)).fetchone()
+        if not u or not u["is_active"]: return None
+        return {"type":"owner","id":u["id"],"key":f"owner:{u['id']}",
+                "name":u["username"],"username":u["username"],"role":"owner",
+                "business_id":bid,"permissions":list(ALL_PERMISSIONS),
+                "avatar_color":"#14d3a2"}
+
+def has_perm(actor, perm):
+    return bool(actor and perm in actor.get("permissions", []))
+
+def touch_member_active(sess):
+    try:
+        if sess and sess.get("member_id"):
+            with _db_lock, db() as conn:
+                conn.execute("UPDATE team_members SET last_active=? WHERE id=?",
+                             (time.time(), sess["member_id"]))
+    except Exception:
+        pass
+
+def record_chat_event(business_id, guest, actor, event_type, detail=""):
+    actor = actor or {"type":"system","id":None,"name":"System","key":"system"}
+    with _db_lock, db() as conn:
+        cur = conn.execute(
+            "INSERT INTO chat_events (business_id,guest_number,actor_type,actor_id,"
+            "actor_name,event_type,detail,created_at) VALUES (?,?,?,?,?,?,?,?)",
+            (business_id, guest, actor.get("type"), actor.get("id"),
+             actor.get("name",""), event_type, detail, now_iso()))
+        eid = cur.lastrowid
+    publish("chat_event", business_id, {"guest":guest,"event_id":eid,
+        "event_type":event_type,"actor_name":actor.get("name",""),
+        "actor_key":actor.get("key"),"detail":detail})
+    return eid
+
+def assignment_view(conn, business_id, guest):
+    row = conn.execute("SELECT * FROM chat_assignments WHERE business_id=? AND guest_number=?",
+                       (business_id, guest)).fetchone()
+    if not row:
+        return {"business_id":business_id,"guest_number":guest,"assigned_key":None,
+                "assigned_name":"","status":"open","priority":"normal","labels":""}
+    return dict(row)
+
+def set_assignment(business_id, guest, assigned_key, actor, status=None,
+                   priority=None, labels=None, event=True):
+    # resolve assignee name
+    name = ""
+    if assigned_key:
+        with _db_lock, db() as conn:
+            if assigned_key.startswith("member:"):
+                m = conn.execute("SELECT name FROM team_members WHERE id=? AND business_id=?",
+                                 (assigned_key.split(":")[1], business_id)).fetchone()
+                if not m: return None, "Team member not found"
+                name = m["name"]
+            elif assigned_key.startswith("owner:"):
+                u = conn.execute("SELECT username FROM business_users WHERE id=? AND business_id=?",
+                                 (assigned_key.split(":")[1], business_id)).fetchone()
+                if not u: return None, "Owner account not found"
+                name = u["username"]
+            elif assigned_key == "admin":
+                name = "ServeWisely Admin"
+            else:
+                return None, "Invalid assignee"
+    with _db_lock, db() as conn:
+        cur = assignment_view(conn, business_id, guest)
+        new_status = status or cur.get("status") or "open"
+        new_priority = priority or cur.get("priority") or "normal"
+        new_labels = labels if labels is not None else cur.get("labels") or ""
+        conn.execute(
+            "INSERT INTO chat_assignments (business_id,guest_number,assigned_key,"
+            "assigned_name,assigned_by,assigned_at,status,priority,labels,updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(business_id,guest_number) DO UPDATE SET "
+            "assigned_key=excluded.assigned_key,assigned_name=excluded.assigned_name,"
+            "assigned_by=excluded.assigned_by,assigned_at=excluded.assigned_at,"
+            "status=excluded.status,priority=excluded.priority,labels=excluded.labels,"
+            "updated_at=excluded.updated_at",
+            (business_id, guest, assigned_key or None, name,
+             (actor or {}).get("name",""), now_iso(), new_status, new_priority,
+             new_labels, now_iso()))
+        view = assignment_view(conn, business_id, guest)
+    if event:
+        if assigned_key:
+            record_chat_event(business_id, guest, actor, "assigned",
+                              f"Assigned to {name} by {(actor or {}).get('name','')}")
+        else:
+            record_chat_event(business_id, guest, actor, "unassigned",
+                              f"Unassigned by {(actor or {}).get('name','')}")
+    publish("assignment_changed", business_id, {"guest":guest,"assignment":view})
+    return view, None
+
+def maybe_auto_assign(business_id, guest):
+    """On first guest message, apply business auto-assign rule.
+    NOTE: never call set_assignment while holding _db_lock (deadlock)."""
+    try:
+        pick_key = None
+        with _db_lock, db() as conn:
+            biz = conn.execute("SELECT auto_assign FROM businesses WHERE id=?",
+                               (business_id,)).fetchone()
+            existing = conn.execute("SELECT assigned_key FROM chat_assignments "
+                "WHERE business_id=? AND guest_number=?", (business_id, guest)).fetchone()
+            if existing and existing["assigned_key"]:
+                return
+            mode = (biz["auto_assign"] if biz else "off") or "off"
+            if mode == "owner":
+                u = conn.execute("SELECT id FROM business_users WHERE business_id=? ORDER BY id LIMIT 1",
+                                 (business_id,)).fetchone()
+                if u: pick_key = f"owner:{u['id']}"
+            elif mode == "round_robin":
+                members = conn.execute(
+                    "SELECT id,name FROM team_members WHERE business_id=? AND is_active=1 "
+                    "AND permissions LIKE '%inbox.view%' ORDER BY id", (business_id,)).fetchall()
+                if members:
+                    counts = {r["assigned_key"]: r["c"] for r in conn.execute(
+                        "SELECT assigned_key,COUNT(*) c FROM chat_assignments WHERE business_id=? "
+                        "AND COALESCE(status,'open')!='resolved' GROUP BY assigned_key",
+                        (business_id,)).fetchall()}
+                    pick = min(members, key=lambda m: counts.get(f"member:{m['id']}", 0))
+                    pick_key = f"member:{pick['id']}"
+        if pick_key:
+            set_assignment(business_id, guest, pick_key,
+                           {"type":"system","name":"Auto-assign","key":"system"})
+    except Exception as exc:
+        print("AUTO ASSIGN ERROR:", repr(exc), flush=True)
+
+def chat_meta(business_id, guest):
+    with _db_lock, db() as conn:
+        assignment = assignment_view(conn, business_id, guest)
+        events = [dict(r) for r in conn.execute(
+            "SELECT * FROM chat_events WHERE business_id=? AND guest_number=? ORDER BY id",
+            (business_id, guest)).fetchall()]
+    return {"assignment": assignment, "events": events,
+            "members": list_team(business_id)["members"]}
+
+def team_post(business_id, path, data, actor):
+    """Team CRUD shared by portal (team.manage) and admin. Returns (code,obj)."""
+    if not business_id:
+        return 400, {"error":"Choose a business first"}
+    if path.endswith("/team/create"):
+        name = str(data.get("name") or "").strip()[:80]
+        if not name:
+            return 400, {"error":"Member name is required"}
+        role = data.get("role") if data.get("role") in ROLE_PRESETS else "agent"
+        perms = clean_permissions(data.get("permissions"), role)
+        username = str(data.get("username") or "").strip().lower()
+        with _db_lock, db() as conn:
+            if not username:
+                base = slugify(name); username = base; n = 2
+                while (conn.execute("SELECT 1 FROM team_members WHERE username=?", (username,)).fetchone()
+                       or conn.execute("SELECT 1 FROM business_users WHERE username=?", (username,)).fetchone()):
+                    username = f"{base}-{n}"; n += 1
+            if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,39}", username):
+                return 400, {"error":"Username: 3-40 chars, letters/numbers/._- only"}
+            if (conn.execute("SELECT 1 FROM team_members WHERE username=?", (username,)).fetchone()
+                    or conn.execute("SELECT 1 FROM business_users WHERE username=?", (username,)).fetchone()):
+                return 409, {"error":"That username is already taken"}
+            password = str(data.get("password") or "") or gen_password()
+            if len(password) < 8:
+                return 400, {"error":"Password must be at least 8 characters"}
+            color = data.get("avatar_color") if data.get("avatar_color") in AVATAR_COLORS else AVATAR_COLORS[secrets.randbelow(len(AVATAR_COLORS))]
+            cur = conn.execute(
+                "INSERT INTO team_members (business_id,name,username,password_hash,role,"
+                "permissions,is_active,avatar_color,created_at,token_version) "
+                "VALUES (?,?,?,?,?,?,1,?,?,1)",
+                (business_id, name, username, hash_password(password), role,
+                 json.dumps(perms), color, now_iso()))
+            mid = cur.lastrowid
+        print(f"TEAM MEMBER CREATED business_id={business_id} username={username} role={role} by={(actor or {}).get('name')}", flush=True)
+        return 200, {"ok":True,"id":mid,"username":username,"password":password,
+                     "name":name,"role":role,"permissions":perms,"portal_path":"/portal"}
+    if path.endswith("/team/update"):
+        mid = data.get("id")
+        with _db_lock, db() as conn:
+            m = conn.execute("SELECT * FROM team_members WHERE id=? AND business_id=?",
+                             (mid, business_id)).fetchone()
+            if not m: return 404, {"error":"member not found"}
+            role = data.get("role") if data.get("role") in ROLE_PRESETS else m["role"]
+            perms = clean_permissions(data.get("permissions"), role) \
+                if "permissions" in data or "role" in data else clean_permissions(m["permissions"])
+            name = str(data.get("name") or m["name"]).strip()[:80] or m["name"]
+            conn.execute("UPDATE team_members SET name=?,role=?,permissions=? WHERE id=?",
+                         (name, role, json.dumps(perms), mid))
+        print(f"TEAM MEMBER UPDATED business_id={business_id} member_id={mid} role={role}", flush=True)
+        return 200, {"ok":True,"team":list_team(business_id)}
+    if path.endswith("/team/reset-password"):
+        mid = data.get("id")
+        password = str(data.get("password") or "") or gen_password()
+        if len(password) < 8:
+            return 400, {"error":"Password must be at least 8 characters"}
+        with _db_lock, db() as conn:
+            m = conn.execute("SELECT * FROM team_members WHERE id=? AND business_id=?",
+                             (mid, business_id)).fetchone()
+            if not m: return 404, {"error":"member not found"}
+            conn.execute("UPDATE team_members SET password_hash=?,is_active=1,"
+                         "token_version=COALESCE(token_version,1)+1 WHERE id=?",
+                         (hash_password(password), mid))
+        return 200, {"ok":True,"username":m["username"],"password":password,"portal_path":"/portal"}
+    if path.endswith("/team/toggle"):
+        mid = data.get("id"); active = 1 if data.get("is_active") else 0
+        with _db_lock, db() as conn:
+            cur = conn.execute("UPDATE team_members SET is_active=?,"
+                "token_version=COALESCE(token_version,1)+1 WHERE id=? AND business_id=?",
+                (active, mid, business_id))
+            if not cur.rowcount: return 404, {"error":"member not found"}
+        return 200, {"ok":True,"team":list_team(business_id)}
+    if path.endswith("/team/delete"):
+        mid = data.get("id")
+        with _db_lock, db() as conn:
+            cur = conn.execute("DELETE FROM team_members WHERE id=? AND business_id=?",
+                               (mid, business_id))
+            if not cur.rowcount: return 404, {"error":"member not found"}
+            conn.execute("UPDATE chat_assignments SET assigned_key=NULL,assigned_name='' "
+                         "WHERE business_id=? AND assigned_key=?", (business_id, f"member:{mid}"))
+        return 200, {"ok":True,"team":list_team(business_id)}
+    if path.endswith("/team/auto-assign"):
+        mode = data.get("auto_assign")
+        if mode not in ("off","round_robin","owner"):
+            return 400, {"error":"auto_assign must be off, round_robin or owner"}
+        with _db_lock, db() as conn:
+            conn.execute("UPDATE businesses SET auto_assign=? WHERE id=?", (mode, business_id))
+        publish("business_updated", business_id, {"auto_assign":mode})
+        return 200, {"ok":True,"auto_assign":mode}
+    return 404, {"error":"not found"}
+
+def chat_action(business_id, path, data, actor):
+    """Assignment/join/status/priority/note actions. Returns (code,obj)."""
+    guest = str(data.get("guest") or "")
+    if not guest:
+        return 400, {"error":"guest required"}
+    if path.endswith("/chat/assign"):
+        if not has_perm(actor, "inbox.assign"):
+            # members may assign to themselves if they can reply
+            if not (has_perm(actor,"inbox.reply") and data.get("assigned_key")==actor.get("key")):
+                return 403, {"error":"You do not have permission to assign chats (inbox.assign)"}
+        view, err = set_assignment(business_id, guest, data.get("assigned_key") or None, actor)
+        if err: return 400, {"error":err}
+        return 200, {"ok":True,"assignment":view,"meta":chat_meta(business_id, guest)}
+    if path.endswith("/chat/join"):
+        record_chat_event(business_id, guest, actor, "joined",
+                          f"{actor.get('name','')} joined the chat")
+        if data.get("assign_to_me"):
+            if has_perm(actor,"inbox.assign") or has_perm(actor,"inbox.reply"):
+                set_assignment(business_id, guest, actor.get("key"), actor)
+        publish("member_joined", business_id, {"guest":guest,"actor_name":actor.get("name"),
+                "actor_key":actor.get("key")})
+        return 200, {"ok":True,"meta":chat_meta(business_id, guest)}
+    if path.endswith("/chat/status"):
+        status = data.get("status"); priority = data.get("priority")
+        if status and status not in ("open","pending","resolved"):
+            return 400, {"error":"status must be open, pending or resolved"}
+        if priority and priority not in ("low","normal","high","urgent"):
+            return 400, {"error":"priority must be low, normal, high or urgent"}
+        with _db_lock, db() as conn:
+            cur = assignment_view(conn, business_id, guest)
+        view, err = set_assignment(business_id, guest, cur.get("assigned_key"), actor,
+                                   status=status, priority=priority,
+                                   labels=data.get("labels"), event=False)
+        if err: return 400, {"error":err}
+        if status:
+            record_chat_event(business_id, guest, actor, "status_changed",
+                ("✅ Marked resolved by " if status=="resolved" else f"Status → {status} by ")
+                + actor.get("name",""))
+        if priority:
+            record_chat_event(business_id, guest, actor, "priority_changed",
+                              f"Priority → {priority} by {actor.get('name','')}")
+        publish("assignment_changed", business_id, {"guest":guest,"assignment":view})
+        return 200, {"ok":True,"assignment":view,"meta":chat_meta(business_id, guest)}
+    if path.endswith("/chat/note"):
+        text = str(data.get("text") or "").strip()
+        if not text: return 400, {"error":"note text required"}
+        mid = store_message(business_id, guest, "note", text, status="internal",
+                            author=actor)
+        record_chat_event(business_id, guest, actor, "note",
+                          f"Internal note by {actor.get('name','')}")
+        publish("chat_event", business_id, {"guest":guest,"event_type":"note",
+                "actor_name":actor.get("name"),"message_id":mid,"text":text,"role":"note"})
+        return 200, {"ok":True,"message_id":mid}
+    return 404, {"error":"not found"}
+
+def portal_perm_for(path, method="GET"):
+    """Map portal API path to required permission (None = any logged-in)."""
+    rules = [
+        ("/portal/api/stats","stats.view"), ("/portal/api/conversations","inbox.view"),
+        ("/portal/api/unread","inbox.view"), ("/portal/api/search","inbox.view"),
+        ("/portal/api/guest/update","customers.edit"), ("/portal/api/guest","inbox.view"),
+        ("/portal/api/thread/export","inbox.view"), ("/portal/api/thread","inbox.view"),
+        ("/portal/api/chat/meta","inbox.view"), ("/portal/api/chat/assign","inbox.assign"),
+        ("/portal/api/chat/join","inbox.view"), ("/portal/api/chat/status","inbox.assign"),
+        ("/portal/api/chat/note","inbox.view"),
+        ("/portal/api/reply","inbox.reply"), ("/portal/api/retry","inbox.reply"),
+        ("/portal/api/start-chat","inbox.reply"), ("/portal/api/template-send","inbox.reply"),
+        ("/portal/api/pause","inbox.pause_ai"), ("/portal/api/resume","inbox.pause_ai"),
+        ("/portal/api/mark-read","inbox.view"),
+        ("/portal/api/alerts/resolve","alerts.resolve"), ("/portal/api/alerts","alerts.view"),
+        ("/portal/api/customers/export","customers.export"),
+        ("/portal/api/customers/import","customers.import"),
+        ("/portal/api/customers/delete","customers.delete"),
+        ("/portal/api/customers/create","customers.edit"),
+        ("/portal/api/customers/update","customers.edit"),
+        ("/portal/api/customers/detail","customers.view"),
+        ("/portal/api/customers","customers.view"),
+        ("/portal/api/profile/update","profile.edit"), ("/portal/api/profile","profile.view"),
+        ("/portal/api/team","team.view"),  # mutations checked separately (team.manage)
+        ("/portal/api/token-health","settings.view"),
+    ]
+    for prefix, perm in rules:
+        if path == prefix or path.startswith(prefix + "/"):
+            if prefix == "/portal/api/team" and method == "POST":
+                return "team.manage"
+            return perm
+    return None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1035,13 +1968,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/admin/api/settings":
             st = admin_stats()
             return self.send_json(200, {"env": st["env"], "verify_token_hint": (VERIFY_TOKEN[:4] + "…" if VERIFY_TOKEN else ""),
-                                        "webhook_path": "/webhook", "version": "7.0",
+                                        "webhook_path": "/webhook", "version": "12.0",
                                         "token_health": token_health()})
         if path == "/admin/api/export":
             kind = q.get("kind", ["businesses"])[0]
             fmt = q.get("format", ["json"])[0]
             with _db_lock, db() as conn:
-                if kind == "conversations":
+                if kind == "customers":
+                    rows = list_customers(bid)
+                elif kind == "conversations":
                     rows = [dict(r) for r in conn.execute(
                         "SELECT m.*, b.name AS business_name FROM messages m LEFT JOIN businesses b ON b.id=m.business_id ORDER BY m.id").fetchall()]
                 else:
@@ -1058,6 +1993,7 @@ class Handler(BaseHTTPRequestHandler):
                 for r in rows:
                     d = dict(r)
                     d["login"] = business_login_info(conn, d["id"])
+                    d["team_count"] = conn.execute("SELECT COUNT(*) c FROM team_members WHERE business_id=?",(d["id"],)).fetchone()["c"]
                     out.append(d)
             return self.send_json(200, out)
         if path == "/admin/api/conversations":
@@ -1095,6 +2031,26 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, [dict(r) for r in rows])
         if path == "/admin/api/alerts":
             return self.send_json(200, admin_alerts(bid))
+        if path == "/admin/api/team":
+            if not bid: return self.send_json(400, {"error":"Choose a business first"})
+            return self.send_json(200, list_team(bid))
+        if path == "/admin/api/chat/meta":
+            if not bid: return self.send_json(400, {"error":"Choose a business first"})
+            return self.send_json(200, chat_meta(bid, q.get("guest",[""])[0]))
+        if path == "/admin/api/customers":
+            return self.send_json(200, {"customers": list_customers(bid, **_cust_filters(q)),
+                                        "stats": customer_stats(bid)})
+        if path == "/admin/api/customers/detail":
+            bid2 = bid
+            if not bid2:
+                return self.send_json(400, {"error": "Choose a business first"})
+            d = customer_detail(bid2, q.get("id", [None])[0], q.get("phone", [""])[0])
+            return self.send_json(200 if d else 404, d or {"error": "customer not found"})
+        if path == "/admin/api/customers/export":
+            custs = list_customers(bid, **_cust_filters(q))
+            if q.get("format", ["csv"])[0] == "json":
+                return self.send_json(200, custs)
+            return self.send_bytes(200, customers_csv(custs), "text/csv; charset=utf-8")
         return self.send_json(404, {"error": "not found"})
 
     # POST / PUT / DELETE --------------------------------------------------
@@ -1155,6 +2111,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def admin_post(self, path, data):
         try:
+            _actor = {"type":"admin","id":None,"key":"admin","name":"ServeWisely Admin",
+                      "username":"admin","role":"admin","permissions":list(ALL_PERMISSIONS)}
+            if path.startswith("/admin/api/team/"):
+                bid = data.get("business_id") or data.get("id_business")
+                code, obj = team_post(int(bid) if str(bid).isdigit() else None, path, data, _actor)
+                return self.send_json(code, obj)
+            if path.startswith("/admin/api/chat/"):
+                bid = data.get("business_id")
+                code, obj = chat_action(int(bid) if str(bid).isdigit() else None, path, data, _actor)
+                return self.send_json(code, obj)
+            if path.startswith("/admin/api/customers/") or path in (
+                    "/admin/api/start-chat", "/admin/api/template-send"):
+                bid = data.get("business_id") or data.get("id_business")
+                code, obj = customer_post(int(bid) if str(bid).isdigit() else None, path, data)
+                return self.send_json(code, obj)
             if path == "/admin/api/retry":
                 with _db_lock, db() as conn:
                     msg = conn.execute("SELECT * FROM messages WHERE id=?", (data.get("message_id"),)).fetchone()
@@ -1169,17 +2140,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"ok": True})
             if path == "/admin/api/guest/update":
                 bid, guest = data.get("business_id"), data.get("guest", "")
-                with _db_lock, db() as conn:
-                    conn.execute(
-                        """INSERT INTO guest_notes VALUES (?,?,?,?,?,?,?)
-                           ON CONFLICT(business_id,guest_number) DO UPDATE SET
-                           name=excluded.name,tags=excluded.tags,notes=excluded.notes,
-                           vip=excluded.vip,updated_at=excluded.updated_at""",
-                        (bid, guest, str(data.get("name",""))[:80], str(data.get("tags",""))[:200],
-                         str(data.get("notes",""))[:2000], 1 if data.get("vip") else 0, now_iso()))
+                upsert_customer(bid, guest, name=str(data.get("name",""))[:80],
+                                tags=str(data.get("tags",""))[:300],
+                                notes=str(data.get("notes",""))[:3000],
+                                vip=bool(data.get("vip")), source="manual")
                 publish("guest_updated", bid, {"guest": guest})
                 return self.send_json(200, {"ok": True, "profile": guest_profile(bid, guest)})
             if path == "/admin/api/businesses":
+                ok, err = validate_logo(data.get("logo", ""))
+                if not ok:
+                    return self.send_json(400, {"error": err})
+                data["brand_color"] = validate_color(data.get("brand_color"))
                 vals = [data.get(f, "") for f in BIZ_FIELDS]
                 vals[BIZ_FIELDS.index("ai_enabled")] = 1 if data.get("ai_enabled", True) else 0
                 with _db_lock, db() as conn:
@@ -1189,6 +2160,10 @@ class Handler(BaseHTTPRequestHandler):
                     bid = cur.lastrowid
                 return self.send_json(200, {"ok": True, "id": bid})
             if path == "/admin/api/businesses/update":
+                ok, err = validate_logo(data.get("logo", ""))
+                if not ok:
+                    return self.send_json(400, {"error": err})
+                data["brand_color"] = validate_color(data.get("brand_color"))
                 bid = data.get("id")
                 sets = ",".join(f"{f}=?" for f in BIZ_FIELDS)
                 vals = [data.get(f, "") for f in BIZ_FIELDS]
@@ -1200,6 +2175,7 @@ class Handler(BaseHTTPRequestHandler):
                 with _db_lock, db() as conn:
                     conn.execute("DELETE FROM sessions WHERE business_id=?", (data.get("id"),))
                     conn.execute("DELETE FROM business_users WHERE business_id=?", (data.get("id"),))
+                    conn.execute("DELETE FROM customers WHERE business_id=?", (data.get("id"),))
                     conn.execute("DELETE FROM businesses WHERE id=?", (data.get("id"),))
                 return self.send_json(200, {"ok": True})
             if path == "/admin/api/businesses/duplicate":
@@ -1295,9 +2271,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not biz:
                     return self.send_json(404, {"error": "business not found"})
                 biz = dict(biz)
-                mid = store_message(bid, guest, "manual", text, status="sending")
+                upsert_customer(bid, guest, source="manual")
+                mid = store_message(bid, guest, "manual", text, status="sending", author=_actor)
+                record_chat_event(bid, guest, _actor, "replied", f"{_actor['name']} replied")
                 publish("manual_reply", bid, {"guest": guest, "text": text, "message_id": mid,
                         "business_name": biz["name"], "role": "manual", "by": "admin",
+                        "author_name": _actor["name"], "author_key": "admin",
                         "status": "sending"})
                 result = deliver_outgoing(biz, guest, mid, text, kind="manual_reply")
                 print("MANUAL REPLY", result["status"], biz["name"], "to", guest, flush=True)
@@ -1309,13 +2288,15 @@ class Handler(BaseHTTPRequestHandler):
                     conn.execute(
                         "INSERT OR REPLACE INTO paused_guests VALUES (?,?,?)",
                         (bid, guest, time.time() + hours * 3600))
-                publish("pause_changed", bid, {"guest": guest if 'guest' in dir() else data.get("guest",""), "paused": True})
+                record_chat_event(bid, data.get("guest",""), actor if 'actor' in dir() else _actor, "ai_paused", f"AI paused by {(actor if 'actor' in dir() else _actor)['name']}")
+                publish("pause_changed", bid, {"guest": data.get("guest",""), "paused": True})
                 return self.send_json(200, {"ok": True, "paused": True})
             if path == "/admin/api/resume":
                 with _db_lock, db() as conn:
                     conn.execute(
                         "DELETE FROM paused_guests WHERE business_id=? AND guest_number=?",
                         (data.get("business_id"), data.get("guest", "")))
+                record_chat_event(data.get("business_id"), data.get("guest",""), _actor, "ai_resumed", f"AI resumed by {_actor['name']}")
                 publish("pause_changed", data.get("business_id"), {"guest": data.get("guest",""), "paused": False})
                 return self.send_json(200, {"ok": True, "paused": False})
         except urllib.error.HTTPError as exc:
@@ -1336,28 +2317,46 @@ class Handler(BaseHTTPRequestHandler):
         ip = self.client_ip()
         if login_rate_limited(username, ip):
             return self.send_json(429, {"error": "Too many failed attempts. Try again in 10 minutes."})
+        member = None
         with _db_lock, db() as conn:
             user = conn.execute("SELECT * FROM business_users WHERE username=?", (username,)).fetchone()
+            if not user:
+                member = conn.execute("SELECT * FROM team_members WHERE username=?", (username,)).fetchone()
+            acct = user or member
             biz = None
-            if user:
+            if acct:
                 biz = conn.execute("SELECT id,name,type FROM businesses WHERE id=?",
-                                   (user["business_id"],)).fetchone()
-        if not user or not check_password(password, user["password_hash"]):
+                                   (acct["business_id"],)).fetchone()
+        if not acct or not check_password(password, acct["password_hash"]):
             record_login_fail(username, ip)
             return self.send_json(401, {"error": "Wrong username or password"})
-        if not user["is_active"]:
-            return self.send_json(403, {"error": "This login is disabled. Please contact ServeWisely."})
+        if not acct["is_active"]:
+            return self.send_json(403, {"error": "This login is disabled. Please contact your business owner."})
         clear_login_fails(username, ip)
         with _db_lock, db() as conn:
-            conn.execute("UPDATE business_users SET last_login=? WHERE id=?", (now_iso(), user["id"]))
-        print(f"PORTAL LOGIN username={username} business_id={user['business_id']}", flush=True)
-        return self.send_json(200, {"ok": True,
-                                    "token": create_session("business", user["business_id"], username),
+            if member:
+                conn.execute("UPDATE team_members SET last_login=?,last_active=? WHERE id=?",
+                             (now_iso(), time.time(), member["id"]))
+            else:
+                conn.execute("UPDATE business_users SET last_login=? WHERE id=?", (now_iso(), user["id"]))
+        print(f"PORTAL LOGIN username={username} business_id={acct['business_id']} member={bool(member)}", flush=True)
+        token = create_session("business", acct["business_id"], username,
+                               member_id=member["id"] if member else None)
+        sess = get_session(token)
+        return self.send_json(200, {"ok": True, "token": token,
                                     "username": username,
+                                    "actor": actor_from_session(sess),
                                     "business": dict(biz) if biz else None})
 
     def portal_get(self, path, q, sess):
         bid = sess["business_id"]
+        actor = actor_from_session(sess)
+        if not actor:
+            return self.send_json(401, {"error": "unauthorized"})
+        touch_member_active(sess)
+        perm = portal_perm_for(path, "GET")
+        if perm and not has_perm(actor, perm):
+            return self.send_json(403, {"error": f"You do not have permission: {PERMISSION_LABELS.get(perm,perm)} ({perm})"})
         if path == "/portal/api/me":
             with _db_lock, db() as conn:
                 biz = conn.execute("SELECT * FROM businesses WHERE id=?", (bid,)).fetchone()
@@ -1365,7 +2364,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(404, {"error": "business not found"})
             d = dict(biz)
             d.pop("phone_number_id", None)
-            return self.send_json(200, {"username": sess["username"], "business": d})
+            return self.send_json(200, {"username": sess["username"], "business": d,
+                                        "actor": actor, "permissions": actor["permissions"],
+                                        "permission_labels": PERMISSION_LABELS,
+                                        "role_presets": ROLE_PRESETS})
         if path == "/portal/api/stats":
             return self.send_json(200, admin_stats(bid))
         if path == "/portal/api/conversations":
@@ -1411,11 +2413,44 @@ class Handler(BaseHTTPRequestHandler):
             d = dict(biz)
             d.pop("phone_number_id", None)
             return self.send_json(200, d)
+        if path == "/portal/api/team":
+            return self.send_json(200, list_team(bid))
+        if path == "/portal/api/chat/meta":
+            return self.send_json(200, chat_meta(bid, q.get("guest",[""])[0]))
+        if path == "/portal/api/customers":
+            return self.send_json(200, {"customers": list_customers(bid, **_cust_filters(q)),
+                                        "stats": customer_stats(bid)})
+        if path == "/portal/api/customers/detail":
+            d = customer_detail(bid, q.get("id", [None])[0], q.get("phone", [""])[0])
+            return self.send_json(200 if d else 404, d or {"error": "customer not found"})
+        if path == "/portal/api/customers/export":
+            custs = list_customers(bid, **_cust_filters(q))
+            if q.get("format", ["csv"])[0] == "json":
+                return self.send_json(200, custs)
+            return self.send_bytes(200, customers_csv(custs), "text/csv; charset=utf-8")
         return self.send_json(404, {"error": "not found"})
 
     def portal_post(self, path, data, sess):
         bid = sess["business_id"]  # always from session, never from client
+        actor = actor_from_session(sess)
+        if not actor:
+            return self.send_json(401, {"error": "unauthorized"})
+        touch_member_active(sess)
+        perm = portal_perm_for(path, "POST")
+        # chat/assign has self-assign exception inside chat_action
+        if perm and path != "/portal/api/chat/assign" and not has_perm(actor, perm):
+            return self.send_json(403, {"error": f"You do not have permission: {PERMISSION_LABELS.get(perm,perm)} ({perm})"})
         try:
+            if path.startswith("/portal/api/team/"):
+                code, obj = team_post(bid, path, data, actor)
+                return self.send_json(code, obj)
+            if path.startswith("/portal/api/chat/"):
+                code, obj = chat_action(bid, path, data, actor)
+                return self.send_json(code, obj)
+            if path.startswith("/portal/api/customers/") or path in (
+                    "/portal/api/start-chat", "/portal/api/template-send"):
+                code, obj = customer_post(bid, path, data)
+                return self.send_json(code, obj)
             if path == "/portal/api/retry":
                 with _db_lock, db() as conn:
                     msg = conn.execute("SELECT * FROM messages WHERE id=? AND business_id=?",
@@ -1430,14 +2465,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"ok": True})
             if path == "/portal/api/guest/update":
                 guest = data.get("guest", "")
-                with _db_lock, db() as conn:
-                    conn.execute(
-                        """INSERT INTO guest_notes VALUES (?,?,?,?,?,?,?)
-                           ON CONFLICT(business_id,guest_number) DO UPDATE SET
-                           name=excluded.name,tags=excluded.tags,notes=excluded.notes,
-                           vip=excluded.vip,updated_at=excluded.updated_at""",
-                        (bid, guest, str(data.get("name",""))[:80], str(data.get("tags",""))[:200],
-                         str(data.get("notes",""))[:2000], 1 if data.get("vip") else 0, now_iso()))
+                upsert_customer(bid, guest, name=str(data.get("name",""))[:80],
+                                tags=str(data.get("tags",""))[:300],
+                                notes=str(data.get("notes",""))[:3000],
+                                vip=bool(data.get("vip")), source="manual")
                 publish("guest_updated", bid, {"guest": guest})
                 return self.send_json(200, {"ok": True, "profile": guest_profile(bid, guest)})
             if path == "/portal/api/reply":
@@ -1447,9 +2478,12 @@ class Handler(BaseHTTPRequestHandler):
                 with _db_lock, db() as conn:
                     biz = conn.execute("SELECT * FROM businesses WHERE id=?", (bid,)).fetchone()
                 biz = dict(biz)
-                mid = store_message(bid, guest, "manual", text, status="sending")
+                upsert_customer(bid, guest, source="manual")
+                mid = store_message(bid, guest, "manual", text, status="sending", author=actor)
+                record_chat_event(bid, guest, actor, "replied", f"{actor['name']} replied")
                 publish("manual_reply", bid, {"guest": guest, "text": text, "message_id": mid,
                         "business_name": biz["name"], "role": "manual", "by": "portal",
+                        "author_name": actor["name"], "author_key": actor["key"],
                         "status": "sending"})
                 result = deliver_outgoing(biz, guest, mid, text, kind="manual_reply")
                 print("PORTAL MANUAL REPLY", result["status"], biz["name"], "to", guest, flush=True)
@@ -1459,12 +2493,14 @@ class Handler(BaseHTTPRequestHandler):
                 with _db_lock, db() as conn:
                     conn.execute("INSERT OR REPLACE INTO paused_guests VALUES (?,?,?)",
                                  (bid, data.get("guest", ""), time.time() + hours * 3600))
-                publish("pause_changed", bid, {"guest": guest if 'guest' in dir() else data.get("guest",""), "paused": True})
+                record_chat_event(bid, data.get("guest",""), actor if 'actor' in dir() else _actor, "ai_paused", f"AI paused by {(actor if 'actor' in dir() else _actor)['name']}")
+                publish("pause_changed", bid, {"guest": data.get("guest",""), "paused": True})
                 return self.send_json(200, {"ok": True, "paused": True})
             if path == "/portal/api/resume":
                 with _db_lock, db() as conn:
                     conn.execute("DELETE FROM paused_guests WHERE business_id=? AND guest_number=?",
                                  (bid, data.get("guest", "")))
+                record_chat_event(bid, data.get("guest",""), actor, "ai_resumed", f"AI resumed by {actor['name']}")
                 publish("pause_changed", bid, {"guest": data.get("guest",""), "paused": False})
                 return self.send_json(200, {"ok": True, "paused": False})
             if path == "/portal/api/alerts/resolve":
@@ -1478,7 +2514,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"ok": True})
             if path == "/portal/api/profile/update":
                 safe = ["name", "type", "manager_number", "menu", "hours",
-                        "location", "policies", "tone", "ai_enabled", "quick_replies"]
+                        "location", "policies", "tone", "ai_enabled", "quick_replies",
+                        "logo", "brand_color"]
+                if "logo" in data:
+                    ok, err = validate_logo(data.get("logo", ""))
+                    if not ok:
+                        return self.send_json(400, {"error": err})
+                if "brand_color" in data:
+                    data["brand_color"] = validate_color(data.get("brand_color"))
                 # phone_number_id intentionally not editable here
                 sets, vals = [], []
                 for f in safe:
@@ -1498,17 +2541,23 @@ class Handler(BaseHTTPRequestHandler):
                 new = data.get("new_password") or ""
                 if len(new) < 8:
                     return self.send_json(400, {"error": "New password must be at least 8 characters"})
+                table = "team_members" if sess.get("member_id") else "business_users"
                 with _db_lock, db() as conn:
-                    user = conn.execute("SELECT * FROM business_users WHERE username=? AND business_id=?",
-                                        (sess["username"], bid)).fetchone()
+                    if sess.get("member_id"):
+                        user = conn.execute("SELECT * FROM team_members WHERE id=? AND business_id=?",
+                                            (sess["member_id"], bid)).fetchone()
+                    else:
+                        user = conn.execute("SELECT * FROM business_users WHERE username=? AND business_id=?",
+                                            (sess["username"], bid)).fetchone()
                     if not user or not check_password(current, user["password_hash"]):
                         return self.send_json(401, {"error": "Current password is wrong"})
-                    conn.execute("UPDATE business_users SET password_hash=?, "
+                    conn.execute(f"UPDATE {table} SET password_hash=?, "
                                  "token_version=COALESCE(token_version,1)+1 WHERE id=?",
                                  (hash_password(new), user["id"]))
                 print(f"PORTAL PASSWORD CHANGED username={sess['username']}", flush=True)
                 return self.send_json(200, {"ok": True,
-                    "token": create_session("business", bid, sess["username"])})
+                    "token": create_session("business", bid, sess["username"],
+                                            member_id=sess.get("member_id"))})
         except urllib.error.HTTPError as exc:
             body = exc.read().decode(errors="replace")[:500]
             print("PORTAL HTTP ERROR:", exc.code, body, flush=True)
@@ -1661,6 +2710,7 @@ code{background:#0d1628;border:1px solid var(--line);border-radius:7px;padding:2
       <button data-view="overview" onclick="show('overview')">▦ Overview</button>
       <button data-view="businesses" onclick="show('businesses')">▤ Businesses</button>
       <button data-view="conversations" onclick="show('conversations')">💬 Conversations</button>
+      <button data-view="customers" onclick="show('customers')">👥 Customers</button>
       <button data-view="alerts" onclick="show('alerts')">◎ Radar Alerts <span class="count hidden" id="alertCount"></span></button>
       <button data-view="settings" onclick="show('settings')">⚙ Settings</button>
     </nav>
@@ -1693,6 +2743,7 @@ code{background:#0d1628;border:1px solid var(--line);border-radius:7px;padding:2
           <option value="">All risk levels</option><option value="high">High risk (60+)</option>
           <option value="attention">Needs attention</option><option value="paused">AI paused</option>
         </select>
+        <button class="btn" style="margin-left:auto" onclick="crmNewChat()">＋ New chat</button>
       </div>
       <div class="chat-layout">
         <div class="card" style="padding:10px"><div id="convList"></div></div>
@@ -1719,6 +2770,8 @@ code{background:#0d1628;border:1px solid var(--line);border-radius:7px;padding:2
       </div>
     </section>
 
+    <section id="view-customers" class="hidden"></section>
+
     <section id="view-alerts" class="hidden">
       <div class="row" style="margin-bottom:14px">
         <select id="alertFilter" style="width:auto" onchange="renderAlerts()">
@@ -1740,7 +2793,17 @@ code{background:#0d1628;border:1px solid var(--line);border-radius:7px;padding:2
 let PW=localStorage.getItem('sw_pw')||'', ADMIN_TOKEN=localStorage.getItem('sw_admin_token')||'', businesses=[], convs=[], alerts=[], stats=null, current=null, view='overview', searchQ='';
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const TITLES={overview:['Overview','Your AI guest assistant at a glance'],businesses:['Businesses','Every restaurant, café and hotel ServeWisely serves'],conversations:['Conversations','WhatsApp guest chats — AI, manual replies and takeover'],alerts:['Radar Alerts','Unhappy guests caught before the 1-star review'],settings:['Settings','Connection, security and data']};
+const TITLES={overview:['Overview','Your AI guest assistant at a glance'],businesses:['Businesses','Every restaurant, café and hotel ServeWisely serves'],conversations:['Conversations','WhatsApp guest chats — AI, manual replies and takeover'],customers:['Customers','Your guest list — auto-added from WhatsApp, import/export, segments'],alerts:['Radar Alerts','Unhappy guests caught before the 1-star review'],settings:['Settings','Connection, security and data']};
+
+function setHtml(el,html){
+  if(!el)return false;
+  const sig=html.replace(/data-time="[^"]*">[^<]*/g,'data-time="">');
+  if(el.dataset.htmlSig===sig)return false; /* unchanged: zero DOM writes */
+  const st=el.scrollTop,sl=el.scrollLeft;
+  el.dataset.htmlSig=sig;el.innerHTML=html;
+  el.scrollTop=st;el.scrollLeft=sl;
+  return true;
+}
 function toast(msg,err){const t=document.createElement('div');t.className='toast'+(err?' err':'');t.textContent=msg;$('toasts').appendChild(t);setTimeout(()=>t.remove(),3600);}
 let _sessionExpiredShown=false;
 function sessionExpired(){
@@ -1780,14 +2843,24 @@ async function login(){
   catch(e){$('loginErr').textContent='Wrong password. Try again.';}
 }
 function logout(){if(window.RT&&RT.es)RT.es.close();localStorage.removeItem('sw_pw');localStorage.removeItem('sw_admin_token');location.reload();}
-function enter(){$('loginWrap').classList.add('hidden');$('shell').classList.remove('hidden');show('overview');loadAll();}
+function enter(){$('loginWrap').classList.add('hidden');$('shell').classList.remove('hidden');
+  const sv=localStorage.getItem('sw_admin_view');
+  const sq=localStorage.getItem('sw_admin_search')||'';
+  if(sq){searchQ=sq.toLowerCase();const gs=$('globalSearch');if(gs)gs.value=sq;}
+  ['riskFilter','alertFilter','typeFilter'].forEach(id=>{const el=$(id),val=localStorage.getItem('sw_admin_'+id);
+    if(el&&val!=null)el.value=val;});
+  show(TITLES[sv]?sv:'overview');loadAll();}
 function show(v){
-  view=v;
+  view=v;try{localStorage.setItem('sw_admin_view',v);}catch(_){}
   Object.keys(TITLES).forEach(x=>{
     $('view-'+x).classList.toggle('hidden',x!==v);
     document.querySelector(`nav button[data-view="${x}"]`).classList.toggle('active',x===v);
   });
   $('pageTitle').textContent=TITLES[v][0];$('pageSub').textContent=TITLES[v][1];
+  if(stats)({overview:renderOverview,businesses:renderBusinesses,conversations:renderConversations,
+    customers:renderCustomers,alerts:renderAlerts,settings:renderSettings}[v]||(()=>{}))();
+  else if(v==='customers')renderCustomers();
+  if(v==='conversations'&&current&&window.rtGuestPanel)rtGuestPanel(current.bid,current.guest);
 }
 function onSearch(){searchQ=$('globalSearch').value.trim().toLowerCase();renderBusinesses();renderConversations();renderAlerts();}
 function bizParam(){const v=$('bizFilter').value;return v?`?business_id=${v}`:'';}
@@ -1798,12 +2871,21 @@ async function loadAll(manual){
       api('/admin/api/stats'+bp),api('/admin/api/businesses'),
       api('/admin/api/conversations'+bp),api('/admin/api/alerts'+bp)]);
     const sel=$('bizFilter'),cur=sel.value;
-    sel.innerHTML='<option value="">All businesses</option>'+businesses.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('');
-    sel.value=cur;
+    if(setHtml(sel,'<option value="">All businesses</option>'+businesses.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('')))
+      sel.value=cur||localStorage.getItem('sw_admin_bizFilter')||'';
     const open=alerts.filter(a=>!a.resolved).length;
     $('alertCount').textContent=open;$('alertCount').classList.toggle('hidden',!open);
     $('liveStatus').textContent='Live · updated '+new Date().toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
-    renderOverview();renderBusinesses();renderConversations();renderAlerts();renderSettings();
+    const _sig=JSON.stringify([stats,businesses,convs,alerts]);
+    if(_sig!==window._loadSig||manual){window._loadSig=_sig;
+      ({overview:renderOverview,businesses:renderBusinesses,conversations:renderConversations,
+        customers:renderCustomers,alerts:renderAlerts,settings:renderSettings}[view]||renderOverview)();
+      if(view==='conversations'&&current)rtGuestPanel(current.bid,current.guest);
+    }
+    if(!window._restoredGuest){window._restoredGuest=true;
+      try{const g=JSON.parse(localStorage.getItem('sw_admin_guest')||'null');
+        if(g&&convs.some(c=>c.business_id===g.bid&&c.guest_number===g.guest)&&view==='conversations')
+          openThread(g.bid,g.guest);}catch(_){}}
     if(manual)toast('Dashboard refreshed');
   }catch(e){if(e.message==='unauthorized'){logout();}else toast('Could not load: '+e.message,true);}
 }
@@ -1824,20 +2906,23 @@ function renderOverview(){
   const recent=stats.recent_alerts.length?stats.recent_alerts.map(a=>
     `<div class="row" style="justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--line)">
       <span>${riskBadge(a.risk)} <b>${esc(a.business_name||'')}</b> · ${esc(a.issue||'')}</span>
-      <span style="color:var(--muted);font-size:12.5px">${fmtTime(a.created_at)}</span></div>`).join('')
+      <span style="color:var(--muted);font-size:12.5px" data-time="${a.created_at}">${fmtTime(a.created_at)}</span></div>`).join('')
     :'<div class="empty"><div class="big">◎</div>No Radar alerts. Guests are happy.</div>';
   const recentConvs=convs.slice(0,5).map(c=>
     `<div class="guest" onclick="show('conversations');openThread(${c.business_id},'${c.guest_number}')">
       <div class="avatar">${esc((c.business_name||'?')[0])}${c.needs_attention?'<span class="unread"></span>':''}</div>
       <div class="meta"><div class="name">+${esc(c.guest_number)} ${riskBadge(c.latest_risk)}</div>
       <div class="last">${esc(c.business_name||'')} · ${esc(c.last_text)}</div></div>
-      <span class="when">${fmtTime(c.last_at)}</span></div>`).join('')
+      <span class="when" data-time="${c.last_at}">${fmtTime(c.last_at)}</span></div>`).join('')
     ||'<div class="empty">No conversations yet. Message your WhatsApp number to test.</div>';
-  $('view-overview').innerHTML=`
+  setHtml($('view-overview'),`
   <div class="kpis">
     <div class="kpi"><div class="label">Businesses</div><div class="value">${stats.businesses}</div><div class="delta">${stats.ai_on} with AI on</div></div>
     <div class="kpi"><div class="label">Guest messages today</div><div class="value">${stats.messages_today}</div>${delta(stats.messages_today,stats.messages_yesterday)}</div>
     <div class="kpi"><div class="label">AI replies today</div><div class="value">${stats.ai_replies_today}</div><div class="delta">${stats.manual_today} manual replies</div></div>
+    <div class="kpi"><div class="label">Customers</div><div class="value">${stats.customers_total||0}</div><div class="delta">${stats.customers_new_week||0} new this week · ${stats.customers_vip||0} VIP</div></div>
+    <div class="kpi"><div class="label">Customers</div><div class="value">${stats.customers_total||0}</div>
+      <div class="delta">${stats.customers_new_week||0} new this week · ${stats.customers_vip||0} VIP · ${stats.customers_opted_in||0} opted in</div></div>
     <div class="kpi"><div class="label">Radar alerts today</div><div class="value" style="color:${stats.alerts_today?'#fbbf24':'inherit'}">${stats.alerts_today}</div>${delta(stats.alerts_today,stats.alerts_yesterday,true)}</div>
     <div class="kpi"><div class="label">Open alerts</div><div class="value" style="color:${stats.unresolved_alerts?'#f87171':'inherit'}">${stats.unresolved_alerts}</div><div class="delta">waiting for follow-up</div></div>
     <div class="kpi"><div class="label">Avg bad-review risk</div><div class="value">${stats.avg_risk}%</div><div class="delta">${stats.paused_guests} guest(s) AI-paused</div></div>
@@ -1856,19 +2941,19 @@ function renderOverview(){
     <div class="env-row"><span>Webhook URL for Meta</span><code>${location.origin}/webhook</code></div>
     <div class="env-row"><span>WhatsApp token</span>${stats.env.WHATSAPP_TOKEN?'<span class="badge">Set</span>':'<span class="badge off">Missing</span>'}</div>
     <div class="env-row"><span>AI engine (Groq)</span>${stats.env.GROQ_API_KEY?'<span class="badge">Connected</span>':'<span class="badge off">Missing key</span>'}</div>
-  </div>`;
+  </div>`);
 }
 function completeness(b){
-  const checks=[b.menu,b.hours,b.manager_number,b.location,b.policies,b.phone_number_id];
+  const checks=[b.menu,b.hours,b.manager_number,b.location,b.policies,b.phone_number_id,b.logo];
   return Math.round(checks.filter(x=>String(x||'').trim()).length/checks.length*100);
 }
 function renderBusinesses(){
   const type=$('typeFilter')?$('typeFilter').value:'';
   let list=businesses.filter(b=>(!type||b.type===type)&&(!searchQ||(b.name+' '+b.type+' '+b.location).toLowerCase().includes(searchQ)));
-  if(!list.length){$('bizList').innerHTML='<div class="card empty"><div class="big">▤</div>No businesses match. Add your first restaurant, café or hotel.</div>';return;}
-  $('bizList').innerHTML='<div class="card" style="overflow:auto"><table><tr><th>Business</th><th>Type</th><th>WhatsApp</th><th>Manager alerts</th><th>Profile</th><th>AI</th><th>Owner login</th><th></th></tr>'+
+  if(!list.length){setHtml($('bizList'),'<div class="card empty"><div class="big">▤</div>No businesses match. Add your first restaurant, café or hotel.</div>');return;}
+  setHtml($('bizList'),'<div class="card" style="overflow:auto"><table><tr><th>Business</th><th>Type</th><th>WhatsApp</th><th>Manager alerts</th><th>Profile</th><th>AI</th><th>Owner login</th><th></th></tr>'+
    list.map(b=>{const c=completeness(b);return `<tr>
-    <td><b>${esc(b.name)}</b><div style="color:var(--muted);font-size:12.5px">${esc(b.location||'')} ${esc(b.hours?'· '+b.hours:'')}</div></td>
+    <td>${crmBizAvatar(b)}<b>${esc(b.name)}</b><div style="color:var(--muted);font-size:12.5px">${esc(b.location||'')} ${esc(b.hours?'· '+b.hours:'')}</div></td>
     <td><span class="badge blue">${esc(b.type)}</span></td>
     <td><code>${esc(b.phone_number_id||'—')}</code></td>
     <td>${b.manager_number?'+'+esc(b.manager_number):'<span class="badge amber">not set</span>'}</td>
@@ -1877,7 +2962,7 @@ function renderBusinesses(){
     <td>${loginCell(b)}</td>
     <td><div class="row"><button class="btn ghost sm" onclick="openBizModal(${b.id})">Edit</button>
     <button class="btn ghost sm" onclick="duplicateBiz(${b.id})">Duplicate</button>
-    <button class="btn danger sm" onclick="delBiz(${b.id})">Delete</button></div></td></tr>`;}).join('')+'</table></div>';
+    <button class="btn danger sm" onclick="delBiz(${b.id})">Delete</button></div></td></tr>`;}).join('')+'</table></div>');
 }
 
 function loginCell(b){
@@ -1886,7 +2971,7 @@ function loginCell(b){
     <div class="row" style="margin-top:6px"><button class="btn sm" onclick="genLogin(${b.id},false)">Generate login</button>
     <button class="btn ghost sm" onclick="customLogin(${b.id})">Custom…</button></div>`;
   return `<b>${esc(l.username)}</b> ${l.is_active?'<span class="badge">active</span>':'<span class="badge off">disabled</span>'}
-    <div style="color:var(--muted);font-size:12.5px">Last login: ${l.last_login?fmtTime(l.last_login):'never'}</div>
+    <div style="color:var(--muted);font-size:12.5px">Last login: ${l.last_login?`<span data-time="${l.last_login}">${fmtTime(l.last_login)}</span>`:'never'}</div>
     <div class="row" style="margin-top:6px">
     <button class="btn ghost sm" onclick="genLogin(${b.id},true)">Reset password</button>
     <button class="btn ghost sm" onclick="customLogin(${b.id})">Custom…</button>
@@ -2000,6 +3085,7 @@ function closeModal(){$('modalRoot').innerHTML='';}
 async function saveBusiness(){
   const d={};['name','type','phone_number_id','manager_number','menu','hours','location','policies','tone','quick_replies']
     .forEach(f=>d[f]=$('f_'+f).value.trim());
+  d.logo=$('f_logo')?$('f_logo').value:''; d.brand_color=$('f_brand_color')?$('f_brand_color').value:'#14d3a2';
   if(!d.name){toast('Business name is required',true);return;}
   d.ai_enabled=$('f_ai_enabled').value==='1';
   const id=$('f_id').value;
@@ -2023,17 +3109,20 @@ function renderConversations(){
       <div class="avatar">${esc((c.business_name||'?')[0].toUpperCase())}${c.needs_attention?'<span class="unread"></span>':''}</div>
       <div class="meta"><div class="name">${c.vip?'⭐ ':''}${c.guest_name?esc(c.guest_name)+' · ':''}+${esc(c.guest_number)} ${riskBadge(c.latest_risk)} ${c.unread?`<span class="badge red">${c.unread} new</span>`:''} ${c.paused?'<span class="badge off">AI paused</span>':''}</div>
       <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':esc(c.business_name||'')+' · '+(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(c.last_text)}</div></div>
-      <span class="when">${fmtTime(c.last_at)}</span></div>`).join('')
+      <span class="when" data-time="${c.last_at}">${fmtTime(c.last_at)}</span></div>`).join('')
     :'<div class="empty"><div class="big">💬</div>No conversations match.</div>';
-  const _el=$('convList');if(!_el||_el.dataset.sig===_html)return;
+  const _el=$('convList');if(!_el)return;
+  const _sig=_html.replace(/data-time="[^"]*">[^<]*/g,'data-time="">');
+  if(_el.dataset.sig===_sig)return; /* only relative-time text changed: clock updates it in place */
   const _st=_el.scrollTop,_pst=_el.parentElement?_el.parentElement.scrollTop:0;
-  _el.dataset.sig=_html;_el.innerHTML=_html;
+  _el.dataset.sig=_sig;_el.innerHTML=_html;
   _el.scrollTop=_st;if(_el.parentElement)_el.parentElement.scrollTop=_pst;
 }
 async function openThread(bid,guest){
   const c=convs.find(x=>x.business_id===bid&&x.guest_number===guest)||{};
   const sameGuest=current&&current.bid===bid&&current.guest===guest;
   current={bid,guest,paused:!!c.paused};
+  try{localStorage.setItem('sw_admin_guest',JSON.stringify({bid,guest}));}catch(_){}
   const seq=rtBeginThread(bid,guest);
   RT.manualNote=!!c.paused;
   $('threadEmpty').classList.add('hidden');$('threadWrap').classList.remove('hidden');
@@ -2041,6 +3130,8 @@ async function openThread(bid,guest){
   $('guestInfo').innerHTML=`${esc(c.business_name||'')} · ${c.msg_count||0} messages · latest ${riskBadge(c.latest_risk)} ${c.latest_issue?'· issue: '+esc(c.latest_issue):''}`;
   $('pauseBtn').textContent=current.paused?'▶ Resume AI':'⏸ Pause AI 24h';
   renderConversations();
+  const _box=$('manualText');
+  if(_box&&!_box.value)_box.value=localStorage.getItem('sw_admin_draft')||'';
   rtRenderThread(); /* show anything already known instantly, never blank-wipe */
   try{
     const rows=await api(`/admin/api/thread?business_id=${bid}&guest=${encodeURIComponent(guest)}`);
@@ -2058,7 +3149,8 @@ async function manualReply(retryText,retryTempId){
   const box=$('manualText');
   const text=(retryText!=null?retryText:box.value).trim();
   if(!text)return;
-  if(retryText==null){if(_sendingManual&&box.value.trim()===text)return;box.value='';box.focus();}
+  if(retryText==null){if(_sendingManual&&box.value.trim()===text)return;box.value='';box.focus();
+    try{localStorage.removeItem('sw_admin_draft');}catch(_){}}
   _sendingManual=true;
   const {bid,guest}=current;
   const ok=await rtOptimisticSend(bid,guest,text,
@@ -2088,12 +3180,12 @@ function renderAlerts(){
     if(f==='open'&&a.resolved)return false;
     if(f==='resolved'&&!a.resolved)return false;
     return true;});
-  $('alertList').innerHTML=list.length?list.map(a=>`
+  setHtml($('alertList'),list.length?list.map(a=>`
     <div class="alert-card ${a.severity} ${a.resolved?'resolved':''}">
       <div class="row" style="justify-content:space-between">
         <span>${riskBadge(a.risk)} <span class="badge ${a.severity==='critical'?'red':'amber'}">${a.severity.toUpperCase()}</span>
         <b>${esc(a.business_name||'')}</b> · guest +${esc(a.guest_number)}</span>
-        <span style="color:var(--muted);font-size:12.5px">${fmtTime(a.created_at)}${a.resolved?' · resolved':''}</span></div>
+        <span style="color:var(--muted);font-size:12.5px"><span data-time="${a.created_at}">${fmtTime(a.created_at)}</span>${a.resolved?' · resolved':''}</span></div>
       <div style="margin-top:8px"><b>Issue:</b> ${esc(a.issue||'Not specified')}</div>
       ${a.guest_words?`<blockquote>“${esc(a.guest_words)}”</blockquote>`:''}
       ${a.manual_mode?'<div><span class="badge off">⏸ Manual mode — Radar caught this</span></div>':''}
@@ -2102,7 +3194,7 @@ function renderAlerts(){
         <button class="btn ghost sm" onclick="show('conversations');openThread(${a.business_id},'${a.guest_number}')">Open conversation</button>
         <button class="btn ${a.resolved?'ghost':'sm'} sm" onclick="resolveAlert(${a.id},${a.resolved?1:0})">${a.resolved?'↩ Reopen':'✓ Mark resolved'}</button>
       </div></div>`).join('')
-    :'<div class="card empty"><div class="big">◎</div>No Radar alerts match. Service is under control.</div>';
+    :'<div class="card empty"><div class="big">◎</div>No Radar alerts match. Service is under control.</div>');
 }
 async function resolveAlert(id,undo){
   try{await api('/admin/api/alerts/resolve',{method:'POST',body:JSON.stringify({id,undo:!!undo})});
@@ -2113,7 +3205,7 @@ function renderSettings(){
   const env=stats.env;
   const envRow=(label,set,note)=>`<div class="env-row"><span><b>${label}</b><div style="color:var(--muted);font-size:12.5px">${note}</div></span>
     ${set?'<span class="badge">Set</span>':'<span class="badge off">Missing</span>'}</div>`;
-  $('view-settings').innerHTML=`
+  setHtml($('view-settings'),`
   <div class="cols">
     <div class="card"><h3>Connection</h3>
       <div class="env-row"><span>Webhook URL (paste in Meta)</span><code>${location.origin}/webhook</code></div>
@@ -2144,7 +3236,7 @@ function renderSettings(){
       <p style="color:var(--muted)">Admin password is controlled by the <code>ADMIN_PASSWORD</code> environment variable in Render — change it there and redeploy. Never share WhatsApp or Groq keys in chat.</p>
       <p style="color:var(--muted)">On Render free tier, the database resets on redeploy/restart. Before onboarding paying customers, move to persistent storage so profiles and history are permanent.</p>
     </div>
-  </div>`;
+  </div>`);
   api('/admin/api/settings').then(d=>{const h=d.token_health||{};const el=$('settingsTokenHealth');if(!el)return;
     el.innerHTML='<div class="env-row"><span><b>WhatsApp token health</b><div style="color:var(--muted);font-size:12.5px">'+
       (h.status==='invalid'?esc(h.error_message||'Token invalid')+' — '+esc(h.fix_steps||''):
@@ -2163,19 +3255,16 @@ async function downloadExport(kind,fmt){
   }catch(e){toast('Export failed: '+e.message,true);}
 }
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal();});
-setInterval(()=>{
+setInterval(()=>{ /* safety net only: signature-guarded soft refresh, never full reload */
   if($('shell').classList.contains('hidden'))return;
-  const tag=document.activeElement&&document.activeElement.tagName;
-  if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return;
-  if(window.RT&&RT.connected)return;
-  if(!$('modalRoot').innerHTML)loadAll();
+  if(window.rtAdapter&&window.rtAdapter.softRefresh)window.rtAdapter.softRefresh();
 },30000);
 if(PW){api('/admin/api/stats').then(enter).catch(()=>{});}
 
 /* ===== ServeWisely v5 real-time engine (SSE + notifications) ===== */
 const RT={es:null,connected:false,retry:1000,poll:null,sound:localStorage.getItem('sw_sound')!=='0',
   audio:null,baseTitle:document.title,seen:new Set(),typing:false,analyzing:false,manualNote:false,
-  refreshSeq:0,lastSync:null,lastEvent:null,lastPoll:null,lastError:'',inited:false,typingFor:null,typingTimer:null,analyzingTimer:null,mode:'connecting',unreadFrom:null,renderSig:'',lastMergeChanged:false,lastListSig:'',lastListRender:0,lastBadgeN:null,diagAt:0,thread:{key:null,msgs:new Map(),seq:0}};
+  refreshSeq:0,lastSync:null,lastEvent:null,lastPoll:null,lastError:'',inited:false,typingFor:null,typingTimer:null,analyzingTimer:null,mode:'connecting',unreadFrom:null,renderSig:'',lastMergeChanged:false,lastListSig:'',lastListRender:0,lastBadgeN:null,diagAt:0,detailsOpen:localStorage.getItem('sw_details_open')!=='0',panelDrafts:{},panelKey:null,threadScrollTop:null,threadNearBottom:true,firstPaintScroll:false,clockTimer:null,stateWatch:false,thread:{key:null,msgs:new Map(),seq:0}};
 function rtEl(id){return document.getElementById(id);}
 function rtControls(){
   if(rtEl('rtBar'))return;
@@ -2216,6 +3305,8 @@ function rtInjectLayout(){
   .chat-layout,.chatwrap{display:grid!important;grid-template-columns:320px minmax(0,1fr) 302px!important;
     gap:14px!important;align-items:stretch!important;height:calc(100dvh - 205px);min-height:540px}
   .chat-layout.no-details,.chatwrap.no-details{grid-template-columns:320px minmax(0,1fr)!important}
+  .chat-layout,.chatwrap{transition:grid-template-columns .25s ease}
+  #guestDetailsCard{transition:opacity .25s ease,transform .25s ease}
   .chat-layout>.card,.chatwrap>.card{height:100%;overflow:auto;margin:0!important}
   #threadCard{display:flex;flex-direction:column;overflow:hidden;padding:0!important}
   #threadCard>.row:first-child,#threadWrap>.row:first-child{padding:14px 18px;border-bottom:1px solid var(--line);
@@ -2260,6 +3351,14 @@ function rtInjectLayout(){
 function rtTokenBanner(h){
   const b=rtEl('tokenBanner');if(!b)return;
   if(h&&h.status==='invalid'){
+    const _bh='<b>⚠ WhatsApp token expired / invalid</b> — AI replies are NOT reaching guests on WhatsApp.'+
+      (h.error_message?'<div style="opacity:.9;margin-top:4px">'+esc(h.error_message)+
+      (h.error_code?' (code '+esc(h.error_code)+')':'')+'</div>':'')+
+      '<div style="margin-top:6px">'+esc(h.fix_steps||'Generate a fresh token in Meta, update WHATSAPP_TOKEN in Render Environment, then redeploy. Temporary Meta tokens expire after 24 hours.')+'</div>';
+    if(b.dataset.sig!==_bh){b.dataset.sig=_bh;b.innerHTML=_bh;}
+    b.classList.remove('hidden');
+  }else{b.dataset.sig='';b.classList.add('hidden');}
+  if(false){
     b.innerHTML='<b>⚠ WhatsApp token expired / invalid</b> — AI replies are NOT reaching guests on WhatsApp.'+
       (h.error_message?'<div style="opacity:.9;margin-top:4px">'+esc(h.error_message)+
       (h.error_code?' (code '+esc(h.error_code)+')':'')+'</div>':'')+
@@ -2276,7 +3375,6 @@ function rtMarkSync(){
   const txt='synced '+RT.lastSync.toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'});
   if(el&&el.textContent!==txt)el.textContent=txt; /* text-only update, no layout blink */
   const w=rtEl('rtWarn');if(w&&w.textContent)w.textContent='';
-  if(Date.now()-RT.diagAt>10000)rtRenderDiag();
 }
 function rtSyncWarn(msg){
   RT.lastError=msg;console.error('[ServeWisely RT]',msg);
@@ -2334,7 +3432,7 @@ function rtConnect(){
   es.addEventListener('connected',()=>{RT.retry=1000;rtSetStatus(true);rtMarkSync();rtPollThread(true);});
   ['guest_message','ai_typing','ai_reply','ai_error','radar_alert','manual_reply',
    'pause_changed','alert_resolved','business_updated','guest_updated','risk_update','radar_analyzing',
-   'delivery_update','token_health','manager_alert_failed'].forEach(t=>
+   'delivery_update','token_health','manager_alert_failed','assignment_changed','member_joined','chat_event'].forEach(t=>
     es.addEventListener(t,e=>{try{rtHandle(JSON.parse(e.data));}catch(err){console.error('[ServeWisely RT] event error',t,err);}}));
   es.onerror=()=>{rtSetStatus(false);es.close();rtStartPoll();rtCheckToken();
     setTimeout(()=>{if(window.rtAdapter.token())rtConnect();},RT.retry);
@@ -2349,9 +3447,32 @@ function rtStartPoll(){
     rtPollThread();if(tick%2===0)window.rtAdapter.softRefresh();},2500);
 }
 function rtStopPoll(){/* polling is a permanent safety net in v7 */}
+function rtStartClock(){
+  if(RT.clockTimer)return;
+  RT.clockTimer=setInterval(()=>{
+    document.querySelectorAll('[data-time]').forEach(el=>{
+      const t=fmtTime(el.dataset.time);
+      if(el.textContent!==t)el.textContent=t; /* text only, no layout/scroll impact */
+    });
+  },30000);
+}
 function rtInit(){
   if(RT.inited){rtConnect();rtStartPoll();rtPollThread(true);return;}
-  RT.inited=true;
+  RT.inited=true;rtStartClock();rtApplyDetails();
+  if(!RT.stateWatch){RT.stateWatch=true;
+    const saveUi=e=>{const el=e.target;if(!el||!el.id)return;
+      const by=window.rtAdapter.by||'portal';
+      const map={manualText:'sw_admin_draft',replyText:'sw_portal_draft',
+        globalSearch:'sw_admin_search',search:'sw_portal_search'};
+      try{
+        if(map[el.id])localStorage.setItem(map[el.id],el.value);
+        else if(['riskFilter','alertFilter','typeFilter','bizFilter'].includes(el.id))
+          localStorage.setItem('sw_'+by+'_'+el.id,el.value);
+        else if(el.id.startsWith('gp_'))rtSavePanelDraft();
+      }catch(_){}};
+    document.addEventListener('input',saveUi);
+    document.addEventListener('change',saveUi);
+  }
   rtControls();rtConnect();rtStartPoll();rtCheckToken();
   window.rtAdapter.updateBadges();
   document.addEventListener('visibilitychange',()=>{if(!document.hidden){rtPollThread(true);
@@ -2416,16 +3537,20 @@ function rtNormBid(bid){
 function rtKey(bid,guest){const b=rtNormBid(bid);return (b==null?'portal':b)+':'+guest;}
 function rtBeginThread(bid,guest){
   const k=rtKey(bid,guest);
-  if(RT.thread.key!==k){RT.thread.key=k;RT.thread.msgs.clear();RT.typing=false;RT.analyzing=false;RT.renderSig='';}
+  if(RT.thread.key!==k){RT.thread.key=k;RT.thread.msgs.clear();RT.typing=false;RT.analyzing=false;
+    RT.renderSig='';RT.threadScrollTop=null;RT.threadNearBottom=true;RT.firstPaintScroll=true;}
   return ++RT.thread.seq;
 }
 function rtSortedMsgs(){
   return [...RT.thread.msgs.values()].sort((a,b)=>{
+    const at=a.created_at?new Date(a.created_at).getTime():(a._ts||0);
+    const bt=b.created_at?new Date(b.created_at).getTime():(b._ts||0);
+    if(at!==bt)return at-bt;
     const ai=typeof a.id==='number'?a.id:1e15+(a._ts||0);
     const bi=typeof b.id==='number'?b.id:1e15+(b._ts||0);
     return ai-bi;});
 }
-const RT_MSG_FIELDS=['role','text','status','_status','risk','issue','error_code','error_message','created_at','manual_mode','wa_message_id'];
+const RT_MSG_FIELDS=['role','text','status','_status','risk','issue','error_code','error_message','created_at','manual_mode','wa_message_id','author_name','author_key'];
 function rtMsgChanged(prev,msg){
   if(!prev||!Object.keys(prev).length)return true;
   return RT_MSG_FIELDS.some(f=>msg[f]!==undefined&&prev[f]!==msg[f]);
@@ -2461,8 +3586,7 @@ function rtMergeRows(bid,guest,rows,seq){
 }
 function rtBubbleMeta(m){
   const who=m.role==='user'?'Guest':m.role==='manual'?'You (manual)':'ServeWisely AI';
-  let meta=who+(m.risk!=null?' · '+m.risk+'% risk':'')+(m.issue&&m.issue!=='No issue'?' · '+m.issue:'')+
-    ' · '+(m.created_at?fmtTime(m.created_at):'just now');
+  let meta=who+(m.risk!=null?' · '+m.risk+'% risk':'')+(m.issue&&m.issue!=='No issue'?' · '+m.issue:'');
   const st=m._status||m.status;
   if(m.role!=='user'){
     if(st==='sending')meta+=' · Sending…';
@@ -2486,7 +3610,8 @@ function rtBubbleInner(m){
   const st=m._status||m.status;
   const retry=st==='failed'
     ?' <button class="btn ghost sm" style="padding:2px 10px;margin-left:6px" onclick="rtRetrySend(\''+esc(String(m.id))+'\')">↻ Retry</button>':'';
-  return esc(m.text)+'<small>'+esc(rtBubbleMeta(m))+
+  return esc(m.text)+'<small>'+esc(rtBubbleMeta(m))+' · '+(m.created_at?
+    '<span data-time="'+esc(m.created_at)+'">'+esc(fmtTime(m.created_at))+'</span>':'just now')+
     '<button class="copyBtn" title="Copy message" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.parentElement.parentElement.childNodes[0].textContent);toast(\'Copied\')">⧉</button>'+
     retry+'</small>';
 }
@@ -2507,9 +3632,9 @@ function rtRenderThread(){
   const sig=rtThreadSig(msgs);
   /* Nothing changed since last paint: perfectly still, no blink. */
   if(sig===RT.renderSig&&th.dataset.rtKey===String(RT.thread.key))return false;
-  const near=rtNearBottom(th)||!th.querySelector('.bubble');
+  const near=RT.threadNearBottom||rtNearBottom(th);
   const sameThread=th.dataset.rtKey===String(RT.thread.key)&&th.dataset.rtBuilt==='1';
-  let appended=false,changed=false;
+  let appended=false,appendedOwn=false,changed=false;
   if(!sameThread){
     /* First paint for this guest: build once, history gets NO entrance animation. */
     let lastDay='';
@@ -2563,7 +3688,7 @@ function rtRenderThread(){
         }
         th.insertBefore(el,ref);
         existing.set(mid,el);
-        appended=true;changed=true;
+        appended=true;if(m.role==='manual')appendedOwn=true;changed=true;
       }else if(el.dataset.sig!==msig){
         el.dataset.sig=msig;
         el.className='bubble '+m.role; /* status/meta patch in place, no animation */
@@ -2605,13 +3730,29 @@ function rtRenderThread(){
   let btn=rtEl('scrollBottomBtn');
   if(!btn){btn=document.createElement('button');btn.id='scrollBottomBtn';
     btn.className='btn ghost sm hidden';btn.textContent='↓ New messages';
-    btn.onclick=()=>{th.scrollTop=th.scrollHeight;RT.unreadFrom=null;RT.renderSig='';
+    btn.onclick=()=>{th.scrollTop=th.scrollHeight;RT.threadScrollTop=th.scrollTop;RT.threadNearBottom=true;RT.unreadFrom=null;RT.renderSig='';
       btn.classList.add('hidden');};
     const card=rtEl('threadCard');if(card){card.style.position='relative';card.appendChild(btn);}}
-  if(appended){
-    if(near){th.scrollTop=th.scrollHeight;btn.classList.add('hidden');}
-    else btn.classList.remove('hidden');
+  /* Auto-scroll ONLY: first opening a thread, own sent message, or a
+     genuinely new message while already near the bottom. Never on
+     poll/refresh/timer/focus/resize. Otherwise restore saved position. */
+  if(!sameThread&&RT.firstPaintScroll){
+    th.scrollTop=th.scrollHeight;RT.firstPaintScroll=false;
+    RT.threadScrollTop=th.scrollTop;RT.threadNearBottom=true;
+    btn.classList.add('hidden');
+  }else if(appended&&(appendedOwn||near)){
+    th.scrollTop=th.scrollHeight;RT.threadScrollTop=th.scrollTop;
+    RT.threadNearBottom=true;btn.classList.add('hidden');
+  }else{
+    if(appended&&!near)btn.classList.remove('hidden');
+    if(RT.threadScrollTop!=null&&Math.abs(th.scrollTop-RT.threadScrollTop)>2)
+      th.scrollTop=RT.threadScrollTop;
   }
+  if(!th.dataset.rtScrollWatch){th.dataset.rtScrollWatch='1';
+    th.addEventListener('scroll',()=>{
+      RT.threadScrollTop=th.scrollTop;
+      RT.threadNearBottom=rtNearBottom(th);
+    },{passive:true});}
   return changed;
 }
 function rtAppendBubble(role,text,meta,mid){
@@ -2686,7 +3827,7 @@ async function rtRetrySend(tempId){
 async function rtHandle(evt){
   const a=window.rtAdapter,d=evt.data||{},guest=d.guest;
   const bid=rtNormBid(evt.business_id);
-  RT.lastEvent=new Date();rtRenderDiag();
+  RT.lastEvent=new Date();
   const open=guest&&a.isOpen(bid,guest);
   const openFn=guest?()=>a.openGuest(bid,guest):null;
   if(evt.type==='guest_message'){
@@ -2750,19 +3891,52 @@ async function rtSearch(q){
       '<div class="guest" data-bid="'+r.business_id+'" data-guest="'+esc(r.guest_number)+'">'+
       '<div class="meta"><div class="name">+'+esc(r.guest_number)+(r.business_name?' · '+esc(r.business_name):'')+'</div>'+
       '<div class="last">'+esc(r.role)+': '+esc(r.text)+'</div></div>'+
-      '<span class="when">'+fmtTime(r.created_at)+'</span></div>').join('');
+      '<span class="when" data-time="'+esc(r.created_at||'')+'">'+fmtTime(r.created_at)+'</span></div>').join('');
     document.body.appendChild(box);
     box.querySelectorAll('.guest').forEach(el=>el.onclick=()=>{
       rtHideSearch();window.rtAdapter.openGuest(+el.dataset.bid,el.dataset.guest);});
   }catch(_){}
 }
-function rtToggleDetails(){
+function rtSetClass(el,cls,on){
+  if(!el)return;
+  if(el.classList.contains(cls)!==!!on)el.classList.toggle(cls,!!on);
+}
+function rtApplyDetails(){
   const card=rtEl('guestDetailsCard');if(!card)return;
-  if(window.innerWidth<=1180)card.classList.toggle('open');
-  else{const layout=card.closest('.chat-layout,.chatwrap');
-    const hide=!card.classList.contains('hidden');
-    card.classList.toggle('hidden',hide);
-    if(layout)layout.classList.toggle('no-details',hide);}
+  const layout=card.closest('.chat-layout,.chatwrap');
+  if(window.innerWidth<=1180){
+    rtSetClass(card,'hidden',false);
+    rtSetClass(card,'open',RT.detailsOpen);
+    rtSetClass(layout,'no-details',true);
+  }else{
+    rtSetClass(card,'open',false);
+    rtSetClass(card,'hidden',!RT.detailsOpen);
+    rtSetClass(layout,'no-details',!RT.detailsOpen);
+  }
+}
+function rtToggleDetails(){
+  RT.detailsOpen=!RT.detailsOpen;
+  try{localStorage.setItem('sw_details_open',RT.detailsOpen?'1':'0');}catch(_){}
+  rtApplyDetails();
+}
+function rtSavePanelDraft(){
+  const name=rtEl('gp_name');if(!name||!RT.panelKey)return;
+  RT.panelDrafts[RT.panelKey]={name:name.value,
+    tags:rtEl('gp_tags')?rtEl('gp_tags').value:'',
+    notes:rtEl('gp_notes')?rtEl('gp_notes').value:'',
+    vip:rtEl('gp_vip')?rtEl('gp_vip').checked:false};
+  try{localStorage.setItem('sw_gp_draft',JSON.stringify(
+    {key:RT.panelKey,draft:RT.panelDrafts[RT.panelKey]}));}catch(_){}
+}
+function rtRestorePanelDraft(){
+  let d=RT.panelDrafts[RT.panelKey];
+  if(!d){try{const saved=JSON.parse(localStorage.getItem('sw_gp_draft')||'null');
+    if(saved&&saved.key===RT.panelKey)d=saved.draft;}catch(_){}}
+  if(!d)return;
+  if(rtEl('gp_name'))rtEl('gp_name').value=d.name;
+  if(rtEl('gp_tags'))rtEl('gp_tags').value=d.tags;
+  if(rtEl('gp_notes'))rtEl('gp_notes').value=d.notes;
+  if(rtEl('gp_vip'))rtEl('gp_vip').checked=!!d.vip;
 }
 async function rtGuestPanel(bid,guest){
   const host=rtEl('threadCard');if(!host)return;
@@ -2773,10 +3947,11 @@ async function rtGuestPanel(bid,guest){
     panel.className='card';panel.innerHTML='<div id="rtGuestPanel"></div>';
     if(layout)layout.appendChild(panel);else host.appendChild(panel);}
   else if(layout&&panel.parentElement!==layout)layout.appendChild(panel);
-  if(layout)layout.classList.remove('no-details');
+  rtApplyDetails(); /* saved open/closed state survives every refresh */
   panel=rtEl('rtGuestPanel');
   bid=rtNormBid(bid);const panelKey=rtKey(bid,guest);
-  if(RT.panelKey===panelKey&&panel.innerHTML)return;
+  if(RT.panelKey===panelKey&&panel.innerHTML){rtApplyDetails();return;}
+  rtSavePanelDraft();
   RT.panelKey=panelKey;
   try{const g=await api(window.rtAdapter.apiBase+'/guest?guest='+encodeURIComponent(guest)+
       (window.rtAdapter.isAdmin?'&business_id='+bid:''));
@@ -2785,7 +3960,7 @@ async function rtGuestPanel(bid,guest){
      '<div style="font-size:17px;font-weight:800;margin-top:8px">'+esc(g.name||('Guest +'+guest))+' '+(g.vip?'⭐ VIP':'')+'</div>'+
      '<div style="color:var(--muted,#93a4c4)">+'+esc(guest)+'</div>'+
      '<div style="color:var(--muted,#93a4c4);font-size:13px;margin:6px 0">'+
-     g.total_messages+' messages · first seen '+(g.first_seen?fmtTime(g.first_seen):'—')+
+     g.total_messages+' messages · first seen '+(g.first_seen?'<span data-time="'+esc(g.first_seen)+'">'+fmtTime(g.first_seen)+'</span>':'—')+
      ' · avg risk '+g.avg_risk+'% · max '+(g.max_risk??'—')+'%'+
      (g.last_issue?' · last issue: '+esc(g.last_issue):'')+'</div>'+
      '<div class="row"><a class="btn ghost sm" target="_blank" rel="noopener" href="https://wa.me/'+esc(guest)+'">Open in WhatsApp</a>'+
@@ -2800,7 +3975,9 @@ async function rtGuestPanel(bid,guest){
       await api(window.rtAdapter.apiBase+'/guest/update',{method:'POST',body:JSON.stringify(
         {business_id:bid,guest,name:rtEl('gp_name').value,tags:rtEl('gp_tags').value,
          notes:rtEl('gp_notes').value,vip:rtEl('gp_vip').checked})});
+      delete RT.panelDrafts[panelKey];
       toast('Guest profile saved');window.rtAdapter.softRefresh();};
+    rtRestorePanelDraft();rtApplyDetails();
     rtEl('rtExport').onclick=async()=>{
       const r=await fetch(window.rtAdapter.apiBase+'/thread/export?guest='+encodeURIComponent(guest)+
         (window.rtAdapter.isAdmin?'&business_id='+bid:''),
@@ -2828,7 +4005,7 @@ window.rtAdapter={isAdmin:true,by:'admin',apiBase:'/admin/api',searchId:'globalS
  updateBadges:()=>{const n=convs.reduce((a,c)=>a+(c.unread||0),0);rtTitleBadge(n);
    let el=$('convCount');if(!el){const btn=document.querySelector('nav button[data-view="conversations"]');
      if(btn){el=document.createElement('span');el.id='convCount';el.className='count hidden';btn.appendChild(el);}}
-   if(el){el.textContent=n;el.classList.toggle('hidden',!n);}},
+   if(el){if(el.textContent!==String(n))el.textContent=n;el.classList.toggle('hidden',!n);}},
  softRefresh:async()=>{const seq=++RT.refreshSeq;try{const bp=bizParam();
    const fresh=await Promise.all([api('/admin/api/stats'+bp),
      api('/admin/api/businesses'),api('/admin/api/conversations'+bp),api('/admin/api/alerts'+bp)]);
@@ -2838,7 +4015,7 @@ window.rtAdapter={isAdmin:true,by:'admin',apiBase:'/admin/api',searchId:'globalS
      if(ac.textContent!==t)ac.textContent=t;
      ac.classList.toggle('hidden',!stats.unresolved_alerts);}
    const _sig=JSON.stringify(fresh)+'|'+view+'|'+searchQ;
-   if(_sig===RT.lastListSig&&Date.now()-RT.lastListRender<60000)return;
+   if(_sig===RT.lastListSig)return; /* unchanged data: zero DOM writes, forever */
    RT.lastListSig=_sig;RT.lastListRender=Date.now();
    if(view==='overview')renderOverview();
    else if(view==='businesses'&&!$('modalRoot').innerHTML)renderBusinesses();
@@ -2855,6 +4032,600 @@ enter=async function(){_enter();
 const _openThread=openThread;
 openThread=async function(bid,guest){await _openThread(bid,guest);
   window.rtAdapter.markRead(bid,guest);rtGuestPanel(bid,guest);};
+
+
+
+/* ===== ServeWisely v11 Customers CRM + logo + new chat ===== */
+const CRM_ADMIN = !!document.querySelector('nav button[data-view]');
+const CRM_API = CRM_ADMIN ? '/admin/api' : '/portal/api';
+let CRM = {list:[], stats:null, q:'', tag:'', filter:'', sort:'recent', bid:'',
+  importRows:[], importErrors:[], detail:null, built:false};
+try{ const _cf=JSON.parse(localStorage.getItem(CRM_ADMIN?'sw_admin_crm':'sw_portal_crm')||'{}');
+  CRM.q=_cf.q||''; CRM.tag=_cf.tag||''; CRM.filter=_cf.filter||''; CRM.sort=_cf.sort||'recent'; }catch(_){}
+function crmSaveState(){ try{localStorage.setItem(CRM_ADMIN?'sw_admin_crm':'sw_portal_crm',
+  JSON.stringify({q:CRM.q,tag:CRM.tag,filter:CRM.filter,sort:CRM.sort}));}catch(_){} }
+function crmBizId(){
+  if(!CRM_ADMIN) return (typeof MY_BID!=='undefined'&&MY_BID)||(profile&&profile.id)||null;
+  const sel=document.getElementById('crmBiz'); if(sel&&sel.value) return +sel.value;
+  const f=document.getElementById('bizFilter'); if(f&&f.value) return +f.value;
+  return (typeof businesses!=='undefined'&&businesses[0])?businesses[0].id:null;
+}
+function crmInitials(name,phone){ const n=(name||'').trim();
+  if(n) return n.split(/\s+/).slice(0,2).map(w=>w[0].toUpperCase()).join('');
+  return (phone||'??').slice(-2); }
+function crmAvatar(c,size){ size=size||42;
+  return `<div class="avatar" style="width:${size}px;height:${size}px;flex:0 0 ${size}px">${esc(crmInitials(c.name,c.phone))}</div>`; }
+function crmBizAvatar(b,size){ size=size||38;
+  if(b&&b.logo) return `<img src="${b.logo}" alt="" style="width:${size}px;height:${size}px;border-radius:10px;object-fit:cover;vertical-align:middle;margin-right:9px;border:1px solid var(--line)">`;
+  const col=(b&&b.brand_color)||'#14d3a2';
+  return `<span style="display:inline-flex;width:${size}px;height:${size}px;border-radius:10px;background:${esc(col)};color:#04241b;font-weight:850;align-items:center;justify-content:center;vertical-align:middle;margin-right:9px">${esc(crmInitials(b&&b.name,''))}</span>`; }
+function crmOptBadge(c){ return c.opt_in==='yes'?'<span class="badge">opted in</span>':
+  c.opt_in==='no'?'<span class="badge off">opted out</span>':'<span class="badge grey">opt-in unknown</span>'; }
+function crmTagsHtml(c){ return (c.tags||'').split(',').map(t=>t.trim()).filter(Boolean)
+  .map(t=>`<button class="chip" style="padding:2px 9px;font-size:12px" onclick="crmSetTag('${esc(t).replace(/'/g,"\\'")}')">${esc(t)}</button>`).join(' '); }
+function crmSetTag(t){ CRM.tag=t; crmSaveState(); const el=document.getElementById('crmTag'); if(el)el.value=t; crmLoad(); }
+function crmQuery(){ const p=new URLSearchParams();
+  if(CRM_ADMIN&&crmBizId())p.set('business_id',crmBizId());
+  if(CRM.q)p.set('q',CRM.q); if(CRM.tag)p.set('tag',CRM.tag);
+  if(CRM.filter==='vip')p.set('vip','1'); if(CRM.filter==='opted')p.set('opt_in','yes');
+  if(CRM.filter==='recent')p.set('recent','1'); if(CRM.filter==='high')p.set('high_risk','1');
+  p.set('sort',CRM.sort); return p.toString(); }
+async function crmLoad(){
+  const listEl=document.getElementById('crmList'); if(!listEl)return;
+  try{
+    const d=await api(CRM_API+'/customers?'+crmQuery());
+    CRM.list=d.customers||[]; CRM.stats=d.stats||null;
+    crmRenderStats(); crmRenderList();
+  }catch(e){ if(listEl&&!CRM.list.length)
+    listEl.innerHTML='<div class="card empty"><div class="big">👥</div>Could not load customers: '+esc(e.message)+'</div>'; }
+}
+function crmRenderStats(){ const el=document.getElementById('crmStats'); if(!el||!CRM.stats)return;
+  const s=CRM.stats;
+  const html=`<div class="kpis" style="margin-bottom:14px">
+    <div class="kpi"><div class="label">Total customers</div><div class="value">${s.customers_total}</div><div class="delta">saved in your list</div></div>
+    <div class="kpi"><div class="label">New this week</div><div class="value">${s.customers_new_week}</div><div class="delta">auto-added from WhatsApp</div></div>
+    <div class="kpi"><div class="label">VIP customers</div><div class="value">${s.customers_vip}</div><div class="delta">your best guests ⭐</div></div>
+    <div class="kpi"><div class="label">Opted in</div><div class="value">${s.customers_opted_in}</div><div class="delta">agreed to offers/messages</div></div></div>
+    ${s.top_tags&&s.top_tags.length?`<div class="row" style="margin-bottom:12px"><span style="color:var(--muted);font-weight:700">Top tags:</span>${s.top_tags.map(t=>`<button class="chip" onclick="crmSetTag('${esc(t.tag).replace(/'/g,"\\'")}')">${esc(t.tag)} · ${t.count}</button>`).join('')}</div>`:''}`;
+  if(typeof setHtml==='function')setHtml(el,html); else if(el.innerHTML!==html)el.innerHTML=html;
+}
+function crmRenderList(){ const el=document.getElementById('crmList'); if(!el)return;
+  let html;
+  if(!CRM.list.length){
+    html=`<div class="card empty"><div class="big">👥</div><b>No customers yet</b>
+      <p>When a guest messages your WhatsApp number, they are added here automatically.<br>
+      You can also add customers manually or import a CSV list.</p>
+      <div class="row" style="justify-content:center"><button class="btn" onclick="crmAddCustomer()">＋ Add customer</button>
+      <button class="btn ghost" onclick="crmImportOpen()">⬆ Import CSV</button></div></div>`;
+  } else {
+    html=`<div class="card crm-table-card"><table class="crm-table"><thead><tr>
+      <th>Customer</th><th>Contact</th><th>Tags</th><th>Chats</th><th>Risk</th><th>Last seen</th><th></th></tr></thead><tbody>`+
+      CRM.list.map(c=>`<tr>
+        <td data-label="Customer"><div class="row" style="flex-wrap:nowrap">${crmAvatar(c)}
+          <div style="min-width:0"><b>${c.vip?'⭐ ':''}${esc(c.name||'Guest')}</b>
+          <div style="color:var(--muted);font-size:12.5px">+${esc(c.phone)}${CRM_ADMIN&&c.business_name?' · '+esc(c.business_name):''}</div></div></div></td>
+        <td data-label="Contact">${c.email?esc(c.email)+'<br>':''}${crmOptBadge(c)}
+          <div style="color:var(--muted);font-size:12px">via ${esc(c.source||'whatsapp')}</div></td>
+        <td data-label="Tags">${crmTagsHtml(c)||'<span style="color:var(--muted)">—</span>'}</td>
+        <td data-label="Chats"><b>${c.msg_count}</b> messages</td>
+        <td data-label="Risk">${typeof riskBadge==='function'?riskBadge(c.max_risk):''}</td>
+        <td data-label="Last seen"><span data-time="${c.last_seen||''}">${fmtTime(c.last_seen)}</span></td>
+        <td><div class="row"><button class="btn sm" onclick="crmOpenChat(${c.business_id},'${c.phone}')">💬 Chat</button>
+          <button class="btn ghost sm" onclick="crmDetail(${c.business_id},${c.id})">View</button></div></td>
+      </tr>`).join('')+'</tbody></table></div>';
+  }
+  if(typeof setHtml==='function')setHtml(el,html);
+  else if(el.innerHTML!==html)el.innerHTML=html;
+  const cnt=document.getElementById('crmCount');
+  if(cnt)cnt.textContent=CRM.list.length+' customer'+(CRM.list.length===1?'':'s');
+}
+function renderCustomers(){
+  const host=CRM_ADMIN?document.getElementById('view-customers'):document.getElementById('page');
+  if(!host)return;
+  if(!host.dataset.crmBuilt){
+    host.dataset.crmBuilt='1';
+    host.innerHTML=`
+    <div id="crmStats"></div>
+    <div class="card" style="padding:14px">
+      <div class="row">
+        ${CRM_ADMIN?`<select id="crmBiz" style="width:auto" aria-label="Business" onchange="crmLoad()"></select>`:''}
+        <input id="crmSearch" type="search" style="flex:1;min-width:170px" placeholder="Search name, number, email, tag…" aria-label="Search customers" value="${esc(CRM.q)}">
+        <input id="crmTag" style="width:150px" placeholder="Tag filter" aria-label="Filter by tag" value="${esc(CRM.tag)}">
+        <select id="crmFilter" style="width:auto" aria-label="Filter customers">
+          <option value="">All customers</option><option value="vip">⭐ VIP only</option>
+          <option value="opted">Opted in</option><option value="recent">New this week</option>
+          <option value="high">High risk (60+)</option></select>
+        <select id="crmSort" style="width:auto" aria-label="Sort customers">
+          <option value="recent">Recently seen</option><option value="name">Name A–Z</option>
+          <option value="messages">Most messages</option><option value="risk">Highest risk</option></select>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <b id="crmCount"></b><span style="color:var(--muted);font-size:13px">New WhatsApp guests are added automatically.</span>
+        <span style="margin-left:auto" class="row">
+          <button class="btn" onclick="crmAddCustomer()">＋ Add customer</button>
+          <button class="btn ghost" onclick="crmImportOpen()">⬆ Import CSV</button>
+          <button class="btn ghost" onclick="crmExport('csv')">⬇ Export CSV</button>
+          <button class="btn ghost" onclick="crmExport('json')">⬇ Export JSON</button>
+          <button class="btn ghost" onclick="crmSampleCsv()">Sample CSV</button>
+        </span>
+      </div>
+      <p style="color:var(--muted);font-size:13px;margin:12px 0 0">💡 <b>Segments:</b> filter by tag or opt-in, then Export — that exports only the filtered segment.
+      For offers/broadcasts, message only opted-in customers using an approved WhatsApp template.</p>
+    </div>
+    <div id="crmList"><div class="card empty">Loading customers…</div></div>`;
+    let deb;
+    document.getElementById('crmSearch').addEventListener('input',e=>{
+      clearTimeout(deb); deb=setTimeout(()=>{CRM.q=e.target.value.trim();crmSaveState();crmLoad();},300);});
+    document.getElementById('crmTag').addEventListener('input',e=>{
+      clearTimeout(deb); deb=setTimeout(()=>{CRM.tag=e.target.value.trim();crmSaveState();crmLoad();},300);});
+    const f=document.getElementById('crmFilter'); f.value=CRM.filter;
+    f.onchange=()=>{CRM.filter=f.value;crmSaveState();crmLoad();};
+    const so=document.getElementById('crmSort'); so.value=CRM.sort;
+    so.onchange=()=>{CRM.sort=so.value;crmSaveState();crmLoad();};
+  }
+  if(CRM_ADMIN){
+    const sel=document.getElementById('crmBiz');
+    if(sel&&typeof businesses!=='undefined'){
+      const cur=sel.value||document.getElementById('bizFilter').value||'';
+      const opts=businesses.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('');
+      if(sel.innerHTML!==opts){sel.innerHTML=opts; sel.value=cur||(businesses[0]?businesses[0].id:'');}
+    }
+  }
+  crmLoad();
+}
+function crmModal(html){ let root=document.getElementById('modalRoot');
+  if(!root){root=document.createElement('div');root.id='modalRoot';document.body.appendChild(root);}
+  root.innerHTML=`<div class="overlay" onclick="if(event.target===this)crmCloseModal()">
+    <div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
+  const first=root.querySelector('input,select,textarea,button'); if(first)first.focus();
+}
+function crmCloseModal(){ const r=document.getElementById('modalRoot'); if(r)r.innerHTML=''; }
+document.addEventListener('keydown',e=>{ if(e.key==='Escape'){crmCloseModal();crmCloseDrawer();} });
+function crmCustomerForm(c){
+  c=c||{};
+  return `<div class="grid2">
+    <div><label>WhatsApp number *</label><input id="cu_phone" value="${esc(c.phone||'')}" placeholder="9715… or 05… (UAE)" ${c.id?'readonly':''}>
+      <small style="color:var(--muted)">Include country code. UAE local 05… numbers are converted automatically.</small></div>
+    <div><label>Name</label><input id="cu_name" value="${esc(c.name||'')}" placeholder="Customer name"></div>
+    <div><label>Email</label><input id="cu_email" type="email" value="${esc(c.email||'')}" placeholder="name@email.com"></div>
+    <div><label>Tags (comma separated)</label><input id="cu_tags" value="${esc(c.tags||'')}" placeholder="regular, vip-table, allergy: nuts"></div>
+    <div><label>Opt-in for offers</label><select id="cu_opt">
+      <option value="unknown" ${c.opt_in==='unknown'||!c.opt_in?'selected':''}>Unknown</option>
+      <option value="yes" ${c.opt_in==='yes'?'selected':''}>Yes — agreed</option>
+      <option value="no" ${c.opt_in==='no'?'selected':''}>No — do not market</option></select></div>
+    <div><label>VIP guest</label><select id="cu_vip"><option value="0" ${c.vip?'':'selected'}>No</option>
+      <option value="1" ${c.vip?'selected':''}>⭐ Yes</option></select></div>
+  </div>
+  <label style="margin-top:12px">Notes</label><textarea id="cu_notes" rows="3" placeholder="Preferences, allergies, occasions…">${esc(c.notes||'')}</textarea>`;
+}
+function crmFormData(){ return {business_id:crmBizId(),
+  phone:document.getElementById('cu_phone').value.trim(),
+  name:document.getElementById('cu_name').value.trim(),
+  email:document.getElementById('cu_email').value.trim(),
+  tags:document.getElementById('cu_tags').value.trim(),
+  notes:document.getElementById('cu_notes').value.trim(),
+  opt_in:document.getElementById('cu_opt').value,
+  vip:document.getElementById('cu_vip').value==='1'}; }
+function crmAddCustomer(){
+  if(CRM_ADMIN&&!crmBizId()){toast('Add a business first',true);return;}
+  crmModal(`<h2>＋ Add customer</h2><p style="color:var(--muted)">Save a guest to your customer list. You can start a WhatsApp chat with them right away.</p>
+    ${crmCustomerForm()}
+    <div class="row" style="justify-content:flex-end;margin-top:18px">
+      <button class="btn ghost" onclick="crmCloseModal()">Cancel</button>
+      <button class="btn ghost" onclick="crmSaveCustomer(true)">Save &amp; start chat</button>
+      <button class="btn" onclick="crmSaveCustomer(false)">Save customer</button></div>`);
+}
+async function crmSaveCustomer(startChat){
+  const d=crmFormData();
+  try{
+    const r=await api(CRM_API+'/customers/create',{method:'POST',body:JSON.stringify(d)});
+    crmCloseModal(); toast('Customer saved 👥'); crmLoad();
+    if(startChat)crmOpenChat(r.customer.business_id,r.customer.phone);
+  }catch(e){
+    if(e.message&&e.message.includes('already exists'))toast(e.message+' — open them from the list.',true);
+    else toast(e.message,true);
+  }
+}
+async function crmDetail(bid,id){
+  try{
+    const q=CRM_ADMIN?`?business_id=${bid}&id=${id}`:`?id=${id}`;
+    const c=await api(CRM_API+'/customers/detail'+q);
+    CRM.detail=c;
+    let drawer=document.getElementById('crmDrawer');
+    if(!drawer){drawer=document.createElement('div');drawer.id='crmDrawer';document.body.appendChild(drawer);}
+    drawer.innerHTML=`<div class="crm-drawer-bg" onclick="crmCloseDrawer()"></div>
+    <aside class="crm-drawer" role="dialog" aria-label="Customer details">
+      <div class="row" style="justify-content:space-between">
+        <div class="row" style="flex-wrap:nowrap">${crmAvatar(c,52)}
+          <div><b style="font-size:19px">${c.vip?'⭐ ':''}${esc(c.name||'Guest')}</b>
+          <div style="color:var(--muted)">+${esc(c.phone)}${CRM_ADMIN&&c.business_name?' · '+esc(c.business_name):''}</div></div></div>
+        <button class="btn ghost sm" onclick="crmCloseDrawer()" aria-label="Close">✕</button></div>
+      <div class="row" style="margin:14px 0">
+        <button class="btn" onclick="crmCloseDrawer();crmOpenChat(${c.business_id},'${c.phone}')">💬 Open chat</button>
+        <button class="btn ghost" onclick="crmNewChat('${c.phone}')">＋ New chat / template</button>
+        <button class="btn ghost" onclick="navigator.clipboard&&navigator.clipboard.writeText('+${c.phone}');toast('Number copied')">Copy number</button>
+        <a class="btn ghost" style="text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/${c.phone}">Open in WhatsApp</a>
+      </div>
+      <div class="kpis" style="grid-template-columns:repeat(3,1fr)">
+        <div class="kpi"><div class="label">Messages</div><div class="value" style="font-size:24px">${c.msg_count}</div></div>
+        <div class="kpi"><div class="label">Avg risk</div><div class="value" style="font-size:24px">${c.avg_risk}%</div></div>
+        <div class="kpi"><div class="label">Max risk</div><div class="value" style="font-size:24px">${c.max_risk??'—'}${c.max_risk!=null?'%':''}</div></div>
+      </div>
+      <p style="color:var(--muted);font-size:13.5px">First seen ${fmtTime(c.first_seen)} · Last seen ${fmtTime(c.last_seen)} ·
+        Source ${esc(c.source||'whatsapp')} · ${c.within_24h?'🟢 Inside 24h reply window':'🟡 Outside 24h window — use a template to restart'}
+        ${c.last_issue?'<br>Latest issue: <b style="color:var(--text)">'+esc(c.last_issue)+'</b>':''}</p>
+      <h3 style="margin:18px 0 10px">Edit customer</h3>
+      ${crmCustomerForm(c)}
+      <div class="row" style="justify-content:space-between;margin-top:16px">
+        <button class="btn danger" onclick="crmDeleteCustomer(${c.business_id},${c.id})">Delete customer</button>
+        <button class="btn" onclick="crmUpdateCustomer()">Save changes</button></div>
+      <p style="color:var(--muted);font-size:12.5px">Deleting removes the CRM record only — chat history stays in your inbox.</p>
+      <h3 style="margin:20px 0 10px">Recent timeline</h3>
+      ${(c.timeline||[]).length?c.timeline.map(m=>`<div style="padding:9px 0;border-bottom:1px solid var(--line)">
+        <span class="badge ${m.role==='user'?'blue':m.role==='manual'?'amber':''}">${m.role==='user'?'Guest':m.role==='manual'?'You':'AI'}</span>
+        ${m.risk!=null?riskBadge(m.risk):''} <span style="color:var(--muted);font-size:12px">${fmtTime(m.created_at)}</span>
+        <div style="margin-top:4px">${esc(m.text)}</div></div>`).join('')
+        :'<div class="empty">No messages yet. Start the first chat above.</div>'}
+    </aside>`;
+    requestAnimationFrame(()=>drawer.classList.add('open'));
+  }catch(e){toast(e.message,true);}
+}
+function crmCloseDrawer(){ const d=document.getElementById('crmDrawer');
+  if(d){d.classList.remove('open'); setTimeout(()=>{if(!d.classList.contains('open'))d.innerHTML='';},260);} }
+async function crmUpdateCustomer(){
+  const d=crmFormData(); if(CRM.detail)d.business_id=CRM.detail.business_id;
+  try{await api(CRM_API+'/customers/update',{method:'POST',body:JSON.stringify(d)});
+    toast('Customer updated'); crmLoad(); crmCloseDrawer();
+    if(typeof loadAll==='function')loadAll();
+  }catch(e){toast(e.message,true);}
+}
+async function crmDeleteCustomer(bid,id){
+  if(!confirm('Delete this customer from your list? Chat history will stay in the inbox.'))return;
+  try{await api(CRM_API+'/customers/delete',{method:'POST',
+      body:JSON.stringify({business_id:bid,id})});
+    toast('Customer deleted'); crmCloseDrawer(); crmLoad();
+  }catch(e){toast(e.message,true);}
+}
+function crmParseCsv(text){
+  const rows=[]; let row=[],cur='',inQ=false;
+  for(let i=0;i<text.length;i++){ const ch=text[i],nx=text[i+1];
+    if(inQ){ if(ch==='"'&&nx==='"'){cur+='"';i++;} else if(ch==='"')inQ=false; else cur+=ch; }
+    else if(ch==='"')inQ=true;
+    else if(ch===','){row.push(cur);cur='';}
+    else if(ch==='\n'||ch==='\r'){ if(ch==='\r'&&nx==='\n')i++;
+      row.push(cur);cur=''; if(row.some(x=>x.trim()))rows.push(row); row=[]; }
+    else cur+=ch;
+  }
+  row.push(cur); if(row.some(x=>x.trim()))rows.push(row);
+  if(rows.length<2)return{rows:[],errors:['CSV needs a header row plus at least one customer']};
+  const head=rows[0].map(h=>h.trim().toLowerCase().replace(/\s+/g,'_'));
+  const alias={mobile:'phone',whatsapp:'phone',number:'phone',phone_number:'phone',
+    customer_name:'name',full_name:'name','opt-in':'opt_in',optin:'opt_in'};
+  const keys=head.map(h=>alias[h]||h);
+  if(!keys.includes('phone'))return{rows:[],errors:['No phone column found. Use headers: name, phone, email, tags, notes']};
+  const out=[],errors=[],seen=new Set();
+  rows.slice(1,5001).forEach((r,idx)=>{
+    const o={}; keys.forEach((k,i)=>o[k]=(r[i]||'').trim());
+    const digits=(o.phone||'').replace(/\D/g,'');
+    if(!digits){errors.push('Row '+(idx+2)+': missing phone');return;}
+    if(seen.has(digits))errors.push('Row '+(idx+2)+': duplicate phone in file (will update, not duplicate)');
+    seen.add(digits); out.push(o);
+  });
+  return{rows:out,errors};
+}
+function crmImportOpen(){
+  if(CRM_ADMIN&&!crmBizId()){toast('Add a business first',true);return;}
+  CRM.importRows=[];CRM.importErrors=[];
+  crmModal(`<h2>⬆ Import customers</h2>
+    <p style="color:var(--muted)">Upload a CSV with columns <code>name, phone, email, tags, notes, vip, opt_in</code>.
+    Phone must include country code (UAE 05… also works). Existing numbers are updated, never duplicated. Max 5,000 rows.</p>
+    <div class="row"><button class="btn ghost" onclick="crmSampleCsv()">⬇ Download sample CSV</button></div>
+    <label style="margin-top:16px">Choose CSV file</label>
+    <input id="crmCsvFile" type="file" accept=".csv,text/csv">
+    <div id="crmImportPreview" style="margin-top:14px"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:18px">
+      <button class="btn ghost" onclick="crmCloseModal()">Cancel</button>
+      <button class="btn" id="crmImportBtn" disabled onclick="crmImportConfirm()">Import customers</button></div>`);
+  document.getElementById('crmCsvFile').addEventListener('change',async e=>{
+    const f=e.target.files[0]; if(!f)return;
+    if(f.size>5*1024*1024){toast('CSV file is too large (max 5MB)',true);return;}
+    const parsed=crmParseCsv(await f.text());
+    CRM.importRows=parsed.rows; CRM.importErrors=parsed.errors;
+    const prev=document.getElementById('crmImportPreview');
+    prev.innerHTML=(parsed.errors.length?`<div class="warn" style="background:#3d2c0d;color:#fde68a;padding:11px 14px;border-radius:10px">
+      ${parsed.errors.slice(0,8).map(esc).join('<br>')}${parsed.errors.length>8?'<br>…and more':''}</div>`:'')+
+      (parsed.rows.length?`<p><b>${parsed.rows.length} customers ready to import.</b> Preview:</p>
+      <div style="overflow:auto;max-height:240px"><table><tr><th>Name</th><th>Phone</th><th>Email</th><th>Tags</th></tr>
+      ${parsed.rows.slice(0,20).map(r=>`<tr><td>${esc(r.name||'')}</td><td>+${esc((r.phone||'').replace(/\D/g,''))}</td>
+        <td>${esc(r.email||'')}</td><td>${esc(r.tags||'')}</td></tr>`).join('')}</table></div>`:'');
+    document.getElementById('crmImportBtn').disabled=!parsed.rows.length;
+  });
+}
+async function crmImportConfirm(){
+  const btn=document.getElementById('crmImportBtn'); btn.disabled=true; btn.textContent='Importing…';
+  try{
+    const r=await api(CRM_API+'/customers/import',{method:'POST',
+      body:JSON.stringify({business_id:crmBizId(),rows:CRM.importRows})});
+    crmCloseModal();
+    toast(`Import done: ${r.created} new, ${r.updated} updated, ${r.skipped} skipped`);
+    crmLoad();
+  }catch(e){toast(e.message,true);btn.disabled=false;btn.textContent='Import customers';}
+}
+function crmDownload(name,content,type){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([content],{type})); a.download=name; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+}
+function crmSampleCsv(){
+  crmDownload('servewisely-customers-sample.csv',
+    'name,phone,email,tags,notes,vip,opt_in\nAhmed Khan,971501234567,ahmed@email.com,"regular, family table",Likes window seat,yes,yes\nSara Ali,971559876543,,"new guest",First visit,no,unknown\n',
+    'text/csv');
+}
+async function crmExport(fmt){
+  try{
+    const headers=CRM_ADMIN?{'X-Admin-Password':(typeof PW!=='undefined'?PW:''),
+      'Authorization':'Bearer '+(typeof ADMIN_TOKEN!=='undefined'?ADMIN_TOKEN:'')}
+      :{'Authorization':'Bearer '+(typeof TOKEN!=='undefined'?TOKEN:'')};
+    const r=await fetch(CRM_API+'/customers/export?format='+fmt+'&'+crmQuery(),{headers});
+    if(!r.ok)throw new Error('Export failed (HTTP '+r.status+')');
+    const blob=await r.blob();
+    const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+    a.download='servewisely-customers.'+fmt; a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+    toast('Customers exported ('+fmt.toUpperCase()+') — current filter/segment only');
+  }catch(e){toast(e.message,true);}
+}
+function crmEnsureConv(bid,phone,name){
+  if(typeof convs==='undefined')return;
+  if(!convs.some(c=>c.business_id===bid&&c.guest_number===phone)){
+    const biz=CRM_ADMIN&&typeof businesses!=='undefined'?businesses.find(b=>b.id===bid):null;
+    convs.unshift({business_id:bid,business_name:biz?biz.name:(profile?profile.name:''),
+      guest_number:phone,guest_name:name||'',last_text:'New customer — start the conversation',
+      last_role:'',last_at:new Date().toISOString(),msg_count:0,latest_risk:null,
+      max_risk:null,latest_issue:null,needs_attention:false,paused:false,unread:0,vip:false});
+  }
+}
+function crmOpenChat(bid,phone){
+  crmEnsureConv(bid,phone);
+  if(CRM_ADMIN){ show('conversations'); openThread(bid,phone); }
+  else { if(typeof page!=='undefined'&&page!=='inbox')show('inbox'); openGuest(phone); }
+}
+async function crmNewChat(prefillPhone){
+  if(CRM_ADMIN&&!crmBizId()){toast('Add a business first',true);return;}
+  let custs=CRM.list;
+  if(!custs.length){ try{const d=await api(CRM_API+'/customers?'+crmQuery());custs=d.customers||[];}catch(_){} }
+  crmModal(`<h2>＋ Start new chat</h2>
+    <p style="color:var(--muted)">Pick an existing customer or enter a new WhatsApp number. New numbers are saved to your customer list automatically.</p>
+    ${CRM_ADMIN?`<label>Business</label><select id="nc_biz">${(typeof businesses!=='undefined'?businesses:[]).map(b=>
+      `<option value="${b.id}" ${b.id===crmBizId()?'selected':''}>${esc(b.name)}</option>`).join('')}</select>`:''}
+    <label style="margin-top:12px">Existing customer</label>
+    <input id="nc_search" list="nc_list" placeholder="Search name or number…" autocomplete="off">
+    <datalist id="nc_list">${custs.map(c=>`<option value="${esc(c.phone)}">${esc(c.name||'Guest')} · +${esc(c.phone)}</option>`).join('')}</datalist>
+    <div class="grid2" style="margin-top:12px">
+      <div><label>WhatsApp number *</label><input id="nc_phone" value="${esc(prefillPhone||'')}" placeholder="9715… or 05… (UAE)"></div>
+      <div><label>Name (optional)</label><input id="nc_name" placeholder="Customer name"></div>
+    </div>
+    <div id="nc_window" style="margin-top:14px"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:18px">
+      <button class="btn ghost" onclick="crmCloseModal()">Cancel</button>
+      <button class="btn" onclick="crmStartChat()">Start chat</button></div>`);
+  const search=document.getElementById('nc_search');
+  search.addEventListener('input',()=>{
+    const v=search.value.trim();
+    const c=custs.find(x=>x.phone===v||(x.name||'').toLowerCase()===v.toLowerCase());
+    if(c){document.getElementById('nc_phone').value=c.phone;
+      document.getElementById('nc_name').value=c.name||'';}
+  });
+  if(prefillPhone)document.getElementById('nc_phone').focus();
+}
+async function crmStartChat(){
+  const bid=CRM_ADMIN?+(document.getElementById('nc_biz')||{}).value||crmBizId():crmBizId();
+  const phone=document.getElementById('nc_phone').value.trim();
+  const name=document.getElementById('nc_name').value.trim();
+  if(!phone){toast('Enter the WhatsApp number',true);return;}
+  try{
+    const r=await api(CRM_API+'/start-chat',{method:'POST',
+      body:JSON.stringify({business_id:bid,phone,name})});
+    if(r.within_24h){
+      crmCloseModal(); toast(r.created?'Customer saved — chat opened':'Chat opened');
+      crmOpenChat(bid,r.guest);
+    }else{
+      document.getElementById('nc_window').innerHTML=`
+      <div style="background:#3d2c0d;color:#fde68a;padding:13px 15px;border-radius:11px;line-height:1.55">
+        <b>🟡 Outside the 24-hour window.</b> This guest has not messaged you in the last 24 hours
+        ${r.has_history?'':' (or ever)'}, so WhatsApp may reject a normal free-text message.
+        Send an approved <b>template message</b> first — when they reply, normal chat opens for 24 hours.</div>
+      <div class="grid2" style="margin-top:12px">
+        <div><label>Template name</label><input id="nc_template" value="hello_world"></div>
+        <div><label>Language code</label><input id="nc_lang" value="en_US"></div>
+      </div>
+      <div class="row" style="margin-top:14px;justify-content:flex-end">
+        <button class="btn ghost" onclick="crmCloseModal();crmOpenChat(${bid},'${r.guest}')">Open chat anyway</button>
+        <button class="btn" onclick="crmSendTemplate(${bid},'${r.guest}')">Send template message</button></div>`;
+      toast('Customer saved — template recommended');
+    }
+    crmLoad();
+  }catch(e){toast(e.message,true);}
+}
+async function crmSendTemplate(bid,phone){
+  const template=document.getElementById('nc_template').value.trim()||'hello_world';
+  const language=document.getElementById('nc_lang').value.trim()||'en_US';
+  try{
+    const r=await api(CRM_API+'/template-send',{method:'POST',
+      body:JSON.stringify({business_id:bid,phone,template,language})});
+    crmCloseModal(); crmOpenChat(bid,phone);
+    toast(r.ok?'Template sent on WhatsApp ✓':'Template failed: '+(r.error||'unknown'),!r.ok);
+  }catch(e){toast(e.message,true);}
+}
+/* ---- logo + brand color ---- */
+function crmLogoField(currentLogo,currentColor){
+  return `<div class="row" style="align-items:flex-start">
+    <div id="logoPreview">${currentLogo?`<img src="${currentLogo}" alt="Business logo" style="width:76px;height:76px;border-radius:16px;object-fit:cover;border:1px solid var(--line)">`
+      :'<div style="width:76px;height:76px;border-radius:16px;background:var(--panel2);border:1px dashed var(--line);display:flex;align-items:center;justify-content:center;font-size:28px">🏪</div>'}</div>
+    <div style="flex:1;min-width:220px">
+      <label>Business logo</label>
+      <input id="logoFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif">
+      <small style="color:var(--muted)">PNG/JPG/WEBP/GIF. We resize it automatically to 256px. Shown in your portal and business list.</small>
+      <div class="row" style="margin-top:8px"><button type="button" class="btn ghost sm" onclick="crmRemoveLogo()">Remove logo</button></div>
+      <input type="hidden" id="f_logo" value="">
+      <label style="margin-top:12px">Brand color</label>
+      <div class="row"><input id="f_brand_color" type="color" value="${esc(currentColor||'#14d3a2')}" style="width:64px;height:42px;padding:4px">
+      <span style="color:var(--muted);font-size:13px">Accent color for your portal</span></div>
+    </div></div>`;
+}
+function crmWireLogo(existing){
+  const hidden=document.getElementById('f_logo'); if(hidden)hidden.value=existing||'';
+  const file=document.getElementById('logoFile'); if(!file)return;
+  file.addEventListener('change',()=>{
+    const f=file.files[0]; if(!f)return;
+    if(!/^image\/(png|jpeg|webp|gif)$/.test(f.type)){toast('Please choose a PNG, JPG, WEBP or GIF image',true);return;}
+    if(f.size>8*1024*1024){toast('Image is too large (max 8MB before resize)',true);return;}
+    const img=new Image();
+    img.onload=()=>{
+      const scale=Math.min(1,256/Math.max(img.width,img.height));
+      const canvas=document.createElement('canvas');
+      canvas.width=Math.max(1,Math.round(img.width*scale));
+      canvas.height=Math.max(1,Math.round(img.height*scale));
+      canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);
+      let url=canvas.toDataURL('image/png');
+      if(url.length>270000)url=canvas.toDataURL('image/jpeg',0.85);
+      if(url.length>270000){toast('Logo is still too large — try a simpler/smaller image',true);return;}
+      document.getElementById('f_logo').value=url;
+      document.getElementById('logoPreview').innerHTML=
+        `<img src="${url}" alt="Business logo" style="width:76px;height:76px;border-radius:16px;object-fit:cover;border:1px solid var(--line)">`;
+      toast('Logo ready — remember to save');
+      URL.revokeObjectURL(img.src);
+    };
+    img.onerror=()=>toast('Could not read that image',true);
+    img.src=URL.createObjectURL(f);
+  });
+}
+function crmRemoveLogo(){
+  const h=document.getElementById('f_logo'); if(h)h.value='';
+  const p=document.getElementById('logoPreview');
+  if(p)p.innerHTML='<div style="width:76px;height:76px;border-radius:16px;background:var(--panel2);border:1px dashed var(--line);display:flex;align-items:center;justify-content:center;font-size:28px">🏪</div>';
+  toast('Logo will be removed when you save');
+}
+function crmApplyBrand(){
+  if(CRM_ADMIN)return;
+  const b=(typeof profile!=='undefined'&&profile)||null; if(!b)return;
+  if(b.brand_color)document.documentElement.style.setProperty('--teal',b.brand_color);
+  const head=document.querySelector('.bizhead');
+  if(head&&!head.querySelector('.crm-biz-logo')){
+    const wrap=document.createElement('div'); wrap.className='crm-biz-logo';
+    wrap.style.cssText='margin-bottom:9px';
+    wrap.innerHTML=b.logo?`<img src="${b.logo}" alt="" style="width:54px;height:54px;border-radius:14px;object-fit:cover;border:1px solid var(--line)">`
+      :crmBizAvatar(b,54);
+    head.insertBefore(wrap,head.firstChild);
+  }else if(head&&b.logo){
+    const img=head.querySelector('.crm-biz-logo img');
+    if(img&&img.src!==b.logo)img.src=b.logo;
+  }
+}
+/* ---- inject CSS ---- */
+(function(){
+  if(document.getElementById('crmCss'))return;
+  const st=document.createElement('style'); st.id='crmCss'; st.textContent=`
+  .crm-table-card{overflow:auto;padding:6px 14px}
+  .crm-table{width:100%;border-collapse:collapse;min-width:760px}
+  .crm-table td,.crm-table th{padding:11px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+  .crm-table th{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+  .crm-table tr:last-child td{border-bottom:0}
+  .overlay{position:fixed;inset:0;background:rgba(4,8,18,.72);display:flex;align-items:flex-start;justify-content:center;padding:28px 14px;z-index:90;overflow:auto}
+  .modal{background:var(--panel);border:1px solid var(--line);border-radius:18px;max-width:760px;width:100%;padding:24px;box-shadow:0 30px 80px rgba(0,0,0,.5)}
+  .modal h2{margin:0 0 6px}
+  #crmDrawer{position:fixed;inset:0;z-index:95;pointer-events:none}
+  #crmDrawer .crm-drawer-bg{position:absolute;inset:0;background:rgba(4,8,18,.6);opacity:0;transition:opacity .25s}
+  #crmDrawer .crm-drawer{position:absolute;top:0;right:0;bottom:0;width:min(560px,100vw);overflow:auto;
+    background:var(--panel);border-left:1px solid var(--line);padding:22px;transform:translateX(105%);
+    transition:transform .25s ease;box-shadow:-24px 0 60px rgba(0,0,0,.55)}
+  #crmDrawer.open{pointer-events:auto}
+  #crmDrawer.open .crm-drawer-bg{opacity:1}
+  #crmDrawer.open .crm-drawer{transform:none}
+  @media(max-width:820px){
+    .crm-table{min-width:0} .crm-table thead{display:none}
+    .crm-table,.crm-table tbody,.crm-table tr,.crm-table td{display:block;width:100%}
+    .crm-table tr{border:1px solid var(--line);border-radius:13px;padding:10px 12px;margin:12px 0;background:var(--panel2)}
+    .crm-table td{border:0;padding:6px 2px}
+    .crm-table td:before{content:attr(data-label);display:block;color:var(--muted);
+      font-size:11px;font-weight:750;text-transform:uppercase;letter-spacing:.05em;margin-bottom:3px}
+    .crm-table td:first-child:before{display:none}
+    #crmDrawer .crm-drawer{width:100vw;padding:18px 15px 90px}
+    nav button{font-size:11px!important}
+  }`;
+  document.head.appendChild(st);
+})();
+
+/* ---- overview customer card ---- */
+(function(){
+  if(typeof renderOverview!=='function')return;
+  const _ro=renderOverview;
+  renderOverview=function(){ _ro();
+    if(typeof stats==='undefined'||!stats||!stats.recent_customers)return;
+    const host=CRM_ADMIN?document.getElementById('view-overview'):document.getElementById('page');
+    if(!host)return;
+    let card=document.getElementById('crmOverviewCard');
+    if(!card){card=document.createElement('div');card.id='crmOverviewCard';card.className='card';host.appendChild(card);}
+    const html='<h3>👥 Customers</h3><div class="row" style="margin-bottom:10px">'+
+      '<span class="badge">'+(stats.customers_total||0)+' total</span>'+
+      '<span class="badge blue">'+(stats.customers_new_week||0)+' new this week</span>'+
+      '<span class="badge amber">⭐ '+(stats.customers_vip||0)+' VIP</span>'+
+      '<span class="badge grey">'+(stats.customers_opted_in||0)+' opted in</span>'+
+      ((stats.top_tags||[]).map(t=>'<button class="chip" onclick="crmSetTag(\''+esc(t.tag).replace(/'/g,"\\'")+'\');'+(CRM_ADMIN?"show('customers')":"show('customers')")+'">'+esc(t.tag)+' · '+t.count+'</button>').join(''))+
+      '<button class="btn ghost sm" style="margin-left:auto" onclick="show(\'customers\')">Open customers</button></div>'+
+      (stats.recent_customers.length?stats.recent_customers.map(c=>
+        '<div class="guest" onclick="crmOpenChat('+c.business_id+',\''+c.phone+'\')">'+crmAvatar(c)+
+        '<div class="meta"><div class="name">'+(c.vip?'⭐ ':'')+esc(c.name||'Guest')+' · +'+esc(c.phone)+'</div>'+
+        '<div class="last">'+c.msg_count+' messages · last seen '+fmtTime(c.last_seen)+'</div></div></div>').join('')
+        :'<div class="empty">No customers yet — new WhatsApp guests appear here automatically.</div>');
+    if(card.dataset.sig!==html){card.dataset.sig=html;card.innerHTML=html;}
+  };
+})();
+
+/* ---- hook profile/business forms + brand ---- */
+(function(){
+  if(!CRM_ADMIN&&typeof renderProfile==='function'){
+    const _rp=renderProfile;
+    renderProfile=function(){ _rp();
+      const host=document.getElementById('page'); if(!host||document.getElementById('logoCard'))return;
+      const b=(typeof profile!=='undefined'&&profile)||{};
+      const card=document.createElement('div'); card.className='card'; card.id='logoCard';
+      card.innerHTML=`<h3>Business logo &amp; brand</h3>
+        <p style="color:var(--muted);margin-top:0">Your logo appears in this portal. Profile completeness includes your logo.</p>
+        ${crmLogoField(b.logo,b.brand_color)}
+        <div class="row" style="justify-content:flex-end;margin-top:16px">
+          <button class="btn" onclick="crmSaveLogo()">Save logo &amp; color</button></div>`;
+      host.insertBefore(card,host.children[1]||null);
+      crmWireLogo(b.logo||'');
+    };
+    window.crmSaveLogo=async function(){
+      try{
+        await api('/portal/api/profile/update',{method:'POST',body:JSON.stringify({
+          logo:document.getElementById('f_logo').value,
+          brand_color:document.getElementById('f_brand_color').value})});
+        toast('Logo & brand saved 🎨');
+        const host=document.getElementById('page'); if(host)delete host.dataset.crmBuilt;
+        if(typeof loadAll==='function')await loadAll();
+        const old=document.querySelector('.crm-biz-logo'); if(old)old.remove();
+        crmApplyBrand();
+      }catch(e){toast(e.message,true);}
+    };
+    if(typeof loadAll==='function'){const _la=loadAll;
+      loadAll=async function(){await _la();crmApplyBrand();};}
+  }
+  if(CRM_ADMIN&&typeof openBizModal==='function'){
+    const _ob=openBizModal;
+    openBizModal=function(id){ _ob(id);
+      const b=id&&typeof businesses!=='undefined'?businesses.find(x=>x.id===id):{};
+      const modal=document.querySelector('#modalRoot .modal'); if(!modal)return;
+      const sec=document.createElement('div'); sec.className='section';
+      sec.innerHTML='<h4>Logo &amp; brand</h4>'+crmLogoField(b&&b.logo,b&&b.brand_color);
+      const actions=modal.querySelector('.row:last-child');
+      modal.insertBefore(sec,actions);
+      crmWireLogo((b&&b.logo)||'');
+    };
+  }
+})();
 
 </script></body></html>
 """
@@ -2957,6 +4728,7 @@ main{padding:18px 14px 92px}}
     <nav id="nav">
       <button data-page="overview" class="active" onclick="show('overview')">◈ Overview</button>
       <button data-page="inbox" onclick="show('inbox')">💬 Inbox <span class="count hidden" id="navAttention"></span></button>
+      <button data-page="customers" onclick="show('customers')">👥 Customers</button>
       <button data-page="alerts" onclick="show('alerts')">⚠ Radar Alerts <span class="count hidden" id="navAlerts"></span></button>
       <button data-page="profile" onclick="show('profile')">▤ My Business</button>
       <button data-page="password" onclick="show('password')">🔑 Password</button>
@@ -2982,9 +4754,20 @@ let TOKEN=localStorage.getItem('sw_portal_token')||'';
 let page='overview',searchQ='',stats=null,convs=[],alerts=[],profile=null,current=null,threadRows=[],MY_BID=null;
 const TITLES={overview:['Overview','Your business at a glance — today'],
  inbox:['Inbox','Guest WhatsApp chats. AI replies first; jump in any time.'],
+ customers:['Customers','Your guest list — auto-added from WhatsApp. Import, export and segments.'],
  alerts:['Radar Alerts','Unhappy guests caught before the bad review.'],
  profile:['My Business Profile','This is what your AI knows. Keep it updated.'],
  password:['Change Password','Keep your portal secure.']};
+
+function setHtml(el,html){
+  if(!el)return false;
+  const sig=html.replace(/data-time="[^"]*">[^<]*/g,'data-time="">');
+  if(el.dataset.htmlSig===sig)return false; /* unchanged: zero DOM writes */
+  const st=el.scrollTop,sl=el.scrollLeft;
+  el.dataset.htmlSig=sig;el.innerHTML=html;
+  el.scrollTop=st;el.scrollLeft=sl;
+  return true;
+}
 function toast(msg,err){const t=$('toast');t.textContent=msg;t.className=err?'err':'';
   clearTimeout(t._h);t._h=setTimeout(()=>t.classList.add('hidden'),3400);}
 let _sessionExpiredShown=false;
@@ -3032,6 +4815,12 @@ async function enter(){
   $('bizMeta').textContent=(profile.type||'')+(profile.location?' · '+profile.location:'');
   $('whoami').textContent='Logged in as '+me.username;
   $('login').classList.add('hidden');$('shell').classList.remove('hidden');
+  const _sp=localStorage.getItem('sw_portal_page');
+  if(TITLES[_sp]){page=_sp;
+    document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===page));
+    $('pageTitle').textContent=TITLES[page][0];$('pageSub').textContent=TITLES[page][1];}
+  const _sq=localStorage.getItem('sw_portal_search')||'';
+  if(_sq){searchQ=_sq.toLowerCase();const _se=$('search');if(_se)_se.value=_sq;}
   await loadAll();
 }
 function logout(silent){
@@ -3053,15 +4842,19 @@ async function loadAll(){
     $('navAttention').textContent=att;$('navAttention').classList.toggle('hidden',!att);
     $('navAlerts').textContent=stats.unresolved_alerts;
     $('navAlerts').classList.toggle('hidden',!stats.unresolved_alerts);
-    renderPage();
+    const _sig=JSON.stringify([stats,convs,alerts,profile]);
+    if(_sig!==window._loadSig){window._loadSig=_sig;renderPage();}
+    if(!window._restoredGuest){window._restoredGuest=true;
+      const g=localStorage.getItem('sw_portal_guest');
+      if(g&&page==='inbox'&&convs.some(c=>c.guest_number===g))openGuest(g);}
   }catch(e){if(TOKEN)toast(e.message,true);}
 }
-function show(p){page=p;searchQ='';$('search').value='';
+function show(p){page=p;try{localStorage.setItem('sw_portal_page',p);}catch(_){}
   document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===p));
   renderPage();}
 function renderPage(){
   $('pageTitle').textContent=TITLES[page][0];$('pageSub').textContent=TITLES[page][1];
-  ({overview:renderOverview,inbox:renderInbox,alerts:renderAlerts,
+  ({overview:renderOverview,inbox:renderInbox,customers:renderCustomers,alerts:renderAlerts,
     profile:renderProfile,password:renderPassword}[page])();
 }
 function renderOverview(){
@@ -3072,16 +4865,16 @@ function renderOverview(){
   const recent=alerts.filter(a=>!a.resolved).slice(0,5).map(a=>`
     <div class="row" style="justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--line)">
       <span>${riskBadge(a.risk)} <b>${esc(a.issue||'Guest unhappy')}</b>
-      <div style="color:var(--muted);font-size:13px">+${esc(a.guest_number)} · ${fmtTime(a.created_at)}</div></span>
+      <div style="color:var(--muted);font-size:13px">+${esc(a.guest_number)} · <span data-time="${a.created_at}">${fmtTime(a.created_at)}</span></div></span>
       <button class="btn ghost sm" onclick="openGuest('${a.guest_number}')">Open chat</button></div>`).join('')
     ||'<div class="empty">No open alerts. Guests are happy 🎉</div>';
   const recentConvs=convs.slice(0,5).map(c=>`
     <div class="guest" onclick="openGuest('${c.guest_number}')">
       <div class="avatar">${esc(c.guest_number.slice(-2))}${c.needs_attention?'<span class="unread"></span>':''}</div>
       <div class="meta"><div class="name">+${esc(c.guest_number)} ${riskBadge(c.latest_risk)}</div>
-      <div class="last">${esc(c.last_text)}</div></div><span class="when">${fmtTime(c.last_at)}</span></div>`).join('')
+      <div class="last">${esc(c.last_text)}</div></div><span class="when" data-time="${c.last_at}">${fmtTime(c.last_at)}</span></div>`).join('')
     ||'<div class="empty">No guest chats yet.</div>';
-  $('page').innerHTML=`
+  setHtml($('page'),`
   <div class="kpis">
     <div class="kpi"><div class="label">Guest messages today</div><div class="value">${stats.messages_today}</div>
       <div class="delta">yesterday: ${stats.messages_yesterday}</div></div>
@@ -3113,18 +4906,21 @@ function renderOverview(){
       <div style="margin-top:12px"><button class="btn ghost sm" onclick="show('alerts')">View all alerts</button></div></div>
     <div class="card"><h3>Recent guest chats</h3>${recentConvs}
       <div style="margin-top:12px"><button class="btn ghost sm" onclick="show('inbox')">Open inbox</button></div></div>
-  </div>`;
+  </div>`);
 }
 function renderInbox(){
-  $('page').innerHTML=`<div class="chatwrap">
+  setHtml($('page'),`<div class="chatwrap">
     <div class="card" style="padding:10px"><div class="row" style="padding:6px 6px 10px">
       <b>Guests</b><span class="badge grey">${convs.length}</span>
       <select id="riskFilter" style="width:auto;margin-left:auto" onchange="renderConvList()">
         <option value="">All chats</option><option value="attention">Needs reply</option>
-        <option value="high">High risk</option><option value="paused">AI paused</option></select></div>
+        <option value="high">High risk</option><option value="paused">AI paused</option></select>
+      <button class="btn sm" onclick="crmNewChat()">＋ New chat</button></div>
       <div id="convList"></div></div>
     <div class="card" id="threadCard"><div class="empty"><div class="big">💬</div>
-      Select a guest chat to read and reply.</div></div></div>`;
+      Select a guest chat to read and reply.</div></div></div>`);
+  const _rf=$('riskFilter'),_rv=localStorage.getItem('sw_portal_riskFilter');
+  if(_rf&&_rv!=null&&_rf.value!==_rv)_rf.value=_rv;
   renderConvList();
   if(current)drawThread();
 }
@@ -3144,16 +4940,19 @@ function renderConvList(){
         ${c.unread?`<span class="badge red">${c.unread} new</span>`:''}
         ${c.paused?'<span class="badge off">AI paused</span>':''}</div>
       <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(c.last_text)}</div></div>
-      <span class="when">${fmtTime(c.last_at)}</span></div>`).join('')
+      <span class="when" data-time="${c.last_at}">${fmtTime(c.last_at)}</span></div>`).join('')
     :'<div class="empty"><div class="big">💬</div>No guest chats match.</div>';
-  const _el=$('convList');if(!_el||_el.dataset.sig===_html)return;
+  const _el=$('convList');if(!_el)return;
+  const _sig=_html.replace(/data-time="[^"]*">[^<]*/g,'data-time="">');
+  if(_el.dataset.sig===_sig)return; /* only relative-time text changed: clock updates it in place */
   const _st=_el.scrollTop,_pst=_el.parentElement?_el.parentElement.scrollTop:0;
-  _el.dataset.sig=_html;_el.innerHTML=_html;
+  _el.dataset.sig=_sig;_el.innerHTML=_html;
   _el.scrollTop=_st;if(_el.parentElement)_el.parentElement.scrollTop=_pst;
 }
 async function openGuest(guest){
   const c=convs.find(x=>x.guest_number===guest)||{};
   current={bid:MY_BID,guest,paused:!!c.paused,risk:c.latest_risk,issue:c.latest_issue,count:c.msg_count};
+  try{localStorage.setItem('sw_portal_guest',guest);}catch(_){}
   const seq=rtBeginThread(MY_BID,guest);
   RT.manualNote=!!c.paused;
   if(page!=='inbox'){page='inbox';
@@ -3176,6 +4975,8 @@ function drawThread(){
     const cnt=$('thCount');if(cnt)cnt.textContent=(current.count||RT.thread.msgs.size)+' messages'+(current.issue?' · Latest issue: '+current.issue:'');
     const btn=$('pauseBtnP');if(btn){btn.textContent=current.paused?'Resume AI':'Pause AI & take over';
       btn.className='btn '+(current.paused?'':'danger')+' sm';}
+    const _rb=$('replyText');
+    if(_rb&&!_rb.value)_rb.value=localStorage.getItem('sw_portal_draft')||'';
     rtRenderThread();
     return;
   }
@@ -3201,6 +5002,8 @@ function drawThread(){
       <button class="btn" onclick="sendReply()">Send</button></div>
     <p style="color:var(--muted);font-size:12.5px">Enter to send · Shift+Enter for new line.
     Manual replies send from your business WhatsApp number. Radar keeps monitoring even when AI is paused.</p>`;
+  const _nb=$('replyText');
+  if(_nb&&!_nb.value)_nb.value=localStorage.getItem('sw_portal_draft')||'';
   rtRenderThread();
 }
 function quickReply(t){$('replyText').value=t;$('replyText').focus();}
@@ -3211,7 +5014,7 @@ async function sendReply(retryText,retryTempId){
   const text=(retryText!=null?retryText:(box?box.value:'')).trim();
   if(!text)return;
   if(retryText==null){if(_sendingReply&&box.value.trim()===text)return;
-    box.value='';box.focus();}
+    box.value='';box.focus();try{localStorage.removeItem('sw_portal_draft');}catch(_){}}
   _sendingReply=true;
   const guest=current.guest;
   const ok=await rtOptimisticSend(MY_BID,guest,text,
@@ -3234,13 +5037,13 @@ async function togglePause(){
 function renderAlerts(){
   let list=alerts.filter(a=>!searchQ||
     (a.guest_number+' '+(a.issue||'')+' '+(a.guest_words||'')).toLowerCase().includes(searchQ));
-  $('page').innerHTML=list.length?list.map(a=>`
+  setHtml($('page'),list.length?list.map(a=>`
     <div class="card alert-card ${a.severity}" style="${a.resolved?'opacity:.62':''}">
       <div class="row" style="justify-content:space-between">
         <span>${riskBadge(a.risk)} <span class="badge ${a.severity==='critical'?'red':'amber'}">${a.severity}</span>
         <b>${esc(a.issue||'Guest unhappy')}</b>
         ${a.resolved?'<span class="badge">resolved</span>':'<span class="badge amber">open</span>'}</span>
-        <span class="when">${fmtTime(a.created_at)}</span></div>
+        <span class="when" data-time="${a.created_at}">${fmtTime(a.created_at)}</span></div>
       <div style="color:var(--muted);margin-top:6px">Guest +${esc(a.guest_number)}</div>
       ${a.guest_words?`<div class="quote">“${esc(a.guest_words)}”</div>`:''}
       ${a.manual_mode?'<div><span class="badge off">⏸ Manual mode — Radar caught this</span></div>':''}
@@ -3250,7 +5053,7 @@ function renderAlerts(){
         <button class="btn ${a.resolved?'ghost':'sm'} sm" onclick="resolveAlert(${a.id},${a.resolved?1:0})">
           ${a.resolved?'Reopen':'Mark resolved'}</button></div>
     </div>`).join('')
-    :'<div class="card empty"><div class="big">🛡️</div>No Radar alerts. Your guests are happy.</div>';
+    :'<div class="card empty"><div class="big">🛡️</div>No Radar alerts. Your guests are happy.</div>');
 }
 async function resolveAlert(id,undo){
   try{await api('/portal/api/alerts/resolve',{method:'POST',
@@ -3260,7 +5063,7 @@ async function resolveAlert(id,undo){
 }
 function renderProfile(){
   const b=profile||{};
-  $('page').innerHTML=`<div class="card">
+  setHtml($('page'),`<div class="card">
     <h3>Your business profile</h3>
     <p style="color:var(--muted);margin-top:0">Your AI assistant answers guests using exactly this information.
     Update menu prices, hours and offers here any time.</p>
@@ -3287,7 +5090,7 @@ function renderProfile(){
     <p style="color:var(--muted);font-size:13px">Your WhatsApp number connection is managed by ServeWisely and cannot be changed here.</p>
   </div>
   <div class="card"><h3>Real-time sync diagnostics</h3><div id="rtDiag">Loading…</div>
-    <p style="color:var(--muted);font-size:13px">If guest messages ever stop appearing live, screenshot this card and share it with ServeWisely support.</p></div>`;
+    <p style="color:var(--muted);font-size:13px">If guest messages ever stop appearing live, screenshot this card and share it with ServeWisely support.</p></div>`);
   if(window.rtRenderDiag)rtRenderDiag();
 }
 async function saveProfile(){
@@ -3300,7 +5103,7 @@ async function saveProfile(){
   catch(e){toast('Save failed: '+e.message,true);}
 }
 function renderPassword(){
-  $('page').innerHTML=`<div class="card" style="max-width:520px">
+  setHtml($('page'),`<div class="card" style="max-width:520px">
     <h3>Change your password</h3>
     <label>Current password</label><input id="cp_cur" type="password" autocomplete="current-password">
     <label style="margin-top:12px">New password (min 8 characters)</label>
@@ -3308,7 +5111,7 @@ function renderPassword(){
     <label style="margin-top:12px">Confirm new password</label>
     <input id="cp_new2" type="password" autocomplete="new-password">
     <button class="btn" style="margin-top:18px" onclick="changePassword()">Change password</button>
-  </div>`;
+  </div>`);
 }
 async function changePassword(){
   if($('cp_new').value!==$('cp_new2').value){toast('New passwords do not match',true);return;}
@@ -3319,17 +5122,16 @@ async function changePassword(){
     toast('Password changed');show('overview');}
   catch(e){toast(e.message,true);}
 }
-setInterval(()=>{if(!TOKEN||$('shell').classList.contains('hidden'))return;
-  const tag=document.activeElement&&document.activeElement.tagName;
-  if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return;
-  if(window.RT&&RT.connected)return;
-  loadAll();},30000);
+setInterval(()=>{ /* safety net only: signature-guarded soft refresh, never full reload */
+  if(!TOKEN||$('shell').classList.contains('hidden'))return;
+  if(window.rtAdapter&&window.rtAdapter.softRefresh)window.rtAdapter.softRefresh();
+},30000);
 if(TOKEN){enter().catch(()=>{TOKEN='';localStorage.removeItem('sw_portal_token');});}
 
 /* ===== ServeWisely v5 real-time engine (SSE + notifications) ===== */
 const RT={es:null,connected:false,retry:1000,poll:null,sound:localStorage.getItem('sw_sound')!=='0',
   audio:null,baseTitle:document.title,seen:new Set(),typing:false,analyzing:false,manualNote:false,
-  refreshSeq:0,lastSync:null,lastEvent:null,lastPoll:null,lastError:'',inited:false,typingFor:null,typingTimer:null,analyzingTimer:null,mode:'connecting',unreadFrom:null,renderSig:'',lastMergeChanged:false,lastListSig:'',lastListRender:0,lastBadgeN:null,diagAt:0,thread:{key:null,msgs:new Map(),seq:0}};
+  refreshSeq:0,lastSync:null,lastEvent:null,lastPoll:null,lastError:'',inited:false,typingFor:null,typingTimer:null,analyzingTimer:null,mode:'connecting',unreadFrom:null,renderSig:'',lastMergeChanged:false,lastListSig:'',lastListRender:0,lastBadgeN:null,diagAt:0,detailsOpen:localStorage.getItem('sw_details_open')!=='0',panelDrafts:{},panelKey:null,threadScrollTop:null,threadNearBottom:true,firstPaintScroll:false,clockTimer:null,stateWatch:false,thread:{key:null,msgs:new Map(),seq:0}};
 function rtEl(id){return document.getElementById(id);}
 function rtControls(){
   if(rtEl('rtBar'))return;
@@ -3370,6 +5172,8 @@ function rtInjectLayout(){
   .chat-layout,.chatwrap{display:grid!important;grid-template-columns:320px minmax(0,1fr) 302px!important;
     gap:14px!important;align-items:stretch!important;height:calc(100dvh - 205px);min-height:540px}
   .chat-layout.no-details,.chatwrap.no-details{grid-template-columns:320px minmax(0,1fr)!important}
+  .chat-layout,.chatwrap{transition:grid-template-columns .25s ease}
+  #guestDetailsCard{transition:opacity .25s ease,transform .25s ease}
   .chat-layout>.card,.chatwrap>.card{height:100%;overflow:auto;margin:0!important}
   #threadCard{display:flex;flex-direction:column;overflow:hidden;padding:0!important}
   #threadCard>.row:first-child,#threadWrap>.row:first-child{padding:14px 18px;border-bottom:1px solid var(--line);
@@ -3414,6 +5218,14 @@ function rtInjectLayout(){
 function rtTokenBanner(h){
   const b=rtEl('tokenBanner');if(!b)return;
   if(h&&h.status==='invalid'){
+    const _bh='<b>⚠ WhatsApp token expired / invalid</b> — AI replies are NOT reaching guests on WhatsApp.'+
+      (h.error_message?'<div style="opacity:.9;margin-top:4px">'+esc(h.error_message)+
+      (h.error_code?' (code '+esc(h.error_code)+')':'')+'</div>':'')+
+      '<div style="margin-top:6px">'+esc(h.fix_steps||'Generate a fresh token in Meta, update WHATSAPP_TOKEN in Render Environment, then redeploy. Temporary Meta tokens expire after 24 hours.')+'</div>';
+    if(b.dataset.sig!==_bh){b.dataset.sig=_bh;b.innerHTML=_bh;}
+    b.classList.remove('hidden');
+  }else{b.dataset.sig='';b.classList.add('hidden');}
+  if(false){
     b.innerHTML='<b>⚠ WhatsApp token expired / invalid</b> — AI replies are NOT reaching guests on WhatsApp.'+
       (h.error_message?'<div style="opacity:.9;margin-top:4px">'+esc(h.error_message)+
       (h.error_code?' (code '+esc(h.error_code)+')':'')+'</div>':'')+
@@ -3430,7 +5242,6 @@ function rtMarkSync(){
   const txt='synced '+RT.lastSync.toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'});
   if(el&&el.textContent!==txt)el.textContent=txt; /* text-only update, no layout blink */
   const w=rtEl('rtWarn');if(w&&w.textContent)w.textContent='';
-  if(Date.now()-RT.diagAt>10000)rtRenderDiag();
 }
 function rtSyncWarn(msg){
   RT.lastError=msg;console.error('[ServeWisely RT]',msg);
@@ -3488,7 +5299,7 @@ function rtConnect(){
   es.addEventListener('connected',()=>{RT.retry=1000;rtSetStatus(true);rtMarkSync();rtPollThread(true);});
   ['guest_message','ai_typing','ai_reply','ai_error','radar_alert','manual_reply',
    'pause_changed','alert_resolved','business_updated','guest_updated','risk_update','radar_analyzing',
-   'delivery_update','token_health','manager_alert_failed'].forEach(t=>
+   'delivery_update','token_health','manager_alert_failed','assignment_changed','member_joined','chat_event'].forEach(t=>
     es.addEventListener(t,e=>{try{rtHandle(JSON.parse(e.data));}catch(err){console.error('[ServeWisely RT] event error',t,err);}}));
   es.onerror=()=>{rtSetStatus(false);es.close();rtStartPoll();rtCheckToken();
     setTimeout(()=>{if(window.rtAdapter.token())rtConnect();},RT.retry);
@@ -3503,9 +5314,32 @@ function rtStartPoll(){
     rtPollThread();if(tick%2===0)window.rtAdapter.softRefresh();},2500);
 }
 function rtStopPoll(){/* polling is a permanent safety net in v7 */}
+function rtStartClock(){
+  if(RT.clockTimer)return;
+  RT.clockTimer=setInterval(()=>{
+    document.querySelectorAll('[data-time]').forEach(el=>{
+      const t=fmtTime(el.dataset.time);
+      if(el.textContent!==t)el.textContent=t; /* text only, no layout/scroll impact */
+    });
+  },30000);
+}
 function rtInit(){
   if(RT.inited){rtConnect();rtStartPoll();rtPollThread(true);return;}
-  RT.inited=true;
+  RT.inited=true;rtStartClock();rtApplyDetails();
+  if(!RT.stateWatch){RT.stateWatch=true;
+    const saveUi=e=>{const el=e.target;if(!el||!el.id)return;
+      const by=window.rtAdapter.by||'portal';
+      const map={manualText:'sw_admin_draft',replyText:'sw_portal_draft',
+        globalSearch:'sw_admin_search',search:'sw_portal_search'};
+      try{
+        if(map[el.id])localStorage.setItem(map[el.id],el.value);
+        else if(['riskFilter','alertFilter','typeFilter','bizFilter'].includes(el.id))
+          localStorage.setItem('sw_'+by+'_'+el.id,el.value);
+        else if(el.id.startsWith('gp_'))rtSavePanelDraft();
+      }catch(_){}};
+    document.addEventListener('input',saveUi);
+    document.addEventListener('change',saveUi);
+  }
   rtControls();rtConnect();rtStartPoll();rtCheckToken();
   window.rtAdapter.updateBadges();
   document.addEventListener('visibilitychange',()=>{if(!document.hidden){rtPollThread(true);
@@ -3570,16 +5404,20 @@ function rtNormBid(bid){
 function rtKey(bid,guest){const b=rtNormBid(bid);return (b==null?'portal':b)+':'+guest;}
 function rtBeginThread(bid,guest){
   const k=rtKey(bid,guest);
-  if(RT.thread.key!==k){RT.thread.key=k;RT.thread.msgs.clear();RT.typing=false;RT.analyzing=false;RT.renderSig='';}
+  if(RT.thread.key!==k){RT.thread.key=k;RT.thread.msgs.clear();RT.typing=false;RT.analyzing=false;
+    RT.renderSig='';RT.threadScrollTop=null;RT.threadNearBottom=true;RT.firstPaintScroll=true;}
   return ++RT.thread.seq;
 }
 function rtSortedMsgs(){
   return [...RT.thread.msgs.values()].sort((a,b)=>{
+    const at=a.created_at?new Date(a.created_at).getTime():(a._ts||0);
+    const bt=b.created_at?new Date(b.created_at).getTime():(b._ts||0);
+    if(at!==bt)return at-bt;
     const ai=typeof a.id==='number'?a.id:1e15+(a._ts||0);
     const bi=typeof b.id==='number'?b.id:1e15+(b._ts||0);
     return ai-bi;});
 }
-const RT_MSG_FIELDS=['role','text','status','_status','risk','issue','error_code','error_message','created_at','manual_mode','wa_message_id'];
+const RT_MSG_FIELDS=['role','text','status','_status','risk','issue','error_code','error_message','created_at','manual_mode','wa_message_id','author_name','author_key'];
 function rtMsgChanged(prev,msg){
   if(!prev||!Object.keys(prev).length)return true;
   return RT_MSG_FIELDS.some(f=>msg[f]!==undefined&&prev[f]!==msg[f]);
@@ -3615,8 +5453,7 @@ function rtMergeRows(bid,guest,rows,seq){
 }
 function rtBubbleMeta(m){
   const who=m.role==='user'?'Guest':m.role==='manual'?'You (manual)':'ServeWisely AI';
-  let meta=who+(m.risk!=null?' · '+m.risk+'% risk':'')+(m.issue&&m.issue!=='No issue'?' · '+m.issue:'')+
-    ' · '+(m.created_at?fmtTime(m.created_at):'just now');
+  let meta=who+(m.risk!=null?' · '+m.risk+'% risk':'')+(m.issue&&m.issue!=='No issue'?' · '+m.issue:'');
   const st=m._status||m.status;
   if(m.role!=='user'){
     if(st==='sending')meta+=' · Sending…';
@@ -3640,7 +5477,8 @@ function rtBubbleInner(m){
   const st=m._status||m.status;
   const retry=st==='failed'
     ?' <button class="btn ghost sm" style="padding:2px 10px;margin-left:6px" onclick="rtRetrySend(\''+esc(String(m.id))+'\')">↻ Retry</button>':'';
-  return esc(m.text)+'<small>'+esc(rtBubbleMeta(m))+
+  return esc(m.text)+'<small>'+esc(rtBubbleMeta(m))+' · '+(m.created_at?
+    '<span data-time="'+esc(m.created_at)+'">'+esc(fmtTime(m.created_at))+'</span>':'just now')+
     '<button class="copyBtn" title="Copy message" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.parentElement.parentElement.childNodes[0].textContent);toast(\'Copied\')">⧉</button>'+
     retry+'</small>';
 }
@@ -3661,9 +5499,9 @@ function rtRenderThread(){
   const sig=rtThreadSig(msgs);
   /* Nothing changed since last paint: perfectly still, no blink. */
   if(sig===RT.renderSig&&th.dataset.rtKey===String(RT.thread.key))return false;
-  const near=rtNearBottom(th)||!th.querySelector('.bubble');
+  const near=RT.threadNearBottom||rtNearBottom(th);
   const sameThread=th.dataset.rtKey===String(RT.thread.key)&&th.dataset.rtBuilt==='1';
-  let appended=false,changed=false;
+  let appended=false,appendedOwn=false,changed=false;
   if(!sameThread){
     /* First paint for this guest: build once, history gets NO entrance animation. */
     let lastDay='';
@@ -3717,7 +5555,7 @@ function rtRenderThread(){
         }
         th.insertBefore(el,ref);
         existing.set(mid,el);
-        appended=true;changed=true;
+        appended=true;if(m.role==='manual')appendedOwn=true;changed=true;
       }else if(el.dataset.sig!==msig){
         el.dataset.sig=msig;
         el.className='bubble '+m.role; /* status/meta patch in place, no animation */
@@ -3759,13 +5597,29 @@ function rtRenderThread(){
   let btn=rtEl('scrollBottomBtn');
   if(!btn){btn=document.createElement('button');btn.id='scrollBottomBtn';
     btn.className='btn ghost sm hidden';btn.textContent='↓ New messages';
-    btn.onclick=()=>{th.scrollTop=th.scrollHeight;RT.unreadFrom=null;RT.renderSig='';
+    btn.onclick=()=>{th.scrollTop=th.scrollHeight;RT.threadScrollTop=th.scrollTop;RT.threadNearBottom=true;RT.unreadFrom=null;RT.renderSig='';
       btn.classList.add('hidden');};
     const card=rtEl('threadCard');if(card){card.style.position='relative';card.appendChild(btn);}}
-  if(appended){
-    if(near){th.scrollTop=th.scrollHeight;btn.classList.add('hidden');}
-    else btn.classList.remove('hidden');
+  /* Auto-scroll ONLY: first opening a thread, own sent message, or a
+     genuinely new message while already near the bottom. Never on
+     poll/refresh/timer/focus/resize. Otherwise restore saved position. */
+  if(!sameThread&&RT.firstPaintScroll){
+    th.scrollTop=th.scrollHeight;RT.firstPaintScroll=false;
+    RT.threadScrollTop=th.scrollTop;RT.threadNearBottom=true;
+    btn.classList.add('hidden');
+  }else if(appended&&(appendedOwn||near)){
+    th.scrollTop=th.scrollHeight;RT.threadScrollTop=th.scrollTop;
+    RT.threadNearBottom=true;btn.classList.add('hidden');
+  }else{
+    if(appended&&!near)btn.classList.remove('hidden');
+    if(RT.threadScrollTop!=null&&Math.abs(th.scrollTop-RT.threadScrollTop)>2)
+      th.scrollTop=RT.threadScrollTop;
   }
+  if(!th.dataset.rtScrollWatch){th.dataset.rtScrollWatch='1';
+    th.addEventListener('scroll',()=>{
+      RT.threadScrollTop=th.scrollTop;
+      RT.threadNearBottom=rtNearBottom(th);
+    },{passive:true});}
   return changed;
 }
 function rtAppendBubble(role,text,meta,mid){
@@ -3840,7 +5694,7 @@ async function rtRetrySend(tempId){
 async function rtHandle(evt){
   const a=window.rtAdapter,d=evt.data||{},guest=d.guest;
   const bid=rtNormBid(evt.business_id);
-  RT.lastEvent=new Date();rtRenderDiag();
+  RT.lastEvent=new Date();
   const open=guest&&a.isOpen(bid,guest);
   const openFn=guest?()=>a.openGuest(bid,guest):null;
   if(evt.type==='guest_message'){
@@ -3904,19 +5758,52 @@ async function rtSearch(q){
       '<div class="guest" data-bid="'+r.business_id+'" data-guest="'+esc(r.guest_number)+'">'+
       '<div class="meta"><div class="name">+'+esc(r.guest_number)+(r.business_name?' · '+esc(r.business_name):'')+'</div>'+
       '<div class="last">'+esc(r.role)+': '+esc(r.text)+'</div></div>'+
-      '<span class="when">'+fmtTime(r.created_at)+'</span></div>').join('');
+      '<span class="when" data-time="'+esc(r.created_at||'')+'">'+fmtTime(r.created_at)+'</span></div>').join('');
     document.body.appendChild(box);
     box.querySelectorAll('.guest').forEach(el=>el.onclick=()=>{
       rtHideSearch();window.rtAdapter.openGuest(+el.dataset.bid,el.dataset.guest);});
   }catch(_){}
 }
-function rtToggleDetails(){
+function rtSetClass(el,cls,on){
+  if(!el)return;
+  if(el.classList.contains(cls)!==!!on)el.classList.toggle(cls,!!on);
+}
+function rtApplyDetails(){
   const card=rtEl('guestDetailsCard');if(!card)return;
-  if(window.innerWidth<=1180)card.classList.toggle('open');
-  else{const layout=card.closest('.chat-layout,.chatwrap');
-    const hide=!card.classList.contains('hidden');
-    card.classList.toggle('hidden',hide);
-    if(layout)layout.classList.toggle('no-details',hide);}
+  const layout=card.closest('.chat-layout,.chatwrap');
+  if(window.innerWidth<=1180){
+    rtSetClass(card,'hidden',false);
+    rtSetClass(card,'open',RT.detailsOpen);
+    rtSetClass(layout,'no-details',true);
+  }else{
+    rtSetClass(card,'open',false);
+    rtSetClass(card,'hidden',!RT.detailsOpen);
+    rtSetClass(layout,'no-details',!RT.detailsOpen);
+  }
+}
+function rtToggleDetails(){
+  RT.detailsOpen=!RT.detailsOpen;
+  try{localStorage.setItem('sw_details_open',RT.detailsOpen?'1':'0');}catch(_){}
+  rtApplyDetails();
+}
+function rtSavePanelDraft(){
+  const name=rtEl('gp_name');if(!name||!RT.panelKey)return;
+  RT.panelDrafts[RT.panelKey]={name:name.value,
+    tags:rtEl('gp_tags')?rtEl('gp_tags').value:'',
+    notes:rtEl('gp_notes')?rtEl('gp_notes').value:'',
+    vip:rtEl('gp_vip')?rtEl('gp_vip').checked:false};
+  try{localStorage.setItem('sw_gp_draft',JSON.stringify(
+    {key:RT.panelKey,draft:RT.panelDrafts[RT.panelKey]}));}catch(_){}
+}
+function rtRestorePanelDraft(){
+  let d=RT.panelDrafts[RT.panelKey];
+  if(!d){try{const saved=JSON.parse(localStorage.getItem('sw_gp_draft')||'null');
+    if(saved&&saved.key===RT.panelKey)d=saved.draft;}catch(_){}}
+  if(!d)return;
+  if(rtEl('gp_name'))rtEl('gp_name').value=d.name;
+  if(rtEl('gp_tags'))rtEl('gp_tags').value=d.tags;
+  if(rtEl('gp_notes'))rtEl('gp_notes').value=d.notes;
+  if(rtEl('gp_vip'))rtEl('gp_vip').checked=!!d.vip;
 }
 async function rtGuestPanel(bid,guest){
   const host=rtEl('threadCard');if(!host)return;
@@ -3927,10 +5814,11 @@ async function rtGuestPanel(bid,guest){
     panel.className='card';panel.innerHTML='<div id="rtGuestPanel"></div>';
     if(layout)layout.appendChild(panel);else host.appendChild(panel);}
   else if(layout&&panel.parentElement!==layout)layout.appendChild(panel);
-  if(layout)layout.classList.remove('no-details');
+  rtApplyDetails(); /* saved open/closed state survives every refresh */
   panel=rtEl('rtGuestPanel');
   bid=rtNormBid(bid);const panelKey=rtKey(bid,guest);
-  if(RT.panelKey===panelKey&&panel.innerHTML)return;
+  if(RT.panelKey===panelKey&&panel.innerHTML){rtApplyDetails();return;}
+  rtSavePanelDraft();
   RT.panelKey=panelKey;
   try{const g=await api(window.rtAdapter.apiBase+'/guest?guest='+encodeURIComponent(guest)+
       (window.rtAdapter.isAdmin?'&business_id='+bid:''));
@@ -3939,7 +5827,7 @@ async function rtGuestPanel(bid,guest){
      '<div style="font-size:17px;font-weight:800;margin-top:8px">'+esc(g.name||('Guest +'+guest))+' '+(g.vip?'⭐ VIP':'')+'</div>'+
      '<div style="color:var(--muted,#93a4c4)">+'+esc(guest)+'</div>'+
      '<div style="color:var(--muted,#93a4c4);font-size:13px;margin:6px 0">'+
-     g.total_messages+' messages · first seen '+(g.first_seen?fmtTime(g.first_seen):'—')+
+     g.total_messages+' messages · first seen '+(g.first_seen?'<span data-time="'+esc(g.first_seen)+'">'+fmtTime(g.first_seen)+'</span>':'—')+
      ' · avg risk '+g.avg_risk+'% · max '+(g.max_risk??'—')+'%'+
      (g.last_issue?' · last issue: '+esc(g.last_issue):'')+'</div>'+
      '<div class="row"><a class="btn ghost sm" target="_blank" rel="noopener" href="https://wa.me/'+esc(guest)+'">Open in WhatsApp</a>'+
@@ -3954,7 +5842,9 @@ async function rtGuestPanel(bid,guest){
       await api(window.rtAdapter.apiBase+'/guest/update',{method:'POST',body:JSON.stringify(
         {business_id:bid,guest,name:rtEl('gp_name').value,tags:rtEl('gp_tags').value,
          notes:rtEl('gp_notes').value,vip:rtEl('gp_vip').checked})});
+      delete RT.panelDrafts[panelKey];
       toast('Guest profile saved');window.rtAdapter.softRefresh();};
+    rtRestorePanelDraft();rtApplyDetails();
     rtEl('rtExport').onclick=async()=>{
       const r=await fetch(window.rtAdapter.apiBase+'/thread/export?guest='+encodeURIComponent(guest)+
         (window.rtAdapter.isAdmin?'&business_id='+bid:''),
@@ -3981,7 +5871,7 @@ window.rtAdapter={isAdmin:false,by:'portal',apiBase:'/portal/api',searchId:'sear
    if($('convList'))renderConvList();window.rtAdapter.updateBadges();}catch(_){}},
  onPause:p=>{if(current){current.paused=p;drawThread();}},
  updateBadges:()=>{const n=convs.reduce((a,c)=>a+(c.unread||0),0);rtTitleBadge(n);
-   const el=$('navAttention');if(el){el.textContent=n;el.classList.toggle('hidden',!n);}},
+   const el=$('navAttention');if(el){if(el.textContent!==String(n))el.textContent=n;el.classList.toggle('hidden',!n);}},
  softRefresh:async()=>{const seq=++RT.refreshSeq;try{
    const fresh=await Promise.all([api('/portal/api/stats'),
      api('/portal/api/conversations'),api('/portal/api/alerts'),api('/portal/api/profile')]);
@@ -3991,7 +5881,7 @@ window.rtAdapter={isAdmin:false,by:'portal',apiBase:'/portal/api',searchId:'sear
    if(_na.textContent!==_t)_na.textContent=_t;
    _na.classList.toggle('hidden',!stats.unresolved_alerts);
    const _sig=JSON.stringify(fresh)+'|'+page+'|'+searchQ;
-   if(_sig===RT.lastListSig&&Date.now()-RT.lastListRender<60000)return;
+   if(_sig===RT.lastListSig)return; /* unchanged data: zero DOM writes, forever */
    RT.lastListSig=_sig;RT.lastListRender=Date.now();
    if(page==='overview'||page==='alerts')renderPage();
    else if(page==='inbox'&&$('convList'))renderConvList();
@@ -4012,10 +5902,1028 @@ drawThread=function(){_drawThread();if(!current)return;
       b.onclick=()=>quickReply(t);q.appendChild(b);});}
   rtGuestPanel(MY_BID,current.guest);};
 
+
+
+/* ===== ServeWisely v11 Customers CRM + logo + new chat ===== */
+const CRM_ADMIN = !!document.querySelector('nav button[data-view]');
+const CRM_API = CRM_ADMIN ? '/admin/api' : '/portal/api';
+let CRM = {list:[], stats:null, q:'', tag:'', filter:'', sort:'recent', bid:'',
+  importRows:[], importErrors:[], detail:null, built:false};
+try{ const _cf=JSON.parse(localStorage.getItem(CRM_ADMIN?'sw_admin_crm':'sw_portal_crm')||'{}');
+  CRM.q=_cf.q||''; CRM.tag=_cf.tag||''; CRM.filter=_cf.filter||''; CRM.sort=_cf.sort||'recent'; }catch(_){}
+function crmSaveState(){ try{localStorage.setItem(CRM_ADMIN?'sw_admin_crm':'sw_portal_crm',
+  JSON.stringify({q:CRM.q,tag:CRM.tag,filter:CRM.filter,sort:CRM.sort}));}catch(_){} }
+function crmBizId(){
+  if(!CRM_ADMIN) return (typeof MY_BID!=='undefined'&&MY_BID)||(profile&&profile.id)||null;
+  const sel=document.getElementById('crmBiz'); if(sel&&sel.value) return +sel.value;
+  const f=document.getElementById('bizFilter'); if(f&&f.value) return +f.value;
+  return (typeof businesses!=='undefined'&&businesses[0])?businesses[0].id:null;
+}
+function crmInitials(name,phone){ const n=(name||'').trim();
+  if(n) return n.split(/\s+/).slice(0,2).map(w=>w[0].toUpperCase()).join('');
+  return (phone||'??').slice(-2); }
+function crmAvatar(c,size){ size=size||42;
+  return `<div class="avatar" style="width:${size}px;height:${size}px;flex:0 0 ${size}px">${esc(crmInitials(c.name,c.phone))}</div>`; }
+function crmBizAvatar(b,size){ size=size||38;
+  if(b&&b.logo) return `<img src="${b.logo}" alt="" style="width:${size}px;height:${size}px;border-radius:10px;object-fit:cover;vertical-align:middle;margin-right:9px;border:1px solid var(--line)">`;
+  const col=(b&&b.brand_color)||'#14d3a2';
+  return `<span style="display:inline-flex;width:${size}px;height:${size}px;border-radius:10px;background:${esc(col)};color:#04241b;font-weight:850;align-items:center;justify-content:center;vertical-align:middle;margin-right:9px">${esc(crmInitials(b&&b.name,''))}</span>`; }
+function crmOptBadge(c){ return c.opt_in==='yes'?'<span class="badge">opted in</span>':
+  c.opt_in==='no'?'<span class="badge off">opted out</span>':'<span class="badge grey">opt-in unknown</span>'; }
+function crmTagsHtml(c){ return (c.tags||'').split(',').map(t=>t.trim()).filter(Boolean)
+  .map(t=>`<button class="chip" style="padding:2px 9px;font-size:12px" onclick="crmSetTag('${esc(t).replace(/'/g,"\\'")}')">${esc(t)}</button>`).join(' '); }
+function crmSetTag(t){ CRM.tag=t; crmSaveState(); const el=document.getElementById('crmTag'); if(el)el.value=t; crmLoad(); }
+function crmQuery(){ const p=new URLSearchParams();
+  if(CRM_ADMIN&&crmBizId())p.set('business_id',crmBizId());
+  if(CRM.q)p.set('q',CRM.q); if(CRM.tag)p.set('tag',CRM.tag);
+  if(CRM.filter==='vip')p.set('vip','1'); if(CRM.filter==='opted')p.set('opt_in','yes');
+  if(CRM.filter==='recent')p.set('recent','1'); if(CRM.filter==='high')p.set('high_risk','1');
+  p.set('sort',CRM.sort); return p.toString(); }
+async function crmLoad(){
+  const listEl=document.getElementById('crmList'); if(!listEl)return;
+  try{
+    const d=await api(CRM_API+'/customers?'+crmQuery());
+    CRM.list=d.customers||[]; CRM.stats=d.stats||null;
+    crmRenderStats(); crmRenderList();
+  }catch(e){ if(listEl&&!CRM.list.length)
+    listEl.innerHTML='<div class="card empty"><div class="big">👥</div>Could not load customers: '+esc(e.message)+'</div>'; }
+}
+function crmRenderStats(){ const el=document.getElementById('crmStats'); if(!el||!CRM.stats)return;
+  const s=CRM.stats;
+  const html=`<div class="kpis" style="margin-bottom:14px">
+    <div class="kpi"><div class="label">Total customers</div><div class="value">${s.customers_total}</div><div class="delta">saved in your list</div></div>
+    <div class="kpi"><div class="label">New this week</div><div class="value">${s.customers_new_week}</div><div class="delta">auto-added from WhatsApp</div></div>
+    <div class="kpi"><div class="label">VIP customers</div><div class="value">${s.customers_vip}</div><div class="delta">your best guests ⭐</div></div>
+    <div class="kpi"><div class="label">Opted in</div><div class="value">${s.customers_opted_in}</div><div class="delta">agreed to offers/messages</div></div></div>
+    ${s.top_tags&&s.top_tags.length?`<div class="row" style="margin-bottom:12px"><span style="color:var(--muted);font-weight:700">Top tags:</span>${s.top_tags.map(t=>`<button class="chip" onclick="crmSetTag('${esc(t.tag).replace(/'/g,"\\'")}')">${esc(t.tag)} · ${t.count}</button>`).join('')}</div>`:''}`;
+  if(typeof setHtml==='function')setHtml(el,html); else if(el.innerHTML!==html)el.innerHTML=html;
+}
+function crmRenderList(){ const el=document.getElementById('crmList'); if(!el)return;
+  let html;
+  if(!CRM.list.length){
+    html=`<div class="card empty"><div class="big">👥</div><b>No customers yet</b>
+      <p>When a guest messages your WhatsApp number, they are added here automatically.<br>
+      You can also add customers manually or import a CSV list.</p>
+      <div class="row" style="justify-content:center"><button class="btn" onclick="crmAddCustomer()">＋ Add customer</button>
+      <button class="btn ghost" onclick="crmImportOpen()">⬆ Import CSV</button></div></div>`;
+  } else {
+    html=`<div class="card crm-table-card"><table class="crm-table"><thead><tr>
+      <th>Customer</th><th>Contact</th><th>Tags</th><th>Chats</th><th>Risk</th><th>Last seen</th><th></th></tr></thead><tbody>`+
+      CRM.list.map(c=>`<tr>
+        <td data-label="Customer"><div class="row" style="flex-wrap:nowrap">${crmAvatar(c)}
+          <div style="min-width:0"><b>${c.vip?'⭐ ':''}${esc(c.name||'Guest')}</b>
+          <div style="color:var(--muted);font-size:12.5px">+${esc(c.phone)}${CRM_ADMIN&&c.business_name?' · '+esc(c.business_name):''}</div></div></div></td>
+        <td data-label="Contact">${c.email?esc(c.email)+'<br>':''}${crmOptBadge(c)}
+          <div style="color:var(--muted);font-size:12px">via ${esc(c.source||'whatsapp')}</div></td>
+        <td data-label="Tags">${crmTagsHtml(c)||'<span style="color:var(--muted)">—</span>'}</td>
+        <td data-label="Chats"><b>${c.msg_count}</b> messages</td>
+        <td data-label="Risk">${typeof riskBadge==='function'?riskBadge(c.max_risk):''}</td>
+        <td data-label="Last seen"><span data-time="${c.last_seen||''}">${fmtTime(c.last_seen)}</span></td>
+        <td><div class="row"><button class="btn sm" onclick="crmOpenChat(${c.business_id},'${c.phone}')">💬 Chat</button>
+          <button class="btn ghost sm" onclick="crmDetail(${c.business_id},${c.id})">View</button></div></td>
+      </tr>`).join('')+'</tbody></table></div>';
+  }
+  if(typeof setHtml==='function')setHtml(el,html);
+  else if(el.innerHTML!==html)el.innerHTML=html;
+  const cnt=document.getElementById('crmCount');
+  if(cnt)cnt.textContent=CRM.list.length+' customer'+(CRM.list.length===1?'':'s');
+}
+function renderCustomers(){
+  const host=CRM_ADMIN?document.getElementById('view-customers'):document.getElementById('page');
+  if(!host)return;
+  if(!host.dataset.crmBuilt){
+    host.dataset.crmBuilt='1';
+    host.innerHTML=`
+    <div id="crmStats"></div>
+    <div class="card" style="padding:14px">
+      <div class="row">
+        ${CRM_ADMIN?`<select id="crmBiz" style="width:auto" aria-label="Business" onchange="crmLoad()"></select>`:''}
+        <input id="crmSearch" type="search" style="flex:1;min-width:170px" placeholder="Search name, number, email, tag…" aria-label="Search customers" value="${esc(CRM.q)}">
+        <input id="crmTag" style="width:150px" placeholder="Tag filter" aria-label="Filter by tag" value="${esc(CRM.tag)}">
+        <select id="crmFilter" style="width:auto" aria-label="Filter customers">
+          <option value="">All customers</option><option value="vip">⭐ VIP only</option>
+          <option value="opted">Opted in</option><option value="recent">New this week</option>
+          <option value="high">High risk (60+)</option></select>
+        <select id="crmSort" style="width:auto" aria-label="Sort customers">
+          <option value="recent">Recently seen</option><option value="name">Name A–Z</option>
+          <option value="messages">Most messages</option><option value="risk">Highest risk</option></select>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <b id="crmCount"></b><span style="color:var(--muted);font-size:13px">New WhatsApp guests are added automatically.</span>
+        <span style="margin-left:auto" class="row">
+          <button class="btn" onclick="crmAddCustomer()">＋ Add customer</button>
+          <button class="btn ghost" onclick="crmImportOpen()">⬆ Import CSV</button>
+          <button class="btn ghost" onclick="crmExport('csv')">⬇ Export CSV</button>
+          <button class="btn ghost" onclick="crmExport('json')">⬇ Export JSON</button>
+          <button class="btn ghost" onclick="crmSampleCsv()">Sample CSV</button>
+        </span>
+      </div>
+      <p style="color:var(--muted);font-size:13px;margin:12px 0 0">💡 <b>Segments:</b> filter by tag or opt-in, then Export — that exports only the filtered segment.
+      For offers/broadcasts, message only opted-in customers using an approved WhatsApp template.</p>
+    </div>
+    <div id="crmList"><div class="card empty">Loading customers…</div></div>`;
+    let deb;
+    document.getElementById('crmSearch').addEventListener('input',e=>{
+      clearTimeout(deb); deb=setTimeout(()=>{CRM.q=e.target.value.trim();crmSaveState();crmLoad();},300);});
+    document.getElementById('crmTag').addEventListener('input',e=>{
+      clearTimeout(deb); deb=setTimeout(()=>{CRM.tag=e.target.value.trim();crmSaveState();crmLoad();},300);});
+    const f=document.getElementById('crmFilter'); f.value=CRM.filter;
+    f.onchange=()=>{CRM.filter=f.value;crmSaveState();crmLoad();};
+    const so=document.getElementById('crmSort'); so.value=CRM.sort;
+    so.onchange=()=>{CRM.sort=so.value;crmSaveState();crmLoad();};
+  }
+  if(CRM_ADMIN){
+    const sel=document.getElementById('crmBiz');
+    if(sel&&typeof businesses!=='undefined'){
+      const cur=sel.value||document.getElementById('bizFilter').value||'';
+      const opts=businesses.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('');
+      if(sel.innerHTML!==opts){sel.innerHTML=opts; sel.value=cur||(businesses[0]?businesses[0].id:'');}
+    }
+  }
+  crmLoad();
+}
+function crmModal(html){ let root=document.getElementById('modalRoot');
+  if(!root){root=document.createElement('div');root.id='modalRoot';document.body.appendChild(root);}
+  root.innerHTML=`<div class="overlay" onclick="if(event.target===this)crmCloseModal()">
+    <div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
+  const first=root.querySelector('input,select,textarea,button'); if(first)first.focus();
+}
+function crmCloseModal(){ const r=document.getElementById('modalRoot'); if(r)r.innerHTML=''; }
+document.addEventListener('keydown',e=>{ if(e.key==='Escape'){crmCloseModal();crmCloseDrawer();} });
+function crmCustomerForm(c){
+  c=c||{};
+  return `<div class="grid2">
+    <div><label>WhatsApp number *</label><input id="cu_phone" value="${esc(c.phone||'')}" placeholder="9715… or 05… (UAE)" ${c.id?'readonly':''}>
+      <small style="color:var(--muted)">Include country code. UAE local 05… numbers are converted automatically.</small></div>
+    <div><label>Name</label><input id="cu_name" value="${esc(c.name||'')}" placeholder="Customer name"></div>
+    <div><label>Email</label><input id="cu_email" type="email" value="${esc(c.email||'')}" placeholder="name@email.com"></div>
+    <div><label>Tags (comma separated)</label><input id="cu_tags" value="${esc(c.tags||'')}" placeholder="regular, vip-table, allergy: nuts"></div>
+    <div><label>Opt-in for offers</label><select id="cu_opt">
+      <option value="unknown" ${c.opt_in==='unknown'||!c.opt_in?'selected':''}>Unknown</option>
+      <option value="yes" ${c.opt_in==='yes'?'selected':''}>Yes — agreed</option>
+      <option value="no" ${c.opt_in==='no'?'selected':''}>No — do not market</option></select></div>
+    <div><label>VIP guest</label><select id="cu_vip"><option value="0" ${c.vip?'':'selected'}>No</option>
+      <option value="1" ${c.vip?'selected':''}>⭐ Yes</option></select></div>
+  </div>
+  <label style="margin-top:12px">Notes</label><textarea id="cu_notes" rows="3" placeholder="Preferences, allergies, occasions…">${esc(c.notes||'')}</textarea>`;
+}
+function crmFormData(){ return {business_id:crmBizId(),
+  phone:document.getElementById('cu_phone').value.trim(),
+  name:document.getElementById('cu_name').value.trim(),
+  email:document.getElementById('cu_email').value.trim(),
+  tags:document.getElementById('cu_tags').value.trim(),
+  notes:document.getElementById('cu_notes').value.trim(),
+  opt_in:document.getElementById('cu_opt').value,
+  vip:document.getElementById('cu_vip').value==='1'}; }
+function crmAddCustomer(){
+  if(CRM_ADMIN&&!crmBizId()){toast('Add a business first',true);return;}
+  crmModal(`<h2>＋ Add customer</h2><p style="color:var(--muted)">Save a guest to your customer list. You can start a WhatsApp chat with them right away.</p>
+    ${crmCustomerForm()}
+    <div class="row" style="justify-content:flex-end;margin-top:18px">
+      <button class="btn ghost" onclick="crmCloseModal()">Cancel</button>
+      <button class="btn ghost" onclick="crmSaveCustomer(true)">Save &amp; start chat</button>
+      <button class="btn" onclick="crmSaveCustomer(false)">Save customer</button></div>`);
+}
+async function crmSaveCustomer(startChat){
+  const d=crmFormData();
+  try{
+    const r=await api(CRM_API+'/customers/create',{method:'POST',body:JSON.stringify(d)});
+    crmCloseModal(); toast('Customer saved 👥'); crmLoad();
+    if(startChat)crmOpenChat(r.customer.business_id,r.customer.phone);
+  }catch(e){
+    if(e.message&&e.message.includes('already exists'))toast(e.message+' — open them from the list.',true);
+    else toast(e.message,true);
+  }
+}
+async function crmDetail(bid,id){
+  try{
+    const q=CRM_ADMIN?`?business_id=${bid}&id=${id}`:`?id=${id}`;
+    const c=await api(CRM_API+'/customers/detail'+q);
+    CRM.detail=c;
+    let drawer=document.getElementById('crmDrawer');
+    if(!drawer){drawer=document.createElement('div');drawer.id='crmDrawer';document.body.appendChild(drawer);}
+    drawer.innerHTML=`<div class="crm-drawer-bg" onclick="crmCloseDrawer()"></div>
+    <aside class="crm-drawer" role="dialog" aria-label="Customer details">
+      <div class="row" style="justify-content:space-between">
+        <div class="row" style="flex-wrap:nowrap">${crmAvatar(c,52)}
+          <div><b style="font-size:19px">${c.vip?'⭐ ':''}${esc(c.name||'Guest')}</b>
+          <div style="color:var(--muted)">+${esc(c.phone)}${CRM_ADMIN&&c.business_name?' · '+esc(c.business_name):''}</div></div></div>
+        <button class="btn ghost sm" onclick="crmCloseDrawer()" aria-label="Close">✕</button></div>
+      <div class="row" style="margin:14px 0">
+        <button class="btn" onclick="crmCloseDrawer();crmOpenChat(${c.business_id},'${c.phone}')">💬 Open chat</button>
+        <button class="btn ghost" onclick="crmNewChat('${c.phone}')">＋ New chat / template</button>
+        <button class="btn ghost" onclick="navigator.clipboard&&navigator.clipboard.writeText('+${c.phone}');toast('Number copied')">Copy number</button>
+        <a class="btn ghost" style="text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/${c.phone}">Open in WhatsApp</a>
+      </div>
+      <div class="kpis" style="grid-template-columns:repeat(3,1fr)">
+        <div class="kpi"><div class="label">Messages</div><div class="value" style="font-size:24px">${c.msg_count}</div></div>
+        <div class="kpi"><div class="label">Avg risk</div><div class="value" style="font-size:24px">${c.avg_risk}%</div></div>
+        <div class="kpi"><div class="label">Max risk</div><div class="value" style="font-size:24px">${c.max_risk??'—'}${c.max_risk!=null?'%':''}</div></div>
+      </div>
+      <p style="color:var(--muted);font-size:13.5px">First seen ${fmtTime(c.first_seen)} · Last seen ${fmtTime(c.last_seen)} ·
+        Source ${esc(c.source||'whatsapp')} · ${c.within_24h?'🟢 Inside 24h reply window':'🟡 Outside 24h window — use a template to restart'}
+        ${c.last_issue?'<br>Latest issue: <b style="color:var(--text)">'+esc(c.last_issue)+'</b>':''}</p>
+      <h3 style="margin:18px 0 10px">Edit customer</h3>
+      ${crmCustomerForm(c)}
+      <div class="row" style="justify-content:space-between;margin-top:16px">
+        <button class="btn danger" onclick="crmDeleteCustomer(${c.business_id},${c.id})">Delete customer</button>
+        <button class="btn" onclick="crmUpdateCustomer()">Save changes</button></div>
+      <p style="color:var(--muted);font-size:12.5px">Deleting removes the CRM record only — chat history stays in your inbox.</p>
+      <h3 style="margin:20px 0 10px">Recent timeline</h3>
+      ${(c.timeline||[]).length?c.timeline.map(m=>`<div style="padding:9px 0;border-bottom:1px solid var(--line)">
+        <span class="badge ${m.role==='user'?'blue':m.role==='manual'?'amber':''}">${m.role==='user'?'Guest':m.role==='manual'?'You':'AI'}</span>
+        ${m.risk!=null?riskBadge(m.risk):''} <span style="color:var(--muted);font-size:12px">${fmtTime(m.created_at)}</span>
+        <div style="margin-top:4px">${esc(m.text)}</div></div>`).join('')
+        :'<div class="empty">No messages yet. Start the first chat above.</div>'}
+    </aside>`;
+    requestAnimationFrame(()=>drawer.classList.add('open'));
+  }catch(e){toast(e.message,true);}
+}
+function crmCloseDrawer(){ const d=document.getElementById('crmDrawer');
+  if(d){d.classList.remove('open'); setTimeout(()=>{if(!d.classList.contains('open'))d.innerHTML='';},260);} }
+async function crmUpdateCustomer(){
+  const d=crmFormData(); if(CRM.detail)d.business_id=CRM.detail.business_id;
+  try{await api(CRM_API+'/customers/update',{method:'POST',body:JSON.stringify(d)});
+    toast('Customer updated'); crmLoad(); crmCloseDrawer();
+    if(typeof loadAll==='function')loadAll();
+  }catch(e){toast(e.message,true);}
+}
+async function crmDeleteCustomer(bid,id){
+  if(!confirm('Delete this customer from your list? Chat history will stay in the inbox.'))return;
+  try{await api(CRM_API+'/customers/delete',{method:'POST',
+      body:JSON.stringify({business_id:bid,id})});
+    toast('Customer deleted'); crmCloseDrawer(); crmLoad();
+  }catch(e){toast(e.message,true);}
+}
+function crmParseCsv(text){
+  const rows=[]; let row=[],cur='',inQ=false;
+  for(let i=0;i<text.length;i++){ const ch=text[i],nx=text[i+1];
+    if(inQ){ if(ch==='"'&&nx==='"'){cur+='"';i++;} else if(ch==='"')inQ=false; else cur+=ch; }
+    else if(ch==='"')inQ=true;
+    else if(ch===','){row.push(cur);cur='';}
+    else if(ch==='\n'||ch==='\r'){ if(ch==='\r'&&nx==='\n')i++;
+      row.push(cur);cur=''; if(row.some(x=>x.trim()))rows.push(row); row=[]; }
+    else cur+=ch;
+  }
+  row.push(cur); if(row.some(x=>x.trim()))rows.push(row);
+  if(rows.length<2)return{rows:[],errors:['CSV needs a header row plus at least one customer']};
+  const head=rows[0].map(h=>h.trim().toLowerCase().replace(/\s+/g,'_'));
+  const alias={mobile:'phone',whatsapp:'phone',number:'phone',phone_number:'phone',
+    customer_name:'name',full_name:'name','opt-in':'opt_in',optin:'opt_in'};
+  const keys=head.map(h=>alias[h]||h);
+  if(!keys.includes('phone'))return{rows:[],errors:['No phone column found. Use headers: name, phone, email, tags, notes']};
+  const out=[],errors=[],seen=new Set();
+  rows.slice(1,5001).forEach((r,idx)=>{
+    const o={}; keys.forEach((k,i)=>o[k]=(r[i]||'').trim());
+    const digits=(o.phone||'').replace(/\D/g,'');
+    if(!digits){errors.push('Row '+(idx+2)+': missing phone');return;}
+    if(seen.has(digits))errors.push('Row '+(idx+2)+': duplicate phone in file (will update, not duplicate)');
+    seen.add(digits); out.push(o);
+  });
+  return{rows:out,errors};
+}
+function crmImportOpen(){
+  if(CRM_ADMIN&&!crmBizId()){toast('Add a business first',true);return;}
+  CRM.importRows=[];CRM.importErrors=[];
+  crmModal(`<h2>⬆ Import customers</h2>
+    <p style="color:var(--muted)">Upload a CSV with columns <code>name, phone, email, tags, notes, vip, opt_in</code>.
+    Phone must include country code (UAE 05… also works). Existing numbers are updated, never duplicated. Max 5,000 rows.</p>
+    <div class="row"><button class="btn ghost" onclick="crmSampleCsv()">⬇ Download sample CSV</button></div>
+    <label style="margin-top:16px">Choose CSV file</label>
+    <input id="crmCsvFile" type="file" accept=".csv,text/csv">
+    <div id="crmImportPreview" style="margin-top:14px"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:18px">
+      <button class="btn ghost" onclick="crmCloseModal()">Cancel</button>
+      <button class="btn" id="crmImportBtn" disabled onclick="crmImportConfirm()">Import customers</button></div>`);
+  document.getElementById('crmCsvFile').addEventListener('change',async e=>{
+    const f=e.target.files[0]; if(!f)return;
+    if(f.size>5*1024*1024){toast('CSV file is too large (max 5MB)',true);return;}
+    const parsed=crmParseCsv(await f.text());
+    CRM.importRows=parsed.rows; CRM.importErrors=parsed.errors;
+    const prev=document.getElementById('crmImportPreview');
+    prev.innerHTML=(parsed.errors.length?`<div class="warn" style="background:#3d2c0d;color:#fde68a;padding:11px 14px;border-radius:10px">
+      ${parsed.errors.slice(0,8).map(esc).join('<br>')}${parsed.errors.length>8?'<br>…and more':''}</div>`:'')+
+      (parsed.rows.length?`<p><b>${parsed.rows.length} customers ready to import.</b> Preview:</p>
+      <div style="overflow:auto;max-height:240px"><table><tr><th>Name</th><th>Phone</th><th>Email</th><th>Tags</th></tr>
+      ${parsed.rows.slice(0,20).map(r=>`<tr><td>${esc(r.name||'')}</td><td>+${esc((r.phone||'').replace(/\D/g,''))}</td>
+        <td>${esc(r.email||'')}</td><td>${esc(r.tags||'')}</td></tr>`).join('')}</table></div>`:'');
+    document.getElementById('crmImportBtn').disabled=!parsed.rows.length;
+  });
+}
+async function crmImportConfirm(){
+  const btn=document.getElementById('crmImportBtn'); btn.disabled=true; btn.textContent='Importing…';
+  try{
+    const r=await api(CRM_API+'/customers/import',{method:'POST',
+      body:JSON.stringify({business_id:crmBizId(),rows:CRM.importRows})});
+    crmCloseModal();
+    toast(`Import done: ${r.created} new, ${r.updated} updated, ${r.skipped} skipped`);
+    crmLoad();
+  }catch(e){toast(e.message,true);btn.disabled=false;btn.textContent='Import customers';}
+}
+function crmDownload(name,content,type){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([content],{type})); a.download=name; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+}
+function crmSampleCsv(){
+  crmDownload('servewisely-customers-sample.csv',
+    'name,phone,email,tags,notes,vip,opt_in\nAhmed Khan,971501234567,ahmed@email.com,"regular, family table",Likes window seat,yes,yes\nSara Ali,971559876543,,"new guest",First visit,no,unknown\n',
+    'text/csv');
+}
+async function crmExport(fmt){
+  try{
+    const headers=CRM_ADMIN?{'X-Admin-Password':(typeof PW!=='undefined'?PW:''),
+      'Authorization':'Bearer '+(typeof ADMIN_TOKEN!=='undefined'?ADMIN_TOKEN:'')}
+      :{'Authorization':'Bearer '+(typeof TOKEN!=='undefined'?TOKEN:'')};
+    const r=await fetch(CRM_API+'/customers/export?format='+fmt+'&'+crmQuery(),{headers});
+    if(!r.ok)throw new Error('Export failed (HTTP '+r.status+')');
+    const blob=await r.blob();
+    const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+    a.download='servewisely-customers.'+fmt; a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+    toast('Customers exported ('+fmt.toUpperCase()+') — current filter/segment only');
+  }catch(e){toast(e.message,true);}
+}
+function crmEnsureConv(bid,phone,name){
+  if(typeof convs==='undefined')return;
+  if(!convs.some(c=>c.business_id===bid&&c.guest_number===phone)){
+    const biz=CRM_ADMIN&&typeof businesses!=='undefined'?businesses.find(b=>b.id===bid):null;
+    convs.unshift({business_id:bid,business_name:biz?biz.name:(profile?profile.name:''),
+      guest_number:phone,guest_name:name||'',last_text:'New customer — start the conversation',
+      last_role:'',last_at:new Date().toISOString(),msg_count:0,latest_risk:null,
+      max_risk:null,latest_issue:null,needs_attention:false,paused:false,unread:0,vip:false});
+  }
+}
+function crmOpenChat(bid,phone){
+  crmEnsureConv(bid,phone);
+  if(CRM_ADMIN){ show('conversations'); openThread(bid,phone); }
+  else { if(typeof page!=='undefined'&&page!=='inbox')show('inbox'); openGuest(phone); }
+}
+async function crmNewChat(prefillPhone){
+  if(CRM_ADMIN&&!crmBizId()){toast('Add a business first',true);return;}
+  let custs=CRM.list;
+  if(!custs.length){ try{const d=await api(CRM_API+'/customers?'+crmQuery());custs=d.customers||[];}catch(_){} }
+  crmModal(`<h2>＋ Start new chat</h2>
+    <p style="color:var(--muted)">Pick an existing customer or enter a new WhatsApp number. New numbers are saved to your customer list automatically.</p>
+    ${CRM_ADMIN?`<label>Business</label><select id="nc_biz">${(typeof businesses!=='undefined'?businesses:[]).map(b=>
+      `<option value="${b.id}" ${b.id===crmBizId()?'selected':''}>${esc(b.name)}</option>`).join('')}</select>`:''}
+    <label style="margin-top:12px">Existing customer</label>
+    <input id="nc_search" list="nc_list" placeholder="Search name or number…" autocomplete="off">
+    <datalist id="nc_list">${custs.map(c=>`<option value="${esc(c.phone)}">${esc(c.name||'Guest')} · +${esc(c.phone)}</option>`).join('')}</datalist>
+    <div class="grid2" style="margin-top:12px">
+      <div><label>WhatsApp number *</label><input id="nc_phone" value="${esc(prefillPhone||'')}" placeholder="9715… or 05… (UAE)"></div>
+      <div><label>Name (optional)</label><input id="nc_name" placeholder="Customer name"></div>
+    </div>
+    <div id="nc_window" style="margin-top:14px"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:18px">
+      <button class="btn ghost" onclick="crmCloseModal()">Cancel</button>
+      <button class="btn" onclick="crmStartChat()">Start chat</button></div>`);
+  const search=document.getElementById('nc_search');
+  search.addEventListener('input',()=>{
+    const v=search.value.trim();
+    const c=custs.find(x=>x.phone===v||(x.name||'').toLowerCase()===v.toLowerCase());
+    if(c){document.getElementById('nc_phone').value=c.phone;
+      document.getElementById('nc_name').value=c.name||'';}
+  });
+  if(prefillPhone)document.getElementById('nc_phone').focus();
+}
+async function crmStartChat(){
+  const bid=CRM_ADMIN?+(document.getElementById('nc_biz')||{}).value||crmBizId():crmBizId();
+  const phone=document.getElementById('nc_phone').value.trim();
+  const name=document.getElementById('nc_name').value.trim();
+  if(!phone){toast('Enter the WhatsApp number',true);return;}
+  try{
+    const r=await api(CRM_API+'/start-chat',{method:'POST',
+      body:JSON.stringify({business_id:bid,phone,name})});
+    if(r.within_24h){
+      crmCloseModal(); toast(r.created?'Customer saved — chat opened':'Chat opened');
+      crmOpenChat(bid,r.guest);
+    }else{
+      document.getElementById('nc_window').innerHTML=`
+      <div style="background:#3d2c0d;color:#fde68a;padding:13px 15px;border-radius:11px;line-height:1.55">
+        <b>🟡 Outside the 24-hour window.</b> This guest has not messaged you in the last 24 hours
+        ${r.has_history?'':' (or ever)'}, so WhatsApp may reject a normal free-text message.
+        Send an approved <b>template message</b> first — when they reply, normal chat opens for 24 hours.</div>
+      <div class="grid2" style="margin-top:12px">
+        <div><label>Template name</label><input id="nc_template" value="hello_world"></div>
+        <div><label>Language code</label><input id="nc_lang" value="en_US"></div>
+      </div>
+      <div class="row" style="margin-top:14px;justify-content:flex-end">
+        <button class="btn ghost" onclick="crmCloseModal();crmOpenChat(${bid},'${r.guest}')">Open chat anyway</button>
+        <button class="btn" onclick="crmSendTemplate(${bid},'${r.guest}')">Send template message</button></div>`;
+      toast('Customer saved — template recommended');
+    }
+    crmLoad();
+  }catch(e){toast(e.message,true);}
+}
+async function crmSendTemplate(bid,phone){
+  const template=document.getElementById('nc_template').value.trim()||'hello_world';
+  const language=document.getElementById('nc_lang').value.trim()||'en_US';
+  try{
+    const r=await api(CRM_API+'/template-send',{method:'POST',
+      body:JSON.stringify({business_id:bid,phone,template,language})});
+    crmCloseModal(); crmOpenChat(bid,phone);
+    toast(r.ok?'Template sent on WhatsApp ✓':'Template failed: '+(r.error||'unknown'),!r.ok);
+  }catch(e){toast(e.message,true);}
+}
+/* ---- logo + brand color ---- */
+function crmLogoField(currentLogo,currentColor){
+  return `<div class="row" style="align-items:flex-start">
+    <div id="logoPreview">${currentLogo?`<img src="${currentLogo}" alt="Business logo" style="width:76px;height:76px;border-radius:16px;object-fit:cover;border:1px solid var(--line)">`
+      :'<div style="width:76px;height:76px;border-radius:16px;background:var(--panel2);border:1px dashed var(--line);display:flex;align-items:center;justify-content:center;font-size:28px">🏪</div>'}</div>
+    <div style="flex:1;min-width:220px">
+      <label>Business logo</label>
+      <input id="logoFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif">
+      <small style="color:var(--muted)">PNG/JPG/WEBP/GIF. We resize it automatically to 256px. Shown in your portal and business list.</small>
+      <div class="row" style="margin-top:8px"><button type="button" class="btn ghost sm" onclick="crmRemoveLogo()">Remove logo</button></div>
+      <input type="hidden" id="f_logo" value="">
+      <label style="margin-top:12px">Brand color</label>
+      <div class="row"><input id="f_brand_color" type="color" value="${esc(currentColor||'#14d3a2')}" style="width:64px;height:42px;padding:4px">
+      <span style="color:var(--muted);font-size:13px">Accent color for your portal</span></div>
+    </div></div>`;
+}
+function crmWireLogo(existing){
+  const hidden=document.getElementById('f_logo'); if(hidden)hidden.value=existing||'';
+  const file=document.getElementById('logoFile'); if(!file)return;
+  file.addEventListener('change',()=>{
+    const f=file.files[0]; if(!f)return;
+    if(!/^image\/(png|jpeg|webp|gif)$/.test(f.type)){toast('Please choose a PNG, JPG, WEBP or GIF image',true);return;}
+    if(f.size>8*1024*1024){toast('Image is too large (max 8MB before resize)',true);return;}
+    const img=new Image();
+    img.onload=()=>{
+      const scale=Math.min(1,256/Math.max(img.width,img.height));
+      const canvas=document.createElement('canvas');
+      canvas.width=Math.max(1,Math.round(img.width*scale));
+      canvas.height=Math.max(1,Math.round(img.height*scale));
+      canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);
+      let url=canvas.toDataURL('image/png');
+      if(url.length>270000)url=canvas.toDataURL('image/jpeg',0.85);
+      if(url.length>270000){toast('Logo is still too large — try a simpler/smaller image',true);return;}
+      document.getElementById('f_logo').value=url;
+      document.getElementById('logoPreview').innerHTML=
+        `<img src="${url}" alt="Business logo" style="width:76px;height:76px;border-radius:16px;object-fit:cover;border:1px solid var(--line)">`;
+      toast('Logo ready — remember to save');
+      URL.revokeObjectURL(img.src);
+    };
+    img.onerror=()=>toast('Could not read that image',true);
+    img.src=URL.createObjectURL(f);
+  });
+}
+function crmRemoveLogo(){
+  const h=document.getElementById('f_logo'); if(h)h.value='';
+  const p=document.getElementById('logoPreview');
+  if(p)p.innerHTML='<div style="width:76px;height:76px;border-radius:16px;background:var(--panel2);border:1px dashed var(--line);display:flex;align-items:center;justify-content:center;font-size:28px">🏪</div>';
+  toast('Logo will be removed when you save');
+}
+function crmApplyBrand(){
+  if(CRM_ADMIN)return;
+  const b=(typeof profile!=='undefined'&&profile)||null; if(!b)return;
+  if(b.brand_color)document.documentElement.style.setProperty('--teal',b.brand_color);
+  const head=document.querySelector('.bizhead');
+  if(head&&!head.querySelector('.crm-biz-logo')){
+    const wrap=document.createElement('div'); wrap.className='crm-biz-logo';
+    wrap.style.cssText='margin-bottom:9px';
+    wrap.innerHTML=b.logo?`<img src="${b.logo}" alt="" style="width:54px;height:54px;border-radius:14px;object-fit:cover;border:1px solid var(--line)">`
+      :crmBizAvatar(b,54);
+    head.insertBefore(wrap,head.firstChild);
+  }else if(head&&b.logo){
+    const img=head.querySelector('.crm-biz-logo img');
+    if(img&&img.src!==b.logo)img.src=b.logo;
+  }
+}
+/* ---- inject CSS ---- */
+(function(){
+  if(document.getElementById('crmCss'))return;
+  const st=document.createElement('style'); st.id='crmCss'; st.textContent=`
+  .crm-table-card{overflow:auto;padding:6px 14px}
+  .crm-table{width:100%;border-collapse:collapse;min-width:760px}
+  .crm-table td,.crm-table th{padding:11px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+  .crm-table th{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+  .crm-table tr:last-child td{border-bottom:0}
+  .overlay{position:fixed;inset:0;background:rgba(4,8,18,.72);display:flex;align-items:flex-start;justify-content:center;padding:28px 14px;z-index:90;overflow:auto}
+  .modal{background:var(--panel);border:1px solid var(--line);border-radius:18px;max-width:760px;width:100%;padding:24px;box-shadow:0 30px 80px rgba(0,0,0,.5)}
+  .modal h2{margin:0 0 6px}
+  #crmDrawer{position:fixed;inset:0;z-index:95;pointer-events:none}
+  #crmDrawer .crm-drawer-bg{position:absolute;inset:0;background:rgba(4,8,18,.6);opacity:0;transition:opacity .25s}
+  #crmDrawer .crm-drawer{position:absolute;top:0;right:0;bottom:0;width:min(560px,100vw);overflow:auto;
+    background:var(--panel);border-left:1px solid var(--line);padding:22px;transform:translateX(105%);
+    transition:transform .25s ease;box-shadow:-24px 0 60px rgba(0,0,0,.55)}
+  #crmDrawer.open{pointer-events:auto}
+  #crmDrawer.open .crm-drawer-bg{opacity:1}
+  #crmDrawer.open .crm-drawer{transform:none}
+  @media(max-width:820px){
+    .crm-table{min-width:0} .crm-table thead{display:none}
+    .crm-table,.crm-table tbody,.crm-table tr,.crm-table td{display:block;width:100%}
+    .crm-table tr{border:1px solid var(--line);border-radius:13px;padding:10px 12px;margin:12px 0;background:var(--panel2)}
+    .crm-table td{border:0;padding:6px 2px}
+    .crm-table td:before{content:attr(data-label);display:block;color:var(--muted);
+      font-size:11px;font-weight:750;text-transform:uppercase;letter-spacing:.05em;margin-bottom:3px}
+    .crm-table td:first-child:before{display:none}
+    #crmDrawer .crm-drawer{width:100vw;padding:18px 15px 90px}
+    nav button{font-size:11px!important}
+  }`;
+  document.head.appendChild(st);
+})();
+
+/* ---- overview customer card ---- */
+(function(){
+  if(typeof renderOverview!=='function')return;
+  const _ro=renderOverview;
+  renderOverview=function(){ _ro();
+    if(typeof stats==='undefined'||!stats||!stats.recent_customers)return;
+    const host=CRM_ADMIN?document.getElementById('view-overview'):document.getElementById('page');
+    if(!host)return;
+    let card=document.getElementById('crmOverviewCard');
+    if(!card){card=document.createElement('div');card.id='crmOverviewCard';card.className='card';host.appendChild(card);}
+    const html='<h3>👥 Customers</h3><div class="row" style="margin-bottom:10px">'+
+      '<span class="badge">'+(stats.customers_total||0)+' total</span>'+
+      '<span class="badge blue">'+(stats.customers_new_week||0)+' new this week</span>'+
+      '<span class="badge amber">⭐ '+(stats.customers_vip||0)+' VIP</span>'+
+      '<span class="badge grey">'+(stats.customers_opted_in||0)+' opted in</span>'+
+      ((stats.top_tags||[]).map(t=>'<button class="chip" onclick="crmSetTag(\''+esc(t.tag).replace(/'/g,"\\'")+'\');'+(CRM_ADMIN?"show('customers')":"show('customers')")+'">'+esc(t.tag)+' · '+t.count+'</button>').join(''))+
+      '<button class="btn ghost sm" style="margin-left:auto" onclick="show(\'customers\')">Open customers</button></div>'+
+      (stats.recent_customers.length?stats.recent_customers.map(c=>
+        '<div class="guest" onclick="crmOpenChat('+c.business_id+',\''+c.phone+'\')">'+crmAvatar(c)+
+        '<div class="meta"><div class="name">'+(c.vip?'⭐ ':'')+esc(c.name||'Guest')+' · +'+esc(c.phone)+'</div>'+
+        '<div class="last">'+c.msg_count+' messages · last seen '+fmtTime(c.last_seen)+'</div></div></div>').join('')
+        :'<div class="empty">No customers yet — new WhatsApp guests appear here automatically.</div>');
+    if(card.dataset.sig!==html){card.dataset.sig=html;card.innerHTML=html;}
+  };
+})();
+
+/* ---- hook profile/business forms + brand ---- */
+(function(){
+  if(!CRM_ADMIN&&typeof renderProfile==='function'){
+    const _rp=renderProfile;
+    renderProfile=function(){ _rp();
+      const host=document.getElementById('page'); if(!host||document.getElementById('logoCard'))return;
+      const b=(typeof profile!=='undefined'&&profile)||{};
+      const card=document.createElement('div'); card.className='card'; card.id='logoCard';
+      card.innerHTML=`<h3>Business logo &amp; brand</h3>
+        <p style="color:var(--muted);margin-top:0">Your logo appears in this portal. Profile completeness includes your logo.</p>
+        ${crmLogoField(b.logo,b.brand_color)}
+        <div class="row" style="justify-content:flex-end;margin-top:16px">
+          <button class="btn" onclick="crmSaveLogo()">Save logo &amp; color</button></div>`;
+      host.insertBefore(card,host.children[1]||null);
+      crmWireLogo(b.logo||'');
+    };
+    window.crmSaveLogo=async function(){
+      try{
+        await api('/portal/api/profile/update',{method:'POST',body:JSON.stringify({
+          logo:document.getElementById('f_logo').value,
+          brand_color:document.getElementById('f_brand_color').value})});
+        toast('Logo & brand saved 🎨');
+        const host=document.getElementById('page'); if(host)delete host.dataset.crmBuilt;
+        if(typeof loadAll==='function')await loadAll();
+        const old=document.querySelector('.crm-biz-logo'); if(old)old.remove();
+        crmApplyBrand();
+      }catch(e){toast(e.message,true);}
+    };
+    if(typeof loadAll==='function'){const _la=loadAll;
+      loadAll=async function(){await _la();crmApplyBrand();};}
+  }
+  if(CRM_ADMIN&&typeof openBizModal==='function'){
+    const _ob=openBizModal;
+    openBizModal=function(id){ _ob(id);
+      const b=id&&typeof businesses!=='undefined'?businesses.find(x=>x.id===id):{};
+      const modal=document.querySelector('#modalRoot .modal'); if(!modal)return;
+      const sec=document.createElement('div'); sec.className='section';
+      sec.innerHTML='<h4>Logo &amp; brand</h4>'+crmLogoField(b&&b.logo,b&&b.brand_color);
+      const actions=modal.querySelector('.row:last-child');
+      modal.insertBefore(sec,actions);
+      crmWireLogo((b&&b.logo)||'');
+    };
+  }
+})();
+
 </script></body></html>
 """
 
+
+TEAM_OVERLAY = r"""<script>
+/* ===== ServeWisely v12: Team, permissions, chat assignment ===== */
+(function(){
+"use strict";
+const IS_ADMIN=!!document.querySelector('nav button[data-view]');
+const BASE=IS_ADMIN?'/admin/api':'/portal/api';
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let ME=null, TEAM=null, META=null, META_SIG='', ASSIGN_FILTER=localStorage.getItem('sw_assign_filter')||'all';
+let INIT_TOKEN=null, BIZ_ID=null;
+function token(){return localStorage.getItem(IS_ADMIN?'sw_admin_token':'sw_portal_token')||'';}
+async function api(path,opts){
+  opts=opts||{};opts.headers=Object.assign({'Content-Type':'application/json',
+    'Authorization':'Bearer '+token()},opts.headers||{});
+  if(IS_ADMIN&&localStorage.getItem('sw_pw'))opts.headers['X-Admin-Password']=localStorage.getItem('sw_pw');
+  const r=await fetch(BASE+path,opts);let d={};try{d=await r.json();}catch(_){}
+  if(!r.ok)throw new Error(d.error||('Error '+r.status));
+  return d;
+}
+function toast2(m,bad){if(window.toast)toast(m,bad);else alert(m);}
+function perms(){return ME&&ME.actor?ME.actor.permissions:(IS_ADMIN?null:[]);}
+function can(p){const ps=perms();return !ps||ps.includes(p);}
+function bizQS(){return IS_ADMIN&&BIZ_ID?('?business_id='+BIZ_ID):'';}
+function bizBody(o){o=o||{};if(IS_ADMIN&&BIZ_ID)o.business_id=BIZ_ID;return o;}
+
+/* ---------- styles ---------- */
+const st=document.createElement('style');st.textContent=`
+.bubble.event{align-self:center!important;background:rgba(56,189,248,.13)!important;
+ border:1px solid rgba(56,189,248,.35);color:#bae6fd!important;font-size:12.5px;
+ padding:6px 14px!important;border-radius:99px!important;max-width:92%;text-align:center}
+.bubble.event small{display:inline;margin-left:8px;opacity:.75}
+.bubble.note{align-self:flex-end;background:rgba(245,158,11,.16)!important;
+ border:1px dashed rgba(245,158,11,.6);color:#fde68a!important}
+.assign-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:9px 16px;
+ border-bottom:1px solid var(--line);background:rgba(56,189,248,.05);font-size:13px}
+.assign-bar select,.assign-bar input{background:var(--panel2);color:var(--text);
+ border:1px solid var(--line);border-radius:8px;padding:6px 8px;font:inherit;font-size:13px}
+.ava{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;
+ border-radius:50%;color:#06281e;font-size:10px;font-weight:800;vertical-align:-6px;margin-right:5px}
+.ava .dot{position:absolute}
+.tagchip{display:inline-block;background:rgba(56,189,248,.15);border:1px solid rgba(56,189,248,.4);
+ color:#bae6fd;border-radius:99px;padding:1px 8px;font-size:11px;font-weight:700;margin:2px 2px 0 0}
+.tagchip.pri-urgent{background:rgba(239,68,68,.2);border-color:#ef4444;color:#fecaca}
+.tagchip.pri-high{background:rgba(245,158,11,.2);border-color:#f59e0b;color:#fde68a}
+.tagchip.resolved{background:rgba(20,211,162,.15);border-color:#14d3a2;color:#a7f3d0}
+.perm-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:6px;margin:8px 0}
+.perm-grid label{display:flex;gap:8px;align-items:center;background:var(--panel2);
+ border:1px solid var(--line);border-radius:9px;padding:8px 10px;font-size:13px;cursor:pointer}
+.team-card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin:0 0 12px}
+.online-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#22c55e;margin-right:5px}
+.offline-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#64748b;margin-right:5px}
+@media(max-width:820px){.assign-bar{padding:8px 10px}.assign-bar select{max-width:44vw}}`;
+document.head.appendChild(st);
+
+/* ---------- permission-aware nav (portal) ---------- */
+const NAV_PERM={overview:'stats.view',inbox:'inbox.view',customers:'customers.view',
+  alerts:'alerts.view',profile:'profile.view',password:null,team:'team.view'};
+function applyNavPerms(){
+  if(IS_ADMIN)return;
+  let first=null;
+  document.querySelectorAll('#nav button[data-page]').forEach(b=>{
+    const p=NAV_PERM[b.dataset.page];
+    const ok=!p||can(p);
+    b.style.display=ok?'':'none';
+    if(ok&&!first)first=b.dataset.page;
+  });
+  const cur=document.querySelector('#nav button.active');
+  if(cur&&cur.style.display==='none'&&first&&window.show)show(first);
+  const who=$('whoami');
+  if(who&&ME&&ME.actor&&!who.dataset.teamDone){
+    who.dataset.teamDone='1';
+    who.innerHTML=esc(ME.actor.name)+' · '+esc(ME.actor.role)+
+      '<br><span style="opacity:.75">@'+esc(ME.actor.username)+'</span>';
+  }
+}
+
+/* ---------- Team page ---------- */
+function permCheckboxes(selected){
+  const labels=(TEAM&&TEAM.permission_labels)||(ME&&ME.permission_labels)||{};
+  return '<div class="perm-grid">'+Object.keys(labels).map(p=>
+    '<label><input type="checkbox" class="perm-cb" value="'+p+'"'+
+    (selected.includes(p)?' checked':'')+'> '+esc(labels[p])+
+    ' <span style="opacity:.55;font-size:11px">'+p+'</span></label>').join('')+'</div>';
+}
+function readPerms(root){
+  return [...root.querySelectorAll('.perm-cb:checked')].map(c=>c.value);
+}
+function memberCard(m){
+  const labels=(TEAM&&TEAM.permission_labels)||{};
+  const canList=m.permissions.map(p=>labels[p]||p);
+  const cantList=Object.keys(labels).filter(p=>!m.permissions.includes(p))
+    .map(p=>labels[p]||p);
+  return '<div class="team-card" data-member="'+m.id+'">'+
+   '<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">'+
+   '<span class="ava" style="background:'+esc(m.avatar_color||'#38bdf8')+';width:38px;height:38px;font-size:14px">'+esc(m.initials||'?')+'</span>'+
+   '<div style="flex:1;min-width:180px"><b>'+esc(m.name)+'</b> '+
+   (m.is_owner?'<span class="tagchip resolved">👑 Owner</span>':'<span class="tagchip">'+esc(m.role)+'</span>')+
+   (m.is_active?'':' <span class="tagchip pri-urgent">Disabled</span>')+
+   '<div style="opacity:.75;font-size:13px"><span class="'+(m.online?'online-dot':'offline-dot')+'"></span>@'+
+   esc(m.username)+' · '+(m.online?'Online now':'Last login: '+esc(m.last_login||'never'))+
+   ' · 📌 '+m.assigned_chats+' assigned chat(s)</div></div>'+
+   (!m.is_owner&&can('team.manage')?
+     '<button class="btn ghost sm" data-act="edit">✏️ Permissions</button>'+
+     '<button class="btn ghost sm" data-act="reset">🔑 Reset password</button>'+
+     '<button class="btn ghost sm" data-act="toggle">'+(m.is_active?'Disable':'Enable')+'</button>'+
+     '<button class="btn ghost sm" data-act="delete">🗑 Delete</button>':'')+
+   '</div>'+
+   '<div style="margin-top:10px;font-size:13px"><b style="color:#6ee7b7">✅ Can access:</b> '+
+   esc(canList.join(', ')||'Nothing')+'</div>'+
+   '<div style="margin-top:4px;font-size:13px"><b style="color:#fca5a5">🚫 Cannot access:</b> '+
+   esc(cantList.join(', ')||'Nothing — full access')+'</div>'+
+   '<div class="member-edit hidden" style="margin-top:12px"></div></div>';
+}
+async function loadTeam(){
+  const host=$('teamPage');if(!host)return;
+  try{
+    TEAM=await api('/team'+bizQS());
+  }catch(e){host.innerHTML='<div class="card"><b>Team</b><p>'+esc(e.message)+'</p>'+
+    (IS_ADMIN?'<p>Select a business in the filter first, then open Team.</p>':'')+'</div>';return;}
+  const presets=TEAM.role_presets||{};
+  host.innerHTML=
+   '<div class="card" style="margin-bottom:14px"><h3 style="margin:0 0 4px">👥 Team Members</h3>'+
+   '<p style="opacity:.8;margin:0">Add staff, choose exactly what each person can and cannot access. '+
+   'They log in at <b>/portal</b> with their own username & password.</p>'+
+   '<div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">'+
+   '<label>Auto-assign new chats: <select id="autoAssignSel">'+
+   ['off','round_robin','owner'].map(m=>'<option value="'+m+'">'+
+     ({off:'Off — manual assign',round_robin:'Round-robin to active agents',
+       owner:'Assign to owner'})[m]+'</option>').join('')+'</select></label>'+
+   '<span style="opacity:.7;font-size:13px">New guest chats are assigned automatically by this rule.</span></div></div>'+
+   (can('team.manage')?
+   '<div class="card" style="margin-bottom:14px"><h4 style="margin:0 0 10px">➕ Add team member</h4>'+
+   '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">'+
+   '<input id="tm_name" placeholder="Full name (e.g. Ahmed Khan)">'+
+   '<input id="tm_user" placeholder="Username (blank = auto)">'+
+   '<select id="tm_role">'+Object.keys(presets).filter(r=>r!=='owner')
+     .map(r=>'<option value="'+r+'">'+r[0].toUpperCase()+r.slice(1)+'</option>').join('')+'</select></div>'+
+   '<div id="tm_perms">'+permCheckboxes(presets.agent||[])+'</div>'+
+   '<button class="btn" id="tm_add">Add member & generate password</button>'+
+   '<div id="tm_creds" style="margin-top:10px"></div></div>':'')+
+   TEAM.members.map(memberCard).join('')+
+   '<div class="card"><h4 style="margin:0 0 8px">🕘 Recent team activity</h4>'+
+   ((TEAM.activity||[]).length?TEAM.activity.map(a=>
+     '<div style="padding:6px 0;border-bottom:1px solid var(--line);font-size:13px">'+
+     esc(a.detail||a.event_type)+' <span style="opacity:.6">· +'+esc(a.guest_number||'')+
+     ' · '+esc(a.created_at||'')+'</span></div>').join('')
+     :'<p style="opacity:.7">No assignment activity yet.</p>')+'</div>';
+  const sel=$('autoAssignSel');
+  if(sel){sel.value=(ME&&ME.business&&ME.business.auto_assign)||'off';
+    sel.onchange=async()=>{try{await api('/team/auto-assign',{method:'POST',
+      body:JSON.stringify(bizBody({auto_assign:sel.value}))});
+      toast2('Auto-assign: '+sel.value);}catch(e){toast2(e.message,true);}};}
+  const roleSel=$('tm_role');
+  if(roleSel)roleSel.onchange=()=>{$('tm_perms').innerHTML=
+    permCheckboxes((TEAM.role_presets||{})[roleSel.value]||[]);};
+  const addBtn=$('tm_add');
+  if(addBtn)addBtn.onclick=async()=>{
+    try{
+      const d=await api('/team/create',{method:'POST',body:JSON.stringify(bizBody({
+        name:$('tm_name').value,username:$('tm_user').value,role:roleSel.value,
+        permissions:readPerms($('tm_perms'))}))});
+      $('tm_creds').innerHTML='<div class="card" style="border-color:#14d3a2">'+
+        '<b>✅ Member created — share these once (password not shown again):</b><br>'+
+        'Portal: <b>'+location.origin+'/portal</b><br>Username: <b>'+esc(d.username)+
+        '</b><br>Password: <b>'+esc(d.password)+'</b> '+
+        '<button class="btn ghost sm" onclick="navigator.clipboard&&navigator.clipboard.writeText(\''+
+        esc(d.username)+' / '+esc(d.password)+'\');toast(\'Copied\')">Copy</button></div>';
+      toast2('Team member added: '+d.name);
+      setTimeout(loadTeam,4000);
+    }catch(e){toast2(e.message,true);}
+  };
+  host.querySelectorAll('[data-member]').forEach(card=>{
+    const id=+card.dataset.member;
+    const m=TEAM.members.find(x=>x.id===id&&!x.is_owner);
+    if(!m)return;
+    card.querySelectorAll('button[data-act]').forEach(btn=>{
+      btn.onclick=async()=>{
+        const act=btn.dataset.act;
+        try{
+          if(act==='edit'){
+            const box=card.querySelector('.member-edit');
+            box.classList.toggle('hidden');
+            if(!box.innerHTML){
+              box.innerHTML='<label>Role <select class="me-role">'+
+                Object.keys(TEAM.role_presets).filter(r=>r!=='owner').map(r=>
+                '<option value="'+r+'"'+(m.role===r?' selected':'')+'>'+r+'</option>').join('')+
+                '</select></label><div class="me-perms">'+permCheckboxes(m.permissions)+'</div>'+
+                '<button class="btn sm me-save">Save permissions</button>';
+              box.querySelector('.me-role').onchange=e=>{
+                box.querySelector('.me-perms').innerHTML=
+                  permCheckboxes(TEAM.role_presets[e.target.value]||[]);};
+              box.querySelector('.me-save').onclick=async()=>{
+                await api('/team/update',{method:'POST',body:JSON.stringify(bizBody({
+                  id,name:m.name,role:box.querySelector('.me-role').value,
+                  permissions:readPerms(box)}))});
+                toast2('Permissions saved for '+m.name);loadTeam();};
+            }
+          }else if(act==='reset'){
+            if(!confirm('Reset password for '+m.name+'? Their current login stops working.'))return;
+            const d=await api('/team/reset-password',{method:'POST',
+              body:JSON.stringify(bizBody({id}))});
+            alert('New password for '+d.username+' (shown once):\n\n'+d.password+
+              '\n\nPortal: '+location.origin+'/portal');
+          }else if(act==='toggle'){
+            await api('/team/toggle',{method:'POST',body:JSON.stringify(
+              bizBody({id,is_active:!m.is_active}))});
+            toast2(m.name+(m.is_active?' disabled':' enabled'));loadTeam();
+          }else if(act==='delete'){
+            if(!confirm('Delete team member '+m.name+'? Their assigned chats become unassigned.'))return;
+            await api('/team/delete',{method:'POST',body:JSON.stringify(bizBody({id}))});
+            toast2('Member deleted');loadTeam();
+          }
+        }catch(e){toast2(e.message,true);}
+      };
+    });
+  });
+}
+function ensureTeamNav(){
+  if(IS_ADMIN){
+    const nav=document.querySelector('nav');
+    if(nav&&!nav.querySelector('[data-view="team"]')){
+      const b=document.createElement('button');b.dataset.view='team';
+      b.textContent='👥 Team';
+      b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>
+          x.classList.toggle('active',x===b));
+        document.querySelectorAll('main section,section[id^="view-"]').forEach(s=>
+          s.classList.toggle('hidden',s.id!=='view-team'));
+        const sel=$('bizFilter');BIZ_ID=sel&&sel.value?+sel.value:BIZ_ID;
+        loadTeam();};
+      const settings=nav.querySelector('[data-view="settings"]');
+      nav.insertBefore(b,settings||null);
+      const main=document.querySelector('main')||document.body;
+      const sec=document.createElement('section');sec.id='view-team';
+      sec.className='hidden';sec.innerHTML='<div id="teamPage"></div>';
+      main.appendChild(sec);
+    }
+  }else{
+    const nav=$('nav');
+    if(nav&&!nav.querySelector('[data-page="team"]')){
+      const b=document.createElement('button');b.dataset.page='team';
+      b.textContent='👥 Team';
+      b.onclick=()=>{document.querySelectorAll('#nav button').forEach(x=>
+          x.classList.toggle('active',x===b));
+        const t=$('pageTitle');if(t)t.textContent='Team';
+        const sub=$('pageSub');if(sub)sub.textContent='Members, permissions & chat assignment';
+        $('page').innerHTML='<div id="teamPage"></div>';loadTeam();};
+      const pw=nav.querySelector('[data-page="password"]');
+      nav.insertBefore(b,pw||null);
+    }
+  }
+}
+
+/* ---------- Inbox assignment bar + event pills ---------- */
+function openGuest(){
+  if(IS_ADMIN){try{const g=JSON.parse(localStorage.getItem('sw_admin_guest')||'null');
+    if(g&&g.guest){BIZ_ID=g.bid||BIZ_ID;return g.guest;}}catch(_){}}
+  else{const g=localStorage.getItem('sw_portal_guest');if(g)return g;}
+  const head=document.querySelector('#threadCard');
+  const m=head&&head.textContent.match(/\+?(\d{9,15})/);
+  return m?m[1]:null;
+}
+function memberOptions(selected){
+  const members=(META&&META.members)||(TEAM&&TEAM.members)||[];
+  return '<option value="">— Unassigned —</option>'+members.map(m=>
+    '<option value="'+esc(m.assignee_key)+'"'+(m.assignee_key===selected?' selected':'')+'>'+
+    (m.online?'🟢 ':'⚪ ')+esc(m.name)+' ('+esc(m.role)+')</option>').join('');
+}
+async function refreshMeta(force){
+  const guest=openGuest();const card=$('threadCard');
+  if(!guest||!card)return;
+  if(IS_ADMIN&&!BIZ_ID){const sel=$('bizFilter');if(sel&&sel.value)BIZ_ID=+sel.value;}
+  let meta;
+  try{meta=await api('/chat/meta?guest='+encodeURIComponent(guest)+
+      (IS_ADMIN&&BIZ_ID?'&business_id='+BIZ_ID:''));}
+  catch(_){return;}
+  META=meta;
+  const sig=JSON.stringify([guest,meta.assignment,meta.events.length,
+    meta.events.length?meta.events[meta.events.length-1].id:0,
+    (meta.members||[]).map(m=>m.assignee_key+m.online).join(',')]);
+  /* event pills into thread state (merge-only, signature-guarded) */
+  if(window.RT&&RT.thread&&RT.thread.msgs){
+    let changed=false;
+    meta.events.forEach(ev=>{
+      const id='ev'+ev.id;
+      if(!RT.thread.msgs.has(id)){
+        const icons={assigned:'📌',unassigned:'📌',joined:'👤',replied:'↩️',
+          status_changed:'✅',priority_changed:'🚩',ai_paused:'⏸',ai_resumed:'▶️',note:'📝'};
+        RT.thread.msgs.set(id,{id,role:'event',created_at:ev.created_at,
+          _ts:new Date(ev.created_at).getTime(),
+          text:(icons[ev.event_type]||'•')+' '+(ev.detail||ev.event_type)});
+        changed=true;
+      }
+    });
+    if(changed&&window.rtRenderThread)rtRenderThread();
+  }
+  if(sig===META_SIG&&!force)return;
+  META_SIG=sig;
+  let bar=$('assignBar');
+  if(!bar){
+    bar=document.createElement('div');bar.id='assignBar';bar.className='assign-bar';
+    const thread=$('thread');
+    if(thread&&thread.parentElement)thread.parentElement.insertBefore(bar,thread);
+    else card.appendChild(bar);
+  }
+  const a=meta.assignment||{};
+  const meKey=ME&&ME.actor?ME.actor.key:(IS_ADMIN?'admin':null);
+  bar.innerHTML=
+    '<span>📌 <b>Assigned:</b> '+(a.assigned_name?esc(a.assigned_name):'<i>Unassigned</i>')+'</span>'+
+    (can('inbox.assign')?'<select id="assignSel" title="Assign chat">'+memberOptions(a.assigned_key)+'</select>':'')+
+    '<button class="btn ghost sm" id="joinBtn">👤 Join chat</button>'+
+    '<label>Status <select id="chatStatus">'+['open','pending','resolved'].map(s=>
+      '<option value="'+s+'"'+(a.status===s?' selected':'')+'>'+s+'</option>').join('')+'</select></label>'+
+    '<label>Priority <select id="chatPriority">'+['low','normal','high','urgent'].map(s=>
+      '<option value="'+s+'"'+(a.priority===s?' selected':'')+'>'+s+'</option>').join('')+'</select></label>'+
+    (a.status==='resolved'?'<span class="tagchip resolved">✅ Resolved</span>':'')+
+    ((a.priority==='urgent'||a.priority==='high')?
+      '<span class="tagchip pri-'+a.priority+'">'+a.priority.toUpperCase()+'</span>':'')+
+    '<button class="btn ghost sm" id="noteBtn">📝 Internal note</button>';
+  const sel=$('assignSel');
+  if(sel)sel.onchange=async()=>{try{
+      await api('/chat/assign',{method:'POST',body:JSON.stringify(
+        bizBody({guest,assigned_key:sel.value||null}))});
+      toast2(sel.value?'Chat assigned':'Chat unassigned');META_SIG='';refreshMeta(true);
+    }catch(e){toast2(e.message,true);}};
+  const join=$('joinBtn');
+  if(join)join.onclick=async()=>{
+    const assignMe=!a.assigned_key||confirm('Join this chat and assign it to you?');
+    try{await api('/chat/join',{method:'POST',body:JSON.stringify(
+        bizBody({guest,assign_to_me:assignMe}))});
+      toast2('You joined the chat 👤');META_SIG='';refreshMeta(true);
+    }catch(e){toast2(e.message,true);}};
+  const statusSel=$('chatStatus'),priSel=$('chatPriority');
+  const sendStatus=async()=>{try{
+      await api('/chat/status',{method:'POST',body:JSON.stringify(bizBody(
+        {guest,status:statusSel.value,priority:priSel.value}))});
+      META_SIG='';refreshMeta(true);
+    }catch(e){toast2(e.message,true);}};
+  if(statusSel)statusSel.onchange=sendStatus;
+  if(priSel)priSel.onchange=sendStatus;
+  const noteBtn=$('noteBtn');
+  if(noteBtn)noteBtn.onclick=async()=>{
+    const text=prompt('Internal note (only your team sees this, guest does NOT):');
+    if(!text)return;
+    try{await api('/chat/note',{method:'POST',body:JSON.stringify(bizBody({guest,text}))});
+      toast2('Internal note added 📝');META_SIG='';refreshMeta(true);
+      if(window.rtPollThread)rtPollThread(true);
+    }catch(e){toast2(e.message,true);}};
+  decorateConvList();
+}
+async function decorateConvList(){
+  const list=$('convList');if(!list)return;
+  let convs=[];
+  try{convs=await api('/conversations'+bizQS());}catch(_){return;}
+  if(!Array.isArray(convs))return;
+  const byGuest={};convs.forEach(c=>{byGuest[c.guest_number]=c;});
+  const meKey=ME&&ME.actor?ME.actor.key:(IS_ADMIN?'admin':null);
+  /* filter bar */
+  let fb=$('assignFilterBar');
+  if(!fb&&list.parentElement){
+    fb=document.createElement('div');fb.id='assignFilterBar';
+    fb.style.cssText='display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px';
+    fb.innerHTML=[['all','All chats'],['mine','📌 Mine'],['unassigned','Unassigned'],
+      ['open','Open'],['resolved','Resolved']].map(([v,l])=>
+      '<button class="btn ghost sm" data-af="'+v+'">'+l+'</button>').join('');
+    list.parentElement.insertBefore(fb,list);
+    fb.querySelectorAll('[data-af]').forEach(b=>b.onclick=()=>{
+      ASSIGN_FILTER=b.dataset.af;localStorage.setItem('sw_assign_filter',ASSIGN_FILTER);
+      decorateConvList();});
+  }
+  if(fb)fb.querySelectorAll('[data-af]').forEach(b=>
+    b.style.outline=b.dataset.af===ASSIGN_FILTER?'2px solid var(--teal)':'');
+  list.querySelectorAll(':scope > *').forEach(item=>{
+    const m=item.textContent.match(/\+?(\d{9,15})/);if(!m)return;
+    const c=byGuest[m[1]];if(!c)return;
+    let show=true;
+    if(ASSIGN_FILTER==='mine')show=c.assigned_key===meKey;
+    else if(ASSIGN_FILTER==='unassigned')show=!c.assigned_key;
+    else if(ASSIGN_FILTER==='open')show=(c.chat_status||'open')!=='resolved';
+    else if(ASSIGN_FILTER==='resolved')show=c.chat_status==='resolved';
+    item.style.display=show?'':'none';
+    const sig=(c.assigned_key||'')+c.chat_status+c.priority+(c.last_actor_name||'');
+    let tag=item.querySelector('.assign-tag');
+    if(!tag){tag=document.createElement('div');tag.className='assign-tag';
+      tag.style.cssText='margin-top:4px';item.appendChild(tag);}
+    if(tag.dataset.sig!==sig){
+      tag.dataset.sig=sig;
+      tag.innerHTML=(c.assigned_name?
+          '<span class="tagchip">📌 '+esc(c.assigned_name)+'</span>':
+          '<span class="tagchip" style="opacity:.65">Unassigned</span>')+
+        (c.chat_status==='resolved'?'<span class="tagchip resolved">✅ Resolved</span>':'')+
+        ((c.priority==='urgent'||c.priority==='high')?
+          '<span class="tagchip pri-'+c.priority+'">'+c.priority+'</span>':'')+
+        (c.last_actor_name?'<span class="tagchip">↩️ '+esc(c.last_actor_name)+'</span>':'');
+    }
+  });
+}
+
+/* ---------- init ---------- */
+async function init(){
+  const tok=token();if(!tok||tok===INIT_TOKEN)return;
+  const shell=$('shell');
+  if(shell&&shell.classList.contains('hidden'))return;
+  INIT_TOKEN=tok;
+  ensureTeamNav();
+  if(!IS_ADMIN){
+    try{ME=await api('/me');}catch(_){ME=null;}
+    applyNavPerms();
+  }else{
+    const sel=$('bizFilter');if(sel&&sel.value)BIZ_ID=+sel.value;
+  }
+  refreshMeta(true);
+}
+setInterval(()=>{init();
+  if(token()&&token()===INIT_TOKEN){refreshMeta(false);}
+},2500);
+document.addEventListener('click',()=>setTimeout(()=>refreshMeta(false),350));
+window.__swTeam={loadTeam,refreshMeta,decorateConvList};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", TEAM_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", TEAM_OVERLAY + "</body>")
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v9 no-blink real-time on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v12 team+assignment no-flicker real-time on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
