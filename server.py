@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ServeWisely WhatsApp server v6 — real-time portal, notifications, — super admin + business owner portals.
+"""ServeWisely WhatsApp server v7 — real-time portal, notifications, — super admin + business owner portals.
 
 One server serves many restaurants/cafés/hotels. Each business has its own
 WhatsApp phone_number_id, menu, hours, manager number and AI personality.
@@ -13,6 +13,7 @@ Environment (Render -> Environment; never commit real values):
   GROQ_API_KEY     Groq key for the AI model
   VERIFY_TOKEN     Webhook verify token entered in Meta (default servewisely-test)
   ADMIN_PASSWORD   Admin panel password (default servewisely-admin — CHANGE IT)
+  SESSION_SECRET   Optional secret for signed login sessions (survive redeploy)
   PHONE_NUMBER_ID  Demo/first business phone number ID (seed)
   MANAGER_NUMBER   Demo/first business manager number (seed)
   PORT             Provided by Render
@@ -26,6 +27,7 @@ Note: SQLite file servewisely.db lives beside this file. On Render free tier
 the disk is ephemeral — data resets on redeploy/restart. Fine for demo/pilot;
 move to a persistent disk or hosted Postgres for production customers.
 """
+import base64
 import hashlib
 import hmac
 import json
@@ -46,6 +48,7 @@ WHATSAPP_TOKEN = os.environ.get("WHATSAPP_TOKEN", "")
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 VERIFY_TOKEN = os.environ.get("VERIFY_TOKEN", "servewisely-test")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "servewisely-admin")
+SESSION_SECRET = os.environ.get("SESSION_SECRET", "") or ("servewisely-session:" + ADMIN_PASSWORD)
 SEED_PHONE_NUMBER_ID = os.environ.get("PHONE_NUMBER_ID", "")
 SEED_MANAGER_NUMBER = os.environ.get("MANAGER_NUMBER", "971562324669")
 PORT = int(os.environ.get("PORT", "8080"))
@@ -169,6 +172,15 @@ def init_db():
             conn.execute("ALTER TABLE messages ADD COLUMN resolved_at TEXT")
         if "manual_mode" not in cols:
             conn.execute("ALTER TABLE messages ADD COLUMN manual_mode INTEGER DEFAULT 0")
+        for _col,_ddl in [("status","TEXT DEFAULT 'received'"),("wa_message_id","TEXT"),
+                          ("error_code","TEXT"),("error_message","TEXT")]:
+            if _col not in cols:
+                conn.execute(f"ALTER TABLE messages ADD COLUMN {_col} {_ddl}")
+        conn.execute("UPDATE messages SET status='received' WHERE status IS NULL AND role='user'")
+        conn.execute("UPDATE messages SET status='sent' WHERE status IS NULL AND role!='user'")
+        ucols=[r[1] for r in conn.execute("PRAGMA table_info(business_users)").fetchall()]
+        if "token_version" not in ucols:
+            conn.execute("ALTER TABLE business_users ADD COLUMN token_version INTEGER DEFAULT 1")
         count = conn.execute("SELECT COUNT(*) c FROM businesses").fetchone()["c"]
         if count == 0:
             conn.execute(
@@ -205,11 +217,12 @@ def get_business_by_phone(phone_number_id):
         return dict(row) if row else None
 
 
-def store_message(business_id, guest, role, text, risk=None, issue=None, manual_mode=0):
+def store_message(business_id, guest, role, text, risk=None, issue=None, manual_mode=0, status=None):
     with _db_lock, db() as conn:
         cur = conn.execute(
-            "INSERT INTO messages (business_id,guest_number,role,text,risk,issue,created_at,manual_mode) VALUES (?,?,?,?,?,?,?,?)",
-            (business_id, guest, role, text, risk, issue, now_iso(), 1 if manual_mode else 0),
+            "INSERT INTO messages (business_id,guest_number,role,text,risk,issue,created_at,manual_mode,status) VALUES (?,?,?,?,?,?,?,?,?)",
+            (business_id, guest, role, text, risk, issue, now_iso(), 1 if manual_mode else 0,
+             status or ("received" if role == "user" else "sending")),
         )
         return cur.lastrowid
 
@@ -400,27 +413,155 @@ def ai_reply(biz, guest, text):
     return json.loads(data["choices"][0]["message"]["content"])
 
 
-def send_whatsapp(phone_number_id, to, text):
-    body = {
-        "messaging_product": "whatsapp",
-        "to": to,
-        "type": "text",
-        "text": {"body": text},
-    }
+class WhatsAppError(Exception):
+    def __init__(self, message, code=None, http_status=None, detail=""):
+        super().__init__(message)
+        self.code = str(code) if code is not None else None
+        self.http_status = http_status
+        self.detail = detail
+    @property
+    def is_auth(self):
+        return self.http_status in (401, 403) or self.code in ("190", "102", "463", "467")
+
+
+def _digits(number):
+    return re.sub(r"\D", "", str(number or ""))
+
+
+def _graph_request(method, path, body=None, timeout=15):
     req = urllib.request.Request(
-        f"https://graph.facebook.com/v21.0/{phone_number_id}/messages",
-        data=json.dumps(body).encode(),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {WHATSAPP_TOKEN}",
-            "User-Agent": "ServeWisely/4.0",
-        },
-        method="POST",
-    )
+        f"https://graph.facebook.com/v21.0/{path}",
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {WHATSAPP_TOKEN}",
+                 "User-Agent": "ServeWisely/7.0"},
+        method=method)
     if USE_SURROGATE:
         add_surrogate_to_request(req, "custom.whatsapp", allowed_hosts=["graph.facebook.com"])
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        return json.loads(resp.read() or b"{}")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode(errors="replace")
+        print(f"WHATSAPP GRAPH ERROR http={exc.code} path={path} body={raw[:1000]}", flush=True)
+        code, message = None, f"WhatsApp API error (HTTP {exc.code})"
+        try:
+            err = json.loads(raw).get("error", {})
+            code = err.get("code")
+            message = err.get("message") or message
+            sub = (err.get("error_data") or {}).get("details")
+            if sub:
+                message = f"{message}: {sub}"
+        except Exception:
+            if raw:
+                message = raw[:300]
+        raise WhatsAppError(message, code=code, http_status=exc.code, detail=raw[:1000])
+    except Exception as exc:
+        print("WHATSAPP NETWORK ERROR:", repr(exc), flush=True)
+        raise WhatsAppError(f"Could not reach WhatsApp: {exc}")
+
+
+def send_whatsapp(phone_number_id, to, text):
+    """Meta Cloud API v21.0 text message. Recipient must be digits only.
+    Returns Graph response; raises WhatsAppError with parsed code/message."""
+    to = _digits(to)
+    if not phone_number_id:
+        raise WhatsAppError("No WhatsApp phone_number_id configured for this business")
+    if not to:
+        raise WhatsAppError("Recipient number is empty")
+    if not WHATSAPP_TOKEN and not USE_SURROGATE:
+        raise WhatsAppError("WHATSAPP_TOKEN is not set in Render Environment", code="190", http_status=401)
+    body = {"messaging_product": "whatsapp", "recipient_type": "individual",
+            "to": to, "type": "text", "text": {"preview_url": False, "body": text}}
+    return _graph_request("POST", f"{phone_number_id}/messages", body)
+
+
+# ---------------------------------------------------------- token health
+_token_health = {"status": "unknown", "checked_at": 0, "error_code": None,
+                 "error_message": "", "phone_number_id": ""}
+_token_health_lock = threading.Lock()
+
+TOKEN_FIX_STEPS = ("Generate a fresh token in Meta (WhatsApp > Step 1. Try it out > "
+                   "Generate token), update WHATSAPP_TOKEN in Render Environment, "
+                   "then redeploy. Temporary Meta tokens expire after 24 hours.")
+
+def _record_token_result(ok, phone_number_id="", error=None):
+    with _token_health_lock:
+        _token_health.update({
+            "status": "ok" if ok else "invalid",
+            "checked_at": time.time(), "phone_number_id": str(phone_number_id or ""),
+            "error_code": getattr(error, "code", None),
+            "error_message": str(error) if error else ""})
+        return dict(_token_health)
+
+def token_health(phone_number_id=None, force=False):
+    """Cached lightweight Graph check; never spams Meta."""
+    with _token_health_lock:
+        cached = dict(_token_health)
+    if not force and cached["checked_at"] and time.time() - cached["checked_at"] < 300:
+        cached["fix_steps"] = TOKEN_FIX_STEPS if cached["status"] == "invalid" else ""
+        return cached
+    pid = phone_number_id or SEED_PHONE_NUMBER_ID
+    if not pid:
+        with _db_lock, db() as conn:
+            row = conn.execute("SELECT phone_number_id FROM businesses ORDER BY id LIMIT 1").fetchone()
+            pid = row["phone_number_id"] if row else ""
+    if not WHATSAPP_TOKEN and not USE_SURROGATE:
+        result = _record_token_result(False, pid, WhatsAppError(
+            "WHATSAPP_TOKEN is not set in Render Environment", code="190", http_status=401))
+    elif not pid or str(pid).startswith("demo"):
+        result = {"status": "unknown", "checked_at": time.time(), "error_code": None,
+                  "error_message": "No real phone_number_id configured yet", "phone_number_id": str(pid or "")}
+    else:
+        try:
+            _graph_request("GET", f"{pid}?fields=display_phone_number,verified_name", timeout=10)
+            result = _record_token_result(True, pid)
+        except WhatsAppError as exc:
+            result = _record_token_result(False, pid, exc)
+    result["fix_steps"] = TOKEN_FIX_STEPS if result["status"] == "invalid" else ""
+    return result
+
+
+def update_delivery(message_id, status, wa_message_id=None, error=None):
+    with _db_lock, db() as conn:
+        conn.execute(
+            "UPDATE messages SET status=?, wa_message_id=COALESCE(?,wa_message_id), "
+            "error_code=?, error_message=? WHERE id=?",
+            (status, wa_message_id, getattr(error, "code", None),
+             str(error)[:500] if error else None, message_id))
+
+
+def deliver_outgoing(biz, guest, message_id, text, kind="reply"):
+    """Attempt WhatsApp delivery for an already-stored outgoing message.
+    Updates status/wamid/error, publishes delivery_update, returns result dict.
+    Never raises: failure is data the dashboard must show, not a silent log."""
+    update_delivery(message_id, "sending")
+    publish("delivery_update", biz["id"], {"guest": guest, "message_id": message_id,
+            "status": "sending", "kind": kind, "business_name": biz["name"]})
+    try:
+        resp = send_whatsapp(biz["phone_number_id"], guest, text)
+        wamid = ((resp.get("messages") or [{}])[0]).get("id")
+        update_delivery(message_id, "sent", wa_message_id=wamid)
+        _record_token_result(True, biz["phone_number_id"])
+        print(f"WHATSAPP SENT kind={kind} biz={biz['name']} to={_digits(guest)} wamid={wamid}", flush=True)
+        publish("delivery_update", biz["id"], {"guest": guest, "message_id": message_id,
+                "status": "sent", "wa_message_id": wamid, "kind": kind,
+                "business_name": biz["name"]})
+        return {"ok": True, "status": "sent", "wa_message_id": wamid, "message_id": message_id}
+    except WhatsAppError as exc:
+        update_delivery(message_id, "failed", error=exc)
+        if exc.is_auth:
+            _record_token_result(False, biz["phone_number_id"], exc)
+            publish("token_health", biz["id"], {"status": "invalid",
+                    "error_code": exc.code, "error_message": str(exc),
+                    "fix_steps": TOKEN_FIX_STEPS, "business_name": biz["name"]})
+        print(f"WHATSAPP SEND FAILED kind={kind} biz={biz['name']} to={_digits(guest)} "
+              f"code={exc.code} http={exc.http_status} error={exc}", flush=True)
+        publish("delivery_update", biz["id"], {"guest": guest, "message_id": message_id,
+                "status": "failed", "error_code": exc.code, "error_message": str(exc),
+                "kind": kind, "business_name": biz["name"]})
+        return {"ok": False, "status": "failed", "error_code": exc.code,
+                "error": str(exc), "message_id": message_id}
 
 
 def prepare_guest_message(phone_number_id, guest, text):
@@ -481,14 +622,11 @@ def process_guest_analysis(ctx):
 
     amid = None
     if not manual_mode and analysis_ok and reply:
-        amid = store_message(biz["id"], guest, "assistant", reply)
+        amid = store_message(biz["id"], guest, "assistant", reply, status="sending")
         publish("ai_reply", biz["id"], {"guest": guest, "text": reply, "message_id": amid,
-                "risk": risk, "issue": issue, "business_name": biz["name"], "role": "assistant"})
-        try:
-            send_whatsapp(biz["phone_number_id"], guest, reply)
-            print("REPLY SENT", biz["name"], "to", guest, flush=True)
-        except Exception as exc:
-            print("REPLY SEND ERROR:", repr(exc), flush=True)
+                "risk": risk, "issue": issue, "business_name": biz["name"],
+                "role": "assistant", "status": "sending"})
+        deliver_outgoing(biz, guest, amid, reply, kind="ai_reply")
     elif manual_mode:
         print("MANUAL MODE (paused/AI off) - Radar analyzed, no auto-reply. "
               f"risk={risk} issue={issue}", flush=True)
@@ -509,12 +647,16 @@ def process_guest_analysis(ctx):
                 f"Guest number: +{guest}\n"
                 f"{mode_line}"
             )
-            try:
-                send_whatsapp(biz["phone_number_id"], biz["manager_number"], alert)
-                print("MANAGER ALERT SENT", biz["name"], "to", biz["manager_number"],
-                      "manual_mode=", manual_mode, flush=True)
-            except Exception as exc:
-                print("MANAGER ALERT SEND ERROR:", repr(exc), flush=True)
+            alert_mid = store_message(biz["id"], _digits(biz["manager_number"]),
+                                      "alert", alert, status="sending")
+            result = deliver_outgoing(biz, biz["manager_number"], alert_mid, alert,
+                                      kind="manager_alert")
+            if not result["ok"]:
+                publish("manager_alert_failed", biz["id"], {"guest": guest,
+                        "message_id": alert_mid, "error_code": result.get("error_code"),
+                        "error_message": result.get("error"), "business_name": biz["name"]})
+            print("MANAGER ALERT", result["status"], biz["name"], "to",
+                  biz["manager_number"], "manual_mode=", manual_mode, flush=True)
 
 
 def handle_guest_message(phone_number_id, guest, text):
@@ -554,19 +696,62 @@ def slugify(name):
     return slug or "business"
 
 
+def _b64e(raw):
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+def _b64d(text):
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+def _sign(payload_b64):
+    return _b64e(hmac.new(SESSION_SECRET.encode(), payload_b64.encode(),
+                          hashlib.sha256).digest())
+
 def create_session(role, business_id=None, username=""):
-    token = secrets.token_urlsafe(32)
-    expires = time.time() + 7 * 24 * 3600
-    with _db_lock, db() as conn:
-        conn.execute("DELETE FROM sessions WHERE expires_at<?", (time.time(),))
-        conn.execute("INSERT INTO sessions VALUES (?,?,?,?,?)",
-                     (token, role, business_id, username, expires))
-    return token
+    """Stateless signed session: survives redeploy/DB reset on free tier.
+    Business sessions embed token_version so password reset/change/disable
+    (which bump it) invalidate old tokens immediately."""
+    ver = 1
+    if role == "business":
+        with _db_lock, db() as conn:
+            row = conn.execute(
+                "SELECT token_version FROM business_users WHERE username=? AND business_id=?",
+                (username, business_id)).fetchone()
+            ver = (row["token_version"] if row and row["token_version"] else 1)
+    payload = {"role": role, "business_id": business_id, "username": username,
+               "exp": time.time() + 7 * 24 * 3600, "ver": ver,
+               "jti": secrets.token_hex(8)}
+    body = _b64e(json.dumps(payload, separators=(",", ":")).encode())
+    return f"v7.{body}.{_sign(body)}"
 
 
 def get_session(token):
     if not token:
         return None
+    if token.startswith("v7."):
+        try:
+            _, body, sig = token.split(".", 2)
+            if not hmac.compare_digest(sig, _sign(body)):
+                return None
+            sess = json.loads(_b64d(body))
+            if sess.get("exp", 0) < time.time():
+                return None
+            if sess.get("role") == "business":
+                with _db_lock, db() as conn:
+                    user = conn.execute(
+                        "SELECT is_active, token_version FROM business_users "
+                        "WHERE username=? AND business_id=?",
+                        (sess.get("username"), sess.get("business_id"))).fetchone()
+                if not user or not user["is_active"]:
+                    return None
+                if int(sess.get("ver") or 1) != int(user["token_version"] or 1):
+                    return None
+            elif sess.get("role") != "admin":
+                return None
+            sess["expires_at"] = sess["exp"]
+            return sess
+        except Exception:
+            return None
+    # Legacy DB session fallback (pre-v7 tokens)
     with _db_lock, db() as conn:
         row = conn.execute("SELECT * FROM sessions WHERE token=?", (token,)).fetchone()
         if not row or row["expires_at"] < time.time():
@@ -668,7 +853,7 @@ def admin_stats(business_id=None):
 
 
 def admin_conversations(business_id=None, reader='admin'):
-    bf="WHERE m.business_id=?" if business_id else ""
+    bf=("WHERE m.role!='alert' AND m.business_id=?" if business_id else "WHERE m.role!='alert'")
     bp=(business_id,) if business_id else ()
     with _db_lock, db() as conn:
         rows = conn.execute(
@@ -820,6 +1005,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "keep-alive")
             self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
+            self.wfile.write(b":" + b" " * 2048 + b"\n\n")  # defeat proxy buffering
             self.wfile.write(b"retry: 3000\n")
             self.wfile.write(b"event: connected\ndata: " +
                              json.dumps({"role": sess["role"],
@@ -827,7 +1013,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
             while True:
                 try:
-                    evt = sub["q"].get(timeout=20)
+                    evt = sub["q"].get(timeout=15)
                     payload = ("id: %s\nevent: %s\ndata: %s\n\n" % (
                         evt["id"], evt["type"], json.dumps(evt))).encode()
                 except queue.Empty:
@@ -849,7 +1035,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/admin/api/settings":
             st = admin_stats()
             return self.send_json(200, {"env": st["env"], "verify_token_hint": (VERIFY_TOKEN[:4] + "…" if VERIFY_TOKEN else ""),
-                                        "webhook_path": "/webhook", "version": "6.0"})
+                                        "webhook_path": "/webhook", "version": "7.0",
+                                        "token_health": token_health()})
         if path == "/admin/api/export":
             kind = q.get("kind", ["businesses"])[0]
             fmt = q.get("format", ["json"])[0]
@@ -894,12 +1081,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, rows)
             txt = "\n".join(f"[{r['created_at']}] {r['role']}: {r['text']}" for r in rows)
             return self.send_bytes(200, txt, "text/plain; charset=utf-8")
+        if path == "/admin/api/token-health":
+            return self.send_json(200, token_health(q.get("phone_number_id", [""])[0] or None,
+                                                    force=q.get("force", [""])[0] == "1"))
         if path == "/admin/api/thread":
             bid, guest = q.get("business_id", [""])[0], q.get("guest", [""])[0]
+            since = q.get("since_id", ["0"])[0]
+            since = int(since) if str(since).isdigit() else 0
             with _db_lock, db() as conn:
                 rows = conn.execute(
-                    """SELECT * FROM messages WHERE business_id=? AND guest_number=?
-                       ORDER BY id""", (bid, guest)).fetchall()
+                    """SELECT * FROM messages WHERE business_id=? AND guest_number=? AND id>?
+                       ORDER BY id""", (bid, guest, since)).fetchall()
             return self.send_json(200, [dict(r) for r in rows])
         if path == "/admin/api/alerts":
             return self.send_json(200, admin_alerts(bid))
@@ -963,6 +1155,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def admin_post(self, path, data):
         try:
+            if path == "/admin/api/retry":
+                with _db_lock, db() as conn:
+                    msg = conn.execute("SELECT * FROM messages WHERE id=?", (data.get("message_id"),)).fetchone()
+                    biz = conn.execute("SELECT * FROM businesses WHERE id=?",
+                                       (msg["business_id"],)).fetchone() if msg else None
+                if not msg or msg["role"] not in ("assistant", "manual", "alert") or not biz:
+                    return self.send_json(404, {"error": "message not found or not retryable"})
+                return self.send_json(200, deliver_outgoing(dict(biz), msg["guest_number"],
+                                      msg["id"], msg["text"], kind="retry"))
             if path == "/admin/api/mark-read":
                 mark_read(data.get("business_id"), data.get("guest", ""), "admin")
                 return self.send_json(200, {"ok": True})
@@ -1040,7 +1241,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json(400, {"error": "Password must be at least 8 characters"})
                     if existing and path.endswith("/reset") and not data.get("username"):
                         username = existing["username"]
-                        conn.execute("UPDATE business_users SET password_hash=?, is_active=1 WHERE id=?",
+                        conn.execute("UPDATE business_users SET password_hash=?, is_active=1, token_version=COALESCE(token_version,1)+1 WHERE id=?",
                                      (hash_password(password), existing["id"]))
                         conn.execute("DELETE FROM sessions WHERE business_id=? AND role='business'", (bid,))
                     else:
@@ -1058,7 +1259,7 @@ class Handler(BaseHTTPRequestHandler):
                         if clash and clash["business_id"] != bid:
                             return self.send_json(409, {"error": "That username is already taken"})
                         if existing:
-                            conn.execute("UPDATE business_users SET username=?, password_hash=?, is_active=1 WHERE id=?",
+                            conn.execute("UPDATE business_users SET username=?, password_hash=?, is_active=1, token_version=COALESCE(token_version,1)+1 WHERE id=?",
                                          (username, hash_password(password), existing["id"]))
                         else:
                             conn.execute(
@@ -1073,7 +1274,7 @@ class Handler(BaseHTTPRequestHandler):
                 bid = data.get("business_id") or data.get("id")
                 active = 1 if data.get("is_active") else 0
                 with _db_lock, db() as conn:
-                    cur = conn.execute("UPDATE business_users SET is_active=? WHERE business_id=?", (active, bid))
+                    cur = conn.execute("UPDATE business_users SET is_active=?, token_version=COALESCE(token_version,1)+1 WHERE business_id=?", (active, bid))
                     if cur.rowcount == 0:
                         return self.send_json(404, {"error": "No login account for this business yet"})
                     if not active:
@@ -1094,12 +1295,13 @@ class Handler(BaseHTTPRequestHandler):
                 if not biz:
                     return self.send_json(404, {"error": "business not found"})
                 biz = dict(biz)
-                send_whatsapp(biz["phone_number_id"], guest, text)
-                mid = store_message(bid, guest, "manual", text)
+                mid = store_message(bid, guest, "manual", text, status="sending")
                 publish("manual_reply", bid, {"guest": guest, "text": text, "message_id": mid,
-                        "business_name": biz["name"], "role": "manual", "by": "admin"})
-                print("MANUAL REPLY", biz["name"], "to", guest, flush=True)
-                return self.send_json(200, {"ok": True, "message_id": mid})
+                        "business_name": biz["name"], "role": "manual", "by": "admin",
+                        "status": "sending"})
+                result = deliver_outgoing(biz, guest, mid, text, kind="manual_reply")
+                print("MANUAL REPLY", result["status"], biz["name"], "to", guest, flush=True)
+                return self.send_json(200, result)
             if path == "/admin/api/pause":
                 bid, guest = data.get("business_id"), data.get("guest", "")
                 hours = float(data.get("hours", 24))
@@ -1186,12 +1388,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, rows)
             txt = "\n".join(f"[{r['created_at']}] {r['role']}: {r['text']}" for r in rows)
             return self.send_bytes(200, txt, "text/plain; charset=utf-8")
+        if path == "/portal/api/token-health":
+            with _db_lock, db() as conn:
+                biz = conn.execute("SELECT phone_number_id FROM businesses WHERE id=?", (bid,)).fetchone()
+            return self.send_json(200, token_health(biz["phone_number_id"] if biz else None))
         if path == "/portal/api/thread":
             guest = q.get("guest", [""])[0]
+            since = q.get("since_id", ["0"])[0]
+            since = int(since) if str(since).isdigit() else 0
             with _db_lock, db() as conn:
                 rows = conn.execute(
-                    "SELECT * FROM messages WHERE business_id=? AND guest_number=? ORDER BY id",
-                    (bid, guest)).fetchall()
+                    "SELECT * FROM messages WHERE business_id=? AND guest_number=? AND id>? ORDER BY id",
+                    (bid, guest, since)).fetchall()
             return self.send_json(200, [dict(r) for r in rows])
         if path == "/portal/api/alerts":
             return self.send_json(200, admin_alerts(bid))
@@ -1208,6 +1416,15 @@ class Handler(BaseHTTPRequestHandler):
     def portal_post(self, path, data, sess):
         bid = sess["business_id"]  # always from session, never from client
         try:
+            if path == "/portal/api/retry":
+                with _db_lock, db() as conn:
+                    msg = conn.execute("SELECT * FROM messages WHERE id=? AND business_id=?",
+                                       (data.get("message_id"), bid)).fetchone()
+                    biz = conn.execute("SELECT * FROM businesses WHERE id=?", (bid,)).fetchone()
+                if not msg or msg["role"] not in ("assistant", "manual", "alert") or not biz:
+                    return self.send_json(404, {"error": "message not found or not retryable"})
+                return self.send_json(200, deliver_outgoing(dict(biz), msg["guest_number"],
+                                      msg["id"], msg["text"], kind="retry"))
             if path == "/portal/api/mark-read":
                 mark_read(bid, data.get("guest", ""), "portal")
                 return self.send_json(200, {"ok": True})
@@ -1230,12 +1447,13 @@ class Handler(BaseHTTPRequestHandler):
                 with _db_lock, db() as conn:
                     biz = conn.execute("SELECT * FROM businesses WHERE id=?", (bid,)).fetchone()
                 biz = dict(biz)
-                send_whatsapp(biz["phone_number_id"], guest, text)
-                mid = store_message(bid, guest, "manual", text)
+                mid = store_message(bid, guest, "manual", text, status="sending")
                 publish("manual_reply", bid, {"guest": guest, "text": text, "message_id": mid,
-                        "business_name": biz["name"], "role": "manual", "by": "portal"})
-                print("PORTAL MANUAL REPLY", biz["name"], "to", guest, flush=True)
-                return self.send_json(200, {"ok": True, "message_id": mid})
+                        "business_name": biz["name"], "role": "manual", "by": "portal",
+                        "status": "sending"})
+                result = deliver_outgoing(biz, guest, mid, text, kind="manual_reply")
+                print("PORTAL MANUAL REPLY", result["status"], biz["name"], "to", guest, flush=True)
+                return self.send_json(200, result)
             if path == "/portal/api/pause":
                 hours = float(data.get("hours", 24))
                 with _db_lock, db() as conn:
@@ -1285,12 +1503,12 @@ class Handler(BaseHTTPRequestHandler):
                                         (sess["username"], bid)).fetchone()
                     if not user or not check_password(current, user["password_hash"]):
                         return self.send_json(401, {"error": "Current password is wrong"})
-                    conn.execute("UPDATE business_users SET password_hash=? WHERE id=?",
+                    conn.execute("UPDATE business_users SET password_hash=?, "
+                                 "token_version=COALESCE(token_version,1)+1 WHERE id=?",
                                  (hash_password(new), user["id"]))
-                    conn.execute("DELETE FROM sessions WHERE username=? AND token!=?",
-                                 (sess["username"], self.bearer()))
                 print(f"PORTAL PASSWORD CHANGED username={sess['username']}", flush=True)
-                return self.send_json(200, {"ok": True})
+                return self.send_json(200, {"ok": True,
+                    "token": create_session("business", bid, sess["username"])})
         except urllib.error.HTTPError as exc:
             body = exc.read().decode(errors="replace")[:500]
             print("PORTAL HTTP ERROR:", exc.code, body, flush=True)
@@ -1483,7 +1701,7 @@ code{background:#0d1628;border:1px solid var(--line);border-radius:7px;padding:2
           <div id="threadWrap" class="hidden">
             <div class="row" style="justify-content:space-between">
               <div><b id="threadTitle"></b><div id="guestInfo" style="color:var(--muted);font-size:13px;margin-top:3px"></div></div>
-              <button class="btn ghost sm" id="pauseBtn" onclick="togglePause()"></button>
+              <span class="row"><button class="btn ghost sm" onclick="rtToggleDetails()" title="Guest details">ℹ Details</button><button class="btn ghost sm" id="pauseBtn" onclick="togglePause()"></button></span>
             </div>
             <div class="thread" id="thread" style="margin-top:14px"></div>
             <div class="quick">
@@ -1524,9 +1742,19 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const TITLES={overview:['Overview','Your AI guest assistant at a glance'],businesses:['Businesses','Every restaurant, café and hotel ServeWisely serves'],conversations:['Conversations','WhatsApp guest chats — AI, manual replies and takeover'],alerts:['Radar Alerts','Unhappy guests caught before the 1-star review'],settings:['Settings','Connection, security and data']};
 function toast(msg,err){const t=document.createElement('div');t.className='toast'+(err?' err':'');t.textContent=msg;$('toasts').appendChild(t);setTimeout(()=>t.remove(),3600);}
+let _sessionExpiredShown=false;
+function sessionExpired(){
+  if(_sessionExpiredShown)return;_sessionExpiredShown=true;
+  if(window.RT&&RT.es)RT.es.close();
+  if(window.RT&&RT.poll)clearInterval(RT.poll);
+  PW='';ADMIN_TOKEN='';localStorage.removeItem('sw_pw');localStorage.removeItem('sw_admin_token');
+  $('shell').classList.add('hidden');$('loginWrap').classList.remove('hidden');
+  $('loginErr').textContent='Session expired, please log in again.';
+}
 async function api(path,opts={}){
-  const r=await fetch(path,{...opts,headers:{'Content-Type':'application/json','X-Admin-Password':PW}});
-  if(r.status===401)throw new Error('unauthorized');
+  const r=await fetch(path,{...opts,headers:{'Content-Type':'application/json','X-Admin-Password':PW,
+    'Authorization':'Bearer '+ADMIN_TOKEN,...(opts.headers||{})}});
+  if(r.status===401){sessionExpired();throw new Error('Session expired, please log in again');}
   const data=await r.json().catch(()=>({}));
   if(!r.ok)throw new Error(data.error||('HTTP '+r.status));
   return data;
@@ -1548,7 +1776,7 @@ async function login(){
   try{const r=await fetch('/admin/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:PW})});
     const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error('bad');
     ADMIN_TOKEN=d.token;localStorage.setItem('sw_admin_token',ADMIN_TOKEN);
-    localStorage.setItem('sw_pw',PW);enter();}
+    localStorage.setItem('sw_pw',PW);_sessionExpiredShown=false;enter();}
   catch(e){$('loginErr').textContent='Wrong password. Try again.';}
 }
 function logout(){if(window.RT&&RT.es)RT.es.close();localStorage.removeItem('sw_pw');localStorage.removeItem('sw_admin_token');location.reload();}
@@ -1887,6 +2115,7 @@ function renderSettings(){
       <div class="env-row"><span>Webhook URL (paste in Meta)</span><code>${location.origin}/webhook</code></div>
       <div class="env-row"><span>Admin panel</span><code>${location.origin}/admin</code></div>
       <div class="env-row"><span>Verify token</span><span style="color:var(--muted)">set in Meta + Render (VERIFY_TOKEN)</span></div>
+      <div id="settingsTokenHealth"><div class="env-row"><span>WhatsApp token health</span><span class="badge grey">Checking…</span></div></div>
       <p style="color:var(--muted)">In Meta app → WhatsApp → Configuration, subscribe the <b>messages</b> field to this webhook.</p>
     </div>
     <div class="card"><h3>Environment checklist</h3>
@@ -1911,6 +2140,12 @@ function renderSettings(){
       <p style="color:var(--muted)">On Render free tier, the database resets on redeploy/restart. Before onboarding paying customers, move to persistent storage so profiles and history are permanent.</p>
     </div>
   </div>`;
+  api('/admin/api/settings').then(d=>{const h=d.token_health||{};const el=$('settingsTokenHealth');if(!el)return;
+    el.innerHTML='<div class="env-row"><span><b>WhatsApp token health</b><div style="color:var(--muted);font-size:12.5px">'+
+      (h.status==='invalid'?esc(h.error_message||'Token invalid')+' — '+esc(h.fix_steps||''):
+       h.status==='ok'?'Meta accepted the token':'Not checked yet')+'</div></span>'+
+      (h.status==='ok'?'<span class="badge">Valid</span>':h.status==='invalid'?'<span class="badge off">Expired / invalid</span>':'<span class="badge grey">Unknown</span>')+'</div>';
+    if(window.rtTokenBanner)rtTokenBanner(h);}).catch(()=>{});
 }
 async function downloadExport(kind,fmt){
   try{
@@ -1934,14 +2169,23 @@ if(PW){api('/admin/api/stats').then(enter).catch(()=>{});}
 /* ===== ServeWisely v5 real-time engine (SSE + notifications) ===== */
 const RT={es:null,connected:false,retry:1000,poll:null,sound:localStorage.getItem('sw_sound')!=='0',
   audio:null,baseTitle:document.title,seen:new Set(),typing:false,analyzing:false,manualNote:false,
-  refreshSeq:0,thread:{key:null,msgs:new Map(),seq:0}};
+  refreshSeq:0,lastSync:null,mode:'connecting',unreadFrom:null,thread:{key:null,msgs:new Map(),seq:0}};
 function rtEl(id){return document.getElementById(id);}
 function rtControls(){
   if(rtEl('rtBar'))return;
   const bar=document.createElement('span');bar.id='rtBar';bar.style.cssText='display:inline-flex;gap:8px;align-items:center;margin-left:8px';
   bar.innerHTML='<span id="rtLive" class="badge grey" title="Real-time connection">● Connecting…</span>'+
+   '<span id="rtSync" style="color:var(--muted,#93a4c4);font-size:12px"></span>'+
+   '<button class="btn ghost sm" id="rtRefresh" title="Refresh now">↻</button>'+
    '<button class="btn ghost sm" id="rtBell" title="Enable browser notifications">🔔 Notify</button>'+
    '<button class="btn ghost sm" id="rtSound" title="Toggle sound alerts">'+(RT.sound?'🔊':'🔇')+'</button>';
+  rtInjectLayout();
+  const main=document.querySelector('main');
+  if(main&&!rtEl('tokenBanner')){const b=document.createElement('div');b.id='tokenBanner';
+    b.className='hidden';b.style.cssText='background:#4a1719;border:1px solid #f0524f;color:#fecaca;'+
+    'padding:14px 16px;border-radius:13px;margin:0 0 16px;line-height:1.55';
+    main.insertBefore(b,main.children[1]||null);}
+  rtEl('rtRefresh').onclick=()=>{rtPollThread(true);window.rtAdapter.softRefresh();toast('Refreshed');};
   const host=document.querySelector('.topbar');if(host)host.appendChild(bar);
   rtEl('rtBell').onclick=rtAskNotify;
   rtEl('rtSound').onclick=()=>{RT.sound=!RT.sound;localStorage.setItem('sw_sound',RT.sound?'1':'0');
@@ -1956,27 +2200,115 @@ function rtControls(){
   if(si){let deb;si.addEventListener('input',()=>{clearTimeout(deb);
     deb=setTimeout(()=>rtSearch(si.value.trim()),350);});}
 }
+
+function rtInjectLayout(){
+  if(rtEl('rtLayoutCss'))return;
+  const st=document.createElement('style');st.id='rtLayoutCss';st.textContent=`
+  main{max-width:1560px!important}
+  .chat-layout,.chatwrap{display:grid!important;grid-template-columns:320px minmax(0,1fr) 302px!important;
+    gap:14px!important;align-items:stretch!important;height:calc(100dvh - 205px);min-height:540px}
+  .chat-layout.no-details,.chatwrap.no-details{grid-template-columns:320px minmax(0,1fr)!important}
+  .chat-layout>.card,.chatwrap>.card{height:100%;overflow:auto;margin:0!important}
+  #threadCard{display:flex;flex-direction:column;overflow:hidden;padding:0!important}
+  #threadCard>.row:first-child,#threadWrap>.row:first-child{padding:14px 18px;border-bottom:1px solid var(--line);
+    background:rgba(17,26,46,.96);position:sticky;top:0;z-index:3}
+  #threadWrap{display:flex;flex-direction:column;height:100%;min-height:0}
+  .thread{flex:1;min-height:0!important;max-height:none!important;overflow:auto;padding:20px 22px!important;
+    border-radius:0!important;scroll-behavior:smooth}
+  .bubble{max-width:min(72%,720px);font-size:15.5px;padding:11px 15px;animation:bubbleIn .22s ease;
+    box-shadow:0 4px 16px rgba(0,0,0,.22);position:relative}
+  @keyframes bubbleIn{from{opacity:0;transform:translateY(7px) scale(.98)}}
+  .bubble .copyBtn{opacity:0;background:none;border:0;color:inherit;cursor:pointer;padding:0 0 0 7px}
+  .bubble:hover .copyBtn{opacity:.75}
+  .date-sep,.unread-sep{clear:both;text-align:center;margin:16px auto 10px;width:max-content;max-width:90%;
+    background:#1e2c47;color:#c7d5f2;border-radius:99px;padding:4px 13px;font-size:12px;font-weight:700}
+  .unread-sep{background:#4a1719;color:#fecaca}
+  .quick{padding:8px 16px 0;margin:0!important}
+  #threadCard textarea{margin:0 16px;width:calc(100% - 32px)}
+  #threadCard .row:has(>textarea){padding:10px 16px 6px;background:rgba(17,26,46,.97);
+    border-top:1px solid var(--line);position:sticky;bottom:0;z-index:3}
+  #threadCard .row:has(>textarea) textarea{margin:0;width:auto}
+  #guestDetailsCard{padding:18px}
+  #guestDetailsCard .grid2{grid-template-columns:1fr}
+  #scrollBottomBtn{position:absolute;right:18px;bottom:118px;z-index:5;border-radius:99px;
+    box-shadow:0 12px 30px rgba(0,0,0,.45)}
+  @media(max-width:1180px){
+    .chat-layout,.chatwrap{grid-template-columns:290px minmax(0,1fr)!important}
+    #guestDetailsCard{position:fixed;top:0;right:0;bottom:0;width:min(360px,92vw);height:100dvh!important;
+      z-index:80;transform:translateX(105%);transition:transform .25s;border-radius:0}
+    #guestDetailsCard.open{transform:none;box-shadow:-24px 0 60px rgba(0,0,0,.55)}}
+  @media(max-width:820px){
+    .chat-layout,.chatwrap{grid-template-columns:1fr!important;height:auto;min-height:0}
+    .chat-layout>.card:first-child,.chatwrap>.card:first-child{max-height:30dvh}
+    #threadCard{height:calc(100dvh - 235px);min-height:460px}
+    .bubble{max-width:88%}.thread{padding:16px 13px!important}}`;
+  document.head.appendChild(st);
+}
+function rtTokenBanner(h){
+  const b=rtEl('tokenBanner');if(!b)return;
+  if(h&&h.status==='invalid'){
+    b.innerHTML='<b>⚠ WhatsApp token expired / invalid</b> — AI replies are NOT reaching guests on WhatsApp.'+
+      (h.error_message?'<div style="opacity:.9;margin-top:4px">'+esc(h.error_message)+
+      (h.error_code?' (code '+esc(h.error_code)+')':'')+'</div>':'')+
+      '<div style="margin-top:6px">'+esc(h.fix_steps||'Generate a fresh token in Meta, update WHATSAPP_TOKEN in Render Environment, then redeploy. Temporary Meta tokens expire after 24 hours.')+'</div>';
+    b.classList.remove('hidden');
+  }else b.classList.add('hidden');
+}
+async function rtCheckToken(){
+  try{const h=await api(window.rtAdapter.apiBase+'/token-health');rtTokenBanner(h);return h;}
+  catch(_){return null;}
+}
+function rtMarkSync(){
+  RT.lastSync=new Date();const el=rtEl('rtSync');
+  if(el)el.textContent='synced '+RT.lastSync.toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'});
+}
+async function rtPollThread(force){
+  const a=window.rtAdapter;if(!a||!a.currentKey)return;
+  if(document.hidden&&!force)return;
+  const [bid,guest]=a.currentKey();if(!guest)return;
+  const ids=[...RT.thread.msgs.keys()].filter(x=>typeof x==='number');
+  const since=ids.length?Math.max(0,Math.max(...ids)-8):0;
+  try{
+    const rows=await api(a.apiBase+'/thread?guest='+encodeURIComponent(guest)+
+      '&since_id='+since+(a.isAdmin?'&business_id='+bid:''));
+    if(rtMergeRows(bid,guest,rows,null))rtMarkSync();
+  }catch(_){}
+}
+
 function rtSetStatus(on){
-  RT.connected=on;const el=rtEl('rtLive');if(!el)return;
-  el.textContent=on?'● Live':'● Reconnecting…';el.className='badge '+(on?'':'amber');
-  const ls=rtEl('liveStatus');if(ls)ls.textContent=on?'Live · real-time connected':'Reconnecting…';
+  RT.connected=on;RT.mode=on?'live':'polling';const el=rtEl('rtLive');if(!el)return;
+  el.textContent=on?'● Live (SSE)':'● Polling (3s)';el.className='badge '+(on?'':'amber');
+  el.title=on?'Real-time stream connected; polling backup also on':'Live stream reconnecting; polling every 3 seconds';
+  const ls=rtEl('liveStatus');if(ls)ls.textContent=on?'Live · real-time connected':'Polling backup · reconnecting…';
 }
 function rtConnect(){
   const tok=window.rtAdapter.token();if(!tok)return;
   if(RT.es)RT.es.close();
   const es=new EventSource('/api/events?token='+encodeURIComponent(tok));RT.es=es;
-  es.addEventListener('connected',()=>{RT.retry=1000;rtSetStatus(true);rtStopPoll();});
+  es.addEventListener('connected',()=>{RT.retry=1000;rtSetStatus(true);rtMarkSync();rtPollThread(true);});
   ['guest_message','ai_typing','ai_reply','ai_error','radar_alert','manual_reply',
-   'pause_changed','alert_resolved','business_updated','guest_updated','risk_update','radar_analyzing'].forEach(t=>
+   'pause_changed','alert_resolved','business_updated','guest_updated','risk_update','radar_analyzing',
+   'delivery_update','token_health','manager_alert_failed'].forEach(t=>
     es.addEventListener(t,e=>{try{rtHandle(JSON.parse(e.data));}catch(_){}}));
-  es.onerror=()=>{rtSetStatus(false);es.close();rtStartPoll();
+  es.onerror=()=>{rtSetStatus(false);es.close();rtStartPoll();rtCheckToken();
     setTimeout(()=>{if(window.rtAdapter.token())rtConnect();},RT.retry);
     RT.retry=Math.min(RT.retry*2,15000);};
 }
-function rtStartPoll(){if(RT.poll)return;
-  RT.poll=setInterval(()=>window.rtAdapter.softRefresh(),5000);}
-function rtStopPoll(){if(RT.poll){clearInterval(RT.poll);RT.poll=null;}}
-function rtInit(){rtControls();rtConnect();window.rtAdapter.updateBadges();}
+function rtStartPoll(){
+  /* Always-on polling backup: even if SSE silently dies behind a proxy,
+     the open thread syncs every 3s and lists/unread every 5s. */
+  if(RT.poll)return;
+  let tick=0;
+  RT.poll=setInterval(()=>{if(document.hidden)return;tick++;
+    rtPollThread();if(tick%2===0)window.rtAdapter.softRefresh();},2500);
+}
+function rtStopPoll(){/* polling is a permanent safety net in v7 */}
+function rtInit(){rtControls();rtConnect();rtStartPoll();rtCheckToken();
+  window.rtAdapter.updateBadges();
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden){rtPollThread(true);
+    window.rtAdapter.softRefresh();}});
+  window.addEventListener('focus',()=>rtPollThread(true));
+  window.addEventListener('online',()=>{rtConnect();rtPollThread(true);});}
 function rtAskNotify(){
   if(!('Notification' in window)){toast('Browser notifications not supported here',true);return;}
   Notification.requestPermission().then(p=>{
@@ -2061,38 +2393,57 @@ function rtBubbleMeta(m){
   const who=m.role==='user'?'Guest':m.role==='manual'?'You (manual)':'ServeWisely AI';
   let meta=who+(m.risk!=null?' · '+m.risk+'% risk':'')+(m.issue&&m.issue!=='No issue'?' · '+m.issue:'')+
     ' · '+(m.created_at?fmtTime(m.created_at):'just now');
-  if(m._status==='sending')meta+=' · Sending…';
-  else if(m._status==='failed')meta+=' · Failed to send';
-  else if(m.role!=='user')meta+=' ✓✓';
+  const st=m._status||m.status;
+  if(m.role!=='user'){
+    if(st==='sending')meta+=' · Sending…';
+    else if(st==='failed')meta+=' · ⚠ Failed'+(m.error_message?' — '+m.error_message:'')+
+      (m.error_code?' (code '+m.error_code+')':'');
+    else if(st==='sent')meta+=' · ✓✓ Sent';
+    else meta+=' · status unknown';
+  }
   return meta;
 }
 function rtRenderThread(){
   const th=rtEl('thread');if(!th)return;
   const near=rtNearBottom(th)||!th.innerHTML;
   const msgs=rtSortedMsgs();
-  th.innerHTML=msgs.length?msgs.map(m=>
-    '<div class="bubble '+esc(m.role)+'" data-mid="'+esc(String(m.id))+'">'+esc(m.text)+
-    '<small>'+esc(rtBubbleMeta(m))+
-    (m._status==='failed'?' <button class="btn ghost sm" style="padding:2px 10px;margin-left:6px" onclick="rtRetrySend(\''+esc(String(m.id))+'\')">↻ Retry</button>':'')+
-    '</small></div>').join('')
-    :'<div class="empty">No messages yet.</div>';
+  let lastDay='';
+  th.innerHTML=msgs.length?msgs.map(m=>{
+    let pre='';
+    const day=m.created_at?new Date(m.created_at).toDateString():'';
+    if(day&&day!==lastDay){lastDay=day;
+      const label=day===new Date().toDateString()?'Today':new Date(m.created_at)
+        .toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'});
+      pre+='<div class="date-sep">'+esc(label)+'</div>';}
+    if(RT.unreadFrom!=null&&m.id===RT.unreadFrom)
+      pre+='<div class="unread-sep">New messages</div>';
+    const st=m._status||m.status;
+    const retry=st==='failed'
+      ?' <button class="btn ghost sm" style="padding:2px 10px;margin-left:6px" onclick="rtRetrySend(\''+esc(String(m.id))+'\')">↻ Retry</button>':'';
+    return pre+'<div class="bubble '+esc(m.role)+'" data-mid="'+esc(String(m.id))+'">'+esc(m.text)+
+      '<small>'+esc(rtBubbleMeta(m))+
+      '<button class="copyBtn" title="Copy message" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.parentElement.parentElement.childNodes[0].textContent);toast(\'Copied\')">⧉</button>'+
+      retry+'</small></div>';
+  }).join(''):'<div class="empty">No messages yet.</div>';
   if(RT.manualNote){
     const n=document.createElement('div');n.id='rtManualNote';
     n.style.cssText='clear:both;text-align:center;color:var(--muted,#93a4c4);font-size:12.5px;padding:8px 0';
-    n.textContent='⏸ AI paused — Radar still monitoring this guest';
-    th.appendChild(n);
-  }
+    n.textContent='⏸ AI paused — Radar still monitoring this guest';th.appendChild(n);}
   if(RT.analyzing){
     const n=document.createElement('div');n.id='rtAnalyzing';
     n.style.cssText='clear:both;color:var(--muted,#93a4c4);font-size:12.5px;padding:4px 0';
-    n.innerHTML='<i>◎ Radar analyzing…</i>';th.appendChild(n);
-  }
+    n.innerHTML='<i>◎ Radar analyzing…</i>';th.appendChild(n);}
   if(RT.typing){
     const t=document.createElement('div');t.id='rtTyping';t.className='bubble assistant';
-    t.innerHTML='<i>ServeWisely AI is replying…</i>';th.appendChild(t);
-  }
+    t.innerHTML='<i>ServeWisely AI is replying…</i>';th.appendChild(t);}
   const c=document.createElement('div');c.style.clear='both';th.appendChild(c);
-  if(near)th.scrollTop=th.scrollHeight;else rtNewPill(th);
+  let btn=rtEl('scrollBottomBtn');
+  if(!btn){btn=document.createElement('button');btn.id='scrollBottomBtn';
+    btn.className='btn ghost sm hidden';btn.textContent='↓ New messages';
+    btn.onclick=()=>{th.scrollTop=th.scrollHeight;RT.unreadFrom=null;btn.classList.add('hidden');};
+    const card=rtEl('threadCard');if(card){card.style.position='relative';card.appendChild(btn);}}
+  if(near){th.scrollTop=th.scrollHeight;if(btn)btn.classList.add('hidden');}
+  else if(btn)btn.classList.remove('hidden');
 }
 function rtAppendBubble(role,text,meta,mid){
   /* Back-compat shim: route through thread state so redraws keep it. */
@@ -2111,9 +2462,13 @@ async function rtOptimisticSend(bid,guest,text,sendFn,tempId){
   try{
     const res=await sendFn(text);
     RT.thread.msgs.delete(tid);
-    if(res&&res.message_id!=null)
-      rtUpsertMsg(bid,guest,{id:res.message_id,role:'manual',text,_status:'sent'});
-    else rtRenderThread();
+    if(res&&res.message_id!=null){
+      rtUpsertMsg(bid,guest,{id:res.message_id,role:'manual',text,
+        status:res.status||'sent',_status:res.status||'sent',
+        error_code:res.error_code,error_message:res.error});
+      if(res.status==='failed'){toast('WhatsApp delivery failed: '+(res.error||'unknown error'),true);
+        rtCheckToken();return false;}
+    }else rtRenderThread();
     return true;
   }catch(e){
     const m=RT.thread.msgs.get(tid);
@@ -2122,9 +2477,24 @@ async function rtOptimisticSend(bid,guest,text,sendFn,tempId){
     return false;
   }
 }
-function rtRetrySend(tempId){
-  const m=RT.thread.msgs.get(tempId);if(!m||m._status==='sending')return;
-  const a=window.rtAdapter;if(!a||!a.retrySend)return;
+async function rtRetrySend(tempId){
+  const m=RT.thread.msgs.get(isNaN(+tempId)?tempId:+tempId)||RT.thread.msgs.get(tempId);
+  if(!m||(m._status||m.status)==='sending')return;
+  const a=window.rtAdapter;if(!a)return;
+  if(typeof m.id==='number'){
+    m._status='sending';m.status='sending';rtRenderThread();
+    try{const res=await api(a.apiBase+'/retry',{method:'POST',
+        body:JSON.stringify({message_id:m.id})});
+      const [bid,guest]=a.currentKey();
+      rtUpsertMsg(bid,guest,{id:m.id,status:res.status,_status:res.status,
+        error_code:res.error_code,error_message:res.error});
+      toast(res.status==='sent'?'Message sent on WhatsApp ✓✓':'Delivery failed: '+(res.error||''),res.status!=='sent');
+      if(res.status!=='sent')rtCheckToken();
+    }catch(e){m._status='failed';m.status='failed';m.error_message=e.message;rtRenderThread();
+      toast('Retry failed: '+e.message,true);}
+    return;
+  }
+  if(!a.retrySend)return;
   m._status='sending';rtRenderThread();
   a.retrySend(m.text,tempId);
 }
@@ -2133,8 +2503,10 @@ async function rtHandle(evt){
   const open=guest&&a.isOpen(bid,guest);
   const openFn=guest?()=>a.openGuest(bid,guest):null;
   if(evt.type==='guest_message'){
-    if(open){rtUpsertMsg(bid,guest,{id:d.message_id,role:'user',text:d.text,
-        manual_mode:d.manual_mode});a.markRead(bid,guest);
+    if(open){const th=rtEl('thread');
+      if(th&&!rtNearBottom(th)&&RT.unreadFrom==null)RT.unreadFrom=d.message_id;
+      rtUpsertMsg(bid,guest,{id:d.message_id,role:'user',text:d.text,status:'received',
+        manual_mode:d.manual_mode});a.markRead(bid,guest);rtMarkSync();
       if(d.manual_mode)RT.manualNote=true;}
     else{rtToast('💬 New guest message'+(d.business_name?' · '+d.business_name:''),'+'+guest+': '+d.text,openFn,false);
       rtNotify('New guest message','+'+guest+': '+d.text,openFn);rtBeep(false);}
@@ -2149,13 +2521,24 @@ async function rtHandle(evt){
   if(evt.type==='ai_error'){rtTyping(false);RT.analyzing=false;rtRenderThread();}
   if(evt.type==='ai_reply'){rtTyping(false);
     if(open)rtUpsertMsg(bid,guest,{id:d.message_id,role:'assistant',text:d.text,
-      risk:d.risk,issue:d.issue});}
+      risk:d.risk,issue:d.issue,status:d.status||'sending',_status:d.status||'sending'});}
+  if(evt.type==='delivery_update'){
+    if(open)rtUpsertMsg(bid,guest,{id:d.message_id,status:d.status,_status:d.status,
+      wa_message_id:d.wa_message_id,error_code:d.error_code,error_message:d.error_message});
+    if(d.status==='failed'){toast('⚠ WhatsApp delivery failed'+(d.kind==='manager_alert'?' (manager alert)':'')+
+      ': '+(d.error_message||'unknown error'),true);rtCheckToken();}
+    if(d.status==='sent')rtTokenBanner({status:'ok'});
+    rtMarkSync();
+  }
+  if(evt.type==='token_health')rtTokenBanner(d);
+  if(evt.type==='manager_alert_failed')
+    toast('⚠ Manager Radar alert could not be delivered: '+(d.error_message||''),true);
   if(evt.type==='manual_reply'&&open){
     /* Dedupe optimistic temp bubble with same text (own send echo). */
     for(const [id,m] of RT.thread.msgs)
       if(typeof id==='string'&&m.role==='manual'&&m.text===d.text&&m._status!=='failed')
         RT.thread.msgs.delete(id);
-    rtUpsertMsg(bid,guest,{id:d.message_id,role:'manual',text:d.text,_status:'sent'});
+    rtUpsertMsg(bid,guest,{id:d.message_id,role:'manual',text:d.text,status:d.status||'sending',_status:d.status||'sending'});
   }
   if(evt.type==='radar_alert'){
     RT.analyzing=false;rtRenderThread();
@@ -2186,15 +2569,34 @@ async function rtSearch(q){
       rtHideSearch();window.rtAdapter.openGuest(+el.dataset.bid,el.dataset.guest);});
   }catch(_){}
 }
+function rtToggleDetails(){
+  const card=rtEl('guestDetailsCard');if(!card)return;
+  if(window.innerWidth<=1180)card.classList.toggle('open');
+  else{const layout=card.closest('.chat-layout,.chatwrap');
+    const hide=!card.classList.contains('hidden');
+    card.classList.toggle('hidden',hide);
+    if(layout)layout.classList.toggle('no-details',hide);}
+}
 async function rtGuestPanel(bid,guest){
   const host=rtEl('threadCard');if(!host)return;
-  let panel=rtEl('rtGuestPanel');
-  if(!panel){panel=document.createElement('div');panel.id='rtGuestPanel';
-    panel.style.cssText='margin-top:14px;border-top:1px solid var(--line,#223254);padding-top:14px';
-    host.appendChild(panel);}
+  rtInjectLayout();
+  const layout=host.closest('.chat-layout,.chatwrap');
+  let panel=rtEl('guestDetailsCard');
+  if(!panel){panel=document.createElement('div');panel.id='guestDetailsCard';
+    panel.className='card';panel.innerHTML='<div id="rtGuestPanel"></div>';
+    if(layout)layout.appendChild(panel);else host.appendChild(panel);}
+  else if(layout&&panel.parentElement!==layout)layout.appendChild(panel);
+  if(layout)layout.classList.remove('no-details');
+  panel=rtEl('rtGuestPanel');
+  const panelKey=(bid||'portal')+':'+guest;
+  if(RT.panelKey===panelKey&&panel.innerHTML)return;
+  RT.panelKey=panelKey;
   try{const g=await api(window.rtAdapter.apiBase+'/guest?guest='+encodeURIComponent(guest)+
       (window.rtAdapter.isAdmin?'&business_id='+bid:''));
-    panel.innerHTML='<b>Guest profile</b> '+(g.vip?'⭐ VIP':'')+
+    panel.innerHTML='<div class="row" style="justify-content:space-between"><b>Guest details</b>'+
+     '<button class="btn ghost sm" onclick="rtToggleDetails()">✕</button></div>'+
+     '<div style="font-size:17px;font-weight:800;margin-top:8px">'+esc(g.name||('Guest +'+guest))+' '+(g.vip?'⭐ VIP':'')+'</div>'+
+     '<div style="color:var(--muted,#93a4c4)">+'+esc(guest)+'</div>'+
      '<div style="color:var(--muted,#93a4c4);font-size:13px;margin:6px 0">'+
      g.total_messages+' messages · first seen '+(g.first_seen?fmtTime(g.first_seen):'—')+
      ' · avg risk '+g.avg_risk+'% · max '+(g.max_risk??'—')+'%'+
@@ -2393,10 +2795,19 @@ const TITLES={overview:['Overview','Your business at a glance — today'],
  password:['Change Password','Keep your portal secure.']};
 function toast(msg,err){const t=$('toast');t.textContent=msg;t.className=err?'err':'';
   clearTimeout(t._h);t._h=setTimeout(()=>t.classList.add('hidden'),3400);}
+let _sessionExpiredShown=false;
+function sessionExpired(){
+  if(_sessionExpiredShown)return;_sessionExpiredShown=true;
+  if(window.RT&&RT.es)RT.es.close();
+  if(window.RT&&RT.poll)clearInterval(RT.poll);
+  TOKEN='';localStorage.removeItem('sw_portal_token');
+  $('shell').classList.add('hidden');$('login').classList.remove('hidden');
+  const e=$('li_err');if(e)e.textContent='Session expired, please log in again.';
+}
 async function api(path,opts={}){
   const r=await fetch(path,{...opts,headers:{'Content-Type':'application/json',
     'Authorization':'Bearer '+TOKEN,...(opts.headers||{})}});
-  if(r.status===401&&TOKEN){logout(true);}
+  if(r.status===401&&TOKEN){sessionExpired();throw new Error('Session expired, please log in again');}
   const d=await r.json().catch(()=>({}));
   if(!r.ok)throw new Error(d.error||('HTTP '+r.status));
   return d;
@@ -2418,7 +2829,7 @@ async function doLogin(){
       body:JSON.stringify({username:$('li_user').value.trim(),password:$('li_pass').value})});
     const d=await r.json().catch(()=>({}));
     if(!r.ok)throw new Error(d.error||'Login failed');
-    TOKEN=d.token;localStorage.setItem('sw_portal_token',TOKEN);
+    TOKEN=d.token;localStorage.setItem('sw_portal_token',TOKEN);_sessionExpiredShown=false;
     await enter();
   }catch(e){$('li_err').textContent=e.message;}
 }
@@ -2577,8 +2988,9 @@ function drawThread(){
       <div><b style="font-size:17px">+${esc(current.guest)}</b> <span id="thRisk">${riskBadge(current.risk)}</span>
         <span id="thPaused">${current.paused?'<span class="badge off">AI paused</span>':'<span class="badge">AI active</span>'}</span>
         <div id="thCount" style="color:var(--muted);font-size:13px">${current.count||RT.thread.msgs.size} messages${current.issue?' · Latest issue: '+esc(current.issue):''}</div></div>
+      <span class="row"><button class="btn ghost sm" onclick="rtToggleDetails()" title="Guest details">ℹ Details</button>
       <button id="pauseBtnP" class="btn ${current.paused?'':'danger'} sm" onclick="togglePause()">
-        ${current.paused?'Resume AI':'Pause AI & take over'}</button></div>
+        ${current.paused?'Resume AI':'Pause AI & take over'}</button></span></div>
     <div class="thread" id="thread"></div>
     <div class="quick">
       <button onclick="quickReply('We are very sorry for the inconvenience. Our manager will make this right for you today.')">🙏 Apology</button>
@@ -2700,8 +3112,10 @@ function renderPassword(){
 }
 async function changePassword(){
   if($('cp_new').value!==$('cp_new2').value){toast('New passwords do not match',true);return;}
-  try{await api('/portal/api/change-password',{method:'POST',body:JSON.stringify({
+  try{const d=await api('/portal/api/change-password',{method:'POST',body:JSON.stringify({
       current_password:$('cp_cur').value,new_password:$('cp_new').value})});
+    if(d.token){TOKEN=d.token;localStorage.setItem('sw_portal_token',TOKEN);
+      if(window.RT)rtConnect();}
     toast('Password changed');show('overview');}
   catch(e){toast(e.message,true);}
 }
@@ -2715,14 +3129,23 @@ if(TOKEN){enter().catch(()=>{TOKEN='';localStorage.removeItem('sw_portal_token')
 /* ===== ServeWisely v5 real-time engine (SSE + notifications) ===== */
 const RT={es:null,connected:false,retry:1000,poll:null,sound:localStorage.getItem('sw_sound')!=='0',
   audio:null,baseTitle:document.title,seen:new Set(),typing:false,analyzing:false,manualNote:false,
-  refreshSeq:0,thread:{key:null,msgs:new Map(),seq:0}};
+  refreshSeq:0,lastSync:null,mode:'connecting',unreadFrom:null,thread:{key:null,msgs:new Map(),seq:0}};
 function rtEl(id){return document.getElementById(id);}
 function rtControls(){
   if(rtEl('rtBar'))return;
   const bar=document.createElement('span');bar.id='rtBar';bar.style.cssText='display:inline-flex;gap:8px;align-items:center;margin-left:8px';
   bar.innerHTML='<span id="rtLive" class="badge grey" title="Real-time connection">● Connecting…</span>'+
+   '<span id="rtSync" style="color:var(--muted,#93a4c4);font-size:12px"></span>'+
+   '<button class="btn ghost sm" id="rtRefresh" title="Refresh now">↻</button>'+
    '<button class="btn ghost sm" id="rtBell" title="Enable browser notifications">🔔 Notify</button>'+
    '<button class="btn ghost sm" id="rtSound" title="Toggle sound alerts">'+(RT.sound?'🔊':'🔇')+'</button>';
+  rtInjectLayout();
+  const main=document.querySelector('main');
+  if(main&&!rtEl('tokenBanner')){const b=document.createElement('div');b.id='tokenBanner';
+    b.className='hidden';b.style.cssText='background:#4a1719;border:1px solid #f0524f;color:#fecaca;'+
+    'padding:14px 16px;border-radius:13px;margin:0 0 16px;line-height:1.55';
+    main.insertBefore(b,main.children[1]||null);}
+  rtEl('rtRefresh').onclick=()=>{rtPollThread(true);window.rtAdapter.softRefresh();toast('Refreshed');};
   const host=document.querySelector('.topbar');if(host)host.appendChild(bar);
   rtEl('rtBell').onclick=rtAskNotify;
   rtEl('rtSound').onclick=()=>{RT.sound=!RT.sound;localStorage.setItem('sw_sound',RT.sound?'1':'0');
@@ -2737,27 +3160,115 @@ function rtControls(){
   if(si){let deb;si.addEventListener('input',()=>{clearTimeout(deb);
     deb=setTimeout(()=>rtSearch(si.value.trim()),350);});}
 }
+
+function rtInjectLayout(){
+  if(rtEl('rtLayoutCss'))return;
+  const st=document.createElement('style');st.id='rtLayoutCss';st.textContent=`
+  main{max-width:1560px!important}
+  .chat-layout,.chatwrap{display:grid!important;grid-template-columns:320px minmax(0,1fr) 302px!important;
+    gap:14px!important;align-items:stretch!important;height:calc(100dvh - 205px);min-height:540px}
+  .chat-layout.no-details,.chatwrap.no-details{grid-template-columns:320px minmax(0,1fr)!important}
+  .chat-layout>.card,.chatwrap>.card{height:100%;overflow:auto;margin:0!important}
+  #threadCard{display:flex;flex-direction:column;overflow:hidden;padding:0!important}
+  #threadCard>.row:first-child,#threadWrap>.row:first-child{padding:14px 18px;border-bottom:1px solid var(--line);
+    background:rgba(17,26,46,.96);position:sticky;top:0;z-index:3}
+  #threadWrap{display:flex;flex-direction:column;height:100%;min-height:0}
+  .thread{flex:1;min-height:0!important;max-height:none!important;overflow:auto;padding:20px 22px!important;
+    border-radius:0!important;scroll-behavior:smooth}
+  .bubble{max-width:min(72%,720px);font-size:15.5px;padding:11px 15px;animation:bubbleIn .22s ease;
+    box-shadow:0 4px 16px rgba(0,0,0,.22);position:relative}
+  @keyframes bubbleIn{from{opacity:0;transform:translateY(7px) scale(.98)}}
+  .bubble .copyBtn{opacity:0;background:none;border:0;color:inherit;cursor:pointer;padding:0 0 0 7px}
+  .bubble:hover .copyBtn{opacity:.75}
+  .date-sep,.unread-sep{clear:both;text-align:center;margin:16px auto 10px;width:max-content;max-width:90%;
+    background:#1e2c47;color:#c7d5f2;border-radius:99px;padding:4px 13px;font-size:12px;font-weight:700}
+  .unread-sep{background:#4a1719;color:#fecaca}
+  .quick{padding:8px 16px 0;margin:0!important}
+  #threadCard textarea{margin:0 16px;width:calc(100% - 32px)}
+  #threadCard .row:has(>textarea){padding:10px 16px 6px;background:rgba(17,26,46,.97);
+    border-top:1px solid var(--line);position:sticky;bottom:0;z-index:3}
+  #threadCard .row:has(>textarea) textarea{margin:0;width:auto}
+  #guestDetailsCard{padding:18px}
+  #guestDetailsCard .grid2{grid-template-columns:1fr}
+  #scrollBottomBtn{position:absolute;right:18px;bottom:118px;z-index:5;border-radius:99px;
+    box-shadow:0 12px 30px rgba(0,0,0,.45)}
+  @media(max-width:1180px){
+    .chat-layout,.chatwrap{grid-template-columns:290px minmax(0,1fr)!important}
+    #guestDetailsCard{position:fixed;top:0;right:0;bottom:0;width:min(360px,92vw);height:100dvh!important;
+      z-index:80;transform:translateX(105%);transition:transform .25s;border-radius:0}
+    #guestDetailsCard.open{transform:none;box-shadow:-24px 0 60px rgba(0,0,0,.55)}}
+  @media(max-width:820px){
+    .chat-layout,.chatwrap{grid-template-columns:1fr!important;height:auto;min-height:0}
+    .chat-layout>.card:first-child,.chatwrap>.card:first-child{max-height:30dvh}
+    #threadCard{height:calc(100dvh - 235px);min-height:460px}
+    .bubble{max-width:88%}.thread{padding:16px 13px!important}}`;
+  document.head.appendChild(st);
+}
+function rtTokenBanner(h){
+  const b=rtEl('tokenBanner');if(!b)return;
+  if(h&&h.status==='invalid'){
+    b.innerHTML='<b>⚠ WhatsApp token expired / invalid</b> — AI replies are NOT reaching guests on WhatsApp.'+
+      (h.error_message?'<div style="opacity:.9;margin-top:4px">'+esc(h.error_message)+
+      (h.error_code?' (code '+esc(h.error_code)+')':'')+'</div>':'')+
+      '<div style="margin-top:6px">'+esc(h.fix_steps||'Generate a fresh token in Meta, update WHATSAPP_TOKEN in Render Environment, then redeploy. Temporary Meta tokens expire after 24 hours.')+'</div>';
+    b.classList.remove('hidden');
+  }else b.classList.add('hidden');
+}
+async function rtCheckToken(){
+  try{const h=await api(window.rtAdapter.apiBase+'/token-health');rtTokenBanner(h);return h;}
+  catch(_){return null;}
+}
+function rtMarkSync(){
+  RT.lastSync=new Date();const el=rtEl('rtSync');
+  if(el)el.textContent='synced '+RT.lastSync.toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'});
+}
+async function rtPollThread(force){
+  const a=window.rtAdapter;if(!a||!a.currentKey)return;
+  if(document.hidden&&!force)return;
+  const [bid,guest]=a.currentKey();if(!guest)return;
+  const ids=[...RT.thread.msgs.keys()].filter(x=>typeof x==='number');
+  const since=ids.length?Math.max(0,Math.max(...ids)-8):0;
+  try{
+    const rows=await api(a.apiBase+'/thread?guest='+encodeURIComponent(guest)+
+      '&since_id='+since+(a.isAdmin?'&business_id='+bid:''));
+    if(rtMergeRows(bid,guest,rows,null))rtMarkSync();
+  }catch(_){}
+}
+
 function rtSetStatus(on){
-  RT.connected=on;const el=rtEl('rtLive');if(!el)return;
-  el.textContent=on?'● Live':'● Reconnecting…';el.className='badge '+(on?'':'amber');
-  const ls=rtEl('liveStatus');if(ls)ls.textContent=on?'Live · real-time connected':'Reconnecting…';
+  RT.connected=on;RT.mode=on?'live':'polling';const el=rtEl('rtLive');if(!el)return;
+  el.textContent=on?'● Live (SSE)':'● Polling (3s)';el.className='badge '+(on?'':'amber');
+  el.title=on?'Real-time stream connected; polling backup also on':'Live stream reconnecting; polling every 3 seconds';
+  const ls=rtEl('liveStatus');if(ls)ls.textContent=on?'Live · real-time connected':'Polling backup · reconnecting…';
 }
 function rtConnect(){
   const tok=window.rtAdapter.token();if(!tok)return;
   if(RT.es)RT.es.close();
   const es=new EventSource('/api/events?token='+encodeURIComponent(tok));RT.es=es;
-  es.addEventListener('connected',()=>{RT.retry=1000;rtSetStatus(true);rtStopPoll();});
+  es.addEventListener('connected',()=>{RT.retry=1000;rtSetStatus(true);rtMarkSync();rtPollThread(true);});
   ['guest_message','ai_typing','ai_reply','ai_error','radar_alert','manual_reply',
-   'pause_changed','alert_resolved','business_updated','guest_updated','risk_update','radar_analyzing'].forEach(t=>
+   'pause_changed','alert_resolved','business_updated','guest_updated','risk_update','radar_analyzing',
+   'delivery_update','token_health','manager_alert_failed'].forEach(t=>
     es.addEventListener(t,e=>{try{rtHandle(JSON.parse(e.data));}catch(_){}}));
-  es.onerror=()=>{rtSetStatus(false);es.close();rtStartPoll();
+  es.onerror=()=>{rtSetStatus(false);es.close();rtStartPoll();rtCheckToken();
     setTimeout(()=>{if(window.rtAdapter.token())rtConnect();},RT.retry);
     RT.retry=Math.min(RT.retry*2,15000);};
 }
-function rtStartPoll(){if(RT.poll)return;
-  RT.poll=setInterval(()=>window.rtAdapter.softRefresh(),5000);}
-function rtStopPoll(){if(RT.poll){clearInterval(RT.poll);RT.poll=null;}}
-function rtInit(){rtControls();rtConnect();window.rtAdapter.updateBadges();}
+function rtStartPoll(){
+  /* Always-on polling backup: even if SSE silently dies behind a proxy,
+     the open thread syncs every 3s and lists/unread every 5s. */
+  if(RT.poll)return;
+  let tick=0;
+  RT.poll=setInterval(()=>{if(document.hidden)return;tick++;
+    rtPollThread();if(tick%2===0)window.rtAdapter.softRefresh();},2500);
+}
+function rtStopPoll(){/* polling is a permanent safety net in v7 */}
+function rtInit(){rtControls();rtConnect();rtStartPoll();rtCheckToken();
+  window.rtAdapter.updateBadges();
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden){rtPollThread(true);
+    window.rtAdapter.softRefresh();}});
+  window.addEventListener('focus',()=>rtPollThread(true));
+  window.addEventListener('online',()=>{rtConnect();rtPollThread(true);});}
 function rtAskNotify(){
   if(!('Notification' in window)){toast('Browser notifications not supported here',true);return;}
   Notification.requestPermission().then(p=>{
@@ -2842,38 +3353,57 @@ function rtBubbleMeta(m){
   const who=m.role==='user'?'Guest':m.role==='manual'?'You (manual)':'ServeWisely AI';
   let meta=who+(m.risk!=null?' · '+m.risk+'% risk':'')+(m.issue&&m.issue!=='No issue'?' · '+m.issue:'')+
     ' · '+(m.created_at?fmtTime(m.created_at):'just now');
-  if(m._status==='sending')meta+=' · Sending…';
-  else if(m._status==='failed')meta+=' · Failed to send';
-  else if(m.role!=='user')meta+=' ✓✓';
+  const st=m._status||m.status;
+  if(m.role!=='user'){
+    if(st==='sending')meta+=' · Sending…';
+    else if(st==='failed')meta+=' · ⚠ Failed'+(m.error_message?' — '+m.error_message:'')+
+      (m.error_code?' (code '+m.error_code+')':'');
+    else if(st==='sent')meta+=' · ✓✓ Sent';
+    else meta+=' · status unknown';
+  }
   return meta;
 }
 function rtRenderThread(){
   const th=rtEl('thread');if(!th)return;
   const near=rtNearBottom(th)||!th.innerHTML;
   const msgs=rtSortedMsgs();
-  th.innerHTML=msgs.length?msgs.map(m=>
-    '<div class="bubble '+esc(m.role)+'" data-mid="'+esc(String(m.id))+'">'+esc(m.text)+
-    '<small>'+esc(rtBubbleMeta(m))+
-    (m._status==='failed'?' <button class="btn ghost sm" style="padding:2px 10px;margin-left:6px" onclick="rtRetrySend(\''+esc(String(m.id))+'\')">↻ Retry</button>':'')+
-    '</small></div>').join('')
-    :'<div class="empty">No messages yet.</div>';
+  let lastDay='';
+  th.innerHTML=msgs.length?msgs.map(m=>{
+    let pre='';
+    const day=m.created_at?new Date(m.created_at).toDateString():'';
+    if(day&&day!==lastDay){lastDay=day;
+      const label=day===new Date().toDateString()?'Today':new Date(m.created_at)
+        .toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'});
+      pre+='<div class="date-sep">'+esc(label)+'</div>';}
+    if(RT.unreadFrom!=null&&m.id===RT.unreadFrom)
+      pre+='<div class="unread-sep">New messages</div>';
+    const st=m._status||m.status;
+    const retry=st==='failed'
+      ?' <button class="btn ghost sm" style="padding:2px 10px;margin-left:6px" onclick="rtRetrySend(\''+esc(String(m.id))+'\')">↻ Retry</button>':'';
+    return pre+'<div class="bubble '+esc(m.role)+'" data-mid="'+esc(String(m.id))+'">'+esc(m.text)+
+      '<small>'+esc(rtBubbleMeta(m))+
+      '<button class="copyBtn" title="Copy message" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.parentElement.parentElement.childNodes[0].textContent);toast(\'Copied\')">⧉</button>'+
+      retry+'</small></div>';
+  }).join(''):'<div class="empty">No messages yet.</div>';
   if(RT.manualNote){
     const n=document.createElement('div');n.id='rtManualNote';
     n.style.cssText='clear:both;text-align:center;color:var(--muted,#93a4c4);font-size:12.5px;padding:8px 0';
-    n.textContent='⏸ AI paused — Radar still monitoring this guest';
-    th.appendChild(n);
-  }
+    n.textContent='⏸ AI paused — Radar still monitoring this guest';th.appendChild(n);}
   if(RT.analyzing){
     const n=document.createElement('div');n.id='rtAnalyzing';
     n.style.cssText='clear:both;color:var(--muted,#93a4c4);font-size:12.5px;padding:4px 0';
-    n.innerHTML='<i>◎ Radar analyzing…</i>';th.appendChild(n);
-  }
+    n.innerHTML='<i>◎ Radar analyzing…</i>';th.appendChild(n);}
   if(RT.typing){
     const t=document.createElement('div');t.id='rtTyping';t.className='bubble assistant';
-    t.innerHTML='<i>ServeWisely AI is replying…</i>';th.appendChild(t);
-  }
+    t.innerHTML='<i>ServeWisely AI is replying…</i>';th.appendChild(t);}
   const c=document.createElement('div');c.style.clear='both';th.appendChild(c);
-  if(near)th.scrollTop=th.scrollHeight;else rtNewPill(th);
+  let btn=rtEl('scrollBottomBtn');
+  if(!btn){btn=document.createElement('button');btn.id='scrollBottomBtn';
+    btn.className='btn ghost sm hidden';btn.textContent='↓ New messages';
+    btn.onclick=()=>{th.scrollTop=th.scrollHeight;RT.unreadFrom=null;btn.classList.add('hidden');};
+    const card=rtEl('threadCard');if(card){card.style.position='relative';card.appendChild(btn);}}
+  if(near){th.scrollTop=th.scrollHeight;if(btn)btn.classList.add('hidden');}
+  else if(btn)btn.classList.remove('hidden');
 }
 function rtAppendBubble(role,text,meta,mid){
   /* Back-compat shim: route through thread state so redraws keep it. */
@@ -2892,9 +3422,13 @@ async function rtOptimisticSend(bid,guest,text,sendFn,tempId){
   try{
     const res=await sendFn(text);
     RT.thread.msgs.delete(tid);
-    if(res&&res.message_id!=null)
-      rtUpsertMsg(bid,guest,{id:res.message_id,role:'manual',text,_status:'sent'});
-    else rtRenderThread();
+    if(res&&res.message_id!=null){
+      rtUpsertMsg(bid,guest,{id:res.message_id,role:'manual',text,
+        status:res.status||'sent',_status:res.status||'sent',
+        error_code:res.error_code,error_message:res.error});
+      if(res.status==='failed'){toast('WhatsApp delivery failed: '+(res.error||'unknown error'),true);
+        rtCheckToken();return false;}
+    }else rtRenderThread();
     return true;
   }catch(e){
     const m=RT.thread.msgs.get(tid);
@@ -2903,9 +3437,24 @@ async function rtOptimisticSend(bid,guest,text,sendFn,tempId){
     return false;
   }
 }
-function rtRetrySend(tempId){
-  const m=RT.thread.msgs.get(tempId);if(!m||m._status==='sending')return;
-  const a=window.rtAdapter;if(!a||!a.retrySend)return;
+async function rtRetrySend(tempId){
+  const m=RT.thread.msgs.get(isNaN(+tempId)?tempId:+tempId)||RT.thread.msgs.get(tempId);
+  if(!m||(m._status||m.status)==='sending')return;
+  const a=window.rtAdapter;if(!a)return;
+  if(typeof m.id==='number'){
+    m._status='sending';m.status='sending';rtRenderThread();
+    try{const res=await api(a.apiBase+'/retry',{method:'POST',
+        body:JSON.stringify({message_id:m.id})});
+      const [bid,guest]=a.currentKey();
+      rtUpsertMsg(bid,guest,{id:m.id,status:res.status,_status:res.status,
+        error_code:res.error_code,error_message:res.error});
+      toast(res.status==='sent'?'Message sent on WhatsApp ✓✓':'Delivery failed: '+(res.error||''),res.status!=='sent');
+      if(res.status!=='sent')rtCheckToken();
+    }catch(e){m._status='failed';m.status='failed';m.error_message=e.message;rtRenderThread();
+      toast('Retry failed: '+e.message,true);}
+    return;
+  }
+  if(!a.retrySend)return;
   m._status='sending';rtRenderThread();
   a.retrySend(m.text,tempId);
 }
@@ -2914,8 +3463,10 @@ async function rtHandle(evt){
   const open=guest&&a.isOpen(bid,guest);
   const openFn=guest?()=>a.openGuest(bid,guest):null;
   if(evt.type==='guest_message'){
-    if(open){rtUpsertMsg(bid,guest,{id:d.message_id,role:'user',text:d.text,
-        manual_mode:d.manual_mode});a.markRead(bid,guest);
+    if(open){const th=rtEl('thread');
+      if(th&&!rtNearBottom(th)&&RT.unreadFrom==null)RT.unreadFrom=d.message_id;
+      rtUpsertMsg(bid,guest,{id:d.message_id,role:'user',text:d.text,status:'received',
+        manual_mode:d.manual_mode});a.markRead(bid,guest);rtMarkSync();
       if(d.manual_mode)RT.manualNote=true;}
     else{rtToast('💬 New guest message'+(d.business_name?' · '+d.business_name:''),'+'+guest+': '+d.text,openFn,false);
       rtNotify('New guest message','+'+guest+': '+d.text,openFn);rtBeep(false);}
@@ -2930,13 +3481,24 @@ async function rtHandle(evt){
   if(evt.type==='ai_error'){rtTyping(false);RT.analyzing=false;rtRenderThread();}
   if(evt.type==='ai_reply'){rtTyping(false);
     if(open)rtUpsertMsg(bid,guest,{id:d.message_id,role:'assistant',text:d.text,
-      risk:d.risk,issue:d.issue});}
+      risk:d.risk,issue:d.issue,status:d.status||'sending',_status:d.status||'sending'});}
+  if(evt.type==='delivery_update'){
+    if(open)rtUpsertMsg(bid,guest,{id:d.message_id,status:d.status,_status:d.status,
+      wa_message_id:d.wa_message_id,error_code:d.error_code,error_message:d.error_message});
+    if(d.status==='failed'){toast('⚠ WhatsApp delivery failed'+(d.kind==='manager_alert'?' (manager alert)':'')+
+      ': '+(d.error_message||'unknown error'),true);rtCheckToken();}
+    if(d.status==='sent')rtTokenBanner({status:'ok'});
+    rtMarkSync();
+  }
+  if(evt.type==='token_health')rtTokenBanner(d);
+  if(evt.type==='manager_alert_failed')
+    toast('⚠ Manager Radar alert could not be delivered: '+(d.error_message||''),true);
   if(evt.type==='manual_reply'&&open){
     /* Dedupe optimistic temp bubble with same text (own send echo). */
     for(const [id,m] of RT.thread.msgs)
       if(typeof id==='string'&&m.role==='manual'&&m.text===d.text&&m._status!=='failed')
         RT.thread.msgs.delete(id);
-    rtUpsertMsg(bid,guest,{id:d.message_id,role:'manual',text:d.text,_status:'sent'});
+    rtUpsertMsg(bid,guest,{id:d.message_id,role:'manual',text:d.text,status:d.status||'sending',_status:d.status||'sending'});
   }
   if(evt.type==='radar_alert'){
     RT.analyzing=false;rtRenderThread();
@@ -2967,15 +3529,34 @@ async function rtSearch(q){
       rtHideSearch();window.rtAdapter.openGuest(+el.dataset.bid,el.dataset.guest);});
   }catch(_){}
 }
+function rtToggleDetails(){
+  const card=rtEl('guestDetailsCard');if(!card)return;
+  if(window.innerWidth<=1180)card.classList.toggle('open');
+  else{const layout=card.closest('.chat-layout,.chatwrap');
+    const hide=!card.classList.contains('hidden');
+    card.classList.toggle('hidden',hide);
+    if(layout)layout.classList.toggle('no-details',hide);}
+}
 async function rtGuestPanel(bid,guest){
   const host=rtEl('threadCard');if(!host)return;
-  let panel=rtEl('rtGuestPanel');
-  if(!panel){panel=document.createElement('div');panel.id='rtGuestPanel';
-    panel.style.cssText='margin-top:14px;border-top:1px solid var(--line,#223254);padding-top:14px';
-    host.appendChild(panel);}
+  rtInjectLayout();
+  const layout=host.closest('.chat-layout,.chatwrap');
+  let panel=rtEl('guestDetailsCard');
+  if(!panel){panel=document.createElement('div');panel.id='guestDetailsCard';
+    panel.className='card';panel.innerHTML='<div id="rtGuestPanel"></div>';
+    if(layout)layout.appendChild(panel);else host.appendChild(panel);}
+  else if(layout&&panel.parentElement!==layout)layout.appendChild(panel);
+  if(layout)layout.classList.remove('no-details');
+  panel=rtEl('rtGuestPanel');
+  const panelKey=(bid||'portal')+':'+guest;
+  if(RT.panelKey===panelKey&&panel.innerHTML)return;
+  RT.panelKey=panelKey;
   try{const g=await api(window.rtAdapter.apiBase+'/guest?guest='+encodeURIComponent(guest)+
       (window.rtAdapter.isAdmin?'&business_id='+bid:''));
-    panel.innerHTML='<b>Guest profile</b> '+(g.vip?'⭐ VIP':'')+
+    panel.innerHTML='<div class="row" style="justify-content:space-between"><b>Guest details</b>'+
+     '<button class="btn ghost sm" onclick="rtToggleDetails()">✕</button></div>'+
+     '<div style="font-size:17px;font-weight:800;margin-top:8px">'+esc(g.name||('Guest +'+guest))+' '+(g.vip?'⭐ VIP':'')+'</div>'+
+     '<div style="color:var(--muted,#93a4c4)">+'+esc(guest)+'</div>'+
      '<div style="color:var(--muted,#93a4c4);font-size:13px;margin:6px 0">'+
      g.total_messages+' messages · first seen '+(g.first_seen?fmtTime(g.first_seen):'—')+
      ' · avg risk '+g.avg_risk+'% · max '+(g.max_risk??'—')+'%'+
@@ -3050,5 +3631,5 @@ drawThread=function(){_drawThread();if(!current)return;
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v6 real-time on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v7 real-time on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
