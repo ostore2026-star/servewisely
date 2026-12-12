@@ -1552,7 +1552,7 @@ def sync_health(business_id=None):
     p95_ms = round(times[int(len(times)*0.95)-1],1) if len(times)>=20 else None
     return {"server_messages": total, "last_message_id": last,
             "last_webhook_at": kv_get("last_webhook_at"),
-            "live_subscribers": subscriber_count(), "version": "26.0",
+            "live_subscribers": subscriber_count(), "version": "27.0",
             "voice_converter": bool(find_ffmpeg()),
             "perf": {"avg_response_ms": avg_ms, "p95_response_ms": p95_ms,
                      "samples": len(times)}}
@@ -1618,7 +1618,7 @@ def admin_conversations(business_id=None, reader='admin'):
     """Conversation list in 2 queries total (was 1 + 8 per guest).
     Filter semantics exposed to UI:
       needs_reply: latest non-note message is from guest (awaiting AI/manual)
-      high_risk:   latest scored risk >= 60
+      high_risk:   latest scored risk > 60 (strictly above 60%)
       ai_paused:   guest paused OR business AI switched off
     """
     bf = "AND m.business_id=?" if business_id else ""
@@ -1675,11 +1675,14 @@ def admin_conversations(business_id=None, reader='admin'):
             d["ai_paused"]=bool(d["paused"] or d["ai_off"])
             d["needs_reply"]=bool(d.get("last_role")=="user")
             d["needs_attention"]=d["needs_reply"]
-            d["high_risk"]=bool((d.get("latest_risk") or 0)>=60)
+            d["high_risk"]=bool((d.get("latest_risk") or 0)>60)
+            d["risk"]=d.get("latest_risk")
             d["pinned"]=bool(d.get("pinned")); d["archived"]=bool(d.get("archived"))
             d["vip"]=bool(d.get("vip")); d["guest_name"]=d.get("guest_name") or ""
             d["tags"]=d.get("tags") or ""; d["assigned_name"]=d.get("assigned_name") or ""
             d["chat_status"]=d.get("chat_status") or "open"
+            d["status"]=d["chat_status"]
+            d["assignee_key"]=d.get("assigned_key") or ""
             d["priority"]=d.get("priority") or "normal"; d["labels"]=d.get("labels") or ""
             d["last_actor_name"]=d.get("last_actor_name") or ""
             d["last_actor_key"]=d.get("last_actor_key") or ""
@@ -1723,11 +1726,13 @@ def admin_conversations(business_id=None, reader='admin'):
                 "max_risk":c["max_risk"],"latest_risk":c["last_risk"],"latest_issue":None,
                 "last_text":"New customer — start the conversation","last_role":"",
                 "last_at":c["created_at"] or "","needs_attention":False,"needs_reply":False,
-                "high_risk":bool((c["last_risk"] or 0)>=60),
+                "high_risk":bool((c["last_risk"] or 0)>60),"risk":c["last_risk"],
                 "paused":paused,"ai_off":ai_off,"ai_paused":bool(paused or ai_off),
                 "is_new_customer":True,
                 "assigned_key":c["assigned_key"],"assigned_name":c["assigned_name"] or "",
-                "chat_status":c["chat_status"] or "open","priority":c["priority"] or "normal",
+                "chat_status":c["chat_status"] or "open","status":c["chat_status"] or "open",
+                "assignee_key":c["assigned_key"] or "",
+                "priority":c["priority"] or "normal",
                 "labels":c["labels"] or "","pinned":bool(c["pinned"]),
                 "archived":bool(c["archived"]),"last_actor_name":"","last_actor_key":"",
                 "last_status":None})
@@ -4288,7 +4293,7 @@ function renderConversations(){
       <div class="meta"><div class="name">${c.vip?'⭐ ':''}${c.guest_name?esc(c.guest_name)+' · ':''}+${esc(c.guest_number)} ${riskBadge(c.latest_risk)} ${c.unread?`<span class="badge red">${c.unread} new</span>`:''} ${c.paused?'<span class="badge off">AI paused</span>':''}</div>
       <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':esc(c.business_name||'')+' · '+(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(String(c.last_text||'').replace(/^\[Template sent: (.+)\]$/,'Template: $1'))}</div></div>
       <span class="when" data-time="${c.last_at}">${fmtTime(c.last_at)}</span></div>`).join('')
-    :(convs.length?'<div class="empty"><div class="big">💬</div>No guest chats match these filters.<br><button class="btn ghost sm" style="margin-top:10px" onclick="var b=document.getElementById(\'v16Clear\');if(b)b.click();">Clear filters</button></div>'
+    :(convs.length?'<div class="empty"><div class="big">💬</div>No chats available for these filters.<br><button class="btn ghost sm" style="margin-top:10px" onclick="var b=document.getElementById(\'v16Clear\');if(b)b.click();">Clear filters</button></div>'
       :'<div class="empty"><div class="big">💬</div>No guest chats yet — when a guest messages your WhatsApp number, the chat will appear here live.</div>');
   const _el=$('convList');if(!_el)return;
   const _sig=_html.replace(/data-time="[^"]*">[^<]*/g,'data-time="">');
@@ -6212,7 +6217,7 @@ function renderConvList(){
         ${c.paused?'<span class="badge off">AI paused</span>':''}</div>
       <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(String(c.last_text||'').replace(/^\[Template sent: (.+)\]$/,'Template: $1'))}</div></div>
       <span class="when" data-time="${c.last_at}">${fmtTime(c.last_at)}</span></div>`).join('')
-    :(convs.length?'<div class="empty"><div class="big">💬</div>No guest chats match these filters.<br><button class="btn ghost sm" style="margin-top:10px" onclick="var b=document.getElementById(\'v16Clear\');if(b)b.click();">Clear filters</button></div>'
+    :(convs.length?'<div class="empty"><div class="big">💬</div>No chats available for these filters.<br><button class="btn ghost sm" style="margin-top:10px" onclick="var b=document.getElementById(\'v16Clear\');if(b)b.click();">Clear filters</button></div>'
       :'<div class="empty"><div class="big">💬</div>No guest chats yet — when a guest messages your WhatsApp number, the chat will appear here live.</div>');
   const _el=$('convList');if(!_el)return;
   const _sig=_html.replace(/data-time="[^"]*">[^<]*/g,'data-time="">');
@@ -8488,7 +8493,10 @@ V16_OVERLAY = r"""
 <script>
 (function(){
 "use strict";
-/* v26: ONE deterministic filter engine. match() below is the single
+/* v27: strict filter semantics (Usama spec). Quick chip click resets
+   dropdowns+search (pure filter); dropdown change resets quick chip
+   to All (dropdowns may combine). Chip counts = pure click result.
+   v26: ONE deterministic filter engine. match() below is the single
    source of truth for list visibility, chip counts, the hidden/empty
    box and the active-filter summary chips. Core renders ALL chats;
    this engine alone decides which items show. */
@@ -8518,9 +8526,9 @@ function meActor(){try{if(window.__swMe&&__swMe.actor)return __swMe.actor;}catch
 function meKey(){var a=meActor();return a?a.key:(IS_ADMIN?'admin':null);}
 /* ---- filter definitions (also shown as UI tooltips) ---- */
 var DEFINITIONS={
-  all:'All chats matching the other filters below',
+  all:'All active chats — resets every filter',
   needs:'Last message is from the guest — no AI or team reply yet',
-  high:'Latest risk score is 60 or higher',
+  high:'Only chats with latest risk above 60% (61%+)',
   paused:'AI paused for this guest, or business AI switched off',
   active:'Not archived',pinned:'Pinned chats (not archived)',
   archived:'Archived chats only',allviews:'Active + archived chats',
@@ -8530,8 +8538,10 @@ function needsReply(c){
   if(typeof c.needs_attention==='boolean')return c.needs_attention;
   return c.last_role==='user';}
 function highRisk(c){
-  var r=(c.latest_risk!=null?c.latest_risk:c.max_risk);
-  return r!=null&&Number(r)>=60;}
+  if(typeof c.high_risk==='boolean'&&c.risk==null&&c.latest_risk==null)
+    return c.high_risk;
+  var r=(c.risk!=null?c.risk:(c.latest_risk!=null?c.latest_risk:c.max_risk));
+  return r!=null&&Number(r)>60;}
 function aiPaused(c){return !!(c.ai_paused||c.paused||c.ai_off);}
 function isMine(c){
   if(!c.assigned_key)return false;
@@ -8556,8 +8566,9 @@ function searchMatch(c,q){
    / match(c,{quick:'needs'}) test a hypothetical state. */
 function match(c,ignore){
   sanitize();
-  var f=F;
-  if(ignore&&typeof ignore==='object'){f=Object.assign({},F,ignore);ignore=null;}
+  var f=F,pure=false;
+  if(ignore&&typeof ignore==='object'){pure=!!ignore.__pure;
+    f=Object.assign({},F,ignore);delete f.__pure;ignore=null;}
   if(ignore!=='view'){
     if(f.view==='active'&&c.archived)return false;
     if(f.view==='pinned'&&(!c.pinned||c.archived))return false;
@@ -8566,23 +8577,24 @@ function match(c,ignore){
     if(f.quick==='needs'&&!needsReply(c))return false;
     if(f.quick==='high'&&!highRisk(c))return false;
     if(f.quick==='paused'&&!aiPaused(c))return false;}
-  if(ignore!=='status'&&f.status!=='all'&&(c.chat_status||'open')!==f.status)return false;
+  if(ignore!=='status'&&f.status!=='all'&&(c.status||c.chat_status||'open')!==f.status)return false;
   if(ignore!=='priority'&&f.priority!=='all'&&(c.priority||'normal')!==f.priority)return false;
   if(ignore!=='assignee'){
     if(f.assignee==='mine'&&!isMine(c))return false;
     if(f.assignee==='unassigned'&&c.assigned_key)return false;}
-  if(ignore!=='search'&&!searchMatch(c,searchText()))return false;
+  if(!pure&&ignore!=='search'&&!searchMatch(c,searchText()))return false;
   return true;}
 function visible(){return allConvs().filter(function(c){return match(c);});}
-/* Faceted counts: each chip count = chats you would see if you tapped
-   that chip with the other filters as they are. */
+/* Pure counts (v27): chip count = chats that WILL show when clicked,
+   because clicking resets dropdowns+search to defaults. */
 function counts(){
   var out={};
   ['all','needs','high','paused'].forEach(function(q){
-    out[q]=allConvs().filter(function(c){return match(c,{quick:q});}).length;});
+    var pure=Object.assign({},DEFAULTS,{quick:q,__pure:true});
+    out[q]=allConvs().filter(function(c){return match(c,pure);}).length;});
   return out;}
 var LABELS={view:{pinned:'View: 📌 Pinned',archived:'View: 🗄️ Archived',all:'View: All views'},
-  quick:{needs:'↩️ Needs reply',high:'🔴 High risk 60+',paused:'⏸ AI paused'},
+  quick:{needs:'↩️ Needs reply',high:'🔴 High risk >60%',paused:'⏸ AI paused'},
   status:{open:'Status: Open',pending:'Status: Pending',resolved:'Status: Resolved'},
   priority:{urgent:'Priority: 🔴 Urgent',high:'Priority: 🟠 High',
     normal:'Priority: Normal',low:'Priority: Low'},
@@ -8613,22 +8625,22 @@ function buildBar(list){
   var bar=document.createElement('div');bar.id='v16Filters';
   bar.innerHTML=
    '<div class="row1" role="group" aria-label="Quick filters">'+
-   [['all','All'],['needs','↩️ Needs reply'],['high','🔴 High risk 60+'],['paused','⏸ AI paused']]
+   [['all','All'],['needs','↩️ Needs reply'],['high','🔴 High risk >60%'],['paused','⏸ AI paused']]
      .map(function(x){return '<button type="button" class="chip" data-q="'+x[0]+
        '" title="'+esc(DEFINITIONS[x[0]])+'">'+x[1]+
        '<span class="cnt" data-cnt="'+x[0]+'"></span></button>';}).join('')+'</div>'+
    '<div class="row2">'+
-   '<select id="v16View" aria-label="View" title="Active = not archived · Pinned · Archived · All views">'+
+   '<select id="v16View" aria-label="View" title="Active = only non-archived · Pinned · Archived · All views. Changing a dropdown resets the quick chip to All; dropdowns combine with each other.">'+
      '<option value="active">Active</option>'+
      '<option value="pinned">📌 Pinned</option><option value="archived">🗄️ Archived</option>'+
      '<option value="all">All views</option></select>'+
-   '<select id="v16Status" aria-label="Status" title="Chat status"><option value="all">Any status</option>'+
+   '<select id="v16Status" aria-label="Status" title="Only chats with this status. Changing a dropdown resets the quick chip to All."><option value="all">Any status</option>'+
      '<option value="open">Open</option><option value="pending">Pending</option>'+
      '<option value="resolved">Resolved</option></select>'+
-   '<select id="v16Priority" aria-label="Priority" title="Chat priority"><option value="all">Any priority</option>'+
+   '<select id="v16Priority" aria-label="Priority" title="Only chats with this priority. Changing a dropdown resets the quick chip to All."><option value="all">Any priority</option>'+
      '<option value="urgent">🔴 Urgent</option><option value="high">🟠 High</option>'+
      '<option value="normal">Normal</option><option value="low">Low</option></select>'+
-   '<select id="v16Assignee" aria-label="Assignee" title="Mine = assigned to me">'+
+   '<select id="v16Assignee" aria-label="Assignee" title="Mine = only chats assigned to me · Unassigned = nobody assigned. Changing a dropdown resets the quick chip to All.">'+
      '<option value="all">Anyone</option>'+
      '<option value="mine">📌 Mine</option><option value="unassigned">Unassigned</option></select>'+
    '<button type="button" class="btn ghost sm" id="v16Clear" title="Reset every filter">Clear filters</button>'+
@@ -8636,10 +8648,12 @@ function buildBar(list){
   list.parentElement.insertBefore(bar,list);
   bar.querySelectorAll('[data-q]').forEach(function(b){b.onclick=function(){
     if(b.dataset.q==='all'){reset();return;}
-    F.quick=b.dataset.q;expanded=false;save();refresh(true);};});
+    /* v27 pure quick filter: reset dropdowns + search first */
+    Object.keys(DEFAULTS).forEach(function(k){F[k]=DEFAULTS[k];});
+    F.quick=b.dataset.q;expanded=false;clearSearch();save();refresh(true);};});
   [['v16View','view'],['v16Status','status'],['v16Priority','priority'],['v16Assignee','assignee']]
    .forEach(function(pair){var el=$(pair[0]);el.value=F[pair[1]];
-     el.onchange=function(){F[pair[1]]=el.value;expanded=false;save();refresh(true);};});
+     el.onchange=function(){F[pair[1]]=el.value;F.quick='all';expanded=false;save();refresh(true);};});
   $('v16Clear').onclick=function(){reset();};
 }
 function syncControls(){
@@ -8659,6 +8673,13 @@ function syncControls(){
   var txt=act.length?('Filtering: '+act.map(function(x){return x.label;}).join(' · ')):'';
   if(a&&a.textContent!==txt)a.textContent=txt;
   paintSummary(act);
+  var note=$('v27AiOffNote');
+  var aiOff=allConvs().some(function(c){return c.ai_off;});
+  if(aiOff&&!note){note=document.createElement('div');note.id='v27AiOffNote';
+    note.style.cssText='font-size:12px;color:#fcd34d;margin-top:6px';
+    note.textContent='⚠️ Business AI is switched off — every chat counts as AI paused.';
+    bar.appendChild(note);}
+  else if(!aiOff&&note)note.remove();
 }
 /* active-filter summary chips: visible even when Filters collapsed */
 var lastSummarySig='';
@@ -8754,11 +8775,13 @@ function refresh(force){
   if(matched===0){
     if(!empty){empty=document.createElement('div');empty.id='v16Empty';
       list.parentElement.insertBefore(empty,list.nextSibling);}
-    var names=act.map(function(a){return a.label;}).join(' · ');
+    var names=act.map(function(a){return a.label;}).join(' · ')||
+      'Active view (archived chats are hidden)';
     var html='<div style="font-size:26px">💬</div>'+
-      '<b>'+cs.length+' guest chat'+(cs.length===1?' is':'s are')+
-      ' hidden by filters</b>'+
-      (names?'<div style="margin:6px 0 10px">'+esc(names)+'</div>':'')+
+      '<b>No chats available</b>'+
+      '<div style="margin:6px 0 4px">No chats match: '+esc(names)+'</div>'+
+      '<div style="margin:0 0 10px;font-size:12px">'+cs.length+' guest chat'+
+      (cs.length===1?' exists':'s exist')+' outside this filter.</div>'+
       '<button type="button" class="btn sm" id="v16ShowAll">Show all chats</button>';
     if(empty.innerHTML!==html){empty.innerHTML=html;
       var sb=$('v16ShowAll');if(sb)sb.onclick=function(){reset();};}
@@ -8781,7 +8804,7 @@ window.__swFilters={refresh:refresh,get state(){return F;},
   match:match,needsReply:needsReply,highRisk:highRisk,aiPaused:aiPaused,
   counts:counts,visible:visible,visibleCount:function(){return visible().length;},
   expectedShown:expectedShown,activeFilters:activeFilters,
-  reset:reset,removeFilter:removeFilter,definitions:DEFINITIONS,
+  reset:reset,removeFilter:removeFilter,definitions:DEFINITIONS,strict:true,
   ownsEmpty:true,ownsSummary:true,
   setState:function(patch){Object.assign(F,patch||{});sanitize();
     expanded=false;save();refresh(true);}};
@@ -10894,7 +10917,7 @@ function setSearch(v){try{searchQ=v;}catch(_){}}
 function F(){return window.__swFilters?__swFilters.state:null;}
 function say(m){if(window.toast)toast(m);}
 var LABELS={view:{pinned:'View: 📌 Pinned',archived:'View: 🗄️ Archived',all:'View: All views'},
-  quick:{needs:'↩️ Needs reply',high:'🔴 High risk 60+',paused:'⏸ AI paused'},
+  quick:{needs:'↩️ Needs reply',high:'🔴 High risk >60%',paused:'⏸ AI paused'},
   status:{open:'Status: Open',pending:'Status: Pending',resolved:'Status: Resolved'},
   priority:{urgent:'Priority: 🔴 Urgent',high:'Priority: 🟠 High',
     normal:'Priority: Normal',low:'Priority: Low'},
@@ -11279,5 +11302,5 @@ PORTAL_HTML = PORTAL_HTML.replace("</body>", V26_OVERLAY + "</body>")
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v26 (deterministic filters, compact chat header) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v27 (strict filter semantics) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
