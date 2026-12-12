@@ -1534,12 +1534,27 @@ def thread_payload(business_id, guest, since=0, before=0, limit=200):
             "AND event_type!='replied' "
             "ORDER BY id DESC LIMIT 200", (business_id, guest)).fetchall()][::-1]
         events = _coalesce_events(events)
-    return {"messages": msgs, "events": events,
+    payload = {"messages": msgs, "events": events,
             "meta": {"server_count": total, "last_message_id": last,
                      "oldest_id": msgs[0]["id"] if msgs else None,
                      "window_count": len(msgs), "last_guest_at": last_guest,
                      "guest": guest, "business_id": business_id,
                      "paused": is_paused(business_id, guest)}}
+    if not since and not before:
+        # v29: one payload for instant chat paint — assignment, members
+        # and guest profile ride along instead of 2 extra fetches.
+        try:
+            cm = chat_meta(business_id, guest)
+            payload["assignment"] = cm["assignment"]
+            payload["members"] = cm["members"]
+            payload["events"] = cm["events"]  # actor-avatar enriched
+        except Exception:
+            pass
+        try:
+            payload["guest_profile"] = guest_profile(business_id, guest)
+        except Exception:
+            pass
+    return payload
 
 def sync_health(business_id=None):
     with _db_lock, db() as conn:
@@ -3056,7 +3071,7 @@ def retry_message(biz, msg):
                 "error_code": err.code, "error": str(err)}
 
 
-APP_VERSION = "28.0"
+APP_VERSION = "29.0"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -4134,10 +4149,6 @@ code{background:#0d1628;border:1px solid var(--line);border-radius:7px;padding:2
 
     <section id="view-conversations" class="hidden">
       <div class="row" style="margin-bottom:14px">
-        <select id="riskFilter" style="width:auto" onchange="renderConversations()">
-          <option value="">All risk levels</option><option value="high">High risk (60+)</option>
-          <option value="attention">Needs attention</option><option value="paused">AI paused</option>
-        </select>
         <button class="btn" style="margin-left:auto" onclick="crmNewChat()">＋ New chat</button>
       </div>
       <div class="chat-layout">
@@ -6403,23 +6414,19 @@ function renderOverview(){
 function renderInbox(){
   /* Inbox already built: update in place only. Rebuilding wiped the
      injected filter bars, the open thread and scroll position. */
-  if($('convList')&&$('threadCard')&&$('riskFilter')){
+  if($('convList')&&$('threadCard')){
     const gc=$('guestCount');if(gc)gc.textContent=convs.length;
     renderConvList();if(current)drawThread();return;
   }
   setHtml($('page'),`<div class="chatwrap">
     <div class="card" style="padding:10px"><div class="row" style="padding:6px 6px 10px">
       <b>Guests</b><span class="badge grey" id="guestCount">${convs.length}</span>
-      <select id="riskFilter" style="width:auto;margin-left:auto" onchange="try{localStorage.setItem('sw_portal_riskFilter',this.value)}catch(_){}renderConvList()">
-        <option value="">All chats</option><option value="attention">Needs reply</option>
-        <option value="high">High risk</option><option value="paused">AI paused</option></select>
-      <button class="btn sm" onclick="crmNewChat()">＋ New chat</button></div>
+      <button class="btn sm" style="margin-left:auto" onclick="crmNewChat()">＋ New chat</button></div>
       <div id="convList"></div></div>
     <div class="card" id="threadCard"><div class="empty"><div class="big">💬</div>
       Select a guest chat to read and reply.</div></div>
     <div class="card" id="guestDetailsCard"><div id="assignSlot"></div><div id="rtGuestPanel">
       <div class="empty">Select a guest chat — assignment and guest details will appear here.</div></div></div></div>`);
-  const _rf=$('riskFilter');if(_rf)_rf.value=''; /* v24 legacy filter retired */
   renderConvList();
   if(current)drawThread();
 }
@@ -9166,9 +9173,13 @@ function ensureChrome(){
    t.className='btn ghost sm';t.textContent='⚙ Filters';
    t.title='Show/hide status, priority and assignee filters';
    t.onclick=function(){f.classList.toggle('sw-collapsed');
-     try{localStorage.setItem('sw_filters_collapsed',f.classList.contains('sw-collapsed')?'1':'0');}catch(_){}};
+     t.setAttribute('aria-expanded',f.classList.contains('sw-collapsed')?'false':'true');
+     try{sessionStorage.setItem('sw_filters_open',f.classList.contains('sw-collapsed')?'0':'1');}catch(_){}};
    var row=f.querySelector('.row1');if(row)row.appendChild(t);
-   try{if(localStorage.getItem('sw_filters_collapsed')==='1')f.classList.add('sw-collapsed');}catch(_){}
+   /* v29: dropdowns hidden by default; only an explicit open in this
+      session keeps them expanded. Quick chips + active summary stay. */
+   try{if(sessionStorage.getItem('sw_filters_open')!=='1')f.classList.add('sw-collapsed');
+     t.setAttribute('aria-expanded',f.classList.contains('sw-collapsed')?'false':'true');}catch(_){f.classList.add('sw-collapsed');}
  }
 }
 
@@ -11085,7 +11096,8 @@ function tick(){
   try{decorateMyProfile();}catch(e){}
 }
 setInterval(tick,900);
-document.addEventListener('click',function(){setTimeout(tick,300);});
+document.addEventListener('click',function(){tick();requestAnimationFrame(tick);});
+window.__swV23={tick:tick};
 window.__sw23={tick:tick,loadDir:loadDir,dir:DIR,avaHTML:avaHTML};
 })();
 </script>
@@ -11578,7 +11590,7 @@ function authHeaders(){
   return h;}
 var cache={},lastResp=null,lastCounts=null,lastSig='',expanded=false;
 var seq=0,fetchTimer=null,lastFetchAt=0,loginChecked=false,debugOn=false;
-try{debugOn=localStorage.getItem('sw_v28_debug')==='1';}catch(_){}
+try{localStorage.removeItem('sw_v28_debug');}catch(_){} /* v29: no visible debug UI */
 function rows(){return lastResp?(lastResp.conversations||[]):[];}
 function allConvs(){try{return (typeof convs!=='undefined'&&Array.isArray(convs))?convs:[];}catch(_){return[];}}
 function visibleConvs(){
@@ -11793,18 +11805,7 @@ function canDebug(){
 }
 function ensureBarExtras(){
   var bar=$('v16Filters');if(!bar)return;
-  if(canDebug()&&!$('v28DebugBtn')){
-    var b=document.createElement('button');
-    b.type='button';b.id='v28DebugBtn';b.className='btn ghost sm';
-    b.textContent='🐞 Filter debug';
-    b.title='Show applied filters and exactly what the server returned';
-    b.onclick=function(){
-      debugOn=!debugOn;
-      try{localStorage.setItem('sw_v28_debug',debugOn?'1':'0');}catch(_){}
-      paintDebug(lastResp);};
-    var row2=bar.querySelector('.row2')||bar;
-    row2.appendChild(b);
-  }
+  var staleBtn=$('v28DebugBtn');if(staleBtn)staleBtn.remove(); /* v29 */
   if(debugOn&&!$('v28Debug')){
     var d=document.createElement('div');d.id='v28Debug';
     bar.parentElement.insertBefore(d,bar.nextSibling);
@@ -11815,9 +11816,9 @@ function paintDebug(resp){
   var host=$('v28Debug');if(!host)return;
   if(!debugOn||!canDebug()){host.style.display='none';return;}
   host.style.display='';
-  if(!resp){host.innerHTML='<b>Filter debug (v28)</b> — waiting for server…';return;}
+  if(!resp){host.innerHTML='<b>Filter debug (v29)</b> — waiting for server…';return;}
   var f=resp.filters||{};
-  var head='<b>Filter debug (v28, server-side)</b><br>Applied: quick='+
+  var head='<b>Filter debug (v29, server-side)</b><br>Applied: quick='+
     esc(f.quick)+' · view='+esc(f.view)+' · status='+esc(f.status)+
     ' · priority='+esc(f.priority)+' · assignee='+esc(f.assignee)+
     (f.search?' · search="'+esc(f.search)+'"':'')+
@@ -11843,8 +11844,8 @@ function paintDebug(resp){
 function ensureBadge(){
   if($('swVersionBadge'))return;
   var b=document.createElement('div');b.id='swVersionBadge';
-  b.textContent='ServeWisely v28 · server filters';
-  b.title='If you do not see v28, the old version is still deployed or cached.';
+  b.textContent='ServeWisely v29 · server filters';
+  b.title='If you do not see v29, the old version is still deployed or cached.';
   document.body.appendChild(b);
 }
 /* ---- wrap core list renders: they paint all chats, we repaint exact
@@ -11881,7 +11882,11 @@ window.__swV28={fetchFiltered:fetchFiltered,scheduleFetch:scheduleFetch,
   state:function(){return{signature:signature(),returned:rows().length,
     total:lastResp?lastResp.total:null,counts:lastCounts,
     filters:lastResp?lastResp.filters:null,debug:debugOn};},
-  version:'28.0'};
+  setDebug:function(v){debugOn=!!v;paintDebug(lastResp);return debugOn;},
+  version:'29.0'};
+document.addEventListener('keydown',function(e){
+  if(e.ctrlKey&&e.shiftKey&&(e.key==='D'||e.key==='d')){
+    debugOn=!debugOn;paintDebug(lastResp);}});
 ensureBadge();wrapCore();
 setInterval(function(){ensureBadge();wrapCore();onLegacyRefresh(false);},2500);
 scheduleFetch(60);
@@ -11892,8 +11897,243 @@ ADMIN_HTML = ADMIN_HTML.replace("</body>", V28_OVERLAY + "</body>")
 PORTAL_HTML = PORTAL_HTML.replace("</body>", V28_OVERLAY + "</body>")
 
 
+# ------------------------------------------------------------ v29 UI cleanup + fast chat
+# - No visible Filter debug button (console: __swV28.setDebug(true), Ctrl+Shift+D)
+# - Filter dropdowns hidden by default; ⚙ Filters expands (session-remembered)
+# - Legacy "All chats" dropdown removed at source (portal + admin)
+# - Chat opens instantly: per-guest thread cache restored synchronously,
+#   hover/idle prefetch of the single thread payload (messages+events+
+#   assignment+members+guest profile), cache-served first paint after a
+#   click with background reconcile, immediate decoration (no timers).
+V29_OVERLAY = r"""
+<style>
+#v16Filters .row1{margin-bottom:0}
+#v16Filters:not(.sw-collapsed) .row2{margin-top:8px;animation:swRow2In .16s ease-out}
+#v16Filters.sw-collapsed #v24Summary{margin-top:8px}
+#v16Filters.sw-collapsed #v24Summary:empty{display:none;margin:0}
+@keyframes swRow2In{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
+.sw-skel{padding:14px 6px}
+.sw-skel div{height:38px;border-radius:14px;margin:10px 0;background:linear-gradient(90deg,rgba(148,163,184,.10),rgba(148,163,184,.22),rgba(148,163,184,.10));background-size:200% 100%;animation:swSkel 1.1s infinite}
+.sw-skel div:nth-child(2){width:62%;margin-left:auto}
+.sw-skel div:nth-child(3){width:48%}
+@keyframes swSkel{to{background-position:-200% 0}}
+</style>
+<script>
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+function $(id){return document.getElementById(id);}
+var TTL=45000;
+var payloadCache={};   /* bid:guest -> {at,payload} */
+var msgsCache={};      /* rtKey -> [msg,...] */
+var armed={};          /* bid:guest -> click timestamp (cache-serve window) */
+var prefetching={};
+var origFetch=window.fetch.bind(window);
+function apiBase(){try{return window.rtAdapter.apiBase;}catch(_){return IS_ADMIN?'/admin/api':'/portal/api';}}
+function authH(){try{return window.rtAdapter.authHeaders();}catch(_){return{};}}
+function token(){try{return window.rtAdapter.token()||'';}catch(_){return '';}}
+function keyOf(bid,guest){return (bid==null||bid===''?'portal':bid)+':'+guest;}
+function myBid(){try{return (typeof MY_BID!=='undefined')?MY_BID:null;}catch(_){return null;}}
+function threadUrl(bid,guest){
+  return apiBase()+'/thread?format=v2&limit=200&guest='+encodeURIComponent(guest)+
+    (IS_ADMIN?'&business_id='+bid:'');}
+function storePayload(bid,guest,payload){
+  if(!payload||!Array.isArray(payload.messages))return;
+  payloadCache[keyOf(bid,guest)]={at:Date.now(),payload:payload};
+  var rk=null;try{rk=rtKey(bid,guest);}catch(_){}
+  if(rk){
+    var byId={};
+    (msgsCache[rk]||[]).forEach(function(m){byId[m.id]=m;});
+    payload.messages.forEach(function(m){byId[m.id]=Object.assign({},byId[m.id]||{},m);});
+    (payload.events||[]).forEach(function(ev){
+      if(ev.event_type==='replied')return;
+      byId['ev'+ev.id]={id:'ev'+ev.id,role:'event',text:ev.detail||ev.event_type,
+        detail:ev.detail,event_type:ev.event_type,author_name:ev.actor_name,
+        actor_avatar:ev.actor_avatar,actor_color:ev.actor_color,created_at:ev.created_at};});
+    msgsCache[rk]=Object.values(byId);
+  }
+}
+function prefetch(bid,guest,force){
+  if(!guest||!token()||document.hidden)return Promise.resolve(null);
+  var k=keyOf(bid,guest),hit=payloadCache[k];
+  if(!force&&hit&&Date.now()-hit.at<TTL)return Promise.resolve(hit.payload);
+  if(prefetching[k])return prefetching[k];
+  prefetching[k]=origFetch(threadUrl(bid,guest),{headers:authH()})
+    .then(function(r){return r.ok?r.json():null;})
+    .then(function(d){delete prefetching[k];
+      if(d)storePayload(bid,guest,d);return d;})
+    .catch(function(){delete prefetching[k];return null;});
+  return prefetching[k];
+}
+/* ---- cache-serve the first thread/meta/guest fetch after a click ---- */
+function fakeResp(data){
+  try{return new Response(JSON.stringify(data),
+    {status:200,headers:{'Content-Type':'application/json'}});}
+  catch(_){return{ok:true,status:200,
+    json:function(){return Promise.resolve(data);},
+    text:function(){return Promise.resolve(JSON.stringify(data));}};}
+}
+function parseCall(input,opts){
+  var url=typeof input==='string'?input:(input&&input.url)||'';
+  var method=((opts&&opts.method)||(input&&input.method)||'GET').toUpperCase();
+  return{url:url,method:method};
+}
+window.fetch=function(input,opts){
+  var c=parseCall(input,opts);
+  if(c.method==='GET'&&token()){
+    var m=c.url.match(/\/(thread|chat\/meta|guest)\?([^#]*)/);
+    if(m&&c.url.indexOf('/thread/export')<0){
+      var q=new URLSearchParams(m[2]);
+      if(!q.get('since_id')&&!q.get('before_id')){
+        var guest=q.get('guest')||'';
+        var bid=IS_ADMIN?(q.get('business_id')||''):myBid();
+        var k=keyOf(bid,guest),hit=payloadCache[k];
+        var armedAt=armed[k]||0;
+        if(guest&&hit&&Date.now()-hit.at<TTL&&Date.now()-armedAt<4000){
+          var p=hit.payload,data=null;
+          if(m[1]==='thread')data=p;
+          else if(m[1]==='chat/meta'&&p.assignment)
+            data={assignment:p.assignment,events:p.events||[],members:p.members||[]};
+          else if(m[1]==='guest'&&p.guest_profile)data=p.guest_profile;
+          if(data){
+            /* background reconcile: refresh cache, merge if still open */
+            prefetch(bid,guest,true).then(function(fresh){
+              if(!fresh)return;
+              try{
+                if(window.RT&&RT.thread&&RT.thread.key===rtKey(bid,guest)){
+                  if(rtMergeRows(bid,guest,fresh.messages||[],null)&&fresh.events)
+                    rtMergeEvents(bid,guest,fresh.events);
+                  if(typeof rtRenderThread==='function')rtRenderThread();
+                }}catch(_){}
+            });
+            return Promise.resolve(fakeResp(data));
+          }
+        }
+        /* real fetch: learn payloads for next open */
+        return origFetch(input,opts).then(function(r){
+          if(r.ok&&m[1]==='thread'){
+            try{r.clone().json().then(function(d){
+              if(d&&Array.isArray(d.messages))storePayload(bid,guest,d);
+            }).catch(function(){});}catch(_){}
+          }
+          return r;});
+      }
+    }
+  }
+  return origFetch(input,opts);
+};
+/* ---- restore cached bubbles+pills synchronously on chat switch ---- */
+function wrapBegin(){
+  try{
+    var orig=window.rtBeginThread||eval('rtBeginThread');
+    if(typeof orig!=='function'||orig.__v29)return;
+    var wrapped=function(bid,guest){
+      try{
+        if(window.RT&&RT.thread&&RT.thread.key&&RT.thread.msgs.size)
+          msgsCache[RT.thread.key]=Array.from(RT.thread.msgs.values());
+      }catch(_){}
+      var seq=orig.apply(this,arguments);
+      try{
+        var rk=rtKey(bid,guest);
+        if(window.RT&&RT.thread.msgs.size===0&&msgsCache[rk]&&msgsCache[rk].length){
+          msgsCache[rk].forEach(function(m){RT.thread.msgs.set(m.id,m);});
+          RT.renderSig='';
+        }
+      }catch(_){}
+      return seq;};
+    wrapped.__v29=true;
+    window.rtBeginThread=wrapped;
+    eval('rtBeginThread=wrapped');
+  }catch(_){}
+}
+function decorateNow(){
+  try{if(window.__swV23&&__swV23.tick)__swV23.tick();}catch(_){}
+  try{if(window.__swV17&&__swV17.decorateMedia)__swV17.decorateMedia();}catch(_){}
+  try{if(window.__swSyncPause)__swSyncPause();}catch(_){}
+}
+function guestOf(el){
+  var item=el&&el.closest?el.closest('.guest[data-guest]'):null;
+  if(!item)return null;
+  return{bid:item.dataset.bid||myBid(),guest:item.dataset.guest,item:item};
+}
+var hoverTimer=null;
+document.addEventListener('mouseover',function(e){
+  var g=guestOf(e.target);if(!g)return;
+  clearTimeout(hoverTimer);
+  hoverTimer=setTimeout(function(){prefetch(g.bid,g.guest,false);},70);
+},true);
+document.addEventListener('click',function(e){
+  var g=guestOf(e.target);
+  if(g){
+    armed[keyOf(g.bid,g.guest)]=Date.now();
+    /* skeleton only if truly nothing to paint after 150ms */
+    setTimeout(function(){
+      var th=$('thread');
+      if(th&&!th.querySelector('.bubble')&&!th.querySelector('.sw-skel')){
+        th.innerHTML='<div class="sw-skel" aria-label="Loading chat"><div></div><div></div><div></div></div>';
+      }
+    },150);
+    requestAnimationFrame(decorateNow);
+    setTimeout(decorateNow,60);
+  }
+},true);
+/* ---- idle prefetch of top visible chats (capped, sequential) ---- */
+var idleDone={};
+function idlePrefetch(){
+  if(!token()||document.hidden)return;
+  var items=[].slice.call(document.querySelectorAll('#convList > .guest[data-guest]')).slice(0,5);
+  var chain=Promise.resolve();
+  items.forEach(function(item){
+    var bid=item.dataset.bid||myBid(),guest=item.dataset.guest,k=keyOf(bid,guest);
+    if(idleDone[k]&&Date.now()-idleDone[k]<TTL)return;
+    idleDone[k]=Date.now();
+    chain=chain.then(function(){return prefetch(bid,guest,false);});
+  });
+}
+/* ---- UI cleanup guards: stale nodes, fresh-login collapse ---- */
+var lastToken='';
+function cleanup(){
+  ['riskFilter','v28DebugBtn'].forEach(function(id){
+    var el=$(id);if(el)el.remove();});
+  var dbg=$('v28Debug');
+  if(dbg&&!(window.__swV28&&__swV28.state&&__swV28.state().debug))dbg.style.display='none';
+  var t=token();
+  if(t&&t!==lastToken){
+    var first=!lastToken;lastToken=t;
+    if(!first){ /* fresh login in same tab: dropdowns start hidden */
+      try{sessionStorage.removeItem('sw_filters_open');}catch(_){}
+      var f=$('v16Filters');if(f)f.classList.add('sw-collapsed');
+      payloadCache={};msgsCache={};idleDone={};
+    }
+  }
+  var f2=$('v16Filters');
+  if(f2&&!$('swFilterToggle')){
+    /* toggle not created yet (v17 chrome tick): keep row2 hidden meanwhile */
+    f2.classList.add('sw-collapsed');
+  }
+}
+window.__swV29={prefetch:prefetch,decorateNow:decorateNow,
+  cache:function(){return{payloads:Object.keys(payloadCache),
+    threads:Object.keys(msgsCache)};},
+  version:'29.0'};
+wrapBegin();cleanup();
+setInterval(function(){wrapBegin();cleanup();},2500);
+if(window.requestIdleCallback)
+  requestIdleCallback(function(){idlePrefetch();},{timeout:4000});
+setInterval(function(){
+  if(window.requestIdleCallback)
+    requestIdleCallback(function(){idlePrefetch();},{timeout:4000});
+  else idlePrefetch();
+},20000);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V29_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V29_OVERLAY + "</body>")
+
+
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v28 (server-side filters) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v29 (server-side filters, fast chat) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
