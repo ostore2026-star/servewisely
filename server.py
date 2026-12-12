@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ServeWisely WhatsApp server v4 — super admin + business owner portals.
+"""ServeWisely WhatsApp server v5 — real-time portal, notifications, — super admin + business owner portals.
 
 One server serves many restaurants/cafés/hotels. Each business has its own
 WhatsApp phone_number_id, menu, hours, manager number and AI personality.
@@ -30,6 +30,7 @@ import hashlib
 import hmac
 import json
 import os
+import queue
 import re
 import secrets
 import sqlite3
@@ -57,6 +58,33 @@ if USE_SURROGATE:
     from dynamic_credentials import add_surrogate_to_request
 
 _db_lock = threading.Lock()
+
+# ------------------------------------------------------------ real-time SSE
+_subscribers = []  # [{q, role, business_id}]
+_sub_lock = threading.Lock()
+_event_seq = [0]
+
+def publish(event_type, business_id, data=None):
+    """Push a real-time event to matching dashboard subscribers. Never blocks."""
+    with _sub_lock:
+        _event_seq[0] += 1
+        evt = {"id": _event_seq[0], "type": event_type, "business_id": business_id,
+               "ts": now_iso(), "data": data or {}}
+        dead = []
+        for sub in _subscribers:
+            if sub["role"] == "admin" or sub["business_id"] == business_id:
+                try:
+                    sub["q"].put_nowait(evt)
+                except queue.Full:
+                    dead.append(sub)
+        for sub in dead:
+            _subscribers.remove(sub)
+    return evt
+
+def subscriber_count():
+    with _sub_lock:
+        return len(_subscribers)
+
 
 
 def now_iso():
@@ -113,6 +141,15 @@ def init_db():
                 username TEXT,
                 expires_at REAL
             );
+            CREATE TABLE IF NOT EXISTS guest_reads (
+                business_id INTEGER, guest_number TEXT, reader TEXT, last_read_at TEXT,
+                PRIMARY KEY (business_id, guest_number, reader)
+            );
+            CREATE TABLE IF NOT EXISTS guest_notes (
+                business_id INTEGER, guest_number TEXT, name TEXT DEFAULT '',
+                tags TEXT DEFAULT '', notes TEXT DEFAULT '', vip INTEGER DEFAULT 0,
+                updated_at TEXT, PRIMARY KEY (business_id, guest_number)
+            );
             CREATE TABLE IF NOT EXISTS paused_guests (
                 business_id INTEGER,
                 guest_number TEXT,
@@ -125,6 +162,9 @@ def init_db():
         cols=[r[1] for r in conn.execute("PRAGMA table_info(messages)").fetchall()]
         if "resolved" not in cols:
             conn.execute("ALTER TABLE messages ADD COLUMN resolved INTEGER DEFAULT 0")
+        bcols=[r[1] for r in conn.execute("PRAGMA table_info(businesses)").fetchall()]
+        if "quick_replies" not in bcols:
+            conn.execute("ALTER TABLE businesses ADD COLUMN quick_replies TEXT DEFAULT ''")
         if "resolved_at" not in cols:
             conn.execute("ALTER TABLE messages ADD COLUMN resolved_at TEXT")
         count = conn.execute("SELECT COUNT(*) c FROM businesses").fetchone()["c"]
@@ -165,10 +205,72 @@ def get_business_by_phone(phone_number_id):
 
 def store_message(business_id, guest, role, text, risk=None, issue=None):
     with _db_lock, db() as conn:
-        conn.execute(
+        cur = conn.execute(
             "INSERT INTO messages (business_id,guest_number,role,text,risk,issue,created_at) VALUES (?,?,?,?,?,?,?)",
             (business_id, guest, role, text, risk, issue, now_iso()),
         )
+        return cur.lastrowid
+
+
+def guest_profile(business_id, guest):
+    with _db_lock, db() as conn:
+        note = conn.execute("SELECT * FROM guest_notes WHERE business_id=? AND guest_number=?",
+                            (business_id, guest)).fetchone()
+        agg = conn.execute(
+            """SELECT COUNT(*) total, MIN(created_at) first_seen, MAX(created_at) last_seen,
+               AVG(risk) avg_risk, MAX(risk) max_risk FROM messages
+               WHERE business_id=? AND guest_number=?""", (business_id, guest)).fetchone()
+        last_issue = conn.execute(
+            """SELECT issue FROM messages WHERE business_id=? AND guest_number=?
+               AND issue IS NOT NULL AND issue!='No issue' ORDER BY id DESC LIMIT 1""",
+            (business_id, guest)).fetchone()
+    d = dict(note) if note else {"business_id": business_id, "guest_number": guest,
+                                  "name": "", "tags": "", "notes": "", "vip": 0}
+    d.update({"total_messages": agg["total"], "first_seen": agg["first_seen"],
+              "last_seen": agg["last_seen"],
+              "avg_risk": round(agg["avg_risk"] or 0), "max_risk": agg["max_risk"],
+              "last_issue": last_issue["issue"] if last_issue else None})
+    return d
+
+
+def unread_counts(business_id=None, reader="portal"):
+    cond = "m.role='user'"
+    params = [reader]
+    if business_id:
+        cond += " AND m.business_id=?"
+        params.append(business_id)
+    with _db_lock, db() as conn:
+        rows = conn.execute(
+            f"""SELECT m.business_id, m.guest_number, COUNT(*) unread FROM messages m
+                LEFT JOIN guest_reads r ON r.business_id=m.business_id
+                  AND r.guest_number=m.guest_number AND r.reader=?
+                WHERE {cond} AND (r.last_read_at IS NULL OR m.created_at>r.last_read_at)
+                GROUP BY m.business_id, m.guest_number""", params).fetchall()
+    per = {(r["business_id"], r["guest_number"]): r["unread"] for r in rows}
+    return per, sum(per.values())
+
+
+def mark_read(business_id, guest, reader):
+    with _db_lock, db() as conn:
+        conn.execute("INSERT OR REPLACE INTO guest_reads VALUES (?,?,?,?)",
+                     (business_id, guest, reader, now_iso()))
+
+
+def search_messages(q, business_id=None, limit=50):
+    like = f"%{q}%"
+    cond = "(m.text LIKE ? OR m.guest_number LIKE ? OR COALESCE(m.issue,'') LIKE ?)"
+    params = [like, like, like]
+    if business_id:
+        cond += " AND m.business_id=?"
+        params.append(business_id)
+    with _db_lock, db() as conn:
+        rows = conn.execute(
+            f"""SELECT m.*, b.name AS business_name FROM messages m
+                LEFT JOIN businesses b ON b.id=m.business_id
+                WHERE {cond} ORDER BY m.id DESC LIMIT ?""",
+            (*params, limit)).fetchall()
+    return [dict(r) for r in rows]
+
 
 
 def history_for(business_id, guest, limit=12):
@@ -265,20 +367,30 @@ def handle_guest_message(phone_number_id, guest, text):
         print("NO BUSINESS for phone_number_id", phone_number_id, flush=True)
         return
     print(f"MSG biz={biz['name']} (id={biz['id']}) guest=+{guest}: {text[:120]}", flush=True)
-    store_message(biz["id"], guest, "user", text)
+    mid = store_message(biz["id"], guest, "user", text)
+    publish("guest_message", biz["id"], {"guest": guest, "text": text, "message_id": mid,
+            "business_name": biz["name"], "role": "user"})
     if not biz["ai_enabled"]:
         print("AI DISABLED for", biz["name"], "- stored only", flush=True)
         return
     if is_paused(biz["id"], guest):
         print("AI PAUSED for guest", guest, "at", biz["name"], "- stored only", flush=True)
         return
+    publish("ai_typing", biz["id"], {"guest": guest, "business_name": biz["name"]})
     try:
         result = ai_reply(biz, guest, text)
         reply = result.get("reply", "Thank you for your message.")
         risk = int(result.get("risk", 0) or 0)
         issue = result.get("issue", "No issue")
         print("AI RESULT", biz["name"], result, flush=True)
-        store_message(biz["id"], guest, "assistant", reply, risk, issue)
+        amid = store_message(biz["id"], guest, "assistant", reply, risk, issue)
+        publish("ai_reply", biz["id"], {"guest": guest, "text": reply, "message_id": amid,
+                "risk": risk, "issue": issue, "business_name": biz["name"], "role": "assistant"})
+        if result.get("alert_manager") or risk >= 60:
+            publish("radar_alert", biz["id"], {"guest": guest, "text": text, "reply": reply,
+                    "message_id": amid, "risk": risk, "issue": issue,
+                    "severity": "critical" if risk >= 85 else "high",
+                    "business_name": biz["name"]})
         send_whatsapp(biz["phone_number_id"], guest, reply)
         print("REPLY SENT", biz["name"], "to", guest, flush=True)
         if (result.get("alert_manager") or risk >= 60) and biz["manager_number"]:
@@ -293,8 +405,10 @@ def handle_guest_message(phone_number_id, guest, text):
             send_whatsapp(biz["phone_number_id"], biz["manager_number"], alert)
             print("MANAGER ALERT SENT", biz["name"], "to", biz["manager_number"], flush=True)
     except urllib.error.HTTPError as exc:
+        publish("ai_error", biz["id"], {"guest": guest, "business_name": biz["name"]})
         print("HTTP ERROR:", exc.code, exc.read().decode(errors="replace")[:800], flush=True)
     except Exception as exc:
+        publish("ai_error", biz["id"], {"guest": guest, "business_name": biz["name"]})
         print("ERROR:", repr(exc), flush=True)
 
 
@@ -388,7 +502,7 @@ def business_login_info(conn, business_id):
 # ---------------------------------------------------------------- admin API
 
 BIZ_FIELDS = ["name", "type", "phone_number_id", "manager_number", "menu",
-              "hours", "location", "policies", "tone", "ai_enabled"]
+              "hours", "location", "policies", "tone", "ai_enabled", "quick_replies"]
 
 
 def admin_stats(business_id=None):
@@ -443,7 +557,7 @@ def admin_stats(business_id=None):
                    "PHONE_NUMBER_ID":bool(SEED_PHONE_NUMBER_ID),"MANAGER_NUMBER":bool(SEED_MANAGER_NUMBER)}}
 
 
-def admin_conversations(business_id=None):
+def admin_conversations(business_id=None, reader='admin'):
     bf="WHERE m.business_id=?" if business_id else ""
     bp=(business_id,) if business_id else ()
     with _db_lock, db() as conn:
@@ -457,7 +571,12 @@ def admin_conversations(business_id=None):
             last=conn.execute("SELECT text,role,created_at,risk,issue FROM messages WHERE id=?",(r["last_id"],)).fetchone()
             latest_risk=conn.execute("""SELECT risk,issue FROM messages WHERE business_id=? AND guest_number=? AND risk IS NOT NULL ORDER BY id DESC LIMIT 1""",(r["business_id"],r["guest_number"])).fetchone()
             paused=conn.execute("SELECT paused_until FROM paused_guests WHERE business_id=? AND guest_number=?",(r["business_id"],r["guest_number"])).fetchone()
+            note=conn.execute("SELECT name,tags,vip FROM guest_notes WHERE business_id=? AND guest_number=?",(r["business_id"],r["guest_number"])).fetchone()
+            rd=conn.execute("SELECT last_read_at FROM guest_reads WHERE business_id=? AND guest_number=? AND reader=?",(r["business_id"],r["guest_number"],reader)).fetchone()
+            unread=conn.execute("SELECT COUNT(*) c FROM messages WHERE business_id=? AND guest_number=? AND role='user' AND (? IS NULL OR created_at>?)",(r["business_id"],r["guest_number"],rd["last_read_at"] if rd else None,rd["last_read_at"] if rd else None)).fetchone()["c"]
             out.append({"business_id":r["business_id"],"business_name":r["business_name"],
+                "guest_name":note["name"] if note else "","tags":note["tags"] if note else "",
+                "vip":bool(note["vip"]) if note else False,"unread":unread,
                 "guest_number":r["guest_number"],"msg_count":r["msg_count"],"max_risk":r["max_risk"],
                 "latest_risk":latest_risk["risk"] if latest_risk else None,
                 "latest_issue":latest_risk["issue"] if latest_risk else None,
@@ -557,6 +676,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_bytes(200, ADMIN_HTML, "text/html; charset=utf-8")
         if path == "/portal":
             return self.send_bytes(200, PORTAL_HTML, "text/html; charset=utf-8")
+        if path == "/api/events":
+            return self.serve_events(q)
         if path.startswith("/portal/api/"):
             sess = self.portal_session()
             if not sess:
@@ -568,6 +689,45 @@ class Handler(BaseHTTPRequestHandler):
             return self.admin_get(path, q)
         return self.send_bytes(404, "Not found")
 
+    def serve_events(self, q):
+        token = q.get("token", [""])[0] or self.bearer()
+        sess = get_session(token)
+        if not sess:
+            return self.send_json(401, {"error": "unauthorized"})
+        sub = {"q": queue.Queue(maxsize=200), "role": sess["role"],
+               "business_id": sess.get("business_id")}
+        with _sub_lock:
+            if len(_subscribers) >= 200:
+                return self.send_json(503, {"error": "too many live connections"})
+            _subscribers.append(sub)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            self.wfile.write(b"retry: 3000\n")
+            self.wfile.write(b"event: connected\ndata: " +
+                             json.dumps({"role": sess["role"],
+                                         "business_id": sess.get("business_id")}).encode() + b"\n\n")
+            self.wfile.flush()
+            while True:
+                try:
+                    evt = sub["q"].get(timeout=20)
+                    payload = ("id: %s\nevent: %s\ndata: %s\n\n" % (
+                        evt["id"], evt["type"], json.dumps(evt))).encode()
+                except queue.Empty:
+                    payload = b": heartbeat\n\n"
+                self.wfile.write(payload)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            with _sub_lock:
+                if sub in _subscribers:
+                    _subscribers.remove(sub)
+
     def admin_get(self, path, q):
         bid = q.get("business_id", [""])[0]
         bid = int(bid) if bid.isdigit() else None
@@ -576,7 +736,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/admin/api/settings":
             st = admin_stats()
             return self.send_json(200, {"env": st["env"], "verify_token_hint": (VERIFY_TOKEN[:4] + "…" if VERIFY_TOKEN else ""),
-                                        "webhook_path": "/webhook", "version": "4.0"})
+                                        "webhook_path": "/webhook", "version": "5.0"})
         if path == "/admin/api/export":
             kind = q.get("kind", ["businesses"])[0]
             fmt = q.get("format", ["json"])[0]
@@ -601,7 +761,26 @@ class Handler(BaseHTTPRequestHandler):
                     out.append(d)
             return self.send_json(200, out)
         if path == "/admin/api/conversations":
-            return self.send_json(200, admin_conversations(bid))
+            return self.send_json(200, admin_conversations(bid, "admin"))
+        if path == "/admin/api/unread":
+            per, total = unread_counts(bid, "admin")
+            return self.send_json(200, {"total": total,
+                "per_guest": {f"{k[0]}:{k[1]}": v for k, v in per.items()}})
+        if path == "/admin/api/search":
+            return self.send_json(200, search_messages(q.get("q", [""])[0], bid))
+        if path == "/admin/api/guest":
+            return self.send_json(200, guest_profile(int(q.get("business_id", ["0"])[0] or 0),
+                                                      q.get("guest", [""])[0]))
+        if path == "/admin/api/thread/export":
+            bid2, guest = q.get("business_id", [""])[0], q.get("guest", [""])[0]
+            with _db_lock, db() as conn:
+                rows = [dict(r) for r in conn.execute(
+                    "SELECT * FROM messages WHERE business_id=? AND guest_number=? ORDER BY id",
+                    (bid2, guest)).fetchall()]
+            if q.get("format", ["txt"])[0] == "json":
+                return self.send_json(200, rows)
+            txt = "\n".join(f"[{r['created_at']}] {r['role']}: {r['text']}" for r in rows)
+            return self.send_bytes(200, txt, "text/plain; charset=utf-8")
         if path == "/admin/api/thread":
             bid, guest = q.get("business_id", [""])[0], q.get("guest", [""])[0]
             with _db_lock, db() as conn:
@@ -665,6 +844,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def admin_post(self, path, data):
         try:
+            if path == "/admin/api/mark-read":
+                mark_read(data.get("business_id"), data.get("guest", ""), "admin")
+                return self.send_json(200, {"ok": True})
+            if path == "/admin/api/guest/update":
+                bid, guest = data.get("business_id"), data.get("guest", "")
+                with _db_lock, db() as conn:
+                    conn.execute(
+                        """INSERT INTO guest_notes VALUES (?,?,?,?,?,?,?)
+                           ON CONFLICT(business_id,guest_number) DO UPDATE SET
+                           name=excluded.name,tags=excluded.tags,notes=excluded.notes,
+                           vip=excluded.vip,updated_at=excluded.updated_at""",
+                        (bid, guest, str(data.get("name",""))[:80], str(data.get("tags",""))[:200],
+                         str(data.get("notes",""))[:2000], 1 if data.get("vip") else 0, now_iso()))
+                publish("guest_updated", bid, {"guest": guest})
+                return self.send_json(200, {"ok": True, "profile": guest_profile(bid, guest)})
             if path == "/admin/api/businesses":
                 vals = [data.get(f, "") for f in BIZ_FIELDS]
                 vals[BIZ_FIELDS.index("ai_enabled")] = 1 if data.get("ai_enabled", True) else 0
@@ -711,6 +905,7 @@ class Handler(BaseHTTPRequestHandler):
                 with _db_lock, db() as conn:
                     conn.execute("UPDATE businesses SET ai_enabled=? WHERE id=?",
                                  (1 if data.get("ai_enabled") else 0, data.get("id")))
+                publish("business_updated", data.get("id"), {"ai_enabled": bool(data.get("ai_enabled"))})
                 return self.send_json(200, {"ok": True})
             if path in ("/admin/api/businesses/login/generate", "/admin/api/businesses/login/reset"):
                 bid = data.get("business_id") or data.get("id")
@@ -771,6 +966,7 @@ class Handler(BaseHTTPRequestHandler):
                 with _db_lock, db() as conn:
                     conn.execute("UPDATE messages SET resolved=?, resolved_at=? WHERE id=?",
                                  (0 if data.get("undo") else 1, now_iso(), data.get("id")))
+                publish("alert_resolved", None, {"id": data.get("id"), "undo": bool(data.get("undo"))})
                 return self.send_json(200, {"ok": True})
             if path == "/admin/api/reply":
                 bid, guest, text = data.get("business_id"), data.get("guest", ""), data.get("text", "")
@@ -780,7 +976,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(404, {"error": "business not found"})
                 biz = dict(biz)
                 send_whatsapp(biz["phone_number_id"], guest, text)
-                store_message(bid, guest, "manual", text)
+                mid = store_message(bid, guest, "manual", text)
+                publish("manual_reply", bid, {"guest": guest, "text": text, "message_id": mid,
+                        "business_name": biz["name"], "role": "manual", "by": "admin"})
                 print("MANUAL REPLY", biz["name"], "to", guest, flush=True)
                 return self.send_json(200, {"ok": True})
             if path == "/admin/api/pause":
@@ -790,12 +988,14 @@ class Handler(BaseHTTPRequestHandler):
                     conn.execute(
                         "INSERT OR REPLACE INTO paused_guests VALUES (?,?,?)",
                         (bid, guest, time.time() + hours * 3600))
+                publish("pause_changed", bid, {"guest": guest if 'guest' in dir() else data.get("guest",""), "paused": True})
                 return self.send_json(200, {"ok": True, "paused": True})
             if path == "/admin/api/resume":
                 with _db_lock, db() as conn:
                     conn.execute(
                         "DELETE FROM paused_guests WHERE business_id=? AND guest_number=?",
                         (data.get("business_id"), data.get("guest", "")))
+                publish("pause_changed", data.get("business_id"), {"guest": data.get("guest",""), "paused": False})
                 return self.send_json(200, {"ok": True, "paused": False})
         except urllib.error.HTTPError as exc:
             body = exc.read().decode(errors="replace")[:500]
@@ -848,7 +1048,25 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/portal/api/stats":
             return self.send_json(200, admin_stats(bid))
         if path == "/portal/api/conversations":
-            return self.send_json(200, admin_conversations(bid))
+            return self.send_json(200, admin_conversations(bid, "portal"))
+        if path == "/portal/api/unread":
+            per, total = unread_counts(bid, "portal")
+            return self.send_json(200, {"total": total,
+                "per_guest": {k[1]: v for k, v in per.items()}})
+        if path == "/portal/api/search":
+            return self.send_json(200, search_messages(q.get("q", [""])[0], bid))
+        if path == "/portal/api/guest":
+            return self.send_json(200, guest_profile(bid, q.get("guest", [""])[0]))
+        if path == "/portal/api/thread/export":
+            guest = q.get("guest", [""])[0]
+            with _db_lock, db() as conn:
+                rows = [dict(r) for r in conn.execute(
+                    "SELECT * FROM messages WHERE business_id=? AND guest_number=? ORDER BY id",
+                    (bid, guest)).fetchall()]
+            if q.get("format", ["txt"])[0] == "json":
+                return self.send_json(200, rows)
+            txt = "\n".join(f"[{r['created_at']}] {r['role']}: {r['text']}" for r in rows)
+            return self.send_bytes(200, txt, "text/plain; charset=utf-8")
         if path == "/portal/api/thread":
             guest = q.get("guest", [""])[0]
             with _db_lock, db() as conn:
@@ -871,6 +1089,21 @@ class Handler(BaseHTTPRequestHandler):
     def portal_post(self, path, data, sess):
         bid = sess["business_id"]  # always from session, never from client
         try:
+            if path == "/portal/api/mark-read":
+                mark_read(bid, data.get("guest", ""), "portal")
+                return self.send_json(200, {"ok": True})
+            if path == "/portal/api/guest/update":
+                guest = data.get("guest", "")
+                with _db_lock, db() as conn:
+                    conn.execute(
+                        """INSERT INTO guest_notes VALUES (?,?,?,?,?,?,?)
+                           ON CONFLICT(business_id,guest_number) DO UPDATE SET
+                           name=excluded.name,tags=excluded.tags,notes=excluded.notes,
+                           vip=excluded.vip,updated_at=excluded.updated_at""",
+                        (bid, guest, str(data.get("name",""))[:80], str(data.get("tags",""))[:200],
+                         str(data.get("notes",""))[:2000], 1 if data.get("vip") else 0, now_iso()))
+                publish("guest_updated", bid, {"guest": guest})
+                return self.send_json(200, {"ok": True, "profile": guest_profile(bid, guest)})
             if path == "/portal/api/reply":
                 guest, text = data.get("guest", ""), (data.get("text") or "").strip()
                 if not guest or not text:
@@ -879,7 +1112,9 @@ class Handler(BaseHTTPRequestHandler):
                     biz = conn.execute("SELECT * FROM businesses WHERE id=?", (bid,)).fetchone()
                 biz = dict(biz)
                 send_whatsapp(biz["phone_number_id"], guest, text)
-                store_message(bid, guest, "manual", text)
+                mid = store_message(bid, guest, "manual", text)
+                publish("manual_reply", bid, {"guest": guest, "text": text, "message_id": mid,
+                        "business_name": biz["name"], "role": "manual", "by": "portal"})
                 print("PORTAL MANUAL REPLY", biz["name"], "to", guest, flush=True)
                 return self.send_json(200, {"ok": True})
             if path == "/portal/api/pause":
@@ -887,11 +1122,13 @@ class Handler(BaseHTTPRequestHandler):
                 with _db_lock, db() as conn:
                     conn.execute("INSERT OR REPLACE INTO paused_guests VALUES (?,?,?)",
                                  (bid, data.get("guest", ""), time.time() + hours * 3600))
+                publish("pause_changed", bid, {"guest": guest if 'guest' in dir() else data.get("guest",""), "paused": True})
                 return self.send_json(200, {"ok": True, "paused": True})
             if path == "/portal/api/resume":
                 with _db_lock, db() as conn:
                     conn.execute("DELETE FROM paused_guests WHERE business_id=? AND guest_number=?",
                                  (bid, data.get("guest", "")))
+                publish("pause_changed", bid, {"guest": data.get("guest",""), "paused": False})
                 return self.send_json(200, {"ok": True, "paused": False})
             if path == "/portal/api/alerts/resolve":
                 with _db_lock, db() as conn:
@@ -900,10 +1137,11 @@ class Handler(BaseHTTPRequestHandler):
                         (0 if data.get("undo") else 1, now_iso(), data.get("id"), bid))
                     if cur.rowcount == 0:
                         return self.send_json(404, {"error": "alert not found"})
+                publish("alert_resolved", bid, {"id": data.get("id"), "undo": bool(data.get("undo"))})
                 return self.send_json(200, {"ok": True})
             if path == "/portal/api/profile/update":
                 safe = ["name", "type", "manager_number", "menu", "hours",
-                        "location", "policies", "tone", "ai_enabled"]
+                        "location", "policies", "tone", "ai_enabled", "quick_replies"]
                 # phone_number_id intentionally not editable here
                 sets, vals = [], []
                 for f in safe:
@@ -916,6 +1154,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(400, {"error": "Business name is required"})
                 with _db_lock, db() as conn:
                     conn.execute(f"UPDATE businesses SET {','.join(sets)} WHERE id=?", (*vals, bid))
+                publish("business_updated", bid, {"by": "portal"})
                 return self.send_json(200, {"ok": True})
             if path == "/portal/api/change-password":
                 current = data.get("current_password") or ""
@@ -1088,7 +1327,7 @@ code{background:#0d1628;border:1px solid var(--line);border-radius:7px;padding:2
       <button data-view="alerts" onclick="show('alerts')">◎ Radar Alerts <span class="count hidden" id="alertCount"></span></button>
       <button data-view="settings" onclick="show('settings')">⚙ Settings</button>
     </nav>
-    <div class="side-foot"><span class="dot"></span><span id="liveStatus">Live · auto-refresh 30s</span>
+    <div class="side-foot"><span class="dot"></span><span id="liveStatus">Live · real-time</span>
       <div style="margin-top:10px"><button class="btn ghost sm" onclick="logout()">Logout</button></div>
     </div>
   </aside>
@@ -1161,7 +1400,7 @@ code{background:#0d1628;border:1px solid var(--line);border-radius:7px;padding:2
 <div id="toasts" aria-live="polite"></div>
 
 <script>
-let PW=localStorage.getItem('sw_pw')||'', businesses=[], convs=[], alerts=[], stats=null, current=null, view='overview', searchQ='';
+let PW=localStorage.getItem('sw_pw')||'', ADMIN_TOKEN=localStorage.getItem('sw_admin_token')||'', businesses=[], convs=[], alerts=[], stats=null, current=null, view='overview', searchQ='';
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const TITLES={overview:['Overview','Your AI guest assistant at a glance'],businesses:['Businesses','Every restaurant, café and hotel ServeWisely serves'],conversations:['Conversations','WhatsApp guest chats — AI, manual replies and takeover'],alerts:['Radar Alerts','Unhappy guests caught before the 1-star review'],settings:['Settings','Connection, security and data']};
@@ -1187,10 +1426,13 @@ function riskBadge(r){
 }
 async function login(){
   PW=$('pw').value;
-  try{await api('/admin/api/stats');localStorage.setItem('sw_pw',PW);enter();}
+  try{const r=await fetch('/admin/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:PW})});
+    const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error('bad');
+    ADMIN_TOKEN=d.token;localStorage.setItem('sw_admin_token',ADMIN_TOKEN);
+    localStorage.setItem('sw_pw',PW);enter();}
   catch(e){$('loginErr').textContent='Wrong password. Try again.';}
 }
-function logout(){localStorage.removeItem('sw_pw');location.reload();}
+function logout(){if(window.RT&&RT.es)RT.es.close();localStorage.removeItem('sw_pw');localStorage.removeItem('sw_admin_token');location.reload();}
 function enter(){$('loginWrap').classList.add('hidden');$('shell').classList.remove('hidden');show('overview');loadAll();}
 function show(v){
   view=v;
@@ -1395,6 +1637,7 @@ function openBizModal(id){
     <div class="section"><h4>Menu &amp; policies</h4>
       <label>Menu / services with prices</label><textarea id="f_menu" rows="3" placeholder="Biryani AED 45, Butter Chicken AED 52…">${esc(b.menu||'')}</textarea>
       <label style="margin-top:10px">Policies / offers</label><textarea id="f_policies" rows="2" placeholder="Delivery AED 10, free above AED 100…">${esc(b.policies||'')}</textarea>
+      <label style="margin-top:10px">Custom quick replies (one per line)</label><textarea id="f_quick_replies" rows="2" placeholder="Your table is ready!">${esc(b.quick_replies||'')}</textarea>
     </div>
     <div class="section"><h4>AI tone</h4><div class="grid2">
       <div><label>Tone of voice</label><input id="f_tone" value="${esc(b.tone||'warm and friendly')}"></div>
@@ -1408,7 +1651,7 @@ function openBizModal(id){
 }
 function closeModal(){$('modalRoot').innerHTML='';}
 async function saveBusiness(){
-  const d={};['name','type','phone_number_id','manager_number','menu','hours','location','policies','tone']
+  const d={};['name','type','phone_number_id','manager_number','menu','hours','location','policies','tone','quick_replies']
     .forEach(f=>d[f]=$('f_'+f).value.trim());
   if(!d.name){toast('Business name is required',true);return;}
   d.ai_enabled=$('f_ai_enabled').value==='1';
@@ -1431,7 +1674,7 @@ function renderConversations(){
     <div class="guest ${current&&current.bid===c.business_id&&current.guest===c.guest_number?'sel':''}" tabindex="0"
       onclick="openThread(${c.business_id},'${c.guest_number}')" onkeydown="if(event.key==='Enter')openThread(${c.business_id},'${c.guest_number}')">
       <div class="avatar">${esc((c.business_name||'?')[0].toUpperCase())}${c.needs_attention?'<span class="unread"></span>':''}</div>
-      <div class="meta"><div class="name">+${esc(c.guest_number)} ${riskBadge(c.latest_risk)} ${c.paused?'<span class="badge off">AI paused</span>':''}</div>
+      <div class="meta"><div class="name">${c.vip?'⭐ ':''}${c.guest_name?esc(c.guest_name)+' · ':''}+${esc(c.guest_number)} ${riskBadge(c.latest_risk)} ${c.unread?`<span class="badge red">${c.unread} new</span>`:''} ${c.paused?'<span class="badge off">AI paused</span>':''}</div>
       <div class="last">${esc(c.business_name||'')} · ${c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: '}${esc(c.last_text)}</div></div>
       <span class="when">${fmtTime(c.last_at)}</span></div>`).join('')
     :'<div class="empty"><div class="big">💬</div>No conversations match.</div>';
@@ -1446,7 +1689,7 @@ async function openThread(bid,guest){
   renderConversations();
   const rows=await api(`/admin/api/thread?business_id=${bid}&guest=${encodeURIComponent(guest)}`);
   $('thread').innerHTML=rows.map(m=>`<div class="bubble ${m.role}">${esc(m.text)}
-    <small>${m.role==='user'?'Guest':m.role==='manual'?'You (manual)':'ServeWisely AI'}${m.risk!=null?' · '+m.risk+'% risk':''} · ${fmtTime(m.created_at)}</small></div>`).join('')
+    <small>${m.role==='user'?'Guest':m.role==='manual'?'You (manual)':'ServeWisely AI'}${m.risk!=null?' · '+m.risk+'% risk':''} · ${fmtTime(m.created_at)}${m.role!=='user'?' ✓✓':''}</small></div>`).join('')
     +'<div style="clear:both"></div>';
   $('thread').scrollTop=$('thread').scrollHeight;
 }
@@ -1550,9 +1793,242 @@ setInterval(()=>{
   if($('shell').classList.contains('hidden'))return;
   const tag=document.activeElement&&document.activeElement.tagName;
   if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return;
+  if(window.RT&&RT.connected)return;
   if(!$('modalRoot').innerHTML)loadAll();
 },30000);
 if(PW){api('/admin/api/stats').then(enter).catch(()=>{});}
+
+/* ===== ServeWisely v5 real-time engine (SSE + notifications) ===== */
+const RT={es:null,connected:false,retry:1000,poll:null,sound:localStorage.getItem('sw_sound')!=='0',
+  audio:null,baseTitle:document.title,seen:new Set()};
+function rtEl(id){return document.getElementById(id);}
+function rtControls(){
+  if(rtEl('rtBar'))return;
+  const bar=document.createElement('span');bar.id='rtBar';bar.style.cssText='display:inline-flex;gap:8px;align-items:center;margin-left:8px';
+  bar.innerHTML='<span id="rtLive" class="badge grey" title="Real-time connection">● Connecting…</span>'+
+   '<button class="btn ghost sm" id="rtBell" title="Enable browser notifications">🔔 Notify</button>'+
+   '<button class="btn ghost sm" id="rtSound" title="Toggle sound alerts">'+(RT.sound?'🔊':'🔇')+'</button>';
+  const host=document.querySelector('.topbar');if(host)host.appendChild(bar);
+  rtEl('rtBell').onclick=rtAskNotify;
+  rtEl('rtSound').onclick=()=>{RT.sound=!RT.sound;localStorage.setItem('sw_sound',RT.sound?'1':'0');
+    rtEl('rtSound').textContent=RT.sound?'🔊':'🔇';if(RT.sound)rtBeep(false);};
+  if('Notification' in window&&Notification.permission==='granted')rtEl('rtBell').textContent='🔔 On';
+  document.addEventListener('keydown',e=>{
+    if(e.key==='/'&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)){
+      e.preventDefault();const s=rtEl(window.rtAdapter.searchId);if(s)s.focus();}
+    if(e.key==='Escape'){const m=rtEl('modalRoot');if(m)m.innerHTML='';rtHideSearch();}
+  });
+  const si=rtEl(window.rtAdapter.searchId);
+  if(si){let deb;si.addEventListener('input',()=>{clearTimeout(deb);
+    deb=setTimeout(()=>rtSearch(si.value.trim()),350);});}
+}
+function rtSetStatus(on){
+  RT.connected=on;const el=rtEl('rtLive');if(!el)return;
+  el.textContent=on?'● Live':'● Reconnecting…';el.className='badge '+(on?'':'amber');
+  const ls=rtEl('liveStatus');if(ls)ls.textContent=on?'Live · real-time connected':'Reconnecting…';
+}
+function rtConnect(){
+  const tok=window.rtAdapter.token();if(!tok)return;
+  if(RT.es)RT.es.close();
+  const es=new EventSource('/api/events?token='+encodeURIComponent(tok));RT.es=es;
+  es.addEventListener('connected',()=>{RT.retry=1000;rtSetStatus(true);rtStopPoll();});
+  ['guest_message','ai_typing','ai_reply','ai_error','radar_alert','manual_reply',
+   'pause_changed','alert_resolved','business_updated','guest_updated'].forEach(t=>
+    es.addEventListener(t,e=>{try{rtHandle(JSON.parse(e.data));}catch(_){}}));
+  es.onerror=()=>{rtSetStatus(false);es.close();rtStartPoll();
+    setTimeout(()=>{if(window.rtAdapter.token())rtConnect();},RT.retry);
+    RT.retry=Math.min(RT.retry*2,15000);};
+}
+function rtStartPoll(){if(RT.poll)return;
+  RT.poll=setInterval(()=>window.rtAdapter.softRefresh(),5000);}
+function rtStopPoll(){if(RT.poll){clearInterval(RT.poll);RT.poll=null;}}
+function rtInit(){rtControls();rtConnect();window.rtAdapter.updateBadges();}
+function rtAskNotify(){
+  if(!('Notification' in window)){toast('Browser notifications not supported here',true);return;}
+  Notification.requestPermission().then(p=>{
+    rtEl('rtBell').textContent=p==='granted'?'🔔 On':'🔔 Notify';
+    toast(p==='granted'?'Notifications enabled 🔔':'Notifications not allowed — check browser site settings',p!=='granted');
+    if(p==='granted')rtNotify('ServeWisely','You will now get guest message and Radar alerts here.',null);
+  });
+}
+function rtNotify(title,body,openFn){
+  if(!('Notification' in window)||Notification.permission!=='granted')return;
+  try{const n=new Notification(title,{body,tag:'servewisely-'+title});
+    n.onclick=()=>{window.focus();if(openFn)openFn();n.close();};}catch(_){}
+}
+function rtBeep(urgent){
+  if(!RT.sound)return;
+  try{RT.audio=RT.audio||new(window.AudioContext||window.webkitAudioContext)();
+    const ctx=RT.audio;if(ctx.state==='suspended')ctx.resume();
+    const notes=urgent?[880,880,1174]:[784,1046];
+    notes.forEach((f,i)=>{const o=ctx.createOscillator(),g=ctx.createGain();
+      o.frequency.value=f;o.type='sine';g.gain.setValueAtTime(.12,ctx.currentTime+i*.16);
+      g.gain.exponentialRampToValueAtTime(.001,ctx.currentTime+i*.16+.22);
+      o.connect(g).connect(ctx.destination);o.start(ctx.currentTime+i*.16);
+      o.stop(ctx.currentTime+i*.16+.24);});
+  }catch(_){}
+}
+function rtToast(title,body,openFn,urgent){
+  let wrap=rtEl('rtToasts');
+  if(!wrap){wrap=document.createElement('div');wrap.id='rtToasts';
+    wrap.style.cssText='position:fixed;top:18px;right:18px;z-index:200;display:flex;flex-direction:column;gap:10px;max-width:min(360px,92vw)';
+    document.body.appendChild(wrap);}
+  const t=document.createElement('div');
+  t.style.cssText='background:'+(urgent?'#4a1719':'#0d2b22')+';border:1px solid '+(urgent?'#f0524f':'#14d3a2')+
+    ';color:#fff;padding:13px 15px;border-radius:13px;cursor:pointer;box-shadow:0 16px 44px rgba(0,0,0,.5);animation:in .25s';
+  t.innerHTML='<b>'+esc(title)+'</b><div style="opacity:.88;font-size:13.5px;margin-top:3px">'+esc(body)+'</div>';
+  t.onclick=()=>{t.remove();if(openFn)openFn();};
+  wrap.appendChild(t);setTimeout(()=>t.remove(),urgent?12000:7000);
+}
+function rtTitleBadge(n){
+  document.title=(n>0?'('+n+') ':'')+RT.baseTitle;
+  try{const c=document.createElement('canvas');c.width=c.height=64;const x=c.getContext('2d');
+    x.fillStyle='#0fb98c';x.beginPath();x.arc(32,32,30,0,7);x.fill();
+    x.fillStyle='#04241b';x.font='bold 34px Arial';x.textAlign='center';x.textBaseline='middle';
+    x.fillText(n>0?String(Math.min(n,99)):'S',32,34);
+    let l=document.querySelector('link[rel=icon]');if(!l){l=document.createElement('link');l.rel='icon';document.head.appendChild(l);}
+    l.href=c.toDataURL();}catch(_){}
+}
+function rtNearBottom(th){return th.scrollHeight-th.scrollTop-th.clientHeight<140;}
+function rtAppendBubble(role,text,meta,mid){
+  const th=rtEl('thread');if(!th)return false;
+  if(mid&&th.querySelector('[data-mid="'+mid+'"]'))return true;
+  const near=rtNearBottom(th);
+  const d=document.createElement('div');d.className='bubble '+role;
+  if(mid)d.dataset.mid=mid;
+  d.innerHTML=esc(text)+'<small>'+esc(meta||'')+'</small>';
+  const clear=th.querySelector('div[style*="clear"]');
+  if(clear)th.insertBefore(d,clear);else th.appendChild(d);
+  if(near)th.scrollTop=th.scrollHeight;else rtNewPill(th);
+  return true;
+}
+function rtNewPill(th){
+  if(rtEl('rtNewPill'))return;
+  const p=document.createElement('button');p.id='rtNewPill';p.textContent='New messages ↓';
+  p.className='btn sm';p.style.cssText='position:sticky;bottom:10px;float:right;z-index:5';
+  p.onclick=()=>{th.scrollTop=th.scrollHeight;p.remove();};
+  th.appendChild(p);
+}
+function rtTyping(show){
+  const th=rtEl('thread');if(!th)return;
+  let t=rtEl('rtTyping');
+  if(show&&!t){t=document.createElement('div');t.id='rtTyping';t.className='bubble assistant';
+    t.innerHTML='<i>ServeWisely AI is replying…</i>';th.appendChild(t);th.scrollTop=th.scrollHeight;}
+  if(!show&&t)t.remove();
+}
+async function rtHandle(evt){
+  const a=window.rtAdapter,d=evt.data||{},bid=evt.business_id,guest=d.guest;
+  const open=guest&&a.isOpen(bid,guest);
+  const openFn=guest?()=>a.openGuest(bid,guest):null;
+  if(evt.type==='guest_message'){
+    if(open){rtAppendBubble('user',d.text,'Guest · just now',d.message_id);a.markRead(bid,guest);}
+    else{rtToast('💬 New guest message'+(d.business_name?' · '+d.business_name:''),'+'+guest+': '+d.text,openFn,false);
+      rtNotify('New guest message','+'+guest+': '+d.text,openFn);rtBeep(false);}
+  }
+  if(evt.type==='ai_typing'&&open)rtTyping(true);
+  if(evt.type==='ai_error')rtTyping(false);
+  if(evt.type==='ai_reply'){rtTyping(false);
+    if(open)rtAppendBubble('assistant',d.text,'ServeWisely AI · '+(d.risk!=null?d.risk+'% risk · ':'')+'just now ✓✓',d.message_id);}
+  if(evt.type==='manual_reply'&&open&&d.by!==a.by)
+    rtAppendBubble('manual',d.text,'Manual reply · just now ✓✓',d.message_id);
+  if(evt.type==='radar_alert'){
+    const urgent=(d.risk||0)>=85;
+    rtToast((urgent?'🚨 Critical Radar alert ':'⚠️ Radar alert ')+d.risk+'% risk',
+      (d.issue||'Guest unhappy')+' — +'+guest+': “'+d.text+'”',openFn,urgent);
+    rtNotify('Radar alert '+d.risk+'% risk',(d.issue||'')+' +'+guest+': '+d.text,openFn);
+    rtBeep(urgent);
+  }
+  if(evt.type==='pause_changed'&&open)a.onPause(d.paused);
+  await a.softRefresh();
+  a.updateBadges();
+}
+function rtHideSearch(){const el=rtEl('rtSearchResults');if(el)el.remove();}
+async function rtSearch(q){
+  rtHideSearch();if(!q||q.length<2)return;
+  try{const rows=await api(window.rtAdapter.apiBase+'/search?q='+encodeURIComponent(q));
+    if(!rows.length)return;
+    const box=document.createElement('div');box.id='rtSearchResults';
+    box.style.cssText='position:fixed;top:76px;right:22px;z-index:150;width:min(430px,94vw);max-height:60vh;overflow:auto;background:var(--panel,#111a2e);border:1px solid var(--line,#223254);border-radius:14px;padding:10px;box-shadow:0 24px 60px rgba(0,0,0,.55)';
+    box.innerHTML='<b style="padding:4px 8px;display:block">Message search</b>'+rows.slice(0,20).map(r=>
+      '<div class="guest" data-bid="'+r.business_id+'" data-guest="'+esc(r.guest_number)+'">'+
+      '<div class="meta"><div class="name">+'+esc(r.guest_number)+(r.business_name?' · '+esc(r.business_name):'')+'</div>'+
+      '<div class="last">'+esc(r.role)+': '+esc(r.text)+'</div></div>'+
+      '<span class="when">'+fmtTime(r.created_at)+'</span></div>').join('');
+    document.body.appendChild(box);
+    box.querySelectorAll('.guest').forEach(el=>el.onclick=()=>{
+      rtHideSearch();window.rtAdapter.openGuest(+el.dataset.bid,el.dataset.guest);});
+  }catch(_){}
+}
+async function rtGuestPanel(bid,guest){
+  const host=rtEl('threadCard');if(!host)return;
+  let panel=rtEl('rtGuestPanel');
+  if(!panel){panel=document.createElement('div');panel.id='rtGuestPanel';
+    panel.style.cssText='margin-top:14px;border-top:1px solid var(--line,#223254);padding-top:14px';
+    host.appendChild(panel);}
+  try{const g=await api(window.rtAdapter.apiBase+'/guest?guest='+encodeURIComponent(guest)+
+      (window.rtAdapter.isAdmin?'&business_id='+bid:''));
+    panel.innerHTML='<b>Guest profile</b> '+(g.vip?'⭐ VIP':'')+
+     '<div style="color:var(--muted,#93a4c4);font-size:13px;margin:6px 0">'+
+     g.total_messages+' messages · first seen '+(g.first_seen?fmtTime(g.first_seen):'—')+
+     ' · avg risk '+g.avg_risk+'% · max '+(g.max_risk??'—')+'%'+
+     (g.last_issue?' · last issue: '+esc(g.last_issue):'')+'</div>'+
+     '<div class="row"><a class="btn ghost sm" target="_blank" rel="noopener" href="https://wa.me/'+esc(guest)+'">Open in WhatsApp</a>'+
+     '<button class="btn ghost sm" onclick="navigator.clipboard&&navigator.clipboard.writeText(\'+'+esc(guest)+'\');toast(\'Number copied\')">Copy number</button>'+
+     '<button class="btn ghost sm" id="rtExport">⬇ Export chat</button></div>'+
+     '<div class="grid2" style="margin-top:12px"><div><label>Guest name</label><input id="gp_name" value="'+esc(g.name||'')+'"></div>'+
+     '<div><label>Tags (comma separated)</label><input id="gp_tags" value="'+esc(g.tags||'')+'" placeholder="regular, allergy: nuts"></div></div>'+
+     '<label style="margin-top:10px">Notes</label><textarea id="gp_notes" rows="2">'+esc(g.notes||'')+'</textarea>'+
+     '<label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" id="gp_vip" style="width:auto" '+(g.vip?'checked':'')+'> ⭐ VIP guest</label>'+
+     '<button class="btn sm" id="gp_save" style="margin-top:8px">Save guest profile</button>';
+    rtEl('gp_save').onclick=async()=>{
+      await api(window.rtAdapter.apiBase+'/guest/update',{method:'POST',body:JSON.stringify(
+        {business_id:bid,guest,name:rtEl('gp_name').value,tags:rtEl('gp_tags').value,
+         notes:rtEl('gp_notes').value,vip:rtEl('gp_vip').checked})});
+      toast('Guest profile saved');window.rtAdapter.softRefresh();};
+    rtEl('rtExport').onclick=async()=>{
+      const r=await fetch(window.rtAdapter.apiBase+'/thread/export?guest='+encodeURIComponent(guest)+
+        (window.rtAdapter.isAdmin?'&business_id='+bid:''),
+        {headers:window.rtAdapter.authHeaders()});
+      const blob=await r.blob();const a=document.createElement('a');
+      a.href=URL.createObjectURL(blob);a.download='servewisely-chat-'+guest+'.txt';a.click();};
+  }catch(e){panel.innerHTML='<span style="color:var(--muted)">Guest profile unavailable</span>';}
+}
+
+
+window.rtAdapter={isAdmin:true,by:'admin',apiBase:'/admin/api',searchId:'globalSearch',
+ token:()=>ADMIN_TOKEN,
+ authHeaders:()=>({'X-Admin-Password':PW,'Authorization':'Bearer '+ADMIN_TOKEN}),
+ isOpen:(bid,guest)=>!!(current&&current.bid===bid&&current.guest===guest&&view==='conversations'),
+ openGuest:(bid,guest)=>{show('conversations');openThread(bid,guest);},
+ markRead:async(bid,guest)=>{try{await api('/admin/api/mark-read',{method:'POST',body:JSON.stringify({business_id:bid,guest})});
+   const c=convs.find(x=>x.business_id===bid&&x.guest_number===guest);if(c)c.unread=0;
+   renderConversations();window.rtAdapter.updateBadges();}catch(_){}},
+ onPause:p=>{if(current)current.paused=p;const b=$('pauseBtn');if(b)b.textContent=p?'▶ Resume AI':'⏸ Pause AI 24h';},
+ updateBadges:()=>{const n=convs.reduce((a,c)=>a+(c.unread||0),0);rtTitleBadge(n);
+   let el=$('convCount');if(!el){const btn=document.querySelector('nav button[data-view="conversations"]');
+     if(btn){el=document.createElement('span');el.id='convCount';el.className='count hidden';btn.appendChild(el);}}
+   if(el){el.textContent=n;el.classList.toggle('hidden',!n);}},
+ softRefresh:async()=>{try{const bp=bizParam();
+   [stats,businesses,convs,alerts]=await Promise.all([api('/admin/api/stats'+bp),
+     api('/admin/api/businesses'),api('/admin/api/conversations'+bp),api('/admin/api/alerts'+bp)]);
+   const ac=$('alertCount');if(ac){ac.textContent=stats.unresolved_alerts;
+     ac.classList.toggle('hidden',!stats.unresolved_alerts);}
+   if(view==='overview')renderOverview();
+   else if(view==='businesses'&&!$('modalRoot').innerHTML)renderBusinesses();
+   else if(view==='conversations')renderConversations();
+   else if(view==='alerts')renderAlerts();
+  }catch(_){}}};
+const _enter=enter;
+enter=async function(){_enter();
+  if(!ADMIN_TOKEN&&PW){try{const r=await fetch('/admin/api/login',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({password:PW})});
+    const d=await r.json().catch(()=>({}));if(d.token){ADMIN_TOKEN=d.token;
+      localStorage.setItem('sw_admin_token',ADMIN_TOKEN);}}catch(_){}}
+  rtInit();};
+const _openThread=openThread;
+openThread=async function(bid,guest){await _openThread(bid,guest);
+  window.rtAdapter.markRead(bid,guest);rtGuestPanel(bid,guest);};
+
 </script></body></html>
 """
 
@@ -1827,7 +2303,8 @@ function renderConvList(){
     <div class="guest ${current&&current.guest===c.guest_number?'sel':''}" tabindex="0"
       onclick="openGuest('${c.guest_number}')" onkeydown="if(event.key==='Enter')openGuest('${c.guest_number}')">
       <div class="avatar">${esc(c.guest_number.slice(-2))}${c.needs_attention?'<span class="unread"></span>':''}</div>
-      <div class="meta"><div class="name">+${esc(c.guest_number)} ${riskBadge(c.latest_risk)}
+      <div class="meta"><div class="name">${c.vip?'⭐ ':''}${c.guest_name?esc(c.guest_name)+' · ':''}+${esc(c.guest_number)} ${riskBadge(c.latest_risk)}
+        ${c.unread?`<span class="badge red">${c.unread} new</span>`:''}
         ${c.paused?'<span class="badge off">AI paused</span>':''}</div>
       <div class="last">${c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: '}${esc(c.last_text)}</div></div>
       <span class="when">${fmtTime(c.last_at)}</span></div>`).join('')
@@ -1845,7 +2322,7 @@ async function openGuest(guest){
 function drawThread(){
   if(!current)return;
   const bubbles=threadRows.map(m=>`<div class="bubble ${esc(m.role)}">${esc(m.text)}
-    <small>${m.role==='user'?'Guest':m.role==='manual'?'You (manual)':'ServeWisely AI'} · ${fmtTime(m.created_at)}${m.risk!=null?' · '+m.risk+'% risk':''}</small></div>`).join('')
+    <small>${m.role==='user'?'Guest':m.role==='manual'?'You (manual)':'ServeWisely AI'} · ${fmtTime(m.created_at)}${m.risk!=null?' · '+m.risk+'% risk':''}${m.role!=='user'?' ✓✓':''}</small></div>`).join('')
     ||'<div class="empty">No messages yet.</div>';
   $('threadCard').innerHTML=`
     <div class="row" style="justify-content:space-between">
@@ -1933,13 +2410,15 @@ function renderProfile(){
     <textarea id="p_menu" rows="4">${esc(b.menu||'')}</textarea>
     <label style="margin-top:12px">Policies / offers</label>
     <textarea id="p_policies" rows="3">${esc(b.policies||'')}</textarea>
+    <label style="margin-top:12px">My quick replies (one per line — shown as buttons in Inbox)</label>
+    <textarea id="p_quick_replies" rows="3" placeholder="Your table is ready!\nDelivery is on the way.">${esc(b.quick_replies||'')}</textarea>
     <div class="row" style="justify-content:flex-end;margin-top:18px">
       <button class="btn" onclick="saveProfile()">Save profile</button></div>
     <p style="color:var(--muted);font-size:13px">Your WhatsApp number connection is managed by ServeWisely and cannot be changed here.</p>
   </div>`;
 }
 async function saveProfile(){
-  const d={};['name','type','location','hours','manager_number','tone','menu','policies']
+  const d={};['name','type','location','hours','manager_number','tone','menu','policies','quick_replies']
     .forEach(f=>d[f]=$('p_'+f).value.trim());
   if(!d.name){toast('Business name is required',true);return;}
   d.ai_enabled=$('p_ai_enabled').value==='1';
@@ -1968,12 +2447,246 @@ async function changePassword(){
 setInterval(()=>{if(!TOKEN||$('shell').classList.contains('hidden'))return;
   const tag=document.activeElement&&document.activeElement.tagName;
   if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return;
+  if(window.RT&&RT.connected)return;
   loadAll();},30000);
 if(TOKEN){enter().catch(()=>{TOKEN='';localStorage.removeItem('sw_portal_token');});}
+
+/* ===== ServeWisely v5 real-time engine (SSE + notifications) ===== */
+const RT={es:null,connected:false,retry:1000,poll:null,sound:localStorage.getItem('sw_sound')!=='0',
+  audio:null,baseTitle:document.title,seen:new Set()};
+function rtEl(id){return document.getElementById(id);}
+function rtControls(){
+  if(rtEl('rtBar'))return;
+  const bar=document.createElement('span');bar.id='rtBar';bar.style.cssText='display:inline-flex;gap:8px;align-items:center;margin-left:8px';
+  bar.innerHTML='<span id="rtLive" class="badge grey" title="Real-time connection">● Connecting…</span>'+
+   '<button class="btn ghost sm" id="rtBell" title="Enable browser notifications">🔔 Notify</button>'+
+   '<button class="btn ghost sm" id="rtSound" title="Toggle sound alerts">'+(RT.sound?'🔊':'🔇')+'</button>';
+  const host=document.querySelector('.topbar');if(host)host.appendChild(bar);
+  rtEl('rtBell').onclick=rtAskNotify;
+  rtEl('rtSound').onclick=()=>{RT.sound=!RT.sound;localStorage.setItem('sw_sound',RT.sound?'1':'0');
+    rtEl('rtSound').textContent=RT.sound?'🔊':'🔇';if(RT.sound)rtBeep(false);};
+  if('Notification' in window&&Notification.permission==='granted')rtEl('rtBell').textContent='🔔 On';
+  document.addEventListener('keydown',e=>{
+    if(e.key==='/'&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)){
+      e.preventDefault();const s=rtEl(window.rtAdapter.searchId);if(s)s.focus();}
+    if(e.key==='Escape'){const m=rtEl('modalRoot');if(m)m.innerHTML='';rtHideSearch();}
+  });
+  const si=rtEl(window.rtAdapter.searchId);
+  if(si){let deb;si.addEventListener('input',()=>{clearTimeout(deb);
+    deb=setTimeout(()=>rtSearch(si.value.trim()),350);});}
+}
+function rtSetStatus(on){
+  RT.connected=on;const el=rtEl('rtLive');if(!el)return;
+  el.textContent=on?'● Live':'● Reconnecting…';el.className='badge '+(on?'':'amber');
+  const ls=rtEl('liveStatus');if(ls)ls.textContent=on?'Live · real-time connected':'Reconnecting…';
+}
+function rtConnect(){
+  const tok=window.rtAdapter.token();if(!tok)return;
+  if(RT.es)RT.es.close();
+  const es=new EventSource('/api/events?token='+encodeURIComponent(tok));RT.es=es;
+  es.addEventListener('connected',()=>{RT.retry=1000;rtSetStatus(true);rtStopPoll();});
+  ['guest_message','ai_typing','ai_reply','ai_error','radar_alert','manual_reply',
+   'pause_changed','alert_resolved','business_updated','guest_updated'].forEach(t=>
+    es.addEventListener(t,e=>{try{rtHandle(JSON.parse(e.data));}catch(_){}}));
+  es.onerror=()=>{rtSetStatus(false);es.close();rtStartPoll();
+    setTimeout(()=>{if(window.rtAdapter.token())rtConnect();},RT.retry);
+    RT.retry=Math.min(RT.retry*2,15000);};
+}
+function rtStartPoll(){if(RT.poll)return;
+  RT.poll=setInterval(()=>window.rtAdapter.softRefresh(),5000);}
+function rtStopPoll(){if(RT.poll){clearInterval(RT.poll);RT.poll=null;}}
+function rtInit(){rtControls();rtConnect();window.rtAdapter.updateBadges();}
+function rtAskNotify(){
+  if(!('Notification' in window)){toast('Browser notifications not supported here',true);return;}
+  Notification.requestPermission().then(p=>{
+    rtEl('rtBell').textContent=p==='granted'?'🔔 On':'🔔 Notify';
+    toast(p==='granted'?'Notifications enabled 🔔':'Notifications not allowed — check browser site settings',p!=='granted');
+    if(p==='granted')rtNotify('ServeWisely','You will now get guest message and Radar alerts here.',null);
+  });
+}
+function rtNotify(title,body,openFn){
+  if(!('Notification' in window)||Notification.permission!=='granted')return;
+  try{const n=new Notification(title,{body,tag:'servewisely-'+title});
+    n.onclick=()=>{window.focus();if(openFn)openFn();n.close();};}catch(_){}
+}
+function rtBeep(urgent){
+  if(!RT.sound)return;
+  try{RT.audio=RT.audio||new(window.AudioContext||window.webkitAudioContext)();
+    const ctx=RT.audio;if(ctx.state==='suspended')ctx.resume();
+    const notes=urgent?[880,880,1174]:[784,1046];
+    notes.forEach((f,i)=>{const o=ctx.createOscillator(),g=ctx.createGain();
+      o.frequency.value=f;o.type='sine';g.gain.setValueAtTime(.12,ctx.currentTime+i*.16);
+      g.gain.exponentialRampToValueAtTime(.001,ctx.currentTime+i*.16+.22);
+      o.connect(g).connect(ctx.destination);o.start(ctx.currentTime+i*.16);
+      o.stop(ctx.currentTime+i*.16+.24);});
+  }catch(_){}
+}
+function rtToast(title,body,openFn,urgent){
+  let wrap=rtEl('rtToasts');
+  if(!wrap){wrap=document.createElement('div');wrap.id='rtToasts';
+    wrap.style.cssText='position:fixed;top:18px;right:18px;z-index:200;display:flex;flex-direction:column;gap:10px;max-width:min(360px,92vw)';
+    document.body.appendChild(wrap);}
+  const t=document.createElement('div');
+  t.style.cssText='background:'+(urgent?'#4a1719':'#0d2b22')+';border:1px solid '+(urgent?'#f0524f':'#14d3a2')+
+    ';color:#fff;padding:13px 15px;border-radius:13px;cursor:pointer;box-shadow:0 16px 44px rgba(0,0,0,.5);animation:in .25s';
+  t.innerHTML='<b>'+esc(title)+'</b><div style="opacity:.88;font-size:13.5px;margin-top:3px">'+esc(body)+'</div>';
+  t.onclick=()=>{t.remove();if(openFn)openFn();};
+  wrap.appendChild(t);setTimeout(()=>t.remove(),urgent?12000:7000);
+}
+function rtTitleBadge(n){
+  document.title=(n>0?'('+n+') ':'')+RT.baseTitle;
+  try{const c=document.createElement('canvas');c.width=c.height=64;const x=c.getContext('2d');
+    x.fillStyle='#0fb98c';x.beginPath();x.arc(32,32,30,0,7);x.fill();
+    x.fillStyle='#04241b';x.font='bold 34px Arial';x.textAlign='center';x.textBaseline='middle';
+    x.fillText(n>0?String(Math.min(n,99)):'S',32,34);
+    let l=document.querySelector('link[rel=icon]');if(!l){l=document.createElement('link');l.rel='icon';document.head.appendChild(l);}
+    l.href=c.toDataURL();}catch(_){}
+}
+function rtNearBottom(th){return th.scrollHeight-th.scrollTop-th.clientHeight<140;}
+function rtAppendBubble(role,text,meta,mid){
+  const th=rtEl('thread');if(!th)return false;
+  if(mid&&th.querySelector('[data-mid="'+mid+'"]'))return true;
+  const near=rtNearBottom(th);
+  const d=document.createElement('div');d.className='bubble '+role;
+  if(mid)d.dataset.mid=mid;
+  d.innerHTML=esc(text)+'<small>'+esc(meta||'')+'</small>';
+  const clear=th.querySelector('div[style*="clear"]');
+  if(clear)th.insertBefore(d,clear);else th.appendChild(d);
+  if(near)th.scrollTop=th.scrollHeight;else rtNewPill(th);
+  return true;
+}
+function rtNewPill(th){
+  if(rtEl('rtNewPill'))return;
+  const p=document.createElement('button');p.id='rtNewPill';p.textContent='New messages ↓';
+  p.className='btn sm';p.style.cssText='position:sticky;bottom:10px;float:right;z-index:5';
+  p.onclick=()=>{th.scrollTop=th.scrollHeight;p.remove();};
+  th.appendChild(p);
+}
+function rtTyping(show){
+  const th=rtEl('thread');if(!th)return;
+  let t=rtEl('rtTyping');
+  if(show&&!t){t=document.createElement('div');t.id='rtTyping';t.className='bubble assistant';
+    t.innerHTML='<i>ServeWisely AI is replying…</i>';th.appendChild(t);th.scrollTop=th.scrollHeight;}
+  if(!show&&t)t.remove();
+}
+async function rtHandle(evt){
+  const a=window.rtAdapter,d=evt.data||{},bid=evt.business_id,guest=d.guest;
+  const open=guest&&a.isOpen(bid,guest);
+  const openFn=guest?()=>a.openGuest(bid,guest):null;
+  if(evt.type==='guest_message'){
+    if(open){rtAppendBubble('user',d.text,'Guest · just now',d.message_id);a.markRead(bid,guest);}
+    else{rtToast('💬 New guest message'+(d.business_name?' · '+d.business_name:''),'+'+guest+': '+d.text,openFn,false);
+      rtNotify('New guest message','+'+guest+': '+d.text,openFn);rtBeep(false);}
+  }
+  if(evt.type==='ai_typing'&&open)rtTyping(true);
+  if(evt.type==='ai_error')rtTyping(false);
+  if(evt.type==='ai_reply'){rtTyping(false);
+    if(open)rtAppendBubble('assistant',d.text,'ServeWisely AI · '+(d.risk!=null?d.risk+'% risk · ':'')+'just now ✓✓',d.message_id);}
+  if(evt.type==='manual_reply'&&open&&d.by!==a.by)
+    rtAppendBubble('manual',d.text,'Manual reply · just now ✓✓',d.message_id);
+  if(evt.type==='radar_alert'){
+    const urgent=(d.risk||0)>=85;
+    rtToast((urgent?'🚨 Critical Radar alert ':'⚠️ Radar alert ')+d.risk+'% risk',
+      (d.issue||'Guest unhappy')+' — +'+guest+': “'+d.text+'”',openFn,urgent);
+    rtNotify('Radar alert '+d.risk+'% risk',(d.issue||'')+' +'+guest+': '+d.text,openFn);
+    rtBeep(urgent);
+  }
+  if(evt.type==='pause_changed'&&open)a.onPause(d.paused);
+  await a.softRefresh();
+  a.updateBadges();
+}
+function rtHideSearch(){const el=rtEl('rtSearchResults');if(el)el.remove();}
+async function rtSearch(q){
+  rtHideSearch();if(!q||q.length<2)return;
+  try{const rows=await api(window.rtAdapter.apiBase+'/search?q='+encodeURIComponent(q));
+    if(!rows.length)return;
+    const box=document.createElement('div');box.id='rtSearchResults';
+    box.style.cssText='position:fixed;top:76px;right:22px;z-index:150;width:min(430px,94vw);max-height:60vh;overflow:auto;background:var(--panel,#111a2e);border:1px solid var(--line,#223254);border-radius:14px;padding:10px;box-shadow:0 24px 60px rgba(0,0,0,.55)';
+    box.innerHTML='<b style="padding:4px 8px;display:block">Message search</b>'+rows.slice(0,20).map(r=>
+      '<div class="guest" data-bid="'+r.business_id+'" data-guest="'+esc(r.guest_number)+'">'+
+      '<div class="meta"><div class="name">+'+esc(r.guest_number)+(r.business_name?' · '+esc(r.business_name):'')+'</div>'+
+      '<div class="last">'+esc(r.role)+': '+esc(r.text)+'</div></div>'+
+      '<span class="when">'+fmtTime(r.created_at)+'</span></div>').join('');
+    document.body.appendChild(box);
+    box.querySelectorAll('.guest').forEach(el=>el.onclick=()=>{
+      rtHideSearch();window.rtAdapter.openGuest(+el.dataset.bid,el.dataset.guest);});
+  }catch(_){}
+}
+async function rtGuestPanel(bid,guest){
+  const host=rtEl('threadCard');if(!host)return;
+  let panel=rtEl('rtGuestPanel');
+  if(!panel){panel=document.createElement('div');panel.id='rtGuestPanel';
+    panel.style.cssText='margin-top:14px;border-top:1px solid var(--line,#223254);padding-top:14px';
+    host.appendChild(panel);}
+  try{const g=await api(window.rtAdapter.apiBase+'/guest?guest='+encodeURIComponent(guest)+
+      (window.rtAdapter.isAdmin?'&business_id='+bid:''));
+    panel.innerHTML='<b>Guest profile</b> '+(g.vip?'⭐ VIP':'')+
+     '<div style="color:var(--muted,#93a4c4);font-size:13px;margin:6px 0">'+
+     g.total_messages+' messages · first seen '+(g.first_seen?fmtTime(g.first_seen):'—')+
+     ' · avg risk '+g.avg_risk+'% · max '+(g.max_risk??'—')+'%'+
+     (g.last_issue?' · last issue: '+esc(g.last_issue):'')+'</div>'+
+     '<div class="row"><a class="btn ghost sm" target="_blank" rel="noopener" href="https://wa.me/'+esc(guest)+'">Open in WhatsApp</a>'+
+     '<button class="btn ghost sm" onclick="navigator.clipboard&&navigator.clipboard.writeText(\'+'+esc(guest)+'\');toast(\'Number copied\')">Copy number</button>'+
+     '<button class="btn ghost sm" id="rtExport">⬇ Export chat</button></div>'+
+     '<div class="grid2" style="margin-top:12px"><div><label>Guest name</label><input id="gp_name" value="'+esc(g.name||'')+'"></div>'+
+     '<div><label>Tags (comma separated)</label><input id="gp_tags" value="'+esc(g.tags||'')+'" placeholder="regular, allergy: nuts"></div></div>'+
+     '<label style="margin-top:10px">Notes</label><textarea id="gp_notes" rows="2">'+esc(g.notes||'')+'</textarea>'+
+     '<label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" id="gp_vip" style="width:auto" '+(g.vip?'checked':'')+'> ⭐ VIP guest</label>'+
+     '<button class="btn sm" id="gp_save" style="margin-top:8px">Save guest profile</button>';
+    rtEl('gp_save').onclick=async()=>{
+      await api(window.rtAdapter.apiBase+'/guest/update',{method:'POST',body:JSON.stringify(
+        {business_id:bid,guest,name:rtEl('gp_name').value,tags:rtEl('gp_tags').value,
+         notes:rtEl('gp_notes').value,vip:rtEl('gp_vip').checked})});
+      toast('Guest profile saved');window.rtAdapter.softRefresh();};
+    rtEl('rtExport').onclick=async()=>{
+      const r=await fetch(window.rtAdapter.apiBase+'/thread/export?guest='+encodeURIComponent(guest)+
+        (window.rtAdapter.isAdmin?'&business_id='+bid:''),
+        {headers:window.rtAdapter.authHeaders()});
+      const blob=await r.blob();const a=document.createElement('a');
+      a.href=URL.createObjectURL(blob);a.download='servewisely-chat-'+guest+'.txt';a.click();};
+  }catch(e){panel.innerHTML='<span style="color:var(--muted)">Guest profile unavailable</span>';}
+}
+
+
+window.rtAdapter={isAdmin:false,by:'portal',apiBase:'/portal/api',searchId:'search',
+ token:()=>TOKEN,
+ authHeaders:()=>({'Authorization':'Bearer '+TOKEN}),
+ isOpen:(bid,guest)=>!!(current&&current.guest===guest&&page==='inbox'),
+ openGuest:(bid,guest)=>openGuest(guest),
+ markRead:async(bid,guest)=>{try{await api('/portal/api/mark-read',{method:'POST',body:JSON.stringify({guest})});
+   const c=convs.find(x=>x.guest_number===guest);if(c)c.unread=0;
+   if($('convList'))renderConvList();window.rtAdapter.updateBadges();}catch(_){}},
+ onPause:p=>{if(current){current.paused=p;drawThread();}},
+ updateBadges:()=>{const n=convs.reduce((a,c)=>a+(c.unread||0),0);rtTitleBadge(n);
+   const el=$('navAttention');if(el){el.textContent=n;el.classList.toggle('hidden',!n);}},
+ softRefresh:async()=>{try{
+   [stats,convs,alerts,profile]=await Promise.all([api('/portal/api/stats'),
+     api('/portal/api/conversations'),api('/portal/api/alerts'),api('/portal/api/profile')]);
+   $('navAlerts').textContent=stats.unresolved_alerts;
+   $('navAlerts').classList.toggle('hidden',!stats.unresolved_alerts);
+   if(page==='overview'||page==='alerts')renderPage();
+   else if(page==='inbox'&&$('convList'))renderConvList();
+  }catch(_){}}};
+const _enter=enter;
+enter=async function(){await _enter();rtInit();};
+const _logout=logout;
+logout=function(silent){if(window.RT&&RT.es)RT.es.close();_logout(silent);};
+const _openGuest=openGuest;
+openGuest=async function(guest){await _openGuest(guest);
+  window.rtAdapter.markRead(null,guest);};
+const _drawThread=drawThread;
+drawThread=function(){_drawThread();if(!current)return;
+  const q=document.querySelector('#threadCard .quick');
+  if(q&&profile&&profile.quick_replies){
+    profile.quick_replies.split('\n').map(x=>x.trim()).filter(Boolean).forEach(t=>{
+      const b=document.createElement('button');b.textContent='⚡ '+t.slice(0,42);
+      b.onclick=()=>quickReply(t);q.appendChild(b);});}
+  rtGuestPanel(null,current.guest);};
+
 </script></body></html>
 """
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v4 on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v5 real-time on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
