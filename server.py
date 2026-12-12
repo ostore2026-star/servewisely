@@ -3071,7 +3071,7 @@ def retry_message(biz, msg):
                 "error_code": err.code, "error": str(err)}
 
 
-APP_VERSION = "29.0"
+APP_VERSION = "30.0"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -4984,11 +4984,13 @@ function rtBeginThread(bid,guest){
   return ++RT.thread.seq;
 }
 function rtSortKey(m){
-  /* Server message id is the ordering truth. Events (evNN) and temp
-     bubbles interleave by timestamp. Never sort a real message by a
-     missing created_at (that sank live SSE bubbles to the top). */
-  const t=m.created_at?new Date(m.created_at).getTime():(m._ts||0);
-  if(typeof m.id==='number')return [t||m.id*1000,m.id];
+  /* v30 stable ordering: a live bubble's client stamp (_ts, set when
+     it first appears) anchors its position forever — the later poll
+     adding server created_at must not move it. Previously confirmed
+     manual/AI/guest SSE bubbles had NO timestamp, sorted as ~id*1000,
+     appeared ABOVE system pills, then jumped down on poll merge. */
+  const t=m._ts||(m.created_at?new Date(m.created_at).getTime():0);
+  if(typeof m.id==='number')return [t||Date.now(),m.id];
   if(typeof m.id==='string'&&m.id.startsWith('ev'))return [t,parseInt(m.id.slice(2))||0];
   return [t||Date.now(),1e15+(m._ts||0)];
 }
@@ -5013,7 +5015,12 @@ function rtUpsertMsg(bid,guest,msg){
   if(id==null)return false;
   const prev=RT.thread.msgs.get(id);
   const changed=rtMsgChanged(prev,msg);
-  RT.thread.msgs.set(id,{...(prev||{}),...rtCleanMsg(msg),id});
+  const clean=rtCleanMsg(msg);
+  /* v30: stamp live bubbles lacking a server timestamp so they sort
+     at the bottom immediately and never jump when poll merges. */
+  if(!clean.created_at&&!clean._ts&&!(prev&&(prev.created_at||prev._ts)))
+    clean._ts=Date.now()+((RT._ord=((RT._ord||0)+1)%1000))/1000;
+  RT.thread.msgs.set(id,{...(prev||{}),...clean,id});
   RT.lastMergeChanged=changed;
   if(changed)rtRenderThread(); /* identical re-delivery: zero DOM work, no blink */
   return true;
@@ -5265,16 +5272,20 @@ async function rtOptimisticSend(bid,guest,text,sendFn,tempId){
   RT.pinBottomUntil=Date.now()+8000;RT.threadNearBottom=true;
   rtUpsertMsg(bid,guest,{id:tid,role:'manual',text,_status:'sending',_ts:Date.now()});
   const _th=rtEl('thread');if(_th)requestAnimationFrame(()=>{_th.scrollTop=_th.scrollHeight;});
+  const tempTs=(RT.thread.msgs.get(tid)||{})._ts||Date.now();
   try{
     const res=await sendFn(text);
-    RT.thread.msgs.delete(tid);
     if(res&&res.message_id!=null){
-      rtUpsertMsg(bid,guest,{id:res.message_id,role:'manual',text,
+      /* v30: confirmed bubble inherits the optimistic stamp and
+         replaces it in the same synchronous step — same position,
+         no up-then-down jump. */
+      rtUpsertMsg(bid,guest,{id:res.message_id,role:'manual',text,_ts:tempTs,
         status:res.status||'sent',_status:res.status||'sent',
         error_code:res.error_code,error_message:res.error});
+      RT.thread.msgs.delete(tid);rtRenderThread();
       if(res.status==='failed'){toast('WhatsApp delivery failed: '+(res.error||'unknown error'),true);
         rtCheckToken();return false;}
-    }else rtRenderThread();
+    }else{RT.thread.msgs.delete(tid);rtRenderThread();}
     return true;
   }catch(e){
     const m=RT.thread.msgs.get(tid);
@@ -5342,11 +5353,14 @@ async function rtHandle(evt){
   if(evt.type==='manager_alert_failed')
     toast('⚠ Manager Radar alert could not be delivered: '+(d.error_message||''),true);
   if(evt.type==='manual_reply'&&open){
-    /* Dedupe optimistic temp bubble with same text (own send echo). */
+    /* Dedupe optimistic temp bubble with same text (own send echo).
+       v30: confirmed echo inherits the temp stamp — same position. */
+    let echoTs=0;
     for(const [id,m] of RT.thread.msgs)
-      if(typeof id==='string'&&m.role==='manual'&&m.text===d.text&&m._status!=='failed')
-        RT.thread.msgs.delete(id);
-    rtUpsertMsg(bid,guest,{id:d.message_id,role:'manual',text:d.text,status:d.status||'sending',_status:d.status||'sending'});
+      if(typeof id==='string'&&m.role==='manual'&&m.text===d.text&&m._status!=='failed'){
+        echoTs=m._ts||echoTs;RT.thread.msgs.delete(id);}
+    rtUpsertMsg(bid,guest,{id:d.message_id,role:'manual',text:d.text,
+      _ts:echoTs||undefined,status:d.status||'sending',_status:d.status||'sending'});
   }
   if(evt.type==='radar_alert'){
     rtAnalyzing(false);
@@ -6940,11 +6954,13 @@ function rtBeginThread(bid,guest){
   return ++RT.thread.seq;
 }
 function rtSortKey(m){
-  /* Server message id is the ordering truth. Events (evNN) and temp
-     bubbles interleave by timestamp. Never sort a real message by a
-     missing created_at (that sank live SSE bubbles to the top). */
-  const t=m.created_at?new Date(m.created_at).getTime():(m._ts||0);
-  if(typeof m.id==='number')return [t||m.id*1000,m.id];
+  /* v30 stable ordering: a live bubble's client stamp (_ts, set when
+     it first appears) anchors its position forever — the later poll
+     adding server created_at must not move it. Previously confirmed
+     manual/AI/guest SSE bubbles had NO timestamp, sorted as ~id*1000,
+     appeared ABOVE system pills, then jumped down on poll merge. */
+  const t=m._ts||(m.created_at?new Date(m.created_at).getTime():0);
+  if(typeof m.id==='number')return [t||Date.now(),m.id];
   if(typeof m.id==='string'&&m.id.startsWith('ev'))return [t,parseInt(m.id.slice(2))||0];
   return [t||Date.now(),1e15+(m._ts||0)];
 }
@@ -6969,7 +6985,12 @@ function rtUpsertMsg(bid,guest,msg){
   if(id==null)return false;
   const prev=RT.thread.msgs.get(id);
   const changed=rtMsgChanged(prev,msg);
-  RT.thread.msgs.set(id,{...(prev||{}),...rtCleanMsg(msg),id});
+  const clean=rtCleanMsg(msg);
+  /* v30: stamp live bubbles lacking a server timestamp so they sort
+     at the bottom immediately and never jump when poll merges. */
+  if(!clean.created_at&&!clean._ts&&!(prev&&(prev.created_at||prev._ts)))
+    clean._ts=Date.now()+((RT._ord=((RT._ord||0)+1)%1000))/1000;
+  RT.thread.msgs.set(id,{...(prev||{}),...clean,id});
   RT.lastMergeChanged=changed;
   if(changed)rtRenderThread(); /* identical re-delivery: zero DOM work, no blink */
   return true;
@@ -7221,16 +7242,20 @@ async function rtOptimisticSend(bid,guest,text,sendFn,tempId){
   RT.pinBottomUntil=Date.now()+8000;RT.threadNearBottom=true;
   rtUpsertMsg(bid,guest,{id:tid,role:'manual',text,_status:'sending',_ts:Date.now()});
   const _th=rtEl('thread');if(_th)requestAnimationFrame(()=>{_th.scrollTop=_th.scrollHeight;});
+  const tempTs=(RT.thread.msgs.get(tid)||{})._ts||Date.now();
   try{
     const res=await sendFn(text);
-    RT.thread.msgs.delete(tid);
     if(res&&res.message_id!=null){
-      rtUpsertMsg(bid,guest,{id:res.message_id,role:'manual',text,
+      /* v30: confirmed bubble inherits the optimistic stamp and
+         replaces it in the same synchronous step — same position,
+         no up-then-down jump. */
+      rtUpsertMsg(bid,guest,{id:res.message_id,role:'manual',text,_ts:tempTs,
         status:res.status||'sent',_status:res.status||'sent',
         error_code:res.error_code,error_message:res.error});
+      RT.thread.msgs.delete(tid);rtRenderThread();
       if(res.status==='failed'){toast('WhatsApp delivery failed: '+(res.error||'unknown error'),true);
         rtCheckToken();return false;}
-    }else rtRenderThread();
+    }else{RT.thread.msgs.delete(tid);rtRenderThread();}
     return true;
   }catch(e){
     const m=RT.thread.msgs.get(tid);
@@ -7298,11 +7323,14 @@ async function rtHandle(evt){
   if(evt.type==='manager_alert_failed')
     toast('⚠ Manager Radar alert could not be delivered: '+(d.error_message||''),true);
   if(evt.type==='manual_reply'&&open){
-    /* Dedupe optimistic temp bubble with same text (own send echo). */
+    /* Dedupe optimistic temp bubble with same text (own send echo).
+       v30: confirmed echo inherits the temp stamp — same position. */
+    let echoTs=0;
     for(const [id,m] of RT.thread.msgs)
-      if(typeof id==='string'&&m.role==='manual'&&m.text===d.text&&m._status!=='failed')
-        RT.thread.msgs.delete(id);
-    rtUpsertMsg(bid,guest,{id:d.message_id,role:'manual',text:d.text,status:d.status||'sending',_status:d.status||'sending'});
+      if(typeof id==='string'&&m.role==='manual'&&m.text===d.text&&m._status!=='failed'){
+        echoTs=m._ts||echoTs;RT.thread.msgs.delete(id);}
+    rtUpsertMsg(bid,guest,{id:d.message_id,role:'manual',text:d.text,
+      _ts:echoTs||undefined,status:d.status||'sending',_status:d.status||'sending'});
   }
   if(evt.type==='radar_alert'){
     rtAnalyzing(false);
@@ -8385,11 +8413,26 @@ function ensureAssignHeadBtn(a){
       detailsBtn.parentElement.insertBefore(btn,detailsBtn);
     else{const head=card.querySelector('.row');if(head)head.appendChild(btn);}
   }
+  /* v30: render the chip ONCE in its final form (avatar/initials +
+     first name) and never touch it again unless the assignee actually
+     changes. Previously this set '📌 D' every refreshMeta tick while
+     the v23 decorator rewrote it to avatar+'demo-restaurant', so the
+     tag morphed/flickered between the two forms forever. */
   const name=a&&a.assigned_name?a.assigned_name:'';
-  const initials=name?name.split(/\s+/).map(w=>w[0]).slice(0,2).join('').toUpperCase():'';
-  const label=name?('📌 '+initials):'📌 Unassigned';
-  if(btn.textContent!==label)btn.textContent=label;
+  const sig=(a&&a.assigned_key||'')+'|'+name+'|'+
+    ((a&&a.assigned_avatar)?a.assigned_avatar.length:0)+'|'+
+    ((a&&a.assigned_online)?1:0);
   btn.title=name?('Assigned to '+name+' — open assignment'):'Unassigned — open assignment';
+  if(btn.dataset.assignSig===sig)return;
+  btn.dataset.assignSig=sig;btn.dataset.sw23assign=sig;
+  if(!name){btn.textContent='📌 Unassigned';return;}
+  const initials=name.split(/\s+/).map(w=>w[0]).slice(0,2).join('').toUpperCase();
+  const ava=(a&&a.assigned_avatar)
+    ?'<span class="sw-ava" style="width:20px;height:20px;font-size:9px"><img src="'+esc(a.assigned_avatar)+'" alt=""></span>'
+    :'<span class="sw-ava" style="width:20px;height:20px;font-size:9px;background:'+
+      esc((a&&a.assigned_color)||'#0ea5a4')+'">'+esc(initials)+
+      ((a&&a.assigned_online)?'<span class="sw-dot on"></span>':'')+'</span>';
+  btn.innerHTML=ava+'<span>'+esc(name.split(/\s+/)[0])+'</span>';
 }
 async function refreshMeta(force){
   const guest=openGuest();const card=$('threadCard');
@@ -8517,7 +8560,12 @@ async function decorateConvList(){
     if(tag.dataset.sig!==sig){
       tag.dataset.sig=sig;
       tag.innerHTML=(c.assigned_name?
-          '<span class="tagchip">📌 '+esc(c.assigned_name)+'</span>':
+          '<span class="tagchip">'+(c.assigned_avatar
+            ?'<span class="sw-ava" style="width:18px;height:18px;font-size:8px"><img src="'+esc(c.assigned_avatar)+'" alt=""></span>'
+            :'<span class="sw-ava" style="width:18px;height:18px;font-size:8px;background:'+
+              esc(c.assigned_color||'#0ea5a4')+'">'+
+              esc(c.assigned_name.split(/\s+/).map(w=>w[0]).slice(0,2).join('').toUpperCase())+'</span>')+
+            ' '+esc(c.assigned_name)+'</span>':
           '<span class="tagchip" style="opacity:.65">Unassigned</span>')+
         (c.chat_status==='resolved'?'<span class="tagchip resolved">✅ Resolved</span>':'')+
         ((c.priority==='urgent'||c.priority==='high')?
@@ -10262,7 +10310,12 @@ function paintTags(){
     if(tag.dataset.sig!==sig){
       tag.dataset.sig=sig;
       tag.innerHTML=(c.assigned_name?
-          '<span class="tagchip">📌 '+esc(c.assigned_name)+'</span>':
+          '<span class="tagchip">'+(c.assigned_avatar
+            ?'<span class="sw-ava" style="width:18px;height:18px;font-size:8px"><img src="'+esc(c.assigned_avatar)+'" alt=""></span>'
+            :'<span class="sw-ava" style="width:18px;height:18px;font-size:8px;background:'+
+              esc(c.assigned_color||'#0ea5a4')+'">'+
+              esc(c.assigned_name.split(/\s+/).map(w=>w[0]).slice(0,2).join('').toUpperCase())+'</span>')+
+            ' '+esc(c.assigned_name)+'</span>':
           '<span class="tagchip" style="opacity:.65">Unassigned</span>')+
         (c.chat_status==='resolved'?'<span class="tagchip resolved">✅ Resolved</span>':'')+
         ((c.priority==='urgent'||c.priority==='high')?
@@ -10864,14 +10917,23 @@ function decorateAssign(){
     line.insertBefore(tmp.firstChild,line.firstChild);
   }
   var btn=$('assignHeadBtn');
-  if(btn&&c&&c.assigned_name&&!btn.querySelector('.sw-ava')){
-    var mem2=DIR.byKey[c.assigned_key]||DIR.byName[c.assigned_name]||{};
-    btn.innerHTML='';
-    var t=document.createElement('span');
-    t.innerHTML=avaHTML({name:c.assigned_name,avatar:c.assigned_avatar||mem2.avatar,
-      color:c.assigned_color||mem2.avatar_color,online:c.assigned_online},20);
-    btn.appendChild(t);
-    btn.appendChild(document.createTextNode(' '+c.assigned_name.split(/\s+/)[0]));
+  if(btn&&c&&c.assigned_name){
+    /* v30: signature-guarded — chip already in final form from
+       ensureAssignHeadBtn; rebuild only if assignee/avatar changed. */
+    var bsig=(c.assigned_key||'')+'|'+c.assigned_name+'|'+
+      ((c.assigned_avatar)?c.assigned_avatar.length:0)+'|'+(c.assigned_online?1:0);
+    if(btn.dataset.sw23assign!==bsig){
+      btn.dataset.sw23assign=bsig;btn.dataset.assignSig=bsig;
+      var mem2=DIR.byKey[c.assigned_key]||DIR.byName[c.assigned_name]||{};
+      btn.innerHTML='';
+      var t=document.createElement('span');
+      t.innerHTML=avaHTML({name:c.assigned_name,avatar:c.assigned_avatar||mem2.avatar,
+        color:c.assigned_color||mem2.avatar_color,online:c.assigned_online},20);
+      btn.appendChild(t);
+      var nm=document.createElement('span');
+      nm.textContent=c.assigned_name.split(/\s+/)[0];
+      btn.appendChild(nm);
+    }
   }
 }
 /* ---- decorate: bubbles + system pills ---- */
@@ -10886,17 +10948,8 @@ function decorateBubbles(){
     tmp.innerHTML=avaHTML({name:m[1].trim(),avatar:mem&&mem.avatar,color:mem&&mem.avatar_color},18);
     sm.insertBefore(tmp.firstChild,sm.firstChild);
   });
-  document.querySelectorAll('#thread .sys-pill').forEach(function(pill){
-    if(pill.querySelector('.sw-ava'))return;
-    var hit=null;
-    DIR.members.forEach(function(mem){if(!hit&&pill.textContent.indexOf(mem.name)>=0)hit=mem;});
-    if(!hit)DIR.members.forEach(function(mem){var fn=(mem.name||'').split(/\s+/)[0];
-      if(!hit&&fn&&fn.length>2&&pill.textContent.indexOf(fn)>=0)hit=mem;});
-    if(!hit)return;
-    var tmp=document.createElement('span');
-    tmp.innerHTML=avaHTML({name:hit.name,avatar:hit.avatar,color:hit.avatar_color,online:hit.online},18);
-    pill.insertBefore(tmp.firstChild,pill.firstChild);
-  });
+  /* v30: system pills are plain labels (emoji + text) like before —
+     NO avatar/image inside pills. Bubble author avatars above stay. */
 }
 /* ---- decorate: search hits + alerts ---- */
 function decorateSearchAlerts(){
@@ -11638,7 +11691,13 @@ function rowHTML(c){
   var tagSig=(c.assigned_key||'')+(c.chat_status||c.status||'open')+
     (c.priority||'normal')+(c.last_actor_name||'');
   var tag='<div class="assign-tag" style="margin-top:4px" data-sig="'+esc(tagSig)+'">'+
-    (c.assigned_name?'<span class="tagchip">📌 '+esc(c.assigned_name)+'</span>':
+    (c.assigned_name?'<span class="tagchip">'+
+      (c.assigned_avatar
+        ?'<span class="sw-ava" style="width:18px;height:18px;font-size:8px"><img src="'+esc(c.assigned_avatar)+'" alt=""></span>'
+        :'<span class="sw-ava" style="width:18px;height:18px;font-size:8px;background:'+
+          esc(c.assigned_color||'#0ea5a4')+'">'+
+          esc(c.assigned_name.split(/\s+/).map(function(w){return w[0];}).slice(0,2).join('').toUpperCase())+'</span>')+
+      ' '+esc(c.assigned_name)+'</span>':
       '<span class="tagchip" style="opacity:.65">Unassigned</span>')+
     ((c.chat_status||c.status)==='resolved'?'<span class="tagchip resolved">✅ Resolved</span>':'')+
     ((c.priority==='urgent'||c.priority==='high')?
@@ -11844,8 +11903,8 @@ function paintDebug(resp){
 function ensureBadge(){
   if($('swVersionBadge'))return;
   var b=document.createElement('div');b.id='swVersionBadge';
-  b.textContent='ServeWisely v29 · server filters';
-  b.title='If you do not see v29, the old version is still deployed or cached.';
+  b.textContent='ServeWisely v30 · server filters';
+  b.title='If you do not see v30, the old version is still deployed or cached.';
   document.body.appendChild(b);
 }
 /* ---- wrap core list renders: they paint all chats, we repaint exact
@@ -12133,7 +12192,46 @@ PORTAL_HTML = PORTAL_HTML.replace("</body>", V29_OVERLAY + "</body>")
 
 
 
+# ------------------------------------------------------------ v30 chip/pill/order polish
+# - Assigned header chip renders once in final form (sig-guarded in
+#   ensureAssignHeadBtn + v23 decorator): no morphing/flicker.
+# - Live bubbles carry a client stamp (_ts) so optimistic/confirmed/
+#   SSE messages stay in chronological place; no up-then-down jump.
+# - System pills: plain centered labels (emoji + text), no avatar.
+V30_OVERLAY = r"""
+<style>
+/* v30 assigned chip: stable, no transition ghosting or layout shift */
+#assignHeadBtn{display:inline-flex!important;align-items:center;gap:6px;
+  min-height:32px;white-space:nowrap;transition:none!important}
+#assignHeadBtn .sw-ava{flex:0 0 auto}
+#convList .assign-tag .tagchip{display:inline-flex;align-items:center;gap:5px}
+/* v30 system pills like before: simple centered rounded label */
+#thread .bubble.event{text-align:center}
+#thread .sys-pill{display:inline-block!important;background:rgba(148,163,184,.14);
+  border:1px solid rgba(148,163,184,.22);color:var(--muted,#93a4c4);
+  font-size:12px;font-weight:600;line-height:1.35;padding:4px 12px;
+  border-radius:999px;max-width:min(92%,560px);white-space:normal;
+  overflow-wrap:anywhere;text-align:center}
+#thread .sys-pill .sw-ava{display:none!important}
+</style>
+<script>
+(function(){
+"use strict";
+/* strip any avatar left inside pills by older cached DOM */
+function cleanPills(){
+  document.querySelectorAll('#thread .sys-pill .sw-ava').forEach(function(el){el.remove();});
+}
+cleanPills();
+setInterval(cleanPills,2500);
+window.__swV30={cleanPills:cleanPills,version:'30.0'};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V30_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V30_OVERLAY + "</body>")
+
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v29 (server-side filters, fast chat) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v30 (stable chip, message order, plain pills) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
