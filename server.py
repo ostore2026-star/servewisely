@@ -1462,7 +1462,9 @@ def thread_payload(business_id, guest, since=0, before=0, limit=200):
         msgs = [dict(r) for r in rows]
         events = [dict(r) for r in conn.execute(
             "SELECT * FROM chat_events WHERE business_id=? AND guest_number=? "
+            "AND event_type!='replied' "
             "ORDER BY id DESC LIMIT 200", (business_id, guest)).fetchall()][::-1]
+        events = _coalesce_events(events)
     return {"messages": msgs, "events": events,
             "meta": {"server_count": total, "last_message_id": last,
                      "oldest_id": msgs[0]["id"] if msgs else None,
@@ -1989,13 +1991,27 @@ def maybe_auto_assign(business_id, guest):
     except Exception as exc:
         print("AUTO ASSIGN ERROR:", repr(exc), flush=True)
 
+def _coalesce_events(events):
+    """v21: collapse consecutive identical system pills (same type +
+    detail) so the thread isn't cluttered; full audit remains in
+    chat_events / team activity feed."""
+    out = []
+    for ev in events:
+        if out and out[-1].get("event_type") == ev.get("event_type") \
+                and out[-1].get("detail") == ev.get("detail"):
+            continue
+        out.append(ev)
+    return out
+
 def chat_meta(business_id, guest):
     guest = norm_guest(guest)
     with _db_lock, db() as conn:
         assignment = assignment_view(conn, business_id, guest)
         events = [dict(r) for r in conn.execute(
-            "SELECT * FROM chat_events WHERE business_id=? AND guest_number=? ORDER BY id",
+            "SELECT * FROM chat_events WHERE business_id=? AND guest_number=? "
+            "AND event_type!='replied' ORDER BY id",
             (business_id, guest)).fetchall()]
+        events = _coalesce_events(events)
     return {"assignment": assignment, "events": events,
             "members": list_team(business_id)["members"]}
 
@@ -4163,6 +4179,7 @@ async function rtPollThread(force){
 }
 function rtMergeEvents(bid,guest,events){
   (events||[]).forEach(ev=>{
+    if(ev.event_type==='replied')return; /* v21 pill spam: bubble tag covers it */
     const id='ev'+ev.id;
     if(RT.thread.key!==rtKey(bid,guest))return;
     const prev=RT.thread.msgs.get(id);
@@ -4746,6 +4763,8 @@ async function rtGuestPanel(bid,guest){
   panel=rtEl('rtGuestPanel');
   bid=rtNormBid(bid);const panelKey=rtKey(bid,guest);
   if(RT.panelKey===panelKey&&panel.querySelector('#gp_save')){rtApplyDetails();return;}
+  /* v21: same-guest rebuild deferred while typing/open dropdown in panel */
+  if(RT.panelKey===panelKey&&window.__swInteractBusy&&__swInteractBusy(panel))return;
   rtSavePanelDraft();
   RT.panelKey=panelKey;
   try{const g=await api(window.rtAdapter.apiBase+'/guest?guest='+encodeURIComponent(guest)+
@@ -6123,6 +6142,7 @@ async function rtPollThread(force){
 }
 function rtMergeEvents(bid,guest,events){
   (events||[]).forEach(ev=>{
+    if(ev.event_type==='replied')return; /* v21 pill spam: bubble tag covers it */
     const id='ev'+ev.id;
     if(RT.thread.key!==rtKey(bid,guest))return;
     const prev=RT.thread.msgs.get(id);
@@ -6706,6 +6726,8 @@ async function rtGuestPanel(bid,guest){
   panel=rtEl('rtGuestPanel');
   bid=rtNormBid(bid);const panelKey=rtKey(bid,guest);
   if(RT.panelKey===panelKey&&panel.querySelector('#gp_save')){rtApplyDetails();return;}
+  /* v21: same-guest rebuild deferred while typing/open dropdown in panel */
+  if(RT.panelKey===panelKey&&window.__swInteractBusy&&__swInteractBusy(panel))return;
   rtSavePanelDraft();
   RT.panelKey=panelKey;
   try{const g=await api(window.rtAdapter.apiBase+'/guest?guest='+encodeURIComponent(guest)+
@@ -7711,19 +7733,29 @@ function ensureAssignHeadBtn(a){
 async function refreshMeta(force){
   const guest=openGuest();const card=$('threadCard');
   if(!guest||!card)return;
+  /* v21: never rebuild the assignment card while a dropdown is open or
+     the user is typing in the right column — replacing/moving a
+     <select> node closes its native dropdown instantly. Deferred
+     updates flush on change/blur (see __swInteract) and on the next
+     2.5s tick, since META_SIG is left unchanged here. */
+  if(window.__swInteractBusy&&__swInteractBusy($('guestDetailsCard')))return;
   if(IS_ADMIN&&!BIZ_ID){const sel=$('bizFilter');if(sel&&sel.value)BIZ_ID=+sel.value;}
   let meta;
   try{meta=await api('/chat/meta?guest='+encodeURIComponent(guest)+
       (IS_ADMIN&&BIZ_ID?'&business_id='+BIZ_ID:''));}
   catch(_){return;}
   META=meta;
-  const sig=JSON.stringify([guest,meta.assignment,meta.events.length,
-    meta.events.length?meta.events[meta.events.length-1].id:0,
+  /* v21: event count excluded — a new pill must not rebuild the
+     assignment selects. Only assignment/members changes rebuild. */
+  const sig=JSON.stringify([guest,meta.assignment,
     (meta.members||[]).map(m=>m.assignee_key+m.online).join(',')]);
   /* event pills into thread state (merge-only, signature-guarded) */
   if(window.RT&&RT.thread&&RT.thread.msgs){
     let changed=false;
     meta.events.forEach(ev=>{
+      /* v21: 'replied' pills spam the thread; the bubble already
+         carries the ↩️ author tag. Audit stays in activity feed. */
+      if(ev.event_type==='replied')return;
       const id='ev'+ev.id;
       if(!RT.thread.msgs.has(id)){
         const icons={assigned:'📌',unassigned:'📌',joined:'👤',replied:'↩️',
@@ -7750,6 +7782,9 @@ async function refreshMeta(force){
   const a=meta.assignment||{};
   const meKey=ME&&ME.actor?ME.actor.key:(IS_ADMIN?'admin':null);
   ensureAssignHeadBtn(a);
+  const _act=document.activeElement;
+  const _actId=_act&&bar.contains(_act)?_act.id:null;
+  const _actVal=_actId?_act.value:null;
   bar.innerHTML=
     '<h4>📌 Chat assignment</h4>'+
     '<div><b>Assigned:</b> '+(a.assigned_name?esc(a.assigned_name):'<i>Unassigned</i>')+
@@ -7765,6 +7800,8 @@ async function refreshMeta(force){
     '<div class="assign-actions">'+
     '<button class="btn ghost sm" id="joinBtn">👤 Join chat</button>'+
     '<button class="btn ghost sm" id="noteBtn">📝 Internal note</button></div>';
+  if(_actId){const _n=$(_actId);if(_n){if(_actVal!=null&&_n.value!==_actVal)_n.value=_actVal;
+    try{_n.focus({preventScroll:true});}catch(_){}}}
   const sel=$('assignSel');
   if(sel)sel.onchange=async()=>{try{
       await api('/chat/assign',{method:'POST',body:JSON.stringify(
@@ -7898,9 +7935,9 @@ function decorateComposer(){
   box.dataset.v13='1';
   var wrap=box.parentElement; if(wrap)wrap.style.position='relative';
   var bar=document.createElement('div');bar.className='v13-bar';bar.id='v13ComposerBar';
-  bar.innerHTML='<button type="button" class="btn ghost sm" id="v13EmojiBtn" title="Emoji">😊</button>'+
-    '<button type="button" class="btn ghost sm" title="Media sending is coming soon" disabled>📎</button>'+
-    '<input id="v13ThreadSearch" placeholder="🔎 Search in this chat…" style="flex:1;min-width:140px;padding:7px 10px;border-radius:10px">'+
+  /* v21: emoji lives beside the real 📎 attachment button by the
+     composer; no duplicate "coming soon" media icon up here. */
+  bar.innerHTML='<input id="v13ThreadSearch" placeholder="🔎 Search in this chat…" style="flex:1;min-width:140px;padding:7px 10px;border-radius:10px">'+
     '<span id="v13Count" style="color:var(--muted,#93a4c4);font-size:12px"></span>'+
     '<span id="v13Window" style="font-size:12px"></span>'+
     '<button type="button" class="btn ghost sm" id="v13Pin" title="Pin chat">📌 Pin</button>'+
@@ -8077,6 +8114,8 @@ function buildBar(list){
 }
 function syncControls(){
   var bar=$('v16Filters');if(!bar)return;
+  /* v21: don't touch filter selects while one is open/focused */
+  if(window.__swInteractBusy&&__swInteractBusy(bar))return;
   bar.querySelectorAll('[data-q]').forEach(function(b){
     b.classList.toggle('on',b.dataset.q===F.quick);});
   [['v16View',F.view],['v16Status',F.status],['v16Priority',F.priority],['v16Assignee',F.assignee]]
@@ -8638,6 +8677,9 @@ function ensureHeader(){
 function ensureSlots(){
   var layout=document.querySelector('.chat-layout,.chatwrap');
   if(!layout||!inboxVisible())return;
+  /* v21: moving DOM nodes closes any open native dropdown; defer
+     slot enforcement until the user finishes interacting. */
+  if(window.__swInteractBusy&&__swInteractBusy(document.body))return;
   var listCard=$('convList')?$('convList').closest('.card'):null;
   var thread=$('threadCard');
   var panel=$('guestDetailsCard');
@@ -8828,7 +8870,12 @@ function bannerGuard(){
     (rt.lastSync&&now-new Date(rt.lastSync).getTime()<9000);
   if(ok)b.classList.remove('show');
 }
-function tick(){try{dedupeHeader();fitLayout();ensureRightPanel();bannerGuard();}
+function tick(){try{
+    /* v21: header dedupe / panel populate can move or rebuild nodes;
+       never while a dropdown is open or the user is typing. */
+    if(!(window.__swInteractBusy&&__swInteractBusy(document.body))){
+      dedupeHeader();ensureRightPanel();}
+    fitLayout();bannerGuard();}
   catch(e){console.error('[ServeWisely v19]',e);}}
 setInterval(tick,600);
 window.addEventListener('resize',function(){lastFitH=0;fitLayout();});
@@ -9024,7 +9071,8 @@ function tick(){
     document.body.classList.toggle('sw-inbox',inboxVisible());
     ['v13Filters','assignFilterBar'].forEach(function(id){
       var el=$(id);if(el)el.remove();});
-    if(inboxVisible()&&!curGuest()){
+    if(inboxVisible()&&!curGuest()&&
+       !(window.__swInteractBusy&&__swInteractBusy(document.body))){
       /* placeholder ONLY on the right when no chat is selected */
       var bar=$('assignBar');if(bar)bar.remove();
       var hb=$('assignHeadBtn');if(hb)hb.remove();
@@ -9049,7 +9097,212 @@ PORTAL_HTML = PORTAL_HTML.replace("</body>", V20_OVERLAY + "</body>")
 
 
 
+
+# ------------------------------------------------------------ v21 toolbar/emoji/dropdown guard
+V21_OVERLAY = r"""
+<style>
+/* v21: quick-replies + chat-tools rows are FIXED single rows.
+   No vertical scrolling, no wheel chaining into thread/page. */
+#threadCard .quick{flex:0 0 auto!important;height:40px;max-height:40px;
+  display:flex;flex-wrap:nowrap!important;align-items:center;gap:7px;
+  overflow-x:auto!important;overflow-y:hidden!important;
+  overscroll-behavior:contain;scrollbar-width:none;padding:4px 2px;margin:4px 0}
+#threadCard .quick::-webkit-scrollbar{display:none}
+#threadCard .quick>*{flex:0 0 auto;white-space:nowrap}
+#threadCard .v13-bar{flex:0 0 auto!important;height:42px;max-height:42px;
+  display:flex;flex-wrap:nowrap!important;align-items:center;gap:6px;
+  overflow:hidden!important;overscroll-behavior:contain;margin:4px 0;padding:0 2px}
+#threadCard .v13-bar>*{flex:0 0 auto}
+#threadCard .v13-bar input{flex:1 1 120px;min-width:0;height:32px}
+#threadCard .v13-bar button{height:32px;white-space:nowrap}
+/* emoji picker anchored above composer row */
+#swEmojiPicker{position:absolute;bottom:calc(100% + 8px);left:0;z-index:80;
+  background:var(--panel,#111a2e);border:1px solid var(--line,#223254);
+  border-radius:14px;padding:10px;box-shadow:0 24px 60px rgba(0,0,0,.55);
+  max-width:320px}
+#swEmojiPicker button{font-size:20px;background:none;border:0;cursor:pointer;
+  padding:4px;border-radius:8px}
+#swEmojiPicker button:hover{background:rgba(148,163,184,.2)}
+#swEmojiBtn{flex:0 0 auto;align-self:flex-end}
+</style>
+<script>
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+function $(id){return document.getElementById(id);}
+
+/* ---------- interaction tracker: dropdowns/typing protection ----------
+   Root cause of auto-closing dropdowns: 600-2500ms interval overlays
+   rebuilt or MOVED the assignment card / filter bar / layout slots.
+   Replacing or moving a <select> node (or an ancestor) closes its
+   native dropdown instantly, and the click-to-open itself scheduled
+   a refreshMeta 350ms later. Guards in refreshMeta / v16 syncControls
+   / v18 ensureSlots / v19+v20 ticks / rtGuestPanel now consult
+   __swInteractBusy(container) and defer until interaction ends. */
+var openSelect=null,focusedEl=null,protectUntil=0;
+function isField(el){return el&&(el.tagName==='SELECT'||el.tagName==='INPUT'||
+  el.tagName==='TEXTAREA'||el.isContentEditable);}
+function busyWithin(container){
+  if(!container)return false;
+  if(openSelect&&openSelect.isConnected&&container.contains(openSelect))
+    return true;
+  if(focusedEl&&focusedEl.isConnected&&container.contains(focusedEl)){
+    if(focusedEl.tagName==='INPUT'||focusedEl.tagName==='TEXTAREA'||
+       focusedEl.isContentEditable)return true;
+    if(Date.now()<protectUntil)return true;
+  }
+  return false;
+}
+window.__swInteractBusy=busyWithin;
+function flush(){
+  setTimeout(function(){
+    if(busyWithin(document.body))return;
+    try{if(window.__swTeam&&window.__swTeam.refreshMeta)
+      window.__swTeam.refreshMeta(false);}catch(_){}
+    try{if(window.__swFilters)window.__swFilters.refresh(true);}catch(_){}
+    try{if(window.__swV18)window.__swV18.ensureSlots();}catch(_){}
+    try{if(window.__swV19)window.__swV19.ensureRightPanel();}catch(_){}
+  },60);
+}
+document.addEventListener('pointerdown',function(e){
+  var t=e.target;
+  if(t&&t.tagName==='SELECT'){
+    if(openSelect===t){openSelect=null;protectUntil=Date.now()+600;flush();}
+    else openSelect=t;
+  }else if(openSelect&&t!==openSelect){
+    openSelect=null;protectUntil=Date.now()+300;flush();
+  }
+},true);
+document.addEventListener('focusin',function(e){
+  if(isField(e.target))focusedEl=e.target;
+},true);
+document.addEventListener('focusout',function(e){
+  if(focusedEl===e.target)focusedEl=null;
+  if(openSelect===e.target)openSelect=null;
+  flush();
+},true);
+document.addEventListener('change',function(e){
+  if(e.target&&e.target.tagName==='SELECT'){
+    if(openSelect===e.target)openSelect=null;
+    protectUntil=Date.now()+400;
+  }
+},true);
+document.addEventListener('keydown',function(e){
+  var t=e.target;
+  if(t&&t.tagName==='SELECT'){
+    if(e.key==='Escape'||e.key==='Enter'){openSelect=null;
+      protectUntil=Date.now()+400;flush();}
+    else if(e.key===' '||(e.altKey&&e.key==='ArrowDown'))openSelect=t;
+  }
+},true);
+window.__swInteract={busyWithin:busyWithin,
+  _state:function(){return{openSelect:openSelect?openSelect.id||'(select)':null,
+    focused:focusedEl?focusedEl.id||focusedEl.tagName:null,
+    protectUntil:protectUntil};},
+  _open:function(el){openSelect=el;},
+  _close:function(){openSelect=null;protectUntil=0;flush();}};
+
+/* ---------- toolbar wheel: never scrolls toolbar/thread/page ------ */
+document.addEventListener('wheel',function(e){
+  var bar=e.target&&e.target.closest?
+    e.target.closest('#threadCard .quick,#threadCard .v13-bar'):null;
+  if(!bar)return;
+  if(Math.abs(e.deltaY)>Math.abs(e.deltaX)){
+    e.preventDefault();e.stopPropagation();
+    if(bar.classList.contains('quick'))bar.scrollLeft+=e.deltaY;
+    /* v13-bar: fixed row, wheel does nothing at all */
+  }
+},{passive:false,capture:true});
+
+/* ---------- emoji beside attachment, above composer --------------- */
+var EMOJIS=['😊','😂','🙏','❤️','👍','🎉','⭐','🍽️','☕','🎂',
+  '✅','⏰','📍','💚','🔥','👋','😋','🥘','🍔','🍕'];
+function composer(){return $(IS_ADMIN?'manualText':'replyText');}
+function closePicker(){var d=$('swEmojiPicker');if(d)d.remove();}
+function insertEmoji(box,emoji){
+  var start=(box.selectionStart!=null)?box.selectionStart:box.value.length;
+  var end=(box.selectionEnd!=null)?box.selectionEnd:start;
+  box.value=box.value.slice(0,start)+emoji+box.value.slice(end);
+  var caret=start+emoji.length;
+  box.focus({preventScroll:true});
+  try{box.setSelectionRange(caret,caret);}catch(_){}
+  box.dispatchEvent(new Event('input',{bubbles:true}));
+}
+function ensureEmoji(){
+  /* strip any legacy upper-toolbar emoji / coming-soon media icons */
+  var bar=$('v13ComposerBar');
+  if(bar){
+    var old=$('v13EmojiBtn');if(old)old.remove();
+    bar.querySelectorAll('button').forEach(function(b){
+      if(/coming soon/i.test(b.title||''))b.remove();});
+  }
+  var box=composer();if(!box)return;
+  var row=box.closest('.row')||box.parentElement;if(!row)return;
+  if($('swEmojiBtn')&&row.contains($('swEmojiBtn')))return;
+  var stale=$('swEmojiBtn');if(stale)stale.remove();
+  row.style.position='relative';
+  /* attachment button = enabled 📎 in composer row (v17) */
+  var attach=null;
+  row.querySelectorAll('button').forEach(function(b){
+    if(b.textContent.trim()==='📎')attach=b;});
+  var btn=document.createElement('button');
+  btn.type='button';btn.id='swEmojiBtn';btn.className='btn ghost sm';
+  btn.textContent='😊';btn.title='Emoji';
+  btn.setAttribute('aria-label','Insert emoji');
+  if(attach)row.insertBefore(btn,attach);
+  else row.insertBefore(btn,box);
+  btn.onclick=function(ev){
+    ev.stopPropagation();
+    if($('swEmojiPicker')){closePicker();return;}
+    var d=document.createElement('div');d.id='swEmojiPicker';
+    d.innerHTML=EMOJIS.map(function(em){
+      return '<button type="button">'+em+'</button>';}).join('');
+    row.appendChild(d);
+    d.querySelectorAll('button').forEach(function(b){
+      b.onclick=function(ev2){ev2.stopPropagation();
+        insertEmoji(box,b.textContent);closePicker();};});
+  };
+}
+document.addEventListener('click',function(e){
+  var d=$('swEmojiPicker');if(!d)return;
+  if(!d.contains(e.target)&&e.target!==$('swEmojiBtn'))closePicker();
+},true);
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape')closePicker();
+},true);
+
+/* ---------- purge already-rendered 'replied' pills ----------------- */
+var pillPurgedFor='';
+function purgeRepliedPills(){
+  try{
+    if(typeof RT==='undefined'||!RT.thread||!RT.thread.msgs)return;
+    var key=RT.thread.key||'';
+    var removed=0;
+    RT.thread.msgs.forEach(function(m,id){
+      if(m&&m.role==='event'&&
+         (m.event_type==='replied'||/ replied$/.test(m.text||''))){
+        RT.thread.msgs.delete(id);removed++;}
+    });
+    if(removed&&window.rtRenderThread)rtRenderThread();
+    pillPurgedFor=key;
+  }catch(_){}
+}
+function tick(){
+  try{ensureEmoji();purgeRepliedPills();}
+  catch(e){console.error('[ServeWisely v21]',e);}
+}
+setInterval(tick,700);
+window.__swV21={ensureEmoji:ensureEmoji,insertEmoji:insertEmoji,
+  closePicker:closePicker,purgeRepliedPills:purgeRepliedPills,tick:tick};
+setTimeout(tick,200);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V21_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V21_OVERLAY + "</body>")
+
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v20 (fixed viewport inbox, pill truth, selection reset, unified filters only) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v21 (fixed toolbar, emoji by composer, dropdown protection, pill coalescing) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
