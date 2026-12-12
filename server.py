@@ -29,6 +29,7 @@ move to a persistent disk or hosted Postgres for production customers.
 """
 import base64
 import csv
+import gzip
 import io
 import hashlib
 import hmac
@@ -54,7 +55,7 @@ SESSION_SECRET = os.environ.get("SESSION_SECRET", "") or ("servewisely-session:"
 SEED_PHONE_NUMBER_ID = os.environ.get("PHONE_NUMBER_ID", "")
 SEED_MANAGER_NUMBER = os.environ.get("MANAGER_NUMBER", "971562324669")
 PORT = int(os.environ.get("PORT", "8080"))
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "servewisely.db")
+DB_PATH = os.environ.get("DB_PATH") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "servewisely.db")
 
 USE_SURROGATE = os.environ.get("USE_SURROGATE") == "1"
 if USE_SURROGATE:
@@ -68,6 +69,7 @@ _db_lock = threading.Lock()
 _subscribers = []  # [{q, role, business_id}]
 _sub_lock = threading.Lock()
 _event_seq = [0]
+_req_times = []  # recent API response ms for diagnostics
 
 def publish(event_type, business_id, data=None):
     """Push a real-time event to matching dashboard subscribers. Never blocks."""
@@ -97,8 +99,13 @@ def now_iso():
 
 
 def db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
+    # WAL + relaxed sync: much faster concurrent reads/writes on Render disk.
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA cache_size=-8000")
+    conn.execute("PRAGMA temp_store=MEMORY")
     return conn
 
 
@@ -232,6 +239,17 @@ def init_db():
                      "ON messages(wa_inbound_id) WHERE wa_inbound_id IS NOT NULL")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_msg_thread "
                      "ON messages(business_id,guest_number,id)")
+        for _idx in (
+            "CREATE INDEX IF NOT EXISTS idx_msg_biz_id ON messages(business_id,id)",
+            "CREATE INDEX IF NOT EXISTS idx_msg_risk ON messages(business_id,risk,id)",
+            "CREATE INDEX IF NOT EXISTS idx_msg_created ON messages(created_at,business_id)",
+            "CREATE INDEX IF NOT EXISTS idx_msg_wa ON messages(wa_message_id)",
+            "CREATE INDEX IF NOT EXISTS idx_cust_biz_phone ON customers(business_id,phone)",
+            "CREATE INDEX IF NOT EXISTS idx_assign_biz ON chat_assignments(business_id,assigned_key,status,priority)",
+            "CREATE INDEX IF NOT EXISTS idx_events_thread ON chat_events(business_id,guest_number,id)",
+            "CREATE INDEX IF NOT EXISTS idx_team_biz ON team_members(business_id,is_active)",
+        ):
+            conn.execute(_idx)
         conn.execute("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)")
         acols=[r[1] for r in conn.execute("PRAGMA table_info(chat_assignments)").fetchall()]
         for _col in ("pinned","archived"):
@@ -1383,9 +1401,14 @@ def sync_health(business_id=None):
         params = (business_id,) if business_id else ()
         total = conn.execute(f"SELECT COUNT(*) c FROM messages{cond}", params).fetchone()["c"]
         last = conn.execute(f"SELECT MAX(id) m FROM messages{cond}", params).fetchone()["m"]
+    times = sorted(_req_times[-100:])
+    avg_ms = round(sum(times)/len(times),1) if times else None
+    p95_ms = round(times[int(len(times)*0.95)-1],1) if len(times)>=20 else None
     return {"server_messages": total, "last_message_id": last,
             "last_webhook_at": kv_get("last_webhook_at"),
-            "live_subscribers": subscriber_count(), "version": "13.0"}
+            "live_subscribers": subscriber_count(), "version": "16.0",
+            "perf": {"avg_response_ms": avg_ms, "p95_response_ms": p95_ms,
+                     "samples": len(times)}}
 
 def admin_stats(business_id=None):
     today = datetime.now(timezone.utc).date().isoformat()
@@ -1401,25 +1424,30 @@ def admin_stats(business_id=None):
         else:
             businesses = conn.execute("SELECT COUNT(*) c FROM businesses").fetchone()["c"]
             ai_on = conn.execute("SELECT COUNT(*) c FROM businesses WHERE ai_enabled=1").fetchone()["c"]
-        def count(sql, params):
-            return conn.execute(sql, params).fetchone()["c"]
-        msgs = count(f"SELECT COUNT(*) c FROM messages WHERE role='user' AND created_at LIKE ?{bf}", (today+"%",)+bp)
-        msgs_y = count(f"SELECT COUNT(*) c FROM messages WHERE role='user' AND created_at LIKE ?{bf}", (yday+"%",)+bp)
-        alerts = count(f"SELECT COUNT(*) c FROM messages WHERE risk>=60 AND created_at LIKE ?{bf}", (today+"%",)+bp)
-        alerts_y = count(f"SELECT COUNT(*) c FROM messages WHERE risk>=60 AND created_at LIKE ?{bf}", (yday+"%",)+bp)
-        ai_replies = count(f"SELECT COUNT(*) c FROM messages WHERE role='assistant' AND created_at LIKE ?{bf}", (today+"%",)+bp)
-        manual = count(f"SELECT COUNT(*) c FROM messages WHERE role='manual' AND created_at LIKE ?{bf}", (today+"%",)+bp)
-        unresolved = count(f"SELECT COUNT(*) c FROM messages WHERE risk>=60 AND COALESCE(resolved,0)=0{bf}", bp)
-        avg = conn.execute(f"SELECT AVG(risk) a FROM messages WHERE risk IS NOT NULL AND created_at LIKE ?{bf}", (today+"%",)+bp).fetchone()["a"]
+        agg = conn.execute(f"""SELECT
+            SUM(role='user' AND created_at LIKE ?) msgs,
+            SUM(role='user' AND created_at LIKE ?) msgs_y,
+            SUM(risk>=60 AND created_at LIKE ?) alerts,
+            SUM(risk>=60 AND created_at LIKE ?) alerts_y,
+            SUM(role='assistant' AND created_at LIKE ?) ai_replies,
+            SUM(role='manual' AND created_at LIKE ?) manual,
+            SUM(risk>=60 AND COALESCE(resolved,0)=0) unresolved,
+            AVG(CASE WHEN risk IS NOT NULL AND created_at LIKE ? THEN risk END) avg_risk,
+            SUM(risk IS NOT NULL AND risk<40 AND created_at LIKE ?) d_low,
+            SUM(risk>=40 AND risk<60 AND created_at LIKE ?) d_med,
+            SUM(risk>=60 AND risk<85 AND created_at LIKE ?) d_high,
+            SUM(risk>=85 AND created_at LIKE ?) d_crit
+            FROM messages WHERE 1=1{bf}""",
+            (today+"%",yday+"%",today+"%",yday+"%",today+"%",today+"%",today+"%",
+             today+"%",today+"%",today+"%",today+"%")+bp).fetchone()
+        msgs,msgs_y,alerts,alerts_y = agg["msgs"] or 0,agg["msgs_y"] or 0,agg["alerts"] or 0,agg["alerts_y"] or 0
+        ai_replies,manual,unresolved,avg = agg["ai_replies"] or 0,agg["manual"] or 0,agg["unresolved"] or 0,agg["avg_risk"]
         if business_id:
             paused = conn.execute("SELECT COUNT(*) c FROM paused_guests WHERE paused_until>? AND business_id=?", (time.time(), business_id)).fetchone()["c"]
         else:
             paused = conn.execute("SELECT COUNT(*) c FROM paused_guests WHERE paused_until>?", (time.time(),)).fetchone()["c"]
-        # risk distribution (today, assistant-scored)
-        dist = {"low":0,"medium":0,"high":0,"critical":0}
-        for r in conn.execute(f"SELECT risk FROM messages WHERE risk IS NOT NULL AND created_at LIKE ?{bf}", (today+"%",)+bp).fetchall():
-            rk=r["risk"] or 0
-            dist["low" if rk<40 else "medium" if rk<60 else "high" if rk<85 else "critical"]+=1
+        dist = {"low":agg["d_low"] or 0,"medium":agg["d_med"] or 0,
+                "high":agg["d_high"] or 0,"critical":agg["d_crit"] or 0}
         by_biz=[]
         for r in conn.execute("""SELECT b.id,b.name,b.type,b.ai_enabled,
             (SELECT COUNT(*) FROM messages m WHERE m.business_id=b.id AND m.role='user' AND m.created_at LIKE ?) msgs,
@@ -1440,65 +1468,97 @@ def admin_stats(business_id=None):
 
 
 def admin_conversations(business_id=None, reader='admin'):
-    bf=("WHERE m.role!='alert' AND m.business_id=?" if business_id else "WHERE m.role!='alert'")
-    bp=(business_id,) if business_id else ()
+    """Conversation list in 2 queries total (was 1 + 8 per guest).
+    Filter semantics exposed to UI:
+      needs_reply: latest non-note message is from guest (awaiting AI/manual)
+      high_risk:   latest scored risk >= 60
+      ai_paused:   guest paused OR business AI switched off
+    """
+    bf = "AND m.business_id=?" if business_id else ""
+    bp = (business_id,) if business_id else ()
+    now = time.time()
     with _db_lock, db() as conn:
-        rows = conn.execute(
-            f"""SELECT m.business_id, b.name AS business_name, m.guest_number,
-                      COUNT(*) AS msg_count, MAX(m.id) AS last_id, MAX(m.risk) AS max_risk
-               FROM messages m LEFT JOIN businesses b ON b.id=m.business_id {bf}
-               GROUP BY m.business_id, m.guest_number ORDER BY last_id DESC LIMIT 200""", bp).fetchall()
+        rows = conn.execute(f"""
+            WITH agg AS (
+              SELECT business_id, guest_number, COUNT(*) msg_count,
+                     MAX(id) last_id, MAX(risk) max_risk
+              FROM messages WHERE role!='alert' {bf.replace('m.','')}
+              GROUP BY business_id, guest_number ORDER BY last_id DESC LIMIT 300)
+            SELECT a.*, b.name business_name, b.ai_enabled,
+              lm.text last_text, lm.role last_role, lm.created_at last_at,
+              lm.status last_status,
+              lr.risk latest_risk, lr.issue latest_issue,
+              pg.paused_until, gn.name guest_name, gn.tags, gn.vip,
+              ca.assigned_key, ca.assigned_name, ca.status chat_status,
+              ca.priority, ca.labels, ca.pinned, ca.archived,
+              la.author_name last_actor_name, la.author_key last_actor_key,
+              (SELECT COUNT(*) FROM messages u WHERE u.business_id=a.business_id
+                 AND u.guest_number=a.guest_number AND u.role='user'
+                 AND (gr.last_read_at IS NULL OR u.created_at>gr.last_read_at)) unread
+            FROM agg a
+            LEFT JOIN businesses b ON b.id=a.business_id
+            LEFT JOIN messages lm ON lm.id=a.last_id
+            LEFT JOIN messages lr ON lr.id=(SELECT id FROM messages
+              WHERE business_id=a.business_id AND guest_number=a.guest_number
+              AND risk IS NOT NULL ORDER BY id DESC LIMIT 1)
+            LEFT JOIN paused_guests pg ON pg.business_id=a.business_id AND pg.guest_number=a.guest_number
+            LEFT JOIN guest_notes gn ON gn.business_id=a.business_id AND gn.guest_number=a.guest_number
+            LEFT JOIN guest_reads gr ON gr.business_id=a.business_id AND gr.guest_number=a.guest_number AND gr.reader=?
+            LEFT JOIN chat_assignments ca ON ca.business_id=a.business_id AND ca.guest_number=a.guest_number
+            LEFT JOIN messages la ON la.id=(SELECT id FROM messages
+              WHERE business_id=a.business_id AND guest_number=a.guest_number
+              AND role IN ('manual','note') ORDER BY id DESC LIMIT 1)
+            ORDER BY COALESCE(ca.pinned,0) DESC, a.last_id DESC""",
+            bp + (reader,)).fetchall()
         out=[]
         for r in rows:
-            last=conn.execute("SELECT text,role,created_at,risk,issue FROM messages WHERE id=?",(r["last_id"],)).fetchone()
-            latest_risk=conn.execute("""SELECT risk,issue FROM messages WHERE business_id=? AND guest_number=? AND risk IS NOT NULL ORDER BY id DESC LIMIT 1""",(r["business_id"],r["guest_number"])).fetchone()
-            paused=conn.execute("SELECT paused_until FROM paused_guests WHERE business_id=? AND guest_number=?",(r["business_id"],r["guest_number"])).fetchone()
-            note=conn.execute("SELECT name,tags,vip FROM guest_notes WHERE business_id=? AND guest_number=?",(r["business_id"],r["guest_number"])).fetchone()
-            rd=conn.execute("SELECT last_read_at FROM guest_reads WHERE business_id=? AND guest_number=? AND reader=?",(r["business_id"],r["guest_number"],reader)).fetchone()
-            unread=conn.execute("SELECT COUNT(*) c FROM messages WHERE business_id=? AND guest_number=? AND role='user' AND (? IS NULL OR created_at>?)",(r["business_id"],r["guest_number"],rd["last_read_at"] if rd else None,rd["last_read_at"] if rd else None)).fetchone()["c"]
-            asg=conn.execute("SELECT * FROM chat_assignments WHERE business_id=? AND guest_number=?",(r["business_id"],r["guest_number"])).fetchone()
-            last_actor=conn.execute("SELECT author_name,author_key,role FROM messages WHERE business_id=? AND guest_number=? AND role IN ('manual','note') ORDER BY id DESC LIMIT 1",(r["business_id"],r["guest_number"])).fetchone()
-            out.append({"business_id":r["business_id"],"business_name":r["business_name"],
-                "assigned_key":asg["assigned_key"] if asg else None,
-                "assigned_name":asg["assigned_name"] if asg else "",
-                "chat_status":asg["status"] if asg else "open",
-                "priority":asg["priority"] if asg else "normal",
-                "labels":asg["labels"] if asg else "",
-                "last_actor_name":last_actor["author_name"] if last_actor else "",
-                "last_actor_key":last_actor["author_key"] if last_actor else "",
-                "guest_name":note["name"] if note else "","tags":note["tags"] if note else "",
-                "vip":bool(note["vip"]) if note else False,"unread":unread,
-                "guest_number":r["guest_number"],"last_id":r["last_id"],"msg_count":r["msg_count"],"max_risk":r["max_risk"],
-                "latest_risk":latest_risk["risk"] if latest_risk else None,
-                "latest_issue":latest_risk["issue"] if latest_risk else None,
-                "last_text":last["text"] if last else "","last_role":last["role"] if last else "",
-                "last_at":last["created_at"] if last else "",
-                "needs_attention": bool(last and last["role"]=="user"),
-                "pinned": bool(asg["pinned"]) if asg and "pinned" in asg.keys() else False,
-                "archived": bool(asg["archived"]) if asg and "archived" in asg.keys() else False,
-                "last_status": last["status"] if last and "status" in last.keys() else None,
-                "paused":bool(paused and paused["paused_until"]>time.time())})
-        seen = {(c["business_id"], c["guest_number"]) for c in out}
-        cust_rows = conn.execute(
-            "SELECT c.*, b.name AS business_name FROM customers c "
-            "LEFT JOIN businesses b ON b.id=c.business_id" +
-            (" WHERE c.business_id=?" if business_id else ""),
-            (business_id,) if business_id else ()).fetchall()
+            d=dict(r); d.pop("paused_until",None); out.append(d)
+        for d,r in zip(out,rows):
+            pu=r["paused_until"]
+            d["paused"]=bool(pu and pu>now)
+            d["ai_off"]=not bool(d.get("ai_enabled",1))
+            d["ai_paused"]=bool(d["paused"] or d["ai_off"])
+            d["needs_reply"]=bool(d.get("last_role")=="user")
+            d["needs_attention"]=d["needs_reply"]
+            d["high_risk"]=bool((d.get("latest_risk") or 0)>=60)
+            d["pinned"]=bool(d.get("pinned")); d["archived"]=bool(d.get("archived"))
+            d["vip"]=bool(d.get("vip")); d["guest_name"]=d.get("guest_name") or ""
+            d["tags"]=d.get("tags") or ""; d["assigned_name"]=d.get("assigned_name") or ""
+            d["chat_status"]=d.get("chat_status") or "open"
+            d["priority"]=d.get("priority") or "normal"; d["labels"]=d.get("labels") or ""
+            d["last_actor_name"]=d.get("last_actor_name") or ""
+            d["last_actor_key"]=d.get("last_actor_key") or ""
+        seen={(c["business_id"],c["guest_number"]) for c in out}
+        cust_rows=conn.execute(
+            """SELECT c.*, b.name business_name, b.ai_enabled,
+                 ca.assigned_key, ca.assigned_name, ca.status chat_status,
+                 ca.priority, ca.labels, ca.pinned, ca.archived,
+                 pg.paused_until
+               FROM customers c LEFT JOIN businesses b ON b.id=c.business_id
+               LEFT JOIN chat_assignments ca ON ca.business_id=c.business_id AND ca.guest_number=c.phone
+               LEFT JOIN paused_guests pg ON pg.business_id=c.business_id AND pg.guest_number=c.phone"""
+            + (" WHERE c.business_id=?" if business_id else ""),
+            bp).fetchall()
         for c in cust_rows:
-            if (c["business_id"], c["phone"]) in seen:
-                continue
-            out.append({"business_id": c["business_id"], "business_name": c["business_name"],
-                "guest_name": c["name"], "tags": c["tags"], "vip": bool(c["vip"]),
-                "unread": 0, "guest_number": c["phone"], "msg_count": 0,
-                "max_risk": c["max_risk"], "latest_risk": c["last_risk"],
-                "latest_issue": None, "last_text": "New customer — start the conversation",
-                "last_role": "", "last_at": c["created_at"] or "",
-                "needs_attention": False, "paused": False, "is_new_customer": True,
-                "pinned": False, "archived": False})
-    out.sort(key=lambda c: (0 if c.get("pinned") else 1, -(c.get("last_id") or 0)
-                            if "last_id" in c else 0))
+            if (c["business_id"],c["phone"]) in seen: continue
+            pu=c["paused_until"]; paused=bool(pu and pu>now)
+            ai_off=not bool(c["ai_enabled"] if c["ai_enabled"] is not None else 1)
+            out.append({"business_id":c["business_id"],"business_name":c["business_name"],
+                "guest_name":c["name"],"tags":c["tags"],"vip":bool(c["vip"]),"unread":0,
+                "guest_number":c["phone"],"msg_count":0,"last_id":0,
+                "max_risk":c["max_risk"],"latest_risk":c["last_risk"],"latest_issue":None,
+                "last_text":"New customer — start the conversation","last_role":"",
+                "last_at":c["created_at"] or "","needs_attention":False,"needs_reply":False,
+                "high_risk":bool((c["last_risk"] or 0)>=60),
+                "paused":paused,"ai_off":ai_off,"ai_paused":bool(paused or ai_off),
+                "is_new_customer":True,
+                "assigned_key":c["assigned_key"],"assigned_name":c["assigned_name"] or "",
+                "chat_status":c["chat_status"] or "open","priority":c["priority"] or "normal",
+                "labels":c["labels"] or "","pinned":bool(c["pinned"]),
+                "archived":bool(c["archived"]),"last_actor_name":"","last_actor_key":"",
+                "last_status":None})
+    out.sort(key=lambda c:(0 if c.get("pinned") else 1, -(c.get("last_id") or 0)))
     return out
-
 
 def admin_alerts(business_id=None, include_resolved=True):
     cond="m.risk>=60"; params=[]
@@ -2058,6 +2118,15 @@ def portal_perm_for(path, method="GET"):
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"  # keep-alive: fewer TLS/TCP handshakes
+    def handle_one_request(self):
+        self._t0 = time.perf_counter()
+        super().handle_one_request()
+        try:
+            _req_times.append((time.perf_counter()-self._t0)*1000)
+            del _req_times[:-200]
+        except Exception:
+            pass
     def log_message(self, fmt, *args):
         print("HTTP", fmt % args, flush=True)
 
@@ -2065,8 +2134,30 @@ class Handler(BaseHTTPRequestHandler):
     def send_bytes(self, code, data, ctype="text/plain; charset=utf-8"):
         if isinstance(data, str):
             data = data.encode()
+        # ETag for dashboard HTML: instant 304 on repeat loads, new deploy = new hash
+        if ctype.startswith("text/html") and code == 200:
+            etag = '"' + hashlib.sha256(data).hexdigest()[:20] + '"'
+            if self.headers.get("If-None-Match") == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self._etag = etag
+        gz = (len(data) > 1024 and "gzip" in self.headers.get("Accept-Encoding","")
+              and not ctype.startswith("text/event-stream"))
+        if gz:
+            data = gzip.compress(data, compresslevel=6)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        if gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        if getattr(self, "_etag", None):
+            self.send_header("ETag", self._etag)
+            self.send_header("Cache-Control", "no-cache")
+            self._etag = None
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         if self.command != "HEAD":
@@ -3559,16 +3650,16 @@ function rtInjectLayout(){
   const st=document.createElement('style');st.id='rtLayoutCss';st.textContent=`
   main{max-width:1560px!important}
   .chat-layout,.chatwrap{display:grid!important;grid-template-columns:320px minmax(0,1fr) 302px!important;
-    gap:14px!important;align-items:stretch!important;height:calc(100dvh - 205px);min-height:540px}
+    gap:14px!important;align-items:stretch!important;height:calc(100dvh - 182px);min-height:540px}
   .chat-layout.no-details,.chatwrap.no-details{grid-template-columns:320px minmax(0,1fr)!important}
   .chat-layout,.chatwrap{transition:grid-template-columns .25s ease}
   #guestDetailsCard{transition:opacity .25s ease,transform .25s ease}
   .chat-layout>.card,.chatwrap>.card{height:100%;overflow:auto;margin:0!important}
   #threadCard{display:flex;flex-direction:column;overflow:hidden;padding:0!important}
-  #threadCard>.row:first-child,#threadWrap>.row:first-child{padding:14px 18px;border-bottom:1px solid var(--line);
+  #threadCard>.row:first-child,#threadWrap>.row:first-child{padding:9px 16px;border-bottom:1px solid var(--line);
     background:rgba(17,26,46,.96);position:sticky;top:0;z-index:3}
   #threadWrap{display:flex;flex-direction:column;height:100%;min-height:0}
-  .thread{flex:1;min-height:0!important;max-height:none!important;overflow:auto;padding:20px 22px!important;
+  .thread{flex:1;min-height:0!important;max-height:none!important;overflow:auto;padding:14px 18px!important;
     border-radius:0!important;scroll-behavior:smooth}
   .bubble{max-width:min(72%,720px);font-size:15.5px;padding:11px 15px;
     box-shadow:0 4px 16px rgba(0,0,0,.22);position:relative}
@@ -3583,9 +3674,9 @@ function rtInjectLayout(){
   .date-sep,.unread-sep{clear:both;text-align:center;margin:16px auto 10px;width:max-content;max-width:90%;
     background:#1e2c47;color:#c7d5f2;border-radius:99px;padding:4px 13px;font-size:12px;font-weight:700}
   .unread-sep{background:#4a1719;color:#fecaca}
-  .quick{padding:8px 16px 0;margin:0!important}
-  #threadCard textarea{margin:0 16px;width:calc(100% - 32px)}
-  #threadCard .row:has(>textarea){padding:10px 16px 6px;background:rgba(17,26,46,.97);
+  .quick{padding:6px 16px 0;margin:0!important;flex-wrap:nowrap!important;overflow-x:auto;scrollbar-width:none} .quick::-webkit-scrollbar{display:none} .quick button{white-space:nowrap;flex:0 0 auto}
+  #threadCard textarea{margin:0 16px;width:calc(100% - 32px);max-height:96px}
+  #threadCard .row:has(>textarea){padding:8px 16px 6px;background:rgba(17,26,46,.97);
     border-top:1px solid var(--line);position:sticky;bottom:0;z-index:3}
   #threadCard .row:has(>textarea) textarea{margin:0;width:auto}
   #guestDetailsCard{padding:18px}
@@ -5512,16 +5603,16 @@ function rtInjectLayout(){
   const st=document.createElement('style');st.id='rtLayoutCss';st.textContent=`
   main{max-width:1560px!important}
   .chat-layout,.chatwrap{display:grid!important;grid-template-columns:320px minmax(0,1fr) 302px!important;
-    gap:14px!important;align-items:stretch!important;height:calc(100dvh - 205px);min-height:540px}
+    gap:14px!important;align-items:stretch!important;height:calc(100dvh - 182px);min-height:540px}
   .chat-layout.no-details,.chatwrap.no-details{grid-template-columns:320px minmax(0,1fr)!important}
   .chat-layout,.chatwrap{transition:grid-template-columns .25s ease}
   #guestDetailsCard{transition:opacity .25s ease,transform .25s ease}
   .chat-layout>.card,.chatwrap>.card{height:100%;overflow:auto;margin:0!important}
   #threadCard{display:flex;flex-direction:column;overflow:hidden;padding:0!important}
-  #threadCard>.row:first-child,#threadWrap>.row:first-child{padding:14px 18px;border-bottom:1px solid var(--line);
+  #threadCard>.row:first-child,#threadWrap>.row:first-child{padding:9px 16px;border-bottom:1px solid var(--line);
     background:rgba(17,26,46,.96);position:sticky;top:0;z-index:3}
   #threadWrap{display:flex;flex-direction:column;height:100%;min-height:0}
-  .thread{flex:1;min-height:0!important;max-height:none!important;overflow:auto;padding:20px 22px!important;
+  .thread{flex:1;min-height:0!important;max-height:none!important;overflow:auto;padding:14px 18px!important;
     border-radius:0!important;scroll-behavior:smooth}
   .bubble{max-width:min(72%,720px);font-size:15.5px;padding:11px 15px;
     box-shadow:0 4px 16px rgba(0,0,0,.22);position:relative}
@@ -5536,9 +5627,9 @@ function rtInjectLayout(){
   .date-sep,.unread-sep{clear:both;text-align:center;margin:16px auto 10px;width:max-content;max-width:90%;
     background:#1e2c47;color:#c7d5f2;border-radius:99px;padding:4px 13px;font-size:12px;font-weight:700}
   .unread-sep{background:#4a1719;color:#fecaca}
-  .quick{padding:8px 16px 0;margin:0!important}
-  #threadCard textarea{margin:0 16px;width:calc(100% - 32px)}
-  #threadCard .row:has(>textarea){padding:10px 16px 6px;background:rgba(17,26,46,.97);
+  .quick{padding:6px 16px 0;margin:0!important;flex-wrap:nowrap!important;overflow-x:auto;scrollbar-width:none} .quick::-webkit-scrollbar{display:none} .quick button{white-space:nowrap;flex:0 0 auto}
+  #threadCard textarea{margin:0 16px;width:calc(100% - 32px);max-height:96px}
+  #threadCard .row:has(>textarea){padding:8px 16px 6px;background:rgba(17,26,46,.97);
     border-top:1px solid var(--line);position:sticky;bottom:0;z-index:3}
   #threadCard .row:has(>textarea) textarea{margin:0;width:auto}
   #guestDetailsCard{padding:18px}
@@ -6941,10 +7032,18 @@ const st=document.createElement('style');st.textContent=`
 .bubble.event small{display:inline;margin-left:8px;opacity:.75}
 .bubble.note{align-self:flex-end;background:rgba(245,158,11,.16)!important;
  border:1px dashed rgba(245,158,11,.6);color:#fde68a!important}
-.assign-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:9px 16px;
- border-bottom:1px solid var(--line);background:rgba(56,189,248,.05);font-size:13px}
-.assign-bar select,.assign-bar input{background:var(--panel2);color:var(--text);
- border:1px solid var(--line);border-radius:8px;padding:6px 8px;font:inherit;font-size:13px}
+.assign-bar{display:flex;flex-direction:column;gap:9px;padding:14px;margin:0 0 16px;
+ border:1px solid rgba(56,189,248,.35);border-radius:14px;
+ background:linear-gradient(160deg,rgba(56,189,248,.10),rgba(20,211,162,.05));font-size:13px}
+.assign-bar h4{margin:0;font-size:14px}
+.assign-bar select,.assign-bar input{width:100%;background:var(--panel2);color:var(--text);
+ border:1px solid var(--line);border-radius:9px;padding:8px 9px;font:inherit;font-size:13px}
+.assign-bar label{display:flex;flex-direction:column;gap:4px;color:var(--muted,#93a4c4);
+ font-size:12px;font-weight:700}
+.assign-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.assign-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.assign-actions .btn{width:100%;justify-content:center}
+#assignHeadBtn{white-space:nowrap}
 .ava{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;
  border-radius:50%;color:#06281e;font-size:10px;font-weight:800;vertical-align:-6px;margin-right:5px}
 .ava .dot{position:absolute}
@@ -6959,7 +7058,7 @@ const st=document.createElement('style');st.textContent=`
 .team-card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin:0 0 12px}
 .online-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#22c55e;margin-right:5px}
 .offline-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#64748b;margin-right:5px}
-@media(max-width:820px){.assign-bar{padding:8px 10px}.assign-bar select{max-width:44vw}}`;
+@media(max-width:820px){.assign-bar{padding:12px}}`;
 document.head.appendChild(st);
 
 /* ---------- permission-aware nav (portal) ---------- */
@@ -7169,6 +7268,47 @@ function memberOptions(selected){
     '<option value="'+esc(m.assignee_key)+'"'+(m.assignee_key===selected?' selected':'')+'>'+
     (m.online?'🟢 ':'⚪ ')+esc(m.name)+' ('+esc(m.role)+')</option>').join('');
 }
+
+function ensureAssignHost(){
+  /* Assignment controls live in the RIGHT details column so the center
+     chat column keeps maximum height for messages. */
+  const card=$('threadCard');if(!card)return null;
+  const layout=card.closest('.chat-layout,.chatwrap');
+  let panel=$('guestDetailsCard');
+  if(!panel){
+    panel=document.createElement('div');panel.id='guestDetailsCard';
+    panel.className='card';panel.innerHTML='<div id="rtGuestPanel"></div>';
+    if(layout)layout.appendChild(panel);else return null;
+    if(window.rtApplyDetails)rtApplyDetails();
+  }else if(layout&&panel.parentElement!==layout)layout.appendChild(panel);
+  return panel;
+}
+function openAssignPanel(){
+  const panel=ensureAssignHost();if(!panel)return;
+  let closed=localStorage.getItem('sw_details_open')==='0';
+  try{closed=!RT.detailsOpen;}catch(_){}
+  if(closed&&window.rtToggleDetails)rtToggleDetails();
+  setTimeout(()=>{const bar=$('assignBar');
+    if(bar)bar.scrollIntoView({behavior:'smooth',block:'start'});},80);
+}
+function ensureAssignHeadBtn(a){
+  const card=$('threadCard');if(!card)return;
+  let btn=$('assignHeadBtn');
+  if(!btn){
+    btn=document.createElement('button');btn.id='assignHeadBtn';
+    btn.className='btn ghost sm';btn.title='Chat assignment';
+    btn.onclick=openAssignPanel;
+    const detailsBtn=card.querySelector('button[onclick*="rtToggleDetails"]');
+    if(detailsBtn&&detailsBtn.parentElement)
+      detailsBtn.parentElement.insertBefore(btn,detailsBtn);
+    else{const head=card.querySelector('.row');if(head)head.appendChild(btn);}
+  }
+  const name=a&&a.assigned_name?a.assigned_name:'';
+  const initials=name?name.split(/\s+/).map(w=>w[0]).slice(0,2).join('').toUpperCase():'';
+  const label=name?('📌 '+initials):'📌 Unassigned';
+  if(btn.textContent!==label)btn.textContent=label;
+  btn.title=name?('Assigned to '+name+' — open assignment'):'Unassigned — open assignment';
+}
 async function refreshMeta(force){
   const guest=openGuest();const card=$('threadCard');
   if(!guest||!card)return;
@@ -7197,29 +7337,35 @@ async function refreshMeta(force){
     });
     if(changed&&window.rtRenderThread)rtRenderThread();
   }
-  if(sig===META_SIG&&!force){if(!$('assignFilterBar'))decorateConvList();return;}
+  if(sig===META_SIG&&!force){
+    const host0=ensureAssignHost();const bar0=$('assignBar');
+    if(host0&&bar0&&bar0.parentElement!==host0)host0.insertBefore(bar0,host0.firstChild);
+    ensureAssignHeadBtn(meta.assignment||{});
+    if(!$('assignFilterBar'))decorateConvList();return;}
   META_SIG=sig;
   let bar=$('assignBar');
-  if(!bar){
-    bar=document.createElement('div');bar.id='assignBar';bar.className='assign-bar';
-    const thread=$('thread');
-    if(thread&&thread.parentElement)thread.parentElement.insertBefore(bar,thread);
-    else card.appendChild(bar);
-  }
+  const host=ensureAssignHost();
+  if(!bar){bar=document.createElement('div');bar.id='assignBar';bar.className='assign-bar';}
+  if(host&&bar.parentElement!==host)host.insertBefore(bar,host.firstChild);
+  else if(!host&&bar.parentElement!==card)card.appendChild(bar);
   const a=meta.assignment||{};
   const meKey=ME&&ME.actor?ME.actor.key:(IS_ADMIN?'admin':null);
+  ensureAssignHeadBtn(a);
   bar.innerHTML=
-    '<span>📌 <b>Assigned:</b> '+(a.assigned_name?esc(a.assigned_name):'<i>Unassigned</i>')+'</span>'+
-    (can('inbox.assign')?'<select id="assignSel" title="Assign chat">'+memberOptions(a.assigned_key)+'</select>':'')+
-    '<button class="btn ghost sm" id="joinBtn">👤 Join chat</button>'+
-    '<label>Status <select id="chatStatus">'+['open','pending','resolved'].map(s=>
-      '<option value="'+s+'"'+(a.status===s?' selected':'')+'>'+s+'</option>').join('')+'</select></label>'+
-    '<label>Priority <select id="chatPriority">'+['low','normal','high','urgent'].map(s=>
-      '<option value="'+s+'"'+(a.priority===s?' selected':'')+'>'+s+'</option>').join('')+'</select></label>'+
-    (a.status==='resolved'?'<span class="tagchip resolved">✅ Resolved</span>':'')+
+    '<h4>📌 Chat assignment</h4>'+
+    '<div><b>Assigned:</b> '+(a.assigned_name?esc(a.assigned_name):'<i>Unassigned</i>')+
+    (a.status==='resolved'?' <span class="tagchip resolved">✅ Resolved</span>':'')+
     ((a.priority==='urgent'||a.priority==='high')?
-      '<span class="tagchip pri-'+a.priority+'">'+a.priority.toUpperCase()+'</span>':'')+
-    '<button class="btn ghost sm" id="noteBtn">📝 Internal note</button>';
+      ' <span class="tagchip pri-'+a.priority+'">'+a.priority.toUpperCase()+'</span>':'')+'</div>'+
+    (can('inbox.assign')?'<label>Assign to<select id="assignSel" title="Assign chat">'+memberOptions(a.assigned_key)+'</select></label>':'')+
+    '<div class="assign-grid">'+
+    '<label>Status<select id="chatStatus">'+['open','pending','resolved'].map(s=>
+      '<option value="'+s+'"'+(a.status===s?' selected':'')+'>'+s+'</option>').join('')+'</select></label>'+
+    '<label>Priority<select id="chatPriority">'+['low','normal','high','urgent'].map(s=>
+      '<option value="'+s+'"'+(a.priority===s?' selected':'')+'>'+s+'</option>').join('')+'</select></label></div>'+
+    '<div class="assign-actions">'+
+    '<button class="btn ghost sm" id="joinBtn">👤 Join chat</button>'+
+    '<button class="btn ghost sm" id="noteBtn">📝 Internal note</button></div>';
   const sel=$('assignSel');
   if(sel)sel.onchange=async()=>{try{
       await api('/chat/assign',{method:'POST',body:JSON.stringify(
@@ -7341,7 +7487,7 @@ V13_OVERLAY = r"""
 .bubble.note{background:rgba(250,204,21,.12)!important;border:1px dashed rgba(250,204,21,.5)}
 .date-sep{position:sticky;top:6px;z-index:3;width:fit-content;margin:10px auto;padding:3px 12px;border-radius:999px;background:rgba(15,23,42,.85);border:1px solid var(--line,#223254);font-size:12px;color:var(--muted,#93a4c4)}
 mark.rt-hit{background:#facc15;color:#111;border-radius:3px;padding:0 1px}
-.v13-bar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.v13-bar{display:flex;gap:6px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;align-items:center;margin:5px 0;padding:0 2px}.v13-bar::-webkit-scrollbar{display:none}.v13-bar>*{flex:0 0 auto}.v13-bar input{flex:1 1 140px}
 .v13-bar .chip{cursor:pointer}
 .v13-bar .chip.on{background:var(--accent,#14d3a2);color:#04241b;font-weight:800}
 #v13Emoji{position:absolute;bottom:64px;left:10px;z-index:60;background:var(--panel,#111a2e);border:1px solid var(--line,#223254);border-radius:14px;padding:10px;box-shadow:0 24px 60px rgba(0,0,0,.55);max-width:320px}
@@ -7409,8 +7555,11 @@ function decorateComposer(){
     var g=openGuestNum(); if(!g||!g.guest)return;
     var c=convOf(g.guest); var cur=kind==='pin'?!!c.pinned:!!c.archived;
     var body={guest:g.guest,value:!cur}; if(IS_ADMIN)body.business_id=g.bid||c.business_id;
-    api(API+'/chat/'+kind,{method:'POST',body:JSON.stringify(body)}).then(function(){
-      c[kind==='pin'?'pinned':'archived']=!cur; lastListSig='';decorateList(true);
+    api(API+'/chat/'+kind,{method:'POST',body:JSON.stringify(body)}).then(function(r){
+      var a=(r&&r.assignment)||{};
+      c[kind==='pin'?'pinned':'archived']=!!a[kind==='pin'?'pinned':'archived'];
+      lastListSig='';decorateList(true);
+      if(window.__swFilters)window.__swFilters.refresh(true);
       if(window.toast)toast(!cur?(kind==='pin'?'Chat pinned 📌':'Chat archived 🗄️'):(kind==='pin'?'Chat unpinned':'Chat unarchived'));
     }).catch(function(e){if(window.toast)toast(e.message,true);});
   }
@@ -7457,9 +7606,11 @@ function decorateList(force){
     var show=filter==='all'||(filter==='active'&&!c.archived)||
       (filter==='pinned'&&c.pinned)||(filter==='archived'&&c.archived);
     el.style.display=show?'':'none';
-    if(c.pinned&&!el.querySelector('.pin-chip')){
+    var _chip=el.querySelector('.pin-chip');
+    if(c.pinned&&!_chip){
       var s=document.createElement('span');s.className='pin-chip';s.textContent=' 📌';
       var name=el.querySelector('.name')||el; name.appendChild(s);}
+    else if(!c.pinned&&_chip){_chip.remove();} /* unpin must remove the icon */
   });
 }
 setInterval(function(){decorateComposer();decorateList(false);tickWindow();},1000);
@@ -7473,7 +7624,182 @@ document.addEventListener('keydown',function(e){
 ADMIN_HTML = ADMIN_HTML.replace("</body>", TEAM_OVERLAY + V13_OVERLAY + "</body>")
 PORTAL_HTML = PORTAL_HTML.replace("</body>", TEAM_OVERLAY + V13_OVERLAY + "</body>")
 
+
+# ------------------------------------------------------------ v16 unified filters + pin sync
+V16_OVERLAY = r"""
+<style>
+#v16Filters{margin:0 0 10px;padding:10px;border:1px solid var(--line,#223254);border-radius:14px;background:rgba(20,211,162,.04)}
+#v16Filters .row1{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+#v16Filters .row2{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+#v16Filters select{width:auto;padding:6px 8px;border-radius:9px;font-size:13px}
+#v16Filters .chip{cursor:pointer}
+#v16Filters .chip.on{background:var(--accent,#14d3a2);color:#04241b;font-weight:800}
+#v16Filters .cnt{opacity:.75;font-size:11px;margin-left:3px}
+#v16Empty{padding:22px 14px;text-align:center;color:var(--muted,#93a4c4)}
+#v16More{width:100%;margin-top:8px}
+.pin-chip{font-size:13px}
+</style>
+<script>
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var F={view:'active',quick:'all',status:'all',priority:'all',assignee:'all'};
+try{Object.assign(F,JSON.parse(localStorage.getItem('sw_v16_filters')||'{}'));}catch(_){}
+var expanded=false,lastSig='';
+function $(id){return document.getElementById(id);}
+function save(){try{localStorage.setItem('sw_v16_filters',JSON.stringify(F));}catch(_){}}
+function allConvs(){try{return (typeof convs!=='undefined'&&Array.isArray(convs))?convs:[];}catch(_){return[];}}
+function meKey(){try{return (typeof ME!=='undefined'&&ME&&ME.actor)?ME.actor.key:(IS_ADMIN?'admin':null);}catch(_){return IS_ADMIN?'admin':null;}}
+function needsReply(c){return !!(c.needs_reply||c.needs_attention);}
+function highRisk(c){return (c.latest_risk!=null?c.latest_risk:(c.max_risk||0))>=60;}
+function aiPaused(c){return !!(c.ai_paused||c.paused);}
+function match(c,ignore){
+  if(ignore!=='view'){
+    if(F.view==='active'&&c.archived)return false;
+    if(F.view==='pinned'&&(!c.pinned||c.archived))return false;
+    if(F.view==='archived'&&!c.archived)return false;}
+  if(ignore!=='quick'){
+    if(F.quick==='needs'&&!needsReply(c))return false;
+    if(F.quick==='high'&&!highRisk(c))return false;
+    if(F.quick==='paused'&&!aiPaused(c))return false;}
+  if(ignore!=='status'&&F.status!=='all'&&(c.chat_status||'open')!==F.status)return false;
+  if(ignore!=='priority'&&F.priority!=='all'&&(c.priority||'normal')!==F.priority)return false;
+  if(ignore!=='assignee'){
+    if(F.assignee==='mine'&&c.assigned_key!==meKey())return false;
+    if(F.assignee==='unassigned'&&c.assigned_key)return false;}
+  return true;
+}
+function countWhere(fn){return allConvs().filter(fn).length;}
+function buildBar(list){
+  if($('v16Filters'))return;
+  var bar=document.createElement('div');bar.id='v16Filters';
+  bar.innerHTML=
+   '<div class="row1" role="group" aria-label="Quick filters">'+
+   [['all','All'],['needs','↩️ Needs reply'],['high','🔴 High risk 60+'],['paused','⏸ AI paused']]
+     .map(function(x){return '<button type="button" class="chip" data-q="'+x[0]+'">'+x[1]+
+       '<span class="cnt" data-cnt="'+x[0]+'"></span></button>';}).join('')+'</div>'+
+   '<div class="row2">'+
+   '<select id="v16View" aria-label="View"><option value="active">Active</option>'+
+     '<option value="pinned">📌 Pinned</option><option value="archived">🗄️ Archived</option>'+
+     '<option value="all">All views</option></select>'+
+   '<select id="v16Status" aria-label="Status"><option value="all">Any status</option>'+
+     '<option value="open">Open</option><option value="pending">Pending</option>'+
+     '<option value="resolved">Resolved</option></select>'+
+   '<select id="v16Priority" aria-label="Priority"><option value="all">Any priority</option>'+
+     '<option value="urgent">🔴 Urgent</option><option value="high">🟠 High</option>'+
+     '<option value="normal">Normal</option><option value="low">Low</option></select>'+
+   '<select id="v16Assignee" aria-label="Assignee"><option value="all">Anyone</option>'+
+     '<option value="mine">📌 Mine</option><option value="unassigned">Unassigned</option></select>'+
+   '<button type="button" class="btn ghost sm" id="v16Clear">Clear filters</button>'+
+   '<span id="v16Active" style="font-size:12px;color:var(--muted,#93a4c4)"></span></div>';
+  list.parentElement.insertBefore(bar,list);
+  bar.querySelectorAll('[data-q]').forEach(function(b){b.onclick=function(){
+    F.quick=b.dataset.q;expanded=false;save();refresh(true);};});
+  [['v16View','view'],['v16Status','status'],['v16Priority','priority'],['v16Assignee','assignee']]
+   .forEach(function(pair){var el=$(pair[0]);el.value=F[pair[1]];
+     el.onchange=function(){F[pair[1]]=el.value;expanded=false;save();refresh(true);};});
+  $('v16Clear').onclick=function(){
+    F={view:'active',quick:'all',status:'all',priority:'all',assignee:'all'};
+    expanded=false;save();syncControls();refresh(true);};
+}
+function syncControls(){
+  var bar=$('v16Filters');if(!bar)return;
+  bar.querySelectorAll('[data-q]').forEach(function(b){
+    b.classList.toggle('on',b.dataset.q===F.quick);});
+  [['v16View',F.view],['v16Status',F.status],['v16Priority',F.priority],['v16Assignee',F.assignee]]
+   .forEach(function(pair){var el=$(pair[0]);if(el&&el.value!==pair[1])el.value=pair[1];});
+  var counts={all:countWhere(function(c){return match(c,'quick');}),
+    needs:countWhere(function(c){return match(c,'quick')&&needsReply(c);}),
+    high:countWhere(function(c){return match(c,'quick')&&highRisk(c);}),
+    paused:countWhere(function(c){return match(c,'quick')&&aiPaused(c);})};
+  bar.querySelectorAll('[data-cnt]').forEach(function(el){
+    var t='('+counts[el.dataset.cnt]+')';if(el.textContent!==t)el.textContent=t;});
+  var active=[];
+  if(F.view!=='active')active.push(F.view);
+  if(F.quick!=='all')active.push(F.quick);
+  if(F.status!=='all')active.push('status: '+F.status);
+  if(F.priority!=='all')active.push('priority: '+F.priority);
+  if(F.assignee!=='all')active.push(F.assignee);
+  var a=$('v16Active'),txt=active.length?('Filtering: '+active.join(' · ')):'';
+  if(a&&a.textContent!==txt)a.textContent=txt;
+}
+function convForItem(el){
+  var oc=el.getAttribute('onclick')||'';
+  var m=oc.match(/open(?:Thread|Guest)\((?:(\d+),)?'(\d+)'\)/);
+  var guest=m?m[2]:null,bid=m&&m[1]?+m[1]:null;
+  if(!guest){var t=el.textContent.match(/\+?(\d{9,15})/);guest=t?t[1]:null;}
+  if(!guest)return null;
+  return allConvs().find(function(c){
+    return c.guest_number===guest&&(bid==null||c.business_id===bid);})||null;
+}
+function refresh(force){
+  var list=$('convList');if(!list)return;
+  /* retire fragmented old filter bars; unified bar replaces them */
+  ['riskFilter','assignFilterBar','v13Filters'].forEach(function(id){
+    var el=$(id);if(el)el.style.display='none';});
+  var rf=$('riskFilter');if(rf&&rf.value){rf.value='';
+    try{localStorage.setItem('sw_portal_riskFilter','');}catch(_){}}
+  buildBar(list);syncControls();
+  var cs=allConvs();
+  var sig=JSON.stringify(F)+'|'+expanded+'|'+cs.map(function(c){
+    return [c.business_id,c.guest_number,c.last_id,c.pinned?1:0,c.archived?1:0,
+      c.chat_status,c.priority,c.assigned_key||'',needsReply(c)?1:0,
+      highRisk(c)?1:0,aiPaused(c)?1:0,c.unread||0].join(':');}).join('~');
+  var items=[].slice.call(list.querySelectorAll('.guest'));
+  if(!force&&sig===lastSig&&items.length)return;
+  lastSig=sig;
+  var shown=0,matched=0;
+  items.forEach(function(el){
+    var c=convForItem(el);
+    /* pin icon lifecycle: add when pinned, REMOVE when unpinned */
+    var chip=el.querySelector('.pin-chip');
+    if(c&&c.pinned&&!chip){
+      chip=document.createElement('span');chip.className='pin-chip';chip.textContent=' 📌';
+      chip.title='Pinned chat';
+      (el.querySelector('.name')||el).appendChild(chip);}
+    else if((!c||!c.pinned)&&chip){chip.remove();}
+    var show=c?match(c):true;
+    if(show){matched++;shown++;
+      if(!expanded&&shown>100)show=false;}
+    var disp=show?'':'none';
+    if(el.style.display!==disp)el.style.display=disp;
+  });
+  var empty=$('v16Empty');
+  if(matched===0&&items.length){
+    if(!empty){empty=document.createElement('div');empty.id='v16Empty';
+      list.parentElement.appendChild(empty);}
+    var msg='No chats match these filters. Try Clear filters, or check Archived / All views.';
+    if(empty.textContent!==msg)empty.textContent=msg;
+    empty.style.display='';
+  }else if(empty)empty.style.display='none';
+  var more=$('v16More');
+  if(matched>100&&!expanded){
+    if(!more){more=document.createElement('button');more.id='v16More';
+      more.className='btn ghost sm';list.parentElement.appendChild(more);
+      more.onclick=function(){expanded=true;refresh(true);};}
+    var mt='Show all '+matched+' chats (showing first 100 for speed)';
+    if(more.textContent!==mt)more.textContent=mt;
+    more.style.display='';
+  }else if(more)more.style.display='none';
+}
+window.__swFilters={refresh:refresh,get state(){return F;},
+  match:match,needsReply:needsReply,highRisk:highRisk,aiPaused:aiPaused};
+/* debounce global search for speed */
+try{
+  if(typeof onSearch==='function'&&!window.__swSearchDebounced){
+    window.__swSearchDebounced=true;
+    var _os=onSearch,_t=null;
+    onSearch=function(){clearTimeout(_t);_t=setTimeout(_os,160);};
+  }
+}catch(_){}
+setInterval(function(){refresh(false);},600);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V16_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V16_OVERLAY + "</body>")
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v12 team+assignment no-flicker real-time on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v16 filters+speed no-flicker real-time on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
