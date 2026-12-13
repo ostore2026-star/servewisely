@@ -18162,6 +18162,13 @@ function E(s){return String(s==null?'':s).replace(/[&<>\"']/g,function(c){
 function money(f){var cur=(S&&S.settings&&S.settings.currency)||'AED';
   return cur+' '+(Number(f||0)/100).toFixed(2);}
 var S=null, TAB='overview', CAT='all', SEARCH='', CART=null, ADMIN=null, REP=null;
+var OPEN_INTENT=null; /* v76: id of order explicitly opened from T/D/T/history;
+   direct Orders/Billing tab click is fresh unless this intent is set */
+function setOpenIntent(id){OPEN_INTENT=id||null;
+  try{if(id)sessionStorage.setItem('sw76_open_order',String(id));
+      else sessionStorage.removeItem('sw76_open_order');}catch(_){}}
+function freshCart76(){setOpenIntent(null);
+  return {order_type:'dine_in',items:[],guest_count:0};}
 var BOARD='table', BOARD_Q='', HIST_Q='', HIST_TYPE='all', HIST_METHOD='all', HIST_STATUS='all';
 var REP_RANGE='today';
 var LOAD_SEQ=0,LOAD_AT=0,ACT_INFLIGHT={},BODY_SIG='',HEAD_SIG='',MENU_LIMIT=60,HIST_LIMIT=50,SEARCH_TIMER=null,STATE_VER=0,BODY_CACHE={},BODY_NODES={};
@@ -18234,7 +18241,20 @@ async function load(force){
     else{var st=await api('/portal/api/pos/state');
       if(seq!==LOAD_SEQ)return;S=st;LOAD_AT=Date.now();STATE_VER++;BODY_CACHE={};
       if(window.__sw44)__sw44.onState(S);
-      render();}
+      render();
+      /* v76: reload while an occupied order was explicitly open ->
+         restore that exact order into the cart (authoritative detail).
+         After Save/Settle the intent is cleared, so reload/direct tab
+         on Orders/Billing stays a fresh empty New order. */
+      if(!window.__sw76Restored){window.__sw76Restored=true;
+        var _oid=null;
+        try{_oid=parseInt(sessionStorage.getItem('sw76_open_order')||'',10)||null;}catch(_){}
+        if(_oid&&(!CART||!CART.id)){
+          var _open=(S.orders||[]).some(function(o){return o.id===_oid;});
+          if(_open&&window.__swPos&&__swPos.openOrderById)
+            __swPos.openOrderById(_oid);
+          else setOpenIntent(null);
+        }}}
   }catch(e){
     if(S||ADMIN){if(window.__sw44)__sw44.net(false,e.message);}
     else h.innerHTML='<div class="card empty">Could not load POS: '+E(e.message)+
@@ -18890,12 +18910,23 @@ async function loadReports(from,to){
   catch(e){if(seq===REP_SEQ2)toast(e.message,true);}
 }
 function openOrder(o){
-  if(o&&(o.status==='completed'||o.status==='cancelled'||o.status==='void')){
+  if(!o)return;
+  if(o.status==='completed'||o.status==='cancelled'||o.status==='void'){
     /* v73: settled bills live in history/receipt, never back in the cart */
     if(window.__sw73)__sw73.settled(o.id);
-    if(CART&&CART.id===o.id)CART={order_type:'dine_in',items:[],guest_count:0};
+    if(CART&&CART.id===o.id)CART=freshCart76();
     if(window.__swPos&&__swPos.receipt)__swPos.receipt(o.id);
     return;
+  }
+  /* v76: slim state rows (history/board summaries) may carry no items.
+     Never open an occupied order into an empty cart: fetch the
+     authoritative detail first, then populate the full bill. */
+  var _needDetail=!Array.isArray(o.items)||
+    (o.items_count!=null&&o.items.length<o.items_count)||
+    (o.items.length===0&&(o.total_fils||0)>0);
+  if(_needDetail&&o.id){
+    return api('/portal/api/pos/order?id='+o.id).then(function(r){
+      openOrder(r.order);}).catch(function(e){toast(e.message,true);});
   }
   CART={id:o.id,order_no:o.order_no,order_type:o.order_type,table_id:o.table_id,
     table_name:o.table_name,guest_name:o.guest_name,guest_phone:o.guest_phone,
@@ -18905,12 +18936,16 @@ function openOrder(o){
     paid_fils:o.paid_fils||0,customer_address:o.customer_address||'',area:o.area||'',
     delivery_fee:(o.delivery_fee_fils||0)/100,rider:o.rider||'',
     promised_at:o.promised_at||'',pickup_at:o.pickup_at||'',token_code:o.token_code||'',
-    kot_prints:o.kot_prints||0,
+    kot_prints:o.kot_prints||0,total_fils:o.total_fils||0,
+    due_fils:(o.due_fils!=null?o.due_fils:o.balance_fils),
+    board:o.board||o.channel||'',sales_channel:o.sales_channel||'',
+    complimentary:o.complimentary||0,_opened:true,
     items:(o.items||[]).map(function(i){return {item_id:i.item_id,name:i.name,name_ar:i.name_ar||'',
       qty:i.qty,unit_price_fils:i.unit_price_fils,modifiers:i.modifiers||[],
       notes:i.notes||'',line_id:i.id};})};
   CART._savedItems=JSON.parse(JSON.stringify(CART.items));
-  TAB='orders';render();
+  setOpenIntent(o.id); /* explicit open: tab navigation preserves it */
+  TAB='orders';BODY_SIG='';BODY_CACHE={};BODY_NODES={};render();
 }
 function pDate(iso){
   var d=iso?new Date(iso):new Date();if(isNaN(d))d=new Date();
@@ -19140,12 +19175,20 @@ function renderAdmin(){
 }
 window.__swPos={
   tab:function(t){if(window.__sw44)return __sw44.tab(t);return this._tabCore(t);},
-  _tabCore:function(t){TAB=t;MENU_LIMIT=30;HIST_LIMIT=50;
+  _tabCore:function(t){
+    /* v76 intent: directly clicking Orders/Billing after Save/Settle
+       shows a fresh empty cart. An order explicitly opened from an
+       occupied table/delivery/takeaway/history is preserved. */
+    if(t==='orders'&&CART&&CART.id&&OPEN_INTENT!==CART.id)
+      CART=freshCart76();
+    TAB=t;MENU_LIMIT=30;HIST_LIMIT=50;
     if(t==='reports'&&!REP){var d=new Date().toISOString().slice(0,10);
       REP={from:d,to:d,totals:{}};loadReports(d,d);}render();},
   _getTab:function(){return TAB;},
   _setTab:function(t){TAB=t;},
   _render:render,_patchCart:patchCartOnly,_state:function(){return S;},_cart:function(){return CART;},_setCart:function(c){CART=c;},
+  _openOrder:openOrder,_intent:function(){return OPEN_INTENT;},
+  _setIntent:setOpenIntent,_freshCart:function(){CART=freshCart76();},
   _setState:function(st){S=st;LOAD_AT=Date.now();STATE_VER++;BODY_CACHE={};},
   moreMenu:function(){MENU_LIMIT+=60;BODY_SIG='';render();},
   moreHistory:function(){HIST_LIMIT+=50;BODY_SIG='';render();},
@@ -19157,7 +19200,7 @@ window.__swPos={
       if(menu){var tmp=document.createElement('div');tmp.innerHTML=viewOrders();
         var nm=tmp.querySelector('.sw-pos-menu');if(nm)menu.innerHTML=nm.innerHTML;}
       else render();},120);},
-  newOrder:function(type){CART={order_type:type||'dine_in',items:[],guest_count:0,
+  newOrder:function(type){setOpenIntent(null);CART={order_type:type||'dine_in',items:[],guest_count:0,
       delivery_fee:(type==='delivery'?(S.settings.delivery_fee||0):0)};TAB='orders';render();},
   board:function(b){BOARD=b;render();},
   boardSearch:function(v){BOARD_Q=String(v||'').toLowerCase();render();
@@ -19212,8 +19255,8 @@ window.__swPos={
     }catch(e){toast(e.message,true);}
   },
   settleOrder:async function(id){
-    try{var r=await api('/portal/api/pos/order?id='+id);openOrder(r.order);
-      this.pay();}catch(e){toast(e.message,true);}
+    try{await this.openOrderById(id);
+      if(CART&&CART.id===id)this.pay();}catch(e){toast(e.message,true);}
   },
   cancelBill:function(id){
     var o=(S.history||[]).concat(S.orders||[]).filter(function(x){return x.id===id;})[0]||{};
@@ -19229,7 +19272,7 @@ window.__swPos={
   doCancelBill:async function(id){
     try{await act({action:'order_cancel',order_id:id,reason:val('cbReason')},true);
       if(CART&&CART.id===id){if(window.__sw73)__sw73.settled(id);
-        CART={order_type:'dine_in',items:[],guest_count:0};}
+        CART=freshCart76();}
       closeModal();render();toast('Bill cancelled');}catch(e){}
   },
   amendPay:async function(id){
@@ -19299,17 +19342,38 @@ window.__swPos={
   tableTap:function(tid){
     var t=(S.tables||[]).filter(function(x){return x.id===tid;})[0];
     var o=tableOrder(tid);
-    if(o){openOrder(o);return;}
+    /* v76: occupied table -> load THAT order full (items/modifiers/
+       customer/total) so it can be settled or added to. Authoritative
+       detail fetch, never a slim/empty cart. */
+    if(o){this.openOrderById(o.id);return;}
+    setOpenIntent(null);
     CART={order_type:'dine_in',table_id:tid,table_name:t?t.name:'',
       guest_count:t?t.guest_count:0,waiter:t?t.waiter:'',items:[]};
-    TAB='orders';render();
+    TAB='orders';BODY_SIG='';render();
     toast('New order for table '+(t?t.name:tid)+' — tap menu items');
   },
   openOrderById:function(id){
-    var o=(S.orders||[]).concat(S.history||[]).filter(function(x){return x.id===id;})[0];
-    if(o&&o.items)openOrder(o);
-    else api('/portal/api/pos/order?id='+id).then(function(r){openOrder(r.order);})
-      .catch(function(e){toast(e.message,true);});
+    /* v76: always fetch authoritative detail for an explicitly opened
+       order (occupied table / delivery / takeaway / history / open
+       strip). Optimistic local open only when items are already
+       present, then verified against the server if still pristine. */
+    var local=(S.orders||[]).concat(S.history||[]).filter(function(x){return x.id===id;})[0];
+    var optimistic=!!(local&&Array.isArray(local.items)&&local.items.length);
+    if(optimistic)openOrder(local);
+    var sigAtOpen=optimistic?JSON.stringify((CART&&CART.items)||[]):null;
+    return api('/portal/api/pos/order?id='+id).then(function(r){
+      var o=r.order;
+      if(o&&(o.status==='completed'||o.status==='cancelled'||o.status==='void')){
+        openOrder(o);return o;}
+      if(!optimistic){openOrder(o);return o;}
+      /* replace with server truth only if user has not edited yet */
+      if(CART&&CART.id===id&&
+         JSON.stringify(CART.items||[])===sigAtOpen)openOrder(o);
+      return o;
+    }).catch(function(e){
+      if(!optimistic)toast(e.message,true);
+      else toast('Opened from this screen — could not refresh bill: '+e.message,true);
+    });
   },
   addItem:function(id){
     var item=(S.items||[]).filter(function(i){return i.id===id;})[0];
@@ -19455,7 +19519,7 @@ window.__swPos={
       }
       /* v74: cart empties BEFORE the board paints — behind the T/D/T
          redirect there is a fresh empty New order, never the saved cart */
-      CART={order_type:'dine_in',items:[],guest_count:0};
+      CART=freshCart76();
       BOARD=['table','delivery','takeaway'].indexOf(o.board)>=0?o.board:board;
       TAB='tables';render();
       var highlight=function(){
@@ -19508,6 +19572,10 @@ window.__swPos={
         s==='served'?'served':undefined});toast('Order '+s);}catch(e){}
   },
   pay:async function(){
+    if(CART&&CART.id&&!CART.items.length){
+      await this.openOrderById(CART.id);
+      if(!CART||!CART.items.length){toast('Bill items could not load — reopen the table',true);return;}
+    }
     if(!CART||!CART.items.length){toast('Add items first',true);return;}
     if(!CART.id||this._dirty){await this.saveOrder({stay:true});if(!CART.id)return;}
     var t=cartTotals(),bal=Math.max(0,t.total-(CART.paid_fils||0));
@@ -19558,7 +19626,7 @@ window.__swPos={
            New order, no table/customer/type carried over, so returning
            to Orders/Billing never resurrects the paid bill. */
         if(window.__sw73)__sw73.settled(o.id);
-        CART={order_type:'dine_in',items:[],guest_count:0};
+        CART=freshCart76();
         BOARD=o.board||BOARD;TAB='tables';render();
         this.receipt(o.id);
       }else{
@@ -35444,6 +35512,460 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V74_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V74_OVERLAY + "</body>"
 APP_VERSION = "74.0"
 
+# ------------------------------------------------------------ v75 operational
+# User: (1) Type/Table/WhatsApp/Guest panels auto-scroll a little then the
+# screen hangs not scrollable. Root causes: v48 scroll-lock treated any
+# visible [data-sw45-panel] as a modal and locked body overflow; v50
+# smooth-scrollIntoView(panel) + v45 input focus jumped the page.
+# (2) Closing popup Extend +15 toasted "extended" but popup stayed; second
+# click extended again. Root cause: extend56 reset shownDeadline=null then
+# refreshState/tick re-showed the popup from stale period state, and the
+# server had no idempotency, so the second click added another 15.
+# v75: panels never lock/jump the page, outside/Esc/select close with focus
+# return; closing extend is one-click, buttons disable, popup closes on
+# success and cannot re-show until the new deadline; server idempotency
+# key makes a duplicate extend a no-op; watchdog releases stale locks.
+import threading as _v75_threading
+_V75_EXTEND_LOCK = _v75_threading.Lock()
+_v75_orig_pos_action = pos_action
+def pos_action(bid, actor, data):
+    data = dict(data or {})
+    if str(data.get("action") or "") != "closing_extend":
+        return _v75_orig_pos_action(bid, actor, data)
+    key = str(data.get("idempotency_key") or "")[:80]
+    if not key:
+        return _v75_orig_pos_action(bid, actor, data)
+    with _V75_EXTEND_LOCK:
+        # already applied? return current truth, do NOT extend again
+        try:
+            with _db_lock, db() as conn:
+                pos42_init(conn); v55_init(conn); v56_init(conn)
+                day = pos_open_day(conn, bid)
+                if day:
+                    try:
+                        exts = json.loads(day["extensions_json"] or "[]")
+                    except Exception:
+                        exts = []
+                    hit = [e for e in exts
+                           if isinstance(e, dict)
+                           and e.get("idempotency_key") == key]
+                    if hit:
+                        info = _v56_info(conn, bid, actor)
+                        total = int(day["extension_minutes"] or 0)
+                        return 200, {"ok": True, "duplicate": True,
+                                     "result": {
+                                         "extension_minutes": total,
+                                         "added_minutes":
+                                             hit[0].get("minutes"),
+                                         "duplicate": True,
+                                         "period": info},
+                                     "state": pos_state(bid, actor)}
+        except Exception:
+            pass
+        code, obj = _v75_orig_pos_action(bid, actor, data)
+        if code == 200:
+            # stamp the key on the extension just recorded
+            try:
+                with _db_lock, db() as conn:
+                    v56_init(conn)
+                    day = pos_open_day(conn, bid)
+                    if day:
+                        try:
+                            exts = json.loads(
+                                day["extensions_json"] or "[]")
+                        except Exception:
+                            exts = []
+                        for e in reversed(exts):
+                            if isinstance(e, dict) and not e.get(
+                                    "idempotency_key"):
+                                e["idempotency_key"] = key
+                                break
+                        conn.execute(
+                            "UPDATE pos_days SET extensions_json=? "
+                            "WHERE id=?",
+                            (json.dumps(exts), day["id"]))
+                        conn.commit()
+            except Exception:
+                pass
+        return code, obj
+
+V75_OVERLAY = r"""<style>
+/* ===== v75: panels in flow, page always scrollable ===== */
+.sw45-panel{overscroll-behavior:auto!important}
+body.sw75-panel-open{overflow:auto!important}
+.sw56-modal-back button[disabled]{opacity:.55;pointer-events:none}
+.sw75-closing-err{color:#fca5a5;font-weight:700;margin-top:10px}
+</style>
+<script>
+/* ===== ServeWisely v75: operational panels + closing popup ===== */
+(function(){
+"use strict";
+var stats={locksReleased:0,panelsClosed:0,extends:0,extendDupes:0,
+  popupsSuppressed:0,scrollJumpsBlocked:0};
+function $(id){return document.getElementById(id);}
+function toast75(m,err){if(window.toast)toast(m,err);}
+
+/* ---- 1. panels never jump the page ---- */
+/* v50 scrollIntoView(panel) + focus scroll caused the little auto-scroll.
+   Block scrollIntoView for cart panels only; focus without scrolling. */
+try{
+  var _siv=Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView=function(){
+    try{
+      if(this.closest&&this.closest('[data-sw45-panel]')){
+        stats.scrollJumpsBlocked++;return;}
+    }catch(_){}
+    return _siv.apply(this,arguments);
+  };
+  var _focus=HTMLElement.prototype.focus;
+  HTMLElement.prototype.focus=function(opts){
+    if(opts==null)opts={preventScroll:true};
+    return _focus.call(this,opts);
+  };
+}catch(_){}
+
+/* ---- 2. scroll-lock watchdog: lock only for real modals ---- */
+var MODAL_SEL='.overlay,.sw-pos-modal,.sw43-modal,.sw51-modal,'+
+  '.sw56-modal-back,.sw50-confirm,#swMoreSheet.open,'+
+  '[data-sw60-dialog],.sw60-dialog-back,.sw-notif-panel.open';
+function realModalOpen(){
+  /* notification panel is not a page-locking modal */
+  return !!document.querySelector(
+    '.overlay,.sw-pos-modal,.sw43-modal,.sw51-modal,.sw56-modal-back,'+
+    '.sw50-confirm,#swMoreSheet.open,[data-sw60-dialog],.sw60-dialog-back');
+}
+function syncLocks(){
+  try{
+    var modal=realModalOpen();
+    if(!modal){
+      if(document.body.classList.contains('sw48-lock')){
+        document.body.classList.remove('sw48-lock');
+        stats.locksReleased++;}
+      if(document.body.classList.contains('sw51-lock')&&
+         !$('sw51CustModal')){
+        document.body.classList.remove('sw51-lock');
+        stats.locksReleased++;}
+      if(document.body.style.overflow==='hidden'&&
+         !document.body.classList.contains('sw-inbox')){
+        document.body.style.overflow='';stats.locksReleased++;}
+    }
+    var panelOpen=!!document.querySelector(
+      '[data-sw45-panel]:not([style*="display: none"])'+
+      ':not([style*="display:none"])');
+    document.body.classList.toggle('sw75-panel-open',panelOpen&&!modal);
+    /* duplicate closing popups: keep exactly one */
+    var pops=document.querySelectorAll('#sw56ClosingModal');
+    for(var i=1;i<pops.length;i++)pops[i].remove();
+    /* handled deadline: popup must not re-show until new deadline */
+    if(pops.length&&suppressUntil&&Date.now()<suppressUntil){
+      pops[0].remove();stats.popupsSuppressed++;}
+  }catch(_){}
+}
+
+/* ---- 3. panel open/close behaviour ---- */
+var lastTrigger=null,savedY=null;
+function openPanelName(){
+  var p=document.querySelector(
+    '[data-sw45-panel]:not([style*="display: none"])'+
+    ':not([style*="display:none"])');
+  return p?p.dataset.sw45Panel:null;
+}
+function closePanels(returnFocus){
+  var was=openPanelName();
+  document.querySelectorAll('[data-sw45-panel]').forEach(function(p){
+    p.style.display='none';});
+  document.querySelectorAll('[data-sw45-icon]').forEach(function(b){
+    b.classList.remove('active');b.setAttribute('aria-expanded','false');});
+  if(was)stats.panelsClosed++;
+  syncLocks();
+  if(returnFocus&&lastTrigger&&document.contains(lastTrigger)){
+    try{lastTrigger.focus({preventScroll:true});}catch(_){}}
+  return was;
+}
+function wrapPanel(){
+  if(!window.__sw45||__sw45.__sw75)return;
+  var orig=__sw45.panel;
+  __sw45.panel=function(name){
+    savedY=window.scrollY;
+    lastTrigger=document.querySelector(
+      '[data-sw45-icon="'+name+'"]')||lastTrigger;
+    var r=orig(name);
+    document.querySelectorAll('[data-sw45-icon]').forEach(function(b){
+      b.setAttribute('aria-expanded',
+        b.dataset.sw45Icon===name&&openPanelName()===name
+          ?'true':'false');});
+    /* page position must not move because a panel opened/closed */
+    if(savedY!=null&&Math.abs(window.scrollY-savedY)>2)
+      window.scrollTo(0,savedY);
+    syncLocks();
+    return r;
+  };
+  __sw45.__sw75=true;
+}
+/* outside click closes panel (not the icon, not inside the panel) */
+document.addEventListener('click',function(e){
+  try{
+    if(!openPanelName())return;
+    if(e.target.closest&&
+       (e.target.closest('[data-sw45-panel]')||
+        e.target.closest('[data-sw45-icon]')||
+        e.target.closest('.sw51-modal,.sw43-drop,.sw51-drop-list')))
+      return;
+    closePanels(false);
+  }catch(_){}
+},true);
+/* choosing a value in Type/Table selects closes the panel */
+document.addEventListener('change',function(e){
+  try{
+    var p=e.target.closest&&e.target.closest('[data-sw45-panel]');
+    if(!p)return;
+    if(e.target.tagName==='SELECT'&&
+       (p.dataset.sw45Panel==='type'||p.dataset.sw45Panel==='table'))
+      setTimeout(function(){closePanels(true);},60);
+  }catch(_){}
+},true);
+/* Esc: panel first, then notification panel; never leave a lock behind */
+document.addEventListener('keydown',function(e){
+  if(e.key!=='Escape')return;
+  try{
+    if(openPanelName()){closePanels(true);return;}
+    var np=$('swNotifPanel');
+    if(np&&np.classList.contains('open')){
+      np.classList.remove('open');
+      document.body.classList.remove('sw48-notif-open');}
+    syncLocks();
+  }catch(_){}
+},true);
+
+/* ---- 4. closing popup: one click, close on success, no re-show ---- */
+var extendInflight=null,suppressUntil=0,popupKey=null;
+function newKey(){
+  return 'ext-'+Date.now().toString(36)+'-'+
+    Math.random().toString(36).slice(2,10);
+}
+function setPopupBusy(busy,msg){
+  var m=$('sw56ClosingModal');if(!m)return;
+  m.querySelectorAll('button').forEach(function(b){
+    b.disabled=!!busy;
+    if(busy&&/Extend/.test(b.textContent)&&msg)
+      b.dataset.sw75Label=b.dataset.sw75Label||b.textContent;
+  });
+  var err=m.querySelector('.sw75-closing-err');
+  if(msg&&!busy){
+    if(!err){err=document.createElement('p');
+      err.className='sw75-closing-err';
+      m.querySelector('.sw56-modal').appendChild(err);}
+    err.textContent=msg;
+  }else if(err)err.remove();
+}
+function closeClosingPopup(){
+  var m=$('sw56ClosingModal');if(m)m.remove();
+  popupKey=null;syncLocks();
+}
+async function extend75(minutes,origExtend){
+  if(extendInflight){stats.extendDupes++;return extendInflight;}
+  if(!popupKey)popupKey=newKey();
+  var key=popupKey;
+  setPopupBusy(true);
+  extendInflight=(async function(){
+    try{
+      /* direct API call so we control idempotency + response period;
+         fall back to the legacy extender if api() is unavailable */
+      var r=null;
+      if(window.api){
+        var isAdmin=!!document.querySelector('nav button[data-view]');
+        var data={action:'closing_extend',minutes:minutes,
+          idempotency_key:key};
+        if(isAdmin&&window.ADMIN_BID)data.business_id=window.ADMIN_BID;
+        r=await api(isAdmin?'/admin/api/pos/action'
+                           :'/portal/api/pos/action',
+          {method:'POST',body:JSON.stringify(data)});
+      }else if(origExtend){
+        await origExtend(minutes);
+      }
+      stats.extends++;
+      var period=r&&((r.result||{}).period||
+        ((r.state||{}).v56)||((r.state||{}).v55));
+      var eff=period&&period.effective_end;
+      /* suppress re-show until the NEW deadline (fallback: the
+         extension length), whatever stale state ticks in meanwhile */
+      suppressUntil=eff?new Date(eff).getTime()
+        :Date.now()+minutes*60000;
+      try{sessionStorage.setItem('sw75_closing_suppress_until',
+        String(suppressUntil));}catch(_){}
+      closeClosingPopup();           /* close FIRST, immediately */
+      toast75('🕐 Closing extended +'+minutes+' min');
+      if(window.__sw56&&__sw56.checkClosing){
+        /* refresh period state in background; popup stays closed */
+        setTimeout(function(){syncLocks();},400);
+      }
+      return r;
+    }catch(e){
+      /* failure: popup stays, buttons back, error shown inside */
+      setPopupBusy(false,'⚠ Could not extend: '+
+        ((e&&e.message)||'please try again'));
+      toast75((e&&e.message)||'Could not extend closing',true);
+      throw e;
+    }finally{extendInflight=null;}
+  })();
+  return extendInflight;
+}
+function wrapExtenders(){
+  try{
+    if(window.__sw56&&!__sw56.__sw75){
+      var o56=__sw56.extend;
+      __sw56.extend=function(m){return extend75(m,o56);};
+      var oRemind=__sw56.remind;
+      __sw56.remind=async function(minutes){
+        if(extendInflight)return;
+        setPopupBusy(true);
+        try{
+          suppressUntil=Date.now()+(minutes||10)*60000;
+          await oRemind(minutes);
+          closeClosingPopup();
+        }catch(e){setPopupBusy(false,
+          '⚠ '+((e&&e.message)||'Could not set reminder'));}
+      };
+      var oClose=__sw56.closeDayNow;
+      __sw56.closeDayNow=function(){
+        suppressUntil=Date.now()+5*60000;
+        closeClosingPopup();
+        if(oClose)oClose();
+      };
+      __sw56.__sw75=true;
+    }
+    if(window.__sw55&&__sw55.extend&&!__sw55.__sw75){
+      var o55=__sw55.extend;
+      __sw55.extend=function(m){
+        /* banner/day-tab extend: same one-click idempotent path,
+           but only hijack when the closing popup is up; otherwise
+           keep legacy behaviour with an in-flight guard */
+        if($('sw56ClosingModal'))return extend75(m,o55);
+        if(extendInflight){stats.extendDupes++;return extendInflight;}
+        extendInflight=(async function(){
+          try{return await o55(m);}
+          finally{extendInflight=null;}
+        })();
+        return extendInflight;
+      };
+      __sw55.__sw75=true;
+    }
+  }catch(_){}
+}
+try{
+  suppressUntil=parseInt(sessionStorage.getItem(
+    'sw75_closing_suppress_until')||'0',10)||0;
+}catch(_){}
+
+/* ---- watchdog: mutation-driven, cheap, signature-guarded ---- */
+var queued=false;
+function tick(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){
+    queued=false;wrapPanel();wrapExtenders();syncLocks();});
+}
+try{new MutationObserver(tick).observe(document.documentElement,
+  {childList:true,subtree:true,attributes:true,
+   attributeFilter:['style','class']});}catch(_){}
+wrapPanel();wrapExtenders();syncLocks();
+window.__sw75={version:'75.0',stats:stats,closePanels:closePanels,
+  openPanel:openPanelName,syncLocks:syncLocks,
+  extend:extend75,closeClosingPopup:closeClosingPopup,
+  _suppressUntil:function(){return suppressUntil;}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V75_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V75_OVERLAY + "</body>"
+APP_VERSION = "75.0"
+
+# ------------------------------------------------------------ v76 occupied order opens full
+# User clarification: Save & Print KOT redirects to T/D/T and directly
+# clicking Orders/Billing must show a fresh empty cart — BUT clicking an
+# occupied table/order must load THAT order in Orders/Billing (full
+# items/customer/table/total) to settle or add a new item. It was
+# showing empty. Core fixes above: openOrder/openOrderById/tableTap
+# always fetch authoritative detail when the local row is slim, an
+# explicit-open intent flag distinguishes tab-click-fresh from
+# opened-order-preserved, intent clears on save/settle/cancel, and
+# reload restores an explicitly opened order. This layer guarantees
+# state open orders carry items and self-heals any empty occupied cart.
+_v76_orig_state = pos_state
+def pos_state(bid, actor):
+    base = _v76_orig_state(bid, actor)
+    if base.get("allowed") and isinstance(base.get("orders"), list):
+        try:
+            missing = [o for o in base["orders"]
+                       if isinstance(o, dict) and o.get("id") and
+                       (not isinstance(o.get("items"), list) or
+                        (int(o.get("items_count") or 0) >
+                         len(o.get("items") or [])))]
+            if missing:
+                with _db_lock, db() as conn:
+                    for o in missing:
+                        row = conn.execute(
+                            "SELECT * FROM pos_orders WHERE id=? AND "
+                            "business_id=?", (o["id"], bid)).fetchone()
+                        if row:
+                            full = pos_order_view(conn, row)
+                            o["items"] = full.get("items") or []
+                            o["items_count"] = full.get("items_count")
+                            o["payments"] = full.get("payments") or []
+        except Exception:
+            pass
+        base["version"] = APP_VERSION
+    return base
+
+V76_OVERLAY = r"""<script>
+/* ===== ServeWisely v76: occupied order never opens empty ===== */
+(function(){
+"use strict";
+var stats={heals:0,checks:0};
+var healing={};
+function check(){
+  var P=window.__swPos;
+  if(!P||!P._cart||!P._state||!P.openOrderById)return false;
+  var cart=P._cart(), S=P._state();
+  if(!cart||!cart.id||!S)return false;
+  if((cart.items||[]).length)return false;
+  if(cart.status==='completed'||cart.status==='cancelled'||
+     cart.status==='void')return false;
+  var row=(S.orders||[]).filter(function(o){return o.id===cart.id;})[0];
+  var hasItems=row&&((row.items_count||0)>0||
+    (Array.isArray(row.items)&&row.items.length>0)||
+    (row.total_fils||0)>0);
+  if(!hasItems)return false;
+  var key=cart.id+':'+(row.items_count||0)+':'+(row.total_fils||0);
+  if(healing[key])return false;
+  healing[key]=Date.now();stats.checks++;
+  /* empty cart for an occupied order: reload authoritative detail */
+  var r=P.openOrderById(cart.id);
+  if(r&&r.then)r.then(function(){
+    var c=P._cart();
+    if(c&&c.id===cart.id&&(c.items||[]).length)stats.heals++;
+  },function(){});
+  return true;
+}
+var queued=false;
+function tick(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{check();}catch(_){}});
+}
+try{new MutationObserver(tick).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+tick();
+window.__sw76={version:'76.0',stats:stats,check:check,
+  intent:function(){return window.__swPos&&__swPos._intent?
+    __swPos._intent():null;}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V76_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V76_OVERLAY + "</body>"
+APP_VERSION = "76.0"
+
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -35452,7 +35974,7 @@ APP_VERSION = "74.0"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "74.0"
+APP_VERSION = "76.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
