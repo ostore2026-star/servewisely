@@ -3182,7 +3182,7 @@ def retry_message(biz, msg):
                 "error_code": err.code, "error": str(err)}
 
 
-APP_VERSION = "42.0"
+APP_VERSION = "43.0"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -12216,7 +12216,7 @@ function paintDebug(resp){
 function ensureBadge(){
   if($('swVersionBadge'))return;
   var b=document.createElement('div');b.id='swVersionBadge';
-  b.textContent='ServeWisely v42 · Advanced POS';
+  b.textContent='ServeWisely v43 · Complete POS';
   b.title='If you do not see v32, the old version is still deployed or cached.';
   document.body.appendChild(b);
 }
@@ -15059,7 +15059,7 @@ async function requestPlan(){
 
 /* ---------------- wiring ---------------- */
 function ensureNav(){ensureAdminNav();ensurePortalNav();
-  var b=$('swVersionBadge');if(b)b.textContent='ServeWisely v42 · Advanced POS';}
+  var b=$('swVersionBadge');if(b)b.textContent='ServeWisely v43 · Complete POS';}
 try{
   var _show33=show;
   show=function(p){
@@ -15152,8 +15152,8 @@ function paint(){
   var sig=[IS_ADMIN?'admin':'portal',roleLine(),bizName,logo,
     prof?(prof.owner_name||''):''].join('|');
   var badge=$('swVersionBadge');
-  if(badge&&badge.textContent!=='ServeWisely v42 · Advanced POS')
-    badge.textContent='ServeWisely v42 · Advanced POS';
+  if(badge&&badge.textContent!=='ServeWisely v43 · Complete POS')
+    badge.textContent='ServeWisely v43 · Complete POS';
   if(sig===lastSig&&foot&&foot.querySelector('.sw-foot-role'))return;
   lastSig=sig;
   if(foot){
@@ -15274,8 +15274,8 @@ function tag(el,key){
 }
 function paint(){
   var badge=$('swVersionBadge');
-  if(badge&&badge.textContent!=='ServeWisely v42 · Advanced POS')
-    badge.textContent='ServeWisely v42 · Advanced POS';
+  if(badge&&badge.textContent!=='ServeWisely v43 · Complete POS')
+    badge.textContent='ServeWisely v43 · Complete POS';
   if(IS_ADMIN||!ENT)return;
   /* nav locks (sidebar + mobile bottom nav + More sheet) */
   document.querySelectorAll('#nav button[data-page]').forEach(function(b){
@@ -15692,8 +15692,8 @@ setInterval(function(){
   var badge=document.querySelector('nav button[data-view="billing"] .sw-req-badge');
   if(IS_ADMIN&&lastPending>0&&!badge)refreshAdminRequests();
   var b=document.querySelector('#swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v42 · Advanced POS')
-    b.textContent='ServeWisely v42 · Advanced POS';
+  if(b&&b.textContent!=='ServeWisely v43 · Complete POS')
+    b.textContent='ServeWisely v43 · Complete POS';
 },2000);
 window.__swV36={version:'36.0',finishBoot:finishBoot,paintCache:paintCache,
   captureCache:captureCache,clearCache:clearCache,
@@ -16038,8 +16038,8 @@ function attachSse(){
 setInterval(function(){
   ensureBells();attachSse();
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v42 · Advanced POS')
-    b.textContent='ServeWisely v42 · Advanced POS';
+  if(b&&b.textContent!=='ServeWisely v43 · Complete POS')
+    b.textContent='ServeWisely v43 · Complete POS';
 },900);
 setInterval(function(){if(!document.hidden)refresh(false);},15000);
 setTimeout(function(){ensureBells();refresh(false);},1200);
@@ -18137,8 +18137,8 @@ function can(p){return !S||(S.permissions||[]).indexOf(p)>=0;}
 function host(){return IS_ADMIN?$('posPage'):$('page');}
 function ensureNav(){
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v42 · Advanced POS')
-    b.textContent='ServeWisely v42 · Advanced POS';
+  if(b&&b.textContent!=='ServeWisely v43 · Complete POS')
+    b.textContent='ServeWisely v43 · Complete POS';
   var nav=$('nav');if(!nav)return;
   if(IS_ADMIN){
     if(!nav.querySelector('[data-view="pos"]')){
@@ -19662,7 +19662,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V39_OVERLAY + "</body>"
 # Report center, WhatsApp opening/closing reports, promotions, loyalty/
 # credit, inventory, shifts, KDS, reservations, scheduled orders.
 import datetime as _dtmod
-APP_VERSION = "42.0"
+APP_VERSION = "43.0"
 POS42_PERMS = {
     "promo_save": "pos.promotions", "promo_delete": "pos.promotions",
     "promo_apply": "pos.order", "loyalty_redeem": "pos.order",
@@ -20982,6 +20982,2066 @@ def _pos42_do_get(self):
 Handler.do_GET = _pos42_do_get
 
 
+
+# =====================================================================
+# ServeWisely v43: complete POS package
+#  1) Customer details on order (autocomplete / save / edit / profile)
+#  2) Cancel-order auto-print slip + DUPLICATE reprint
+#  3) Photo-style closing Z-report (screen + 80mm print + WhatsApp)
+# Definitions (reconciled, also shown on the report):
+#  Total Sales = fulfilled bills only (completed, not complimentary,
+#    not cancelled/deleted/pending). Net Sale = Total Sales - Total Tax.
+#  Total Collection = payment rows excluding credit (due) and tips.
+#  Split payment row = bills paid with >1 method (grouped once).
+#  Sold Items / Category / Kitchen amounts = gross line totals before
+#    discount (like the photos), fulfilled + complimentary bills.
+#  Cash Audit Expected = Opening + Cash Sales (cash payments - cash
+#    refunds + cash tips) + Cash In + Due Settlements (cash) + POS
+#    Wallet Credits (cash) - Cash Out - Cash Expenses.
+# =====================================================================
+import difflib as _difflib
+import html as _htmlmod
+APP_VERSION = "43.0"
+
+POS43_AGGREGATORS = [("talabat", "Talabat"), ("noon_food", "Noon Food"),
+                     ("deliveroo", "Deliveroo"), ("eateasy", "Eateasy"),
+                     ("keeta", "Keeta")]
+POS43_CHANNELS_DEFAULT = (
+    [("counter", "Counter"), ("dine_in", "Dine In"), ("pickup", "Pickup"),
+     ("delivery", "Delivery")] + POS43_AGGREGATORS)
+POS43_CHANNEL_LABEL = dict(POS43_CHANNELS_DEFAULT)
+POS43_PAY_LABEL = {"cash": "Cash", "card": "Card", "online": "Online",
+                   "other": "Other", "credit": "Credit / Due",
+                   "wallet": "Wallet", "split": "Split"}
+POS43_PAY_LABEL.update(POS43_CHANNEL_LABEL)
+POS43_PERMS = {
+    "customer_autocomplete": "pos.order", "customer_recent": "pos.order",
+    "customer_profile": "pos.order", "customer_save_order": "pos.order",
+    "cancel_slip": "pos.order", "z_report": "pos.reports",
+    "opening_report43": "pos.reports", "order_delete": "pos.refund",
+    "order_restore": "pos.refund", "order_complimentary": "pos.refund",
+    "expense_category_save": "pos.day_close",
+    "expense_category_delete": "pos.day_close",
+    "wallet_credit": "pos.order", "wallet_debit": "pos.refund",
+    "due_settle": "pos.order", "cash_move_day": "pos.day_close",
+    "settings43_save": "pos.manage_menu",
+}
+POS43_DEFAULT_SETTINGS = {
+    "cancel_auto_print": True, "cancel_copies": 1,
+    "channels": [k for k, _ in POS43_CHANNELS_DEFAULT],
+    "closing_auto_preview": True,
+}
+# Aggregator + wallet payment methods; deleted is a soft-delete status.
+POS_PAY_METHODS = tuple(dict.fromkeys(
+    list(POS_PAY_METHODS) + ["wallet"] + [k for k, _ in POS43_AGGREGATORS]))
+POS_ORDER_STATUSES = tuple(dict.fromkeys(list(POS_ORDER_STATUSES) + ["deleted"]))
+
+
+def _p43_cols(conn, tbl):
+    try:
+        return {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+    except Exception:
+        return set()
+
+
+def pos43_init(conn):
+    pos42_init(conn)
+    for tbl, col, ddl in (
+            ("customers", "address", "TEXT DEFAULT ''"),
+            ("customers", "area", "TEXT DEFAULT ''"),
+            ("businesses", "pos43_settings", "TEXT DEFAULT ''"),
+            ("pos_orders", "customer_id", "INTEGER"),
+            ("pos_orders", "customer_notes", "TEXT DEFAULT ''"),
+            ("pos_orders", "sales_channel", "TEXT DEFAULT ''"),
+            ("pos_orders", "tip_fils", "INTEGER DEFAULT 0"),
+            ("pos_orders", "complimentary", "INTEGER DEFAULT 0"),
+            ("pos_orders", "comp_amount_fils", "INTEGER DEFAULT 0"),
+            ("pos_orders", "comp_reason", "TEXT DEFAULT ''"),
+            ("pos_orders", "comp_by", "TEXT DEFAULT ''"),
+            ("pos_orders", "charges_fils", "INTEGER DEFAULT 0"),
+            ("pos_orders", "charges_tax_fils", "INTEGER DEFAULT 0"),
+            ("pos_orders", "other_charge_label", "TEXT DEFAULT ''"),
+            ("pos_orders", "wallet_debit_fils", "INTEGER DEFAULT 0"),
+            ("pos_orders", "wallet_credit_fils", "INTEGER DEFAULT 0"),
+            ("pos_orders", "deleted_at", "TEXT"),
+            ("pos_orders", "deleted_by", "TEXT DEFAULT ''"),
+            ("pos_orders", "delete_reason", "TEXT DEFAULT ''"),
+            ("pos_orders", "cancel_prints", "INTEGER DEFAULT 0"),
+            ("pos_orders", "cancelled_by", "TEXT DEFAULT ''"),
+            ("pos_orders", "cancelled_at", "TEXT"),
+            ("pos_orders", "cancel_charge_fils", "INTEGER DEFAULT 0"),
+            ("pos_days", "start_comment", "TEXT DEFAULT ''"),
+            ("pos_days", "close_comment", "TEXT DEFAULT ''"),
+            ("pos_days", "username", "TEXT DEFAULT ''"),
+            ("pos_days", "revenue_id", "TEXT DEFAULT ''"),
+            ("pos_expenses", "category", "TEXT DEFAULT ''"),
+            ("pos_expenses", "subcategory", "TEXT DEFAULT ''"),
+            ("pos_expenses", "pay_mode", "TEXT DEFAULT ''"),
+            ("pos_customer_accounts", "wallet_balance_fils",
+             "INTEGER DEFAULT 0"),
+            ("pos_customer_accounts", "customer_id", "INTEGER")):
+        cols = _p43_cols(conn, tbl)
+        if cols and col not in cols:
+            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS pos43_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL,
+            day_id INTEGER, order_id INTEGER, phone TEXT DEFAULT '',
+            kind TEXT NOT NULL, amount_fils INTEGER DEFAULT 0,
+            method TEXT DEFAULT 'cash', note TEXT DEFAULT '',
+            created_by TEXT DEFAULT '', created_at TEXT);
+        CREATE TABLE IF NOT EXISTS pos_expense_categories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL,
+            category TEXT NOT NULL, subcategory TEXT DEFAULT '',
+            is_active INTEGER DEFAULT 1, created_at TEXT,
+            UNIQUE(business_id, category, subcategory));
+        CREATE INDEX IF NOT EXISTS idx_pos43_ledger
+            ON pos43_ledger(business_id, day_id, kind);
+        CREATE INDEX IF NOT EXISTS idx_pos43_orders_cust
+            ON pos_orders(business_id, customer_id);
+    """)
+
+
+def pos43_settings(conn, bid):
+    pos43_init(conn)
+    row = conn.execute("SELECT pos43_settings FROM businesses WHERE id=?",
+                       (bid,)).fetchone()
+    out = dict(POS43_DEFAULT_SETTINGS)
+    try:
+        saved = json.loads((row["pos43_settings"] if row else "") or "{}")
+        if isinstance(saved, dict):
+            out.update({k: saved[k] for k in POS43_DEFAULT_SETTINGS
+                        if k in saved})
+    except Exception:
+        pass
+    chans = []
+    for c in out.get("channels") or []:
+        key = re.sub(r"[^a-z0-9_]", "_", str(c).strip().lower()).strip("_")
+        if key and key not in chans:
+            chans.append(key[:40])
+    out["channels"] = chans or [k for k, _ in POS43_CHANNELS_DEFAULT]
+    out["channel_options"] = [
+        {"key": k, "label": POS43_CHANNEL_LABEL.get(
+            k, k.replace("_", " ").title())} for k in out["channels"]]
+    out["cancel_auto_print"] = bool(out.get("cancel_auto_print"))
+    out["closing_auto_preview"] = bool(out.get("closing_auto_preview"))
+    out["cancel_copies"] = max(1, min(5, int(out.get("cancel_copies") or 1)))
+    return out
+
+
+def pos43_save_settings(conn, bid, data):
+    cur = pos43_settings(conn, bid)
+    for k in POS43_DEFAULT_SETTINGS:
+        if k in (data or {}):
+            cur[k] = data[k]
+    keep = {k: cur[k] for k in POS43_DEFAULT_SETTINGS}
+    conn.execute("UPDATE businesses SET pos43_settings=? WHERE id=?",
+                 (json.dumps(keep), bid))
+    return pos43_settings(conn, bid)
+
+
+def _p43_channel_label(key):
+    return POS43_CHANNEL_LABEL.get(
+        str(key or ""), str(key or "").replace("_", " ").title())
+
+
+def _p43_pay_label(key):
+    return POS43_PAY_LABEL.get(
+        str(key or ""), str(key or "").replace("_", " ").title())
+
+
+def _p43_ledger(conn, bid, kind, amount, method="cash", phone="",
+                order_id=None, day_id=None, note="", actor=""):
+    if not amount:
+        return
+    if day_id is None:
+        d = pos_open_day(conn, bid)
+        day_id = d["id"] if d else None
+    conn.execute(
+        "INSERT INTO pos43_ledger (business_id,day_id,order_id,phone,kind,"
+        "amount_fils,method,note,created_by,created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (bid, day_id, order_id, _digits(phone), kind, int(amount),
+         str(method or "cash")[:30], str(note or "")[:300],
+         str(actor or "")[:80], now_iso()))
+
+
+def _p43_phone_variants(phone):
+    d = _digits(phone)
+    out = {d}
+    n = normalize_phone(d)
+    if n:
+        out.add(n)
+        if n.startswith("971"):
+            out.add("0" + n[3:])
+            out.add(n[3:])
+    if d.startswith("0"):
+        out.add("971" + d[1:])
+    return {x for x in out if x}
+
+
+def _p43_account_for(conn, bid, phone, name=""):
+    """Loyalty/credit/wallet account keyed by normalized phone."""
+    n = normalize_phone(phone) or _digits(phone)
+    if not n:
+        return None
+    acc = None
+    for v in _p43_phone_variants(n):
+        acc = conn.execute(
+            "SELECT * FROM pos_customer_accounts WHERE business_id=? AND phone=?",
+            (bid, v)).fetchone()
+        if acc:
+            break
+    if acc and acc["phone"] != n:
+        try:
+            conn.execute(
+                "UPDATE pos_customer_accounts SET phone=? WHERE id=?",
+                (n, acc["id"]))
+        except Exception:
+            pass
+        acc = conn.execute("SELECT * FROM pos_customer_accounts WHERE id=?",
+                           (acc["id"],)).fetchone()
+    if not acc:
+        acc = _p42_account(conn, bid, n, name)
+    return acc
+
+
+def _p43_customer_view(conn, bid, row):
+    d = dict(row)
+    phone = d.get("phone") or ""
+    acc = None
+    for v in _p43_phone_variants(phone):
+        acc = conn.execute(
+            "SELECT * FROM pos_customer_accounts WHERE business_id=? AND phone=?",
+            (bid, v)).fetchone()
+        if acc:
+            break
+    variants = list(_p43_phone_variants(phone)) or [phone]
+    ph = ",".join("?" * len(variants))
+    last = conn.execute(
+        f"SELECT id,order_no,token_code,total_fils,status,created_at "
+        f"FROM pos_orders WHERE business_id=? AND (customer_id=? OR "
+        f"guest_phone IN ({ph})) ORDER BY id DESC LIMIT 1",
+        (bid, d["id"], *variants)).fetchone()
+    agg = conn.execute(
+        f"SELECT COUNT(*) c, COALESCE(SUM(total_fils),0) s FROM pos_orders "
+        f"WHERE business_id=? AND status='completed' AND "
+        f"COALESCE(complimentary,0)=0 AND (customer_id=? OR "
+        f"guest_phone IN ({ph}))", (bid, d["id"], *variants)).fetchone()
+    d["address"] = d.get("address") or ""
+    d["area"] = d.get("area") or ""
+    d["loyalty_points"] = int(acc["loyalty_points"] or 0) if acc else 0
+    d["credit_balance_fils"] = int(acc["credit_balance_fils"] or 0) if acc else 0
+    d["credit_balance_fmt"] = _pos_fmt(d["credit_balance_fils"])
+    d["wallet_balance_fils"] = int(
+        (acc["wallet_balance_fils"] if acc and
+         "wallet_balance_fils" in acc.keys() else 0) or 0)
+    d["wallet_balance_fmt"] = _pos_fmt(d["wallet_balance_fils"])
+    d["orders_count"] = int(agg["c"] or 0)
+    d["total_spent_fils"] = int(agg["s"] or 0)
+    d["total_spent_fmt"] = _pos_fmt(d["total_spent_fils"])
+    d["last_order"] = ({"id": last["id"], "order_no": last["order_no"],
+                        "token_code": last["token_code"],
+                        "total_fils": int(last["total_fils"] or 0),
+                        "total_fmt": _pos_fmt(last["total_fils"]),
+                        "status": last["status"],
+                        "created_at": last["created_at"]}
+                       if last else None)
+    return d
+
+
+def _p43_customer_search(conn, bid, q, limit=8):
+    q = str(q or "").strip()
+    digits = _digits(q)
+    rows = conn.execute("SELECT * FROM customers WHERE business_id=?",
+                        (bid,)).fetchall()
+    scored = []
+    ql = q.lower()
+    # phone partial: also try without 971/0 prefix so 058..., 58..., 97158
+    # and any 5-6 digit chunk typed from the middle all match.
+    digit_forms = {digits}
+    if digits.startswith("971"):
+        digit_forms.add(digits[3:])
+        digit_forms.add("0" + digits[3:])
+    if digits.startswith("0"):
+        digit_forms.add(digits[1:])
+        digit_forms.add("971" + digits[1:])
+    for r in rows:
+        d = dict(r)
+        name = (d.get("name") or d.get("wa_name") or "").lower()
+        phone = _digits(d.get("phone"))
+        local = ("0" + phone[3:]) if phone.startswith("971") else phone
+        score = 0
+        if len(digits) >= 3:
+            for f in digit_forms:
+                if f and f in phone:
+                    score = max(score, 90 if phone.startswith(f) else 70)
+                if f and f in local:
+                    score = max(score, 85 if local.startswith(f) else 65)
+            if digits == phone or normalize_phone(digits) == phone:
+                score = 100
+        if len(ql) >= 2 and ql:
+            if name.startswith(ql):
+                score = max(score, 88)
+            elif ql in name:
+                score = max(score, 75)
+            elif any(t.startswith(ql) for t in name.split()):
+                score = max(score, 72)
+            else:
+                ratio = _difflib.SequenceMatcher(None, ql, name).ratio()
+                if ratio >= 0.55:
+                    score = max(score, int(ratio * 70))
+                # subsequence (fuzzy typing, e.g. "ahm sy" style initials)
+                it = iter(name)
+                if all(ch in it for ch in ql.replace(" ", "")):
+                    score = max(score, 45)
+            if ql in (d.get("email") or "").lower():
+                score = max(score, 60)
+        if score:
+            scored.append((score, str(d.get("last_seen") or ""), d))
+    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return [_p43_customer_view(conn, bid, d)
+            for _, _, d in scored[:max(1, min(20, limit))]]
+
+
+def _p43_recent_customers(conn, bid, limit=8):
+    rows = conn.execute(
+        "SELECT c.* FROM customers c WHERE c.business_id=? ORDER BY "
+        "(SELECT MAX(o.id) FROM pos_orders o WHERE o.business_id=c.business_id "
+        "AND (o.customer_id=c.id OR o.guest_phone=c.phone)) DESC, "
+        "c.last_seen DESC, c.id DESC LIMIT ?", (bid, limit)).fetchall()
+    return [_p43_customer_view(conn, bid, r) for r in rows]
+
+
+def _p43_save_customer(conn, bid, data, actor, actor_name):
+    """Save/edit customer from the order screen. Returns (code, obj)."""
+    pos43_init(conn)
+    cid = data.get("customer_id") or data.get("id")
+    existing = None
+    if cid:
+        existing = conn.execute(
+            "SELECT * FROM customers WHERE id=? AND business_id=?",
+            (cid, bid)).fetchone()
+        if not existing:
+            return _pos_err("Customer not found", 404)
+    phone = normalize_phone(data.get("phone") or data.get("guest_phone"))
+    if not phone:
+        return _pos_err("Enter a valid customer phone (e.g. 0581234567).")
+    name = str(data.get("name") or data.get("guest_name") or "").strip()[:80]
+    # Editing an existing customer needs customers.edit; a cashier with
+    # pos.order may quick-add a brand-new customer from the order.
+    clash = _customer_row(conn, bid, phone)
+    is_edit = bool(existing) or bool(clash and not data.get("quick_add"))
+    if is_edit and not has_perm(actor, "customers.edit"):
+        return 403, {"error": "You need the 'customers.edit' permission to "
+                              "edit an existing customer.",
+                     "code": "permission_denied"}
+    if existing and clash and clash["id"] != existing["id"]:
+        if not data.get("merge"):
+            return 409, {
+                "error": (f"Phone {phone} already belongs to "
+                          f"{clash['name'] or 'another customer'}. "
+                          "Merge into that customer instead?"),
+                "code": "duplicate_phone",
+                "existing_customer": _p43_customer_view(conn, bid, clash)}
+        # Merge existing -> clash: orders follow, duplicate row removed.
+        conn.execute("UPDATE pos_orders SET customer_id=? WHERE business_id=? "
+                     "AND customer_id=?", (clash["id"], bid, existing["id"]))
+        conn.execute("DELETE FROM customers WHERE id=?", (existing["id"],))
+        existing = clash
+    cust, created = upsert_customer(
+        bid, phone, name=name,
+        email=str(data.get("email") or "")[:120],
+        tags=str(data.get("tags") or "")[:300],
+        notes=str(data.get("notes") or data.get("customer_notes") or "")[:3000],
+        source="pos", conn=conn)
+    if not cust:
+        return _pos_err("Could not save customer.")
+    # Address/area + explicit edits (empty in edit modal clears on purpose
+    # only when the key was sent).
+    sets, vals = [], []
+    for f, cap in (("address", 300), ("area", 80)):
+        if f in data:
+            sets.append(f"{f}=?")
+            vals.append(str(data.get(f) or "")[:cap])
+    if existing:
+        for f, cap in (("name", 80), ("email", 120), ("tags", 300),
+                       ("notes", 3000)):
+            if f in data:
+                sets.append(f"{f}=?")
+                vals.append(str(data.get(f) or "")[:cap])
+    if sets:
+        conn.execute(f"UPDATE customers SET {','.join(sets)},updated_at=? "
+                     "WHERE id=?", (*vals, now_iso(), cust["id"]))
+    row = conn.execute("SELECT * FROM customers WHERE id=?",
+                       (cust["id"],)).fetchone()
+    acc = _p43_account_for(conn, bid, phone, name or row["name"] or "")
+    if acc:
+        conn.execute("UPDATE pos_customer_accounts SET customer_id=?,name=?,"
+                     "updated_at=? WHERE id=?",
+                     (row["id"], (name or row["name"] or "")[:80],
+                      now_iso(), acc["id"]))
+    order_id = data.get("order_id")
+    if order_id:
+        conn.execute(
+            "UPDATE pos_orders SET customer_id=?,guest_name=?,guest_phone=?,"
+            "customer_address=?,area=?,customer_notes=?,updated_at=? "
+            "WHERE id=? AND business_id=?",
+            (row["id"], row["name"] or name, phone,
+             (row["address"] if "address" in row.keys() else "") or "",
+             (row["area"] if "area" in row.keys() else "") or "",
+             row["notes"] or "", now_iso(), order_id, bid))
+    _pos_audit(conn, bid, actor_name,
+               "customer_save_order",
+               f"customer {row['id']} {phone} created={created}")
+    return 200, {"ok": True, "created": created,
+                 "customer": _p43_customer_view(conn, bid, row)}
+
+
+def _p43_customer_profile(conn, bid, data):
+    pos43_init(conn)
+    row = None
+    if data.get("customer_id") or data.get("id"):
+        row = conn.execute("SELECT * FROM customers WHERE id=? AND business_id=?",
+                           (data.get("customer_id") or data.get("id"),
+                            bid)).fetchone()
+    elif data.get("phone"):
+        phone = normalize_phone(data["phone"]) or _digits(data["phone"])
+        row = _customer_row(conn, bid, phone)
+    if not row:
+        return _pos_err("Customer not found", 404)
+    view = _p43_customer_view(conn, bid, row)
+    variants = list(_p43_phone_variants(row["phone"])) or [row["phone"]]
+    ph = ",".join("?" * len(variants))
+    history = [pos_order_view(conn, r, with_items=False) for r in conn.execute(
+        f"SELECT * FROM pos_orders WHERE business_id=? AND (customer_id=? OR "
+        f"guest_phone IN ({ph})) ORDER BY id DESC LIMIT 30",
+        (bid, row["id"], *variants)).fetchall()]
+    ledger = [dict(r) for r in conn.execute(
+        f"SELECT * FROM pos43_ledger WHERE business_id=? AND phone IN ({ph}) "
+        "ORDER BY id DESC LIMIT 30", (bid, *variants)).fetchall()]
+    return 200, {"ok": True, "customer": view, "history": history,
+                 "ledger": ledger}
+
+
+def _p43_esc(v):
+    return _htmlmod.escape(str(v if v is not None else ""), quote=True)
+
+
+def _p43_money(fils):
+    return f"{int(fils or 0) / 100:,.2f}"
+
+
+def _p43_qty(q):
+    q = float(q or 0)
+    return str(int(q)) if q == int(q) else f"{q:g}"
+
+
+def _p43_dt(v, fmt="%d/%m/%Y %H:%M:%S"):
+    s = str(v or "")
+    try:
+        d = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return d.strftime(fmt)
+    except Exception:
+        return s[:16].replace("T", " ")
+
+
+def _p43_thermal_head(st, title, duplicate=False):
+    w = 58 if int(st.get("paper_width") or 80) == 58 else 80
+    logo = ""
+    if st.get("show_logo") and st.get("logo"):
+        logo = f'<img class="logo" src="{_p43_esc(st["logo"])}" alt="">'
+    addr = " ".join(x for x in [st.get("address"), st.get("city")] if x)
+    return (f'<div class="sw-thermal{" w58" if w == 58 else ""}" '
+            f'style="width:{w}mm;max-width:100%">'
+            f'<div class="c">{logo}'
+            f'<div class="big">{_p43_esc(st.get("legal_name") or st.get("business_name"))}</div>'
+            + (f'<div dir="rtl" lang="ar">{_p43_esc(st["name_ar"])}</div>'
+               if st.get("show_arabic") and st.get("name_ar") else "")
+            + (f'<div>{_p43_esc(addr)}</div>' if addr else "")
+            + (f'<div>Contact No: {_p43_esc(st["contact_phone"])}</div>'
+               if st.get("contact_phone") else "")
+            + (f'<div>TRN No: {_p43_esc(st["trn"])}</div>'
+               if st.get("show_trn") and st.get("trn") else "")
+            + f'<div class="b" style="font-size:16px;margin-top:2mm">'
+              f'{_p43_esc(title)}</div></div>'
+            + ('<div class="dup">DUPLICATE</div>' if duplicate else "")
+            + '<div class="rule"></div>')
+
+
+def _p43_kv(rows):
+    out = ['<table>']
+    for k, v in rows:
+        out.append(f'<tr><td>{_p43_esc(k)}</td>'
+                   f'<td class="r b">{_p43_esc(v)}</td></tr>')
+    out.append('</table>')
+    return "".join(out)
+
+
+def _p43_section(title):
+    return (f'<div class="rule"></div><div class="c b" '
+            f'style="font-size:15px">{_p43_esc(title)}</div>'
+            f'<div class="rule"></div>')
+
+
+def _p43_table(headers, rows, right_from=1):
+    out = ['<table><tr>']
+    for i, h in enumerate(headers):
+        out.append(f'<th class="{"r" if i >= right_from else ""}">'
+                   f'{_p43_esc(h)}</th>')
+    out.append('</tr>')
+    for r in rows:
+        out.append('<tr>')
+        for i, c in enumerate(r):
+            out.append(f'<td class="{"r" if i >= right_from else ""}">'
+                       f'{_p43_esc(c)}</td>')
+        out.append('</tr>')
+    out.append('</table>')
+    return "".join(out)
+
+
+def pos43_cancel_slip(conn, bid, order_id, duplicate=False, mark_print=False):
+    pos43_init(conn)
+    row = conn.execute("SELECT * FROM pos_orders WHERE id=? AND business_id=?",
+                       (order_id, bid)).fetchone()
+    if not row:
+        return None
+    st = pos_settings(conn, bid)
+    cfg = pos43_settings(conn, bid)
+    o = pos_order_view(conn, row)
+    if mark_print:
+        conn.execute("UPDATE pos_orders SET cancel_prints="
+                     "COALESCE(cancel_prints,0)+1,updated_at=? WHERE id=?",
+                     (now_iso(), order_id))
+        o["cancel_prints"] = int(o.get("cancel_prints") or 0) + 1
+    paid = sum(int(p["amount_fils"] or 0) for p in o["payments"]
+               if p.get("kind") == "payment")
+    refunded = sum(int(p["amount_fils"] or 0) for p in o["payments"]
+                   if p.get("kind") == "refund")
+    slip = {
+        "order_id": o["id"], "order_no": o.get("order_no"),
+        "kot_no": o.get("kot_no"), "token_code": o.get("token_code"),
+        "status": o.get("status"), "duplicate": bool(duplicate),
+        "auto_print": cfg["cancel_auto_print"],
+        "copies": cfg["cancel_copies"],
+        "total_fils": int(o.get("total_fils") or 0),
+        "total_fmt": _pos_fmt(o.get("total_fils")),
+        "paid_fils": paid, "paid_fmt": _pos_fmt(paid),
+        "refund_fils": refunded, "refund_fmt": _pos_fmt(refunded),
+        "reason": o.get("cancel_reason") or o.get("void_reason") or "",
+        "cancelled_by": o.get("cancelled_by") or "",
+        "cancelled_at": o.get("cancelled_at") or o.get("updated_at") or "",
+        "customer": {"name": o.get("guest_name") or "",
+                     "phone": o.get("guest_phone") or "",
+                     "address": o.get("customer_address") or "",
+                     "area": o.get("area") or ""},
+        "order": o, "settings": st,
+    }
+    items_html = _p43_table(
+        ["Item", "Qty", "Amount"],
+        [[i["name"] + ((" (" + ", ".join(
+            str(m.get("name") or "") for m in (i.get("modifiers") or [])
+            if m.get("name")) + ")") if i.get("modifiers") else ""),
+          _p43_qty(i.get("qty")), _p43_money(i.get("line_total_fils"))]
+         for i in o["items"]], right_from=1)
+    html = (_p43_thermal_head(st, "CANCELLED BILL", duplicate)
+            + '<div class="c b" style="font-size:22px;letter-spacing:.15em;'
+              'border:2px solid #111;padding:1.5mm;margin:2mm 0">'
+              '✕ CANCELLED</div>'
+            + _p43_kv([
+                ("Bill No", o.get("order_no") or o["id"]),
+                ("KOT No", o.get("kot_no") or ""),
+                ("Token", o.get("token_code") or ""),
+                ("Order Type", _p43_channel_label(
+                    o.get("sales_channel") or o.get("order_type"))),
+                ("Table", o.get("table_name") or "-"),
+                ("Customer", o.get("guest_name") or "-"),
+                ("Phone", o.get("guest_phone") or "-"),
+                ("Address", " ".join(x for x in [
+                    o.get("customer_address"), o.get("area")] if x) or "-"),
+                ("Cancelled By", slip["cancelled_by"] or "-"),
+                ("Cancelled At", _p43_dt(slip["cancelled_at"])),
+                ("Reason", slip["reason"] or "-"),
+            ])
+            + _p43_section("Items") + items_html
+            + '<div class="rule"></div>'
+            + _p43_kv([
+                ("Bill Total", _p43_money(slip["total_fils"])),
+                ("Paid", _p43_money(paid)),
+                ("Refund", _p43_money(refunded)),
+                ("Cancel Charge", _p43_money(o.get("cancel_charge_fils"))),
+            ])
+            + '<div class="rule"></div>'
+            '<div class="c">Powered by ServeWisely</div></div>')
+    slip["html"] = html
+    return slip
+
+
+def _p43_order_bucket(o):
+    if o.get("deleted_at") or o.get("status") == "deleted":
+        return "deleted"
+    if o.get("status") in ("cancelled", "void", "refunded"):
+        return "cancelled"
+    if o.get("status") == "completed" and int(o.get("complimentary") or 0):
+        return "complimentary"
+    if o.get("status") == "completed":
+        return "fulfilled"
+    return "pending"
+
+
+def _p43_station(conn, bid, item_row, cat_name, st):
+    station = ""
+    if item_row is not None:
+        station = (item_row["station"] if "station" in item_row.keys()
+                   else "") or ""
+        if not station and item_row["category_id"]:
+            c = conn.execute("SELECT station FROM pos_categories WHERE id=?",
+                             (item_row["category_id"],)).fetchone()
+            station = (c["station"] if c and "station" in c.keys()
+                       else "") or ""
+    if station and station not in ("Drinks", "Dessert"):
+        return station
+    cat = (cat_name or "").lower()
+    if any(k in cat for k in ("shake", "juice", "hot", "ice cream",
+                              "waffle", "crepe", "pancake", "drink",
+                              "coffee", "tea")):
+        return "Juice Kitchen"
+    return st.get("kitchen_name") or "Food kitchen"
+
+
+def pos43_day_report(conn, bid, day=None, printed_by=""):
+    """Full photo-style Z report data for one POS day."""
+    pos43_init(conn)
+    st = pos_settings(conn, bid)
+    cfg = pos43_settings(conn, bid)
+    if day is None:
+        day = pos_open_day(conn, bid) or conn.execute(
+            "SELECT * FROM pos_days WHERE business_id=? ORDER BY id DESC "
+            "LIMIT 1", (bid,)).fetchone()
+    if day is not None and not isinstance(day, dict):
+        day = dict(day)
+    today = billing_today().isoformat()
+    if day:
+        orders = [dict(r) for r in conn.execute(
+            "SELECT * FROM pos_orders WHERE business_id=? AND day_id=? "
+            "ORDER BY order_no,id", (bid, day["id"])).fetchall()]
+        pays = [dict(r) for r in conn.execute(
+            "SELECT * FROM pos_payments WHERE business_id=? AND day_id=? "
+            "ORDER BY id", (bid, day["id"])).fetchall()]
+        expenses = [dict(r) for r in conn.execute(
+            "SELECT * FROM pos_expenses WHERE business_id=? AND day_id=? "
+            "ORDER BY id", (bid, day["id"])).fetchall()]
+        moves = [dict(r) for r in conn.execute(
+            "SELECT * FROM pos_cash_movements WHERE business_id=? AND "
+            "day_id=? ORDER BY id", (bid, day["id"])).fetchall()]
+        ledger = [dict(r) for r in conn.execute(
+            "SELECT * FROM pos43_ledger WHERE business_id=? AND day_id=? "
+            "ORDER BY id", (bid, day["id"])).fetchall()]
+    else:
+        orders = [dict(r) for r in conn.execute(
+            "SELECT * FROM pos_orders WHERE business_id=? AND "
+            "substr(created_at,1,10)=? ORDER BY order_no,id",
+            (bid, today)).fetchall()]
+        oids = [o["id"] for o in orders] or [-1]
+        ph = ",".join("?" * len(oids))
+        pays = [dict(r) for r in conn.execute(
+            f"SELECT * FROM pos_payments WHERE business_id=? AND "
+            f"order_id IN ({ph}) ORDER BY id", (bid, *oids)).fetchall()]
+        expenses, moves, ledger = [], [], []
+        day = {"id": None, "business_date": today, "status": "open",
+               "opening_float_fils": 0, "counted_cash_fils": None,
+               "opened_by": "", "closed_by": "", "opened_at": "",
+               "closed_at": "", "start_comment": "", "close_comment": "",
+               "username": "", "revenue_id": ""}
+    for o in orders:
+        o["_bucket"] = _p43_order_bucket(o)
+    fulfilled = [o for o in orders if o["_bucket"] == "fulfilled"]
+    comp = [o for o in orders if o["_bucket"] == "complimentary"]
+    pending = [o for o in orders if o["_bucket"] == "pending"]
+    cancelled = [o for o in orders if o["_bucket"] == "cancelled"]
+    deleted = [o for o in orders if o["_bucket"] == "deleted"]
+    order_by_id = {o["id"]: o for o in orders}
+
+    def s(rows, key):
+        return sum(int(r.get(key) or 0) for r in rows)
+
+    total_sales = s(fulfilled, "total_fils")
+    total_tax = s(fulfilled, "tax_fils")
+    net_sale = total_sales - total_tax
+    discount = s(fulfilled, "discount_fils")
+    charges = (s(fulfilled, "delivery_fee_fils")
+               + s(fulfilled, "service_fils") + s(fulfilled, "charges_fils"))
+    vat = float(st.get("vat_pct") or 0)
+    svc_del = s(fulfilled, "delivery_fee_fils") + s(fulfilled, "service_fils")
+    tax_on_charges = s(fulfilled, "charges_tax_fils") + (
+        int(round(svc_del * vat / (100.0 + vat)))
+        if st.get("tax_inclusive") and vat else
+        int(round(svc_del * vat / 100.0)) if vat else 0)
+    pay_rows = [p for p in pays if p.get("kind") == "payment"]
+    refund_rows = [p for p in pays if p.get("kind") == "refund"]
+    tip_rows = [p for p in pays if p.get("kind") == "tip"]
+    tips = s(tip_rows, "amount_fils") or s(fulfilled, "tip_fils")
+    collection = sum(int(p["amount_fils"] or 0) for p in pay_rows
+                     if p.get("method") != "credit")
+    due_receivable = sum(int(p["amount_fils"] or 0) for p in pay_rows
+                         if p.get("method") == "credit")
+    due_received = sum(int(x["amount_fils"] or 0) for x in ledger
+                       if x["kind"] == "due_received")
+    due_received_cash = sum(int(x["amount_fils"] or 0) for x in ledger
+                            if x["kind"] == "due_received"
+                            and x.get("method") == "cash")
+    wallet_debited = sum(int(x["amount_fils"] or 0) for x in ledger
+                         if x["kind"] == "wallet_debit")
+    if not wallet_debited:
+        wallet_debited = sum(int(p["amount_fils"] or 0) for p in pay_rows
+                             if p.get("method") == "wallet")
+    wallet_credited = sum(int(x["amount_fils"] or 0) for x in ledger
+                          if x["kind"] == "wallet_credit")
+    wallet_credited_cash = sum(int(x["amount_fils"] or 0) for x in ledger
+                               if x["kind"] == "wallet_credit"
+                               and x.get("method") == "cash")
+    comp_amount = sum(int(o.get("comp_amount_fils") or o.get("total_fils")
+                          or 0) for o in comp)
+    # ---- payment summary (Split = multi-method bills grouped once) ----
+    pays_by_order = {}
+    for p in pay_rows:
+        if p.get("method") == "credit":
+            continue
+        pays_by_order.setdefault(p["order_id"], []).append(p)
+    pay_summary = {}
+    for oid, plist in pays_by_order.items():
+        methods = {p["method"] for p in plist}
+        key = "split" if len(methods) > 1 else next(iter(methods))
+        a = pay_summary.setdefault(key, {"key": key,
+                                         "label": _p43_pay_label(key),
+                                         "count": 0, "amount_fils": 0})
+        a["count"] += 1
+        a["amount_fils"] += sum(int(p["amount_fils"] or 0) for p in plist)
+    for key in (["card", "cash", "online", "split", "wallet"]
+                + [k for k, _ in POS43_AGGREGATORS]):
+        pay_summary.setdefault(key, {"key": key, "label": _p43_pay_label(key),
+                                     "count": 0, "amount_fils": 0})
+    pay_order = (["card", "cash", "online", "split", "wallet", "other"]
+                 + [k for k, _ in POS43_AGGREGATORS])
+    payment_summary = [pay_summary[k] for k in pay_order if k in pay_summary]
+    payment_summary += [v for k, v in pay_summary.items()
+                        if k not in pay_order]
+    # ---- order type summary ----
+    def type_key(o):
+        ch = str(o.get("sales_channel") or "")
+        if ch in dict(POS43_AGGREGATORS) or ch not in (
+                "counter", "dine_in", "pickup", "delivery", ""):
+            return ch
+        if ch == "dine_in" or o.get("order_type") == "dine_in":
+            return "dine_in"
+        if ch == "delivery" or o.get("order_type") == "delivery":
+            return "delivery"
+        return "pickup"
+    type_rows = {}
+    for o in fulfilled:
+        k = type_key(o)
+        a = type_rows.setdefault(k, {"key": k, "label": _p43_channel_label(k)
+                                     if k != "pickup" else "Pickup",
+                                     "orders": 0, "charges_fils": 0,
+                                     "discount_fils": 0, "net_fils": 0,
+                                     "total_fils": 0})
+        a["orders"] += 1
+        a["charges_fils"] += (int(o.get("delivery_fee_fils") or 0)
+                              + int(o.get("service_fils") or 0)
+                              + int(o.get("charges_fils") or 0))
+        a["discount_fils"] += int(o.get("discount_fils") or 0)
+        a["total_fils"] += int(o.get("total_fils") or 0)
+        a["net_fils"] += int(o.get("total_fils") or 0) - int(o.get("tax_fils") or 0)
+    for k in (["dine_in", "pickup", "delivery"]
+              + [x for x in cfg["channels"]
+                 if x not in ("counter", "dine_in", "pickup", "delivery")]):
+        type_rows.setdefault(k, {"key": k,
+                                 "label": _p43_channel_label(k)
+                                 if k != "pickup" else "Pickup",
+                                 "orders": 0, "charges_fils": 0,
+                                 "discount_fils": 0, "net_fils": 0,
+                                 "total_fils": 0})
+    type_order = (["dine_in", "pickup", "delivery"]
+                  + [k for k, _ in POS43_AGGREGATORS])
+    order_type_summary = [type_rows[k] for k in type_order if k in type_rows]
+    order_type_summary += [v for k, v in type_rows.items()
+                           if k not in type_order]
+    # ---- items: bill / kitchen / category / sold items ----
+    items_by_order = {}
+    sold = {}
+    categories = {}
+    kitchen = {}
+    if orders:
+        oids = [o["id"] for o in orders]
+        ph = ",".join("?" * len(oids))
+        item_rows = conn.execute(
+            f"SELECT oi.*, i.category_id AS _cat_id, c.name AS _cat_name "
+            f"FROM pos_order_items oi LEFT JOIN pos_items i "
+            f"ON i.id=oi.item_id LEFT JOIN pos_categories c "
+            f"ON c.id=i.category_id WHERE oi.order_id IN ({ph}) "
+            f"ORDER BY oi.id", oids).fetchall()
+        item_cache = {}
+        for r in item_rows:
+            i = dict(r)
+            items_by_order.setdefault(i["order_id"], []).append(i)
+            o = order_by_id.get(i["order_id"])
+            if not o or o["_bucket"] not in ("fulfilled", "complimentary"):
+                continue
+            try:
+                mods = json.loads(i.get("modifiers") or "[]")
+            except Exception:
+                mods = []
+            mod_names = [str(m.get("name") or "") for m in mods
+                         if isinstance(m, dict) and m.get("name")]
+            display = i["name"] + (f" ({', '.join(mod_names)})"
+                                   if mod_names else "")
+            qty = float(i.get("qty") or 0)
+            amt = int(i.get("line_total_fils") or 0)
+            a = sold.setdefault(display, {"name": display, "qty": 0,
+                                          "amount_fils": 0})
+            a["qty"] += qty
+            a["amount_fils"] += amt
+            cat = i.get("_cat_name") or "Uncategorised"
+            a = categories.setdefault(cat, {"name": cat, "qty": 0,
+                                            "amount_fils": 0})
+            a["qty"] += qty
+            a["amount_fils"] += amt
+            if i.get("item_id") not in item_cache:
+                item_cache[i.get("item_id")] = conn.execute(
+                    "SELECT * FROM pos_items WHERE id=?",
+                    (i.get("item_id"),)).fetchone() if i.get("item_id") else None
+            dept = _p43_station(conn, bid, item_cache[i.get("item_id")],
+                                cat, st)
+            a = kitchen.setdefault(dept, {"name": dept, "qty": 0,
+                                          "amount_fils": 0})
+            a["qty"] += qty
+            a["amount_fils"] += amt
+    bill_summary = []
+    for o in orders:
+        plist = pays_by_order.get(o["id"], [])
+        methods = sorted({p["method"] for p in plist})
+        if o["_bucket"] == "complimentary":
+            status, pay_mode = "Complimentary", "Complimentary"
+        elif o["_bucket"] == "cancelled":
+            status = "Cancelled"
+            pay_mode = (_p43_pay_label(methods[0]) if len(methods) == 1
+                        else "Split" if methods else "-")
+        elif o["_bucket"] == "deleted":
+            status, pay_mode = "Deleted", "-"
+        elif o["_bucket"] == "pending":
+            status = "Pending"
+            pay_mode = (_p43_pay_label(methods[0]) if len(methods) == 1
+                        else "Split" if methods else "Unpaid")
+        else:
+            status = "Fulfilled"
+            pay_mode = ("Split" if len(methods) > 1 else
+                        _p43_pay_label(methods[0]) if methods else
+                        "Credit / Due" if any(
+                            p.get("method") == "credit"
+                            for p in pay_rows if p["order_id"] == o["id"])
+                        else "Unpaid")
+        qty = sum(float(i.get("qty") or 0)
+                  for i in items_by_order.get(o["id"], []))
+        bill_summary.append({
+            "bill": o.get("order_no") or o["id"], "order_id": o["id"],
+            "qty": qty, "tax_fils": int(o.get("tax_fils") or 0),
+            "discount_fils": int(o.get("discount_fils") or 0),
+            "amount_fils": int(o.get("comp_amount_fils")
+                               or o.get("total_fils") or 0)
+            if o["_bucket"] == "complimentary"
+            else int(o.get("total_fils") or 0),
+            "status": status, "pay_mode": pay_mode})
+    # ---- expenses ----
+    exp_summary = {}
+    for e in expenses:
+        cat = (e.get("category") or "").strip() or "Other"
+        sub = (e.get("subcategory") or "").strip() or e.get("label") or "-"
+        mode = (e.get("pay_mode") or e.get("method") or "cash")
+        a = exp_summary.setdefault((cat, sub, mode), {
+            "category": cat, "subcategory": sub,
+            "pay_mode": _p43_pay_label(mode), "amount_fils": 0})
+        a["amount_fils"] += int(e.get("amount_fils") or 0)
+    expense_summary = sorted(exp_summary.values(),
+                             key=lambda x: (x["category"], x["subcategory"]))
+    total_expenses = s(expenses, "amount_fils")
+    cash_expenses = sum(int(e.get("amount_fils") or 0) for e in expenses
+                        if (e.get("pay_mode") or e.get("method")
+                            or "cash") == "cash")
+    # ---- cash audit ----
+    opening = int(day.get("opening_float_fils") or 0)
+    cash_sales = (sum(int(p["amount_fils"] or 0) for p in pay_rows
+                      if p.get("method") == "cash")
+                  - sum(int(p["amount_fils"] or 0) for p in refund_rows
+                        if p.get("method") == "cash")
+                  + sum(int(p["amount_fils"] or 0) for p in tip_rows
+                        if p.get("method") == "cash"))
+    cash_in = sum(int(m["amount_fils"] or 0) for m in moves
+                  if m.get("kind") == "in")
+    cash_out = sum(int(m["amount_fils"] or 0) for m in moves
+                   if m.get("kind") == "out")
+    expected = (opening + cash_sales + cash_in + due_received_cash
+                + wallet_credited_cash - cash_out - cash_expenses)
+    counted = day.get("counted_cash_fils")
+    counted = int(counted) if counted is not None else None
+    revenue_id = day.get("revenue_id") or hashlib.sha256(
+        f"{bid}:{day.get('id')}:{day.get('business_date')}".encode()
+    ).hexdigest()[:4]
+    bill_nos = [int(o.get("order_no") or o["id"]) for o in orders]
+    username = (day.get("username") or day.get("closed_by")
+                or day.get("opened_by") or "")
+    report = {
+        "business": {"legal_name": st.get("legal_name"),
+                     "name": st.get("business_name"),
+                     "address": " ".join(x for x in [st.get("address"),
+                                                     st.get("city")] if x),
+                     "contact_phone": st.get("contact_phone"),
+                     "trn": st.get("trn")},
+        "day": {k: day.get(k) for k in (
+            "id", "business_date", "status", "opened_by", "closed_by",
+            "opened_at", "closed_at")},
+        "printed_by": printed_by or username,
+        "printed_at": now_iso(),
+        "revenue_id": revenue_id,
+        "username": username,
+        "start_time": day.get("opened_at") or "",
+        "end_time": day.get("closed_at") or now_iso(),
+        "summary": {
+            "net_sale_fils": net_sale, "total_tax_fils": total_tax,
+            "total_sales_fils": total_sales,
+            "total_collection_fils": collection,
+            "tips_fils": tips, "discount_fils": discount,
+            "charges_fils": charges, "tax_on_charges_fils": tax_on_charges,
+            "cancelled_charges_fils": s(cancelled, "cancel_charge_fils"),
+            "complimentary_fils": comp_amount,
+            "complimentary_count": len(comp),
+            "pending_fils": s(pending, "total_fils"),
+            "pending_count": len(pending),
+            "cancelled_fils": s(cancelled, "total_fils"),
+            "cancelled_count": len(cancelled),
+            "deleted_fils": s(deleted, "total_fils"),
+            "deleted_count": len(deleted),
+            "due_receivable_fils": due_receivable,
+            "due_received_fils": due_received,
+            "wallet_debited_fils": wallet_debited,
+            "wallet_credited_fils": wallet_credited,
+            "total_bills": len(orders),
+            "bill_range": (f"{min(bill_nos)}-{max(bill_nos)}"
+                           if bill_nos else "-"),
+            "opening_balance_fils": opening,
+            "closing_balance_fils": expected,
+            "total_expenses_fils": total_expenses,
+            "start_comment": day.get("start_comment") or "",
+            "close_comment": day.get("close_comment") or "",
+            "counted_fils": counted,
+            "cash_difference_fils": (counted - expected
+                                     if counted is not None else None),
+            "refunded_fils": s(refund_rows, "amount_fils"),
+            "fulfilled_count": len(fulfilled),
+        },
+        "cash_audit": {
+            "opening_cash_fils": opening, "cash_sales_fils": cash_sales,
+            "cash_in_fils": cash_in,
+            "due_settlements_fils": due_received_cash,
+            "wallet_credits_fils": wallet_credited_cash,
+            "cash_out_fils": cash_out, "expenses_fils": cash_expenses,
+            "expected_cash_fils": expected,
+        },
+        "order_type_summary": order_type_summary,
+        "payment_summary": payment_summary,
+        "payment_total": {"count": sum(x["count"] for x in payment_summary),
+                          "amount_fils": sum(x["amount_fils"]
+                                             for x in payment_summary)},
+        "expense_summary": expense_summary,
+        "bill_summary": bill_summary,
+        "kitchen_summary": sorted(kitchen.values(),
+                                  key=lambda x: -x["amount_fils"]),
+        "category_summary": sorted(categories.values(),
+                                   key=lambda x: -x["amount_fils"]),
+        "sold_items": sorted(sold.values(), key=lambda x: -x["qty"]),
+        "definitions": (
+            "Net Sale = Total Sales - Total Tax. Total Sales/Collection "
+            "count fulfilled bills only; complimentary, pending, "
+            "cancelled and deleted are reported separately. Collection "
+            "excludes credit (due) and tips. Split = bills paid with "
+            "more than one method. Sold Items/Category/Kitchen amounts "
+            "are gross line totals before discount."),
+    }
+    report["sold_total"] = {
+        "qty": sum(x["qty"] for x in report["sold_items"]),
+        "amount_fils": sum(x["amount_fils"] for x in report["sold_items"])}
+    return report
+
+
+def pos43_report_html(conn, bid, report, duplicate=False):
+    st = pos_settings(conn, bid)
+    sm, ca = report["summary"], report["cash_audit"]
+    m = _p43_money
+    html = _p43_thermal_head(st, "Start Close Day report", duplicate)
+    html += _p43_kv([
+        ("Printed Report on", _p43_dt(report["printed_at"])),
+        ("Between", f"{_p43_dt(report['start_time'], '%d %b %Y %I:%M %p')} "
+                    f"to {_p43_dt(report['end_time'], '%d %b %Y %I:%M %p')}"),
+    ])
+    html += _p43_section("Sales Summary / Z Report Summary")
+    html += _p43_kv([
+        ("Printed by", report["printed_by"] or "-"),
+        ("Revenue ID", report["revenue_id"]),
+        ("Start Day Time", _p43_dt(report["start_time"], "%d-%m-%Y %H:%M")),
+        ("End Day Time", _p43_dt(report["end_time"], "%d-%m-%Y %H:%M")),
+        ("Net Sale Amt", m(sm["net_sale_fils"])),
+        ("Total Tax", m(sm["total_tax_fils"])),
+        ("Total Sales", m(sm["total_sales_fils"])),
+        ("Total Collection", m(sm["total_collection_fils"])),
+        ("Total Tips Collected", m(sm["tips_fils"])),
+        ("Total Discount", m(sm["discount_fils"])),
+        ("Total Charges", m(sm["charges_fils"])),
+        ("Tax on Charges", m(sm["tax_on_charges_fils"])),
+        ("Total Cancelled Order Charges", m(sm["cancelled_charges_fils"])),
+        ("Complimentary Order", f"{m(sm['complimentary_fils'])} "
+                                f"({sm['complimentary_count']})"),
+        ("Pending Orders", f"{m(sm['pending_fils'])} ({sm['pending_count']})"),
+        ("Cancelled Orders",
+         f"{m(sm['cancelled_fils'])} ({sm['cancelled_count']})"),
+        ("Deleted Orders", f"{m(sm['deleted_fils'])} ({sm['deleted_count']})"),
+        ("Total Due Payments Receivable", m(sm["due_receivable_fils"])),
+        ("Total Due Payments Received", m(sm["due_received_fils"])),
+        ("Wallet Debited", m(sm["wallet_debited_fils"])),
+        ("Wallet Credited", m(sm["wallet_credited_fils"])),
+        ("Total Bills", sm["total_bills"]),
+        ("Bill No", sm["bill_range"]),
+        ("Username", report["username"] or "-"),
+        ("Opening Balance", m(sm["opening_balance_fils"])),
+        ("Closing Balance", m(sm["closing_balance_fils"])),
+        ("Total Expenses", m(sm["total_expenses_fils"])),
+        ("Start Day Comment", sm["start_comment"] or "-"),
+        ("Close Day Comment", sm["close_comment"] or "-"),
+        ("Close Day Amount (counted)",
+         m(sm["counted_fils"]) if sm["counted_fils"] is not None else "-"),
+        ("Cash Difference",
+         m(sm["cash_difference_fils"])
+         if sm["cash_difference_fils"] is not None else "-"),
+    ])
+    html += _p43_section("Cash Audit Summary")
+    html += _p43_kv([
+        ("Opening Cash", m(ca["opening_cash_fils"])),
+        ("Cash Sales", m(ca["cash_sales_fils"])),
+        ("Cash In", "+" + m(ca["cash_in_fils"])),
+        ("Due Bill Settlements", "+" + m(ca["due_settlements_fils"])),
+        ("POS Wallet Credits", "+" + m(ca["wallet_credits_fils"])),
+        ("Cash Out", "-" + m(ca["cash_out_fils"])),
+        ("Expenses", "-" + m(ca["expenses_fils"])),
+        ("Expected Cash", m(ca["expected_cash_fils"])),
+    ])
+    html += _p43_section("Order Type Summary")
+    html += _p43_table(
+        ["Order Type", "Orders", "Charges", "Discount", "Net Sale",
+         "Total Sale"],
+        [[r["label"], r["orders"], m(r["charges_fils"]),
+          m(r["discount_fils"]), m(r["net_fils"]), m(r["total_fils"])]
+         for r in report["order_type_summary"]])
+    html += _p43_section("Payment Type Summary")
+    html += _p43_table(
+        ["Payment", "Count", "Amount"],
+        [[r["label"], r["count"], m(r["amount_fils"])]
+         for r in report["payment_summary"]]
+        + [["Total", report["payment_total"]["count"],
+            m(report["payment_total"]["amount_fils"])]])
+    html += _p43_section("Expense Summary")
+    html += _p43_table(
+        ["Category", "Sub-category", "Amount", "Pay Mode"],
+        [[r["category"], r["subcategory"], m(r["amount_fils"]),
+          r["pay_mode"]] for r in report["expense_summary"]]
+        or [["-", "-", "0.00", "-"]])
+    html += _p43_kv([("Total Expenses", m(sm["total_expenses_fils"]))])
+    html += _p43_section("Bill Summary")
+    html += _p43_table(
+        ["Bill", "Qty", "Tax", "Disc", "Amt", "Status", "Pay Mode"],
+        [[r["bill"], _p43_qty(r["qty"]), m(r["tax_fils"]),
+          m(r["discount_fils"]), m(r["amount_fils"]), r["status"],
+          r["pay_mode"]] for r in report["bill_summary"]]
+        or [["-", "-", "-", "-", "-", "-", "-"]])
+    html += _p43_section("Kitchen Department Summary")
+    html += _p43_table(
+        ["Kitchen Dept", "Sold Items", "Amount"],
+        [[r["name"], _p43_qty(r["qty"]), m(r["amount_fils"])]
+         for r in report["kitchen_summary"]] or [["-", "-", "0.00"]])
+    html += _p43_section("Category Summary")
+    html += _p43_table(
+        ["Category", "Sold Items", "Amount"],
+        [[r["name"], _p43_qty(r["qty"]), m(r["amount_fils"])]
+         for r in report["category_summary"]] or [["-", "-", "0.00"]])
+    html += _p43_section("Sold Items Summary")
+    html += _p43_table(
+        ["Item Name", "Qty", "Amount"],
+        [[r["name"], _p43_qty(r["qty"]), m(r["amount_fils"])]
+         for r in report["sold_items"]] or [["-", "-", "0.00"]])
+    html += _p43_kv([("Total", f"{_p43_qty(report['sold_total']['qty'])} · "
+                               f"{m(report['sold_total']['amount_fils'])}")])
+    html += ('<div class="rule"></div>'
+             f'<div style="font-size:11px">{_p43_esc(report["definitions"])}'
+             '</div><div class="c b" style="margin-top:3mm">'
+             'Powered by ServeWisely</div></div>')
+    return html
+
+
+def pos43_report_text(report):
+    sm, ca = report["summary"], report["cash_audit"]
+    m = lambda v: f"AED {_p43_money(v)}"  # noqa: E731
+    b = report["business"]
+    L = [f"*{b.get('legal_name') or b.get('name')}*",
+         "*Start Close Day report*"]
+    if b.get("address"):
+        L.append(b["address"])
+    L += [f"Printed Report on: {_p43_dt(report['printed_at'])}",
+          f"Between: {_p43_dt(report['start_time'], '%d %b %Y %I:%M %p')} "
+          f"to {_p43_dt(report['end_time'], '%d %b %Y %I:%M %p')}",
+          "", "*Sales Summary / Z Report Summary*",
+          f"Printed by: {report['printed_by'] or '-'}",
+          f"Revenue ID: {report['revenue_id']}",
+          f"Start Day Time: {_p43_dt(report['start_time'], '%d-%m-%Y %H:%M')}",
+          f"End Day Time: {_p43_dt(report['end_time'], '%d-%m-%Y %H:%M')}",
+          f"Net Sale Amt: {m(sm['net_sale_fils'])}",
+          f"Total Tax: {m(sm['total_tax_fils'])}",
+          f"Total Sales: {m(sm['total_sales_fils'])}",
+          f"Total Collection: {m(sm['total_collection_fils'])}",
+          f"Total Tips Collected: {m(sm['tips_fils'])}",
+          f"Total Discount: {m(sm['discount_fils'])}",
+          f"Total Charges: {m(sm['charges_fils'])}",
+          f"Tax on Charges: {m(sm['tax_on_charges_fils'])}",
+          f"Total Cancelled Order Charges: {m(sm['cancelled_charges_fils'])}",
+          f"Complimentary Order: {m(sm['complimentary_fils'])} "
+          f"({sm['complimentary_count']})",
+          f"Pending Orders: {m(sm['pending_fils'])} ({sm['pending_count']})",
+          f"Cancelled Orders: {m(sm['cancelled_fils'])} "
+          f"({sm['cancelled_count']})",
+          f"Deleted Orders: {m(sm['deleted_fils'])} ({sm['deleted_count']})",
+          f"Total Due Payments Receivable: {m(sm['due_receivable_fils'])}",
+          f"Total Due Payments Received: {m(sm['due_received_fils'])}",
+          f"Wallet Debited: {m(sm['wallet_debited_fils'])}",
+          f"Wallet Credited: {m(sm['wallet_credited_fils'])}",
+          f"Total Bills: {sm['total_bills']} (Bill No {sm['bill_range']})",
+          f"Username: {report['username'] or '-'}",
+          f"Opening Balance: {m(sm['opening_balance_fils'])}",
+          f"Closing Balance: {m(sm['closing_balance_fils'])}",
+          f"Total Expenses: {m(sm['total_expenses_fils'])}",
+          f"Start Day Comment: {sm['start_comment'] or '-'}",
+          f"Close Day Comment: {sm['close_comment'] or '-'}",
+          "Close Day Amount (counted): " + (
+              m(sm["counted_fils"]) if sm["counted_fils"] is not None else "-"),
+          "Cash Difference: " + (
+              m(sm["cash_difference_fils"])
+              if sm["cash_difference_fils"] is not None else "-"),
+          "", "*Cash Audit Summary*",
+          f"Opening Cash: {m(ca['opening_cash_fils'])}",
+          f"Cash Sales: {m(ca['cash_sales_fils'])}",
+          f"Cash In: +{m(ca['cash_in_fils'])}",
+          f"Due Bill Settlements: +{m(ca['due_settlements_fils'])}",
+          f"POS Wallet Credits: +{m(ca['wallet_credits_fils'])}",
+          f"Cash Out: -{m(ca['cash_out_fils'])}",
+          f"Expenses: -{m(ca['expenses_fils'])}",
+          f"Expected Cash: {m(ca['expected_cash_fils'])}",
+          "", "*Order Type Summary*",
+          "Order Type | Orders | Charges | Discount | Net Sale | Total Sale"]
+    for r in report["order_type_summary"]:
+        L.append(f"{r['label']} | {r['orders']} | {m(r['charges_fils'])} | "
+                 f"{m(r['discount_fils'])} | {m(r['net_fils'])} | "
+                 f"{m(r['total_fils'])}")
+    L += ["", "*Payment Type Summary*", "Payment | Count | Amount"]
+    for r in report["payment_summary"]:
+        L.append(f"{r['label']} | {r['count']} | {m(r['amount_fils'])}")
+    L.append(f"Total | {report['payment_total']['count']} | "
+             f"{m(report['payment_total']['amount_fils'])}")
+    L += ["", "*Expense Summary*", "Category | Sub-category | Amount | Pay Mode"]
+    for r in report["expense_summary"]:
+        L.append(f"{r['category']} | {r['subcategory']} | "
+                 f"{m(r['amount_fils'])} | {r['pay_mode']}")
+    L.append(f"Total Expenses: {m(sm['total_expenses_fils'])}")
+    L += ["", "*Bill Summary*", "Bill | Qty | Tax | Disc | Amt | Status | Pay Mode"]
+    for r in report["bill_summary"]:
+        L.append(f"{r['bill']} | {_p43_qty(r['qty'])} | {m(r['tax_fils'])} | "
+                 f"{m(r['discount_fils'])} | {m(r['amount_fils'])} | "
+                 f"{r['status']} | {r['pay_mode']}")
+    L += ["", "*Kitchen Department Summary*", "Kitchen Dept | Sold Items | Amount"]
+    for r in report["kitchen_summary"]:
+        L.append(f"{r['name']} | {_p43_qty(r['qty'])} | {m(r['amount_fils'])}")
+    L += ["", "*Category Summary*", "Category | Sold Items | Amount"]
+    for r in report["category_summary"]:
+        L.append(f"{r['name']} | {_p43_qty(r['qty'])} | {m(r['amount_fils'])}")
+    L += ["", "*Sold Items Summary*", "Item Name | Qty | Amount"]
+    for r in report["sold_items"]:
+        L.append(f"{r['name']} | {_p43_qty(r['qty'])} | {m(r['amount_fils'])}")
+    L += [f"Total | {_p43_qty(report['sold_total']['qty'])} | "
+          f"{m(report['sold_total']['amount_fils'])}",
+          "", report["definitions"], "Powered by ServeWisely"]
+    return "\n".join(L)
+
+
+def pos43_opening_report(conn, bid, day=None, printed_by=""):
+    pos43_init(conn)
+    st = pos_settings(conn, bid)
+    if day is None:
+        day = pos_open_day(conn, bid) or conn.execute(
+            "SELECT * FROM pos_days WHERE business_id=? ORDER BY id DESC "
+            "LIMIT 1", (bid,)).fetchone()
+    d = dict(day) if day else {}
+    unpaid = _pos_unpaid_summary(conn, bid)
+    revenue_id = d.get("revenue_id") or hashlib.sha256(
+        f"{bid}:{d.get('id')}:{d.get('business_date')}".encode()
+    ).hexdigest()[:4]
+    data = {
+        "business": {"legal_name": st.get("legal_name"),
+                     "name": st.get("business_name"),
+                     "address": " ".join(x for x in [st.get("address"),
+                                                     st.get("city")] if x)},
+        "day": {k: d.get(k) for k in ("id", "business_date", "status",
+                                      "opened_by", "opened_at")},
+        "printed_by": printed_by or d.get("opened_by") or "",
+        "printed_at": now_iso(), "revenue_id": revenue_id,
+        "username": d.get("username") or d.get("opened_by") or "",
+        "opening_balance_fils": int(d.get("opening_float_fils") or 0),
+        "start_comment": d.get("start_comment") or d.get("notes") or "",
+        "unpaid": unpaid,
+    }
+    html = (_p43_thermal_head(st, "Start Day report")
+            + _p43_kv([
+                ("Printed Report on", _p43_dt(data["printed_at"])),
+                ("Business Date", d.get("business_date") or "-"),
+                ("Printed by", data["printed_by"] or "-"),
+                ("Revenue ID", revenue_id),
+                ("Username", data["username"] or "-"),
+                ("Start Day Time",
+                 _p43_dt(d.get("opened_at"), "%d-%m-%Y %H:%M")),
+                ("Opening Balance", _p43_money(data["opening_balance_fils"])),
+                ("Start Day Comment", data["start_comment"] or "-"),
+                ("Unpaid Bills Carried",
+                 f"{unpaid['count']} ({unpaid['due_fmt']})"),
+            ])
+            + '<div class="rule"></div><div class="c b">'
+              'Powered by ServeWisely</div></div>')
+    text = "\n".join([
+        f"*{data['business']['legal_name'] or data['business']['name']}*",
+        "*Start Day report*",
+        data["business"]["address"],
+        f"Printed Report on: {_p43_dt(data['printed_at'])}",
+        f"Business Date: {d.get('business_date') or '-'}",
+        f"Printed by: {data['printed_by'] or '-'}",
+        f"Revenue ID: {revenue_id}",
+        f"Username: {data['username'] or '-'}",
+        f"Start Day Time: {_p43_dt(d.get('opened_at'), '%d-%m-%Y %H:%M')}",
+        f"Opening Balance: AED {_p43_money(data['opening_balance_fils'])}",
+        f"Start Day Comment: {data['start_comment'] or '-'}",
+        f"Unpaid Bills Carried: {unpaid['count']} ({unpaid['due_fmt']})",
+        "Powered by ServeWisely"])
+    data["html"] = html
+    data["text"] = text
+    return data
+
+
+def _p43_split_text(text, limit=3500):
+    if len(text) <= limit:
+        return [text]
+    parts, cur = [], ""
+    for line in text.split("\n"):
+        if len(cur) + len(line) + 1 > limit and cur:
+            parts.append(cur)
+            cur = line
+        else:
+            cur = (cur + "\n" + line) if cur else line
+    if cur:
+        parts.append(cur)
+    return [f"({i + 1}/{len(parts)})\n{p}" for i, p in enumerate(parts)]
+
+
+_pos43_orig_day_report_text = pos42_day_report_text
+_pos43_orig_send_report = pos42_send_report
+
+
+def pos42_day_report_text(conn, bid, kind, day=None):
+    """v43: opening = Start Day report; closing/daily = full Z report."""
+    try:
+        pos43_init(conn)
+        if kind == "opening":
+            return pos43_opening_report(conn, bid, day)["text"]
+        return pos43_report_text(pos43_day_report(conn, bid, day))
+    except Exception:
+        return _pos43_orig_day_report_text(conn, bid, kind, day)
+
+
+def pos42_send_report(bid, kind, actor_name="staff", day_id=None,
+                      recipients=None):
+    """v43: full structured report, split into parts when long.
+    Honest per-recipient log + wa.me fallback, history/resend preserved."""
+    with _db_lock, db() as conn:
+        pos43_init(conn)
+        st = pos_settings(conn, bid)
+        cfg = pos42_settings(conn, bid)
+        day = None
+        if day_id:
+            day = conn.execute(
+                "SELECT * FROM pos_days WHERE id=? AND business_id=?",
+                (day_id, bid)).fetchone()
+        if kind == "opening":
+            text = pos43_opening_report(conn, bid, day, actor_name)["text"]
+            if day is None:
+                day = pos_open_day(conn, bid)
+        else:
+            rep = pos43_day_report(conn, bid, day, actor_name)
+            text = pos43_report_text(rep)
+            if day is None and rep["day"].get("id"):
+                day = conn.execute("SELECT * FROM pos_days WHERE id=?",
+                                   (rep["day"]["id"],)).fetchone()
+        recips = recipients or cfg.get("report_recipients") or []
+        recips = [re.sub(r"\D", "", str(x)) for x in recips]
+        recips = [x for x in recips if len(x) >= 9]
+        results = []
+        if not recips:
+            conn.execute(
+                "INSERT INTO pos_report_sends (business_id,kind,recipient,"
+                "status,error,message,day_id,created_by,created_at) "
+                "VALUES (?,?,?,'failed',?,?,?,?,?)",
+                (bid, kind, "",
+                 "No report recipients configured in POS advanced settings.",
+                 text, day["id"] if day else None, actor_name, now_iso()))
+            conn.commit()
+            return {"ok": False, "kind": kind, "message": text,
+                    "results": [],
+                    "error": "No report recipients configured. Add "
+                             "owner/manager WhatsApp numbers in POS → "
+                             "Advanced → Report settings."}
+        parts = _p43_split_text(text)
+        for to in recips:
+            status, error = "sent", ""
+            try:
+                for part in parts:
+                    send_whatsapp(st["phone_number_id"], to, part)
+            except Exception as exc:
+                status, error = "failed", str(exc)[:400]
+                tmpl = str(cfg.get("report_template") or "").strip()
+                if tmpl:
+                    try:
+                        send_whatsapp_template(st["phone_number_id"], to, tmpl)
+                        error += (" | Template ping sent; full report needs "
+                                  "the 24-hour window or wa.me link.")
+                    except Exception as exc2:
+                        error += f" | Template also failed: {exc2}"[:200]
+            from urllib.parse import quote as _q
+            wa = f"https://wa.me/{to}?text={_q(text[:6000])}"
+            cur = conn.execute(
+                "INSERT INTO pos_report_sends (business_id,kind,recipient,"
+                "status,error,message,wa_link,day_id,created_by,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (bid, kind, to, status, error, text, wa,
+                 day["id"] if day else None, actor_name, now_iso()))
+            results.append({"id": cur.lastrowid, "recipient": to,
+                            "status": status, "error": error,
+                            "wa_link": wa, "parts": len(parts)})
+        conn.commit()
+        _pos_audit(conn, bid, actor_name, f"report_send_{kind}",
+                   ",".join(r["recipient"] + ":" + r["status"]
+                            for r in results))
+        conn.commit()
+    ok = any(r["status"] == "sent" for r in results)
+    return {"ok": ok, "kind": kind, "message": text, "results": results,
+            "parts": len(_p43_split_text(text))}
+
+
+def _p43_expense_categories(conn, bid):
+    pos43_init(conn)
+    seeds = [("Bakery", "Bread"), ("Fresh Items", "Vegetables"),
+             ("Fresh Items", "Mint / Herbs"), ("Grocery", "General"),
+             ("Household", "Cleaning"), ("Utilities", "Water"),
+             ("Staff", "Food"), ("Transport", "Delivery"),
+             ("Other", "General")]
+    for cat, sub in seeds:
+        conn.execute(
+            "INSERT OR IGNORE INTO pos_expense_categories "
+            "(business_id,category,subcategory,is_active,created_at) "
+            "VALUES (?,?,?,1,?)", (bid, cat, sub, now_iso()))
+    return [dict(r) for r in conn.execute(
+        "SELECT * FROM pos_expense_categories WHERE business_id=? AND "
+        "is_active=1 ORDER BY category,subcategory", (bid,)).fetchall()]
+
+
+def pos43_action(bid, actor, data):
+    action = str((data or {}).get("action") or "")
+    allowed, reason, st, ent = pos_access(bid)
+    if not allowed:
+        return 403, {"error": reason, "code": "pos_locked"}
+    perm = POS43_PERMS.get(action)
+    if perm and not has_perm(actor, perm):
+        return 403, {"error": f"You need the '{perm}' permission for this "
+                              "POS action.", "code": "permission_denied"}
+    actor_name = (actor or {}).get("name") or "staff"
+    with _db_lock, db() as conn:
+        pos43_init(conn)
+        pos_seed(conn, bid)
+        day = pos_open_day(conn, bid)
+        result = {}
+        if action == "customer_autocomplete":
+            result = {"customers": _p43_customer_search(
+                conn, bid, data.get("q") or "", int(data.get("limit") or 8))}
+        elif action == "customer_recent":
+            result = {"customers": _p43_recent_customers(conn, bid)}
+        elif action == "customer_profile":
+            code, obj = _p43_customer_profile(conn, bid, data)
+            if code != 200:
+                return code, obj
+            conn.commit()
+            return 200, dict(obj, state=pos_state(bid, actor))
+        elif action == "customer_save_order":
+            code, obj = _p43_save_customer(conn, bid, data, actor, actor_name)
+            if code != 200:
+                conn.rollback()
+                return code, obj
+            conn.commit()
+            publish("pos_updated", bid, {"business_id": bid, "action": action})
+            return 200, dict(obj, state=pos_state(bid, actor))
+        elif action == "cancel_slip":
+            slip = pos43_cancel_slip(
+                conn, bid, data.get("order_id") or data.get("id"),
+                duplicate=bool(data.get("duplicate")),
+                mark_print=bool(data.get("print")))
+            if not slip:
+                return _pos_err("Order not found", 404)
+            result = {"cancel_slip": slip}
+        elif action == "z_report":
+            d = None
+            if data.get("day_id"):
+                d = conn.execute(
+                    "SELECT * FROM pos_days WHERE id=? AND business_id=?",
+                    (data["day_id"], bid)).fetchone()
+                if not d:
+                    return _pos_err("Day not found", 404)
+            rep = pos43_day_report(conn, bid, d, actor_name)
+            result = {"report": rep,
+                      "html": pos43_report_html(
+                          conn, bid, rep, bool(data.get("duplicate"))),
+                      "text": pos43_report_text(rep),
+                      "duplicate": bool(data.get("duplicate"))}
+        elif action == "opening_report43":
+            d = None
+            if data.get("day_id"):
+                d = conn.execute(
+                    "SELECT * FROM pos_days WHERE id=? AND business_id=?",
+                    (data["day_id"], bid)).fetchone()
+            result = {"opening": pos43_opening_report(conn, bid, d,
+                                                      actor_name)}
+        elif action in ("order_delete", "order_restore",
+                        "order_complimentary"):
+            oid = data.get("order_id") or data.get("id")
+            o = conn.execute(
+                "SELECT * FROM pos_orders WHERE id=? AND business_id=?",
+                (oid, bid)).fetchone()
+            if not o:
+                return _pos_err("Order not found", 404)
+            reason = str(data.get("reason") or "").strip()
+            if action == "order_delete":
+                if not reason:
+                    return _pos_err("A reason is required to delete a bill.")
+                if _p43_order_bucket(dict(o)) == "deleted":
+                    return _pos_err("Bill is already deleted.", 409)
+                net_paid = int(o["paid_fils"] or 0) - int(
+                    o["refunded_fils"] or 0)
+                if net_paid > 0:
+                    return _pos_err(
+                        "Paid bills cannot be deleted. Cancel/refund the "
+                        "bill first so money stays accounted.", 409)
+                if o["status"] != "completed":
+                    for old in conn.execute(
+                            "SELECT * FROM pos_order_items WHERE order_id=?",
+                            (oid,)).fetchall():
+                        if old["item_id"]:
+                            conn.execute(
+                                "UPDATE pos_items SET stock_qty=stock_qty+? "
+                                "WHERE id=? AND stock_qty IS NOT NULL",
+                                (old["qty"], old["item_id"]))
+                conn.execute(
+                    "UPDATE pos_orders SET status='deleted',deleted_at=?,"
+                    "deleted_by=?,delete_reason=?,updated_at=? WHERE id=?",
+                    (now_iso(), actor_name, reason[:300], now_iso(), oid))
+                _pos_audit(conn, bid, actor_name, "order_delete",
+                           f"order {oid}: {reason[:200]}")
+            elif action == "order_restore":
+                if _p43_order_bucket(dict(o)) != "deleted":
+                    return _pos_err("Only deleted bills can be restored.", 409)
+                conn.execute(
+                    "UPDATE pos_orders SET status='open',deleted_at=NULL,"
+                    "deleted_by='',delete_reason='',updated_at=? WHERE id=?",
+                    (now_iso(), oid))
+                _pos_audit(conn, bid, actor_name, "order_restore",
+                           f"order {oid}")
+            else:  # complimentary
+                if not reason:
+                    return _pos_err(
+                        "A reason is required for a complimentary bill.")
+                if o["status"] in ("cancelled", "void", "deleted"):
+                    return _pos_err("Cancelled/deleted bills cannot be "
+                                    "complimentary.", 409)
+                if int(o["complimentary"] or 0):
+                    return _pos_err("Bill is already complimentary.", 409)
+                net_paid = int(o["paid_fils"] or 0) - int(
+                    o["refunded_fils"] or 0)
+                if net_paid > 0:
+                    orig = conn.execute(
+                        "SELECT method,COALESCE(SUM(amount_fils),0) s FROM "
+                        "pos_payments WHERE order_id=? AND kind='payment' "
+                        "GROUP BY method", (oid,)).fetchall()
+                    left = net_paid
+                    for i, p in enumerate(orig):
+                        amt = (net_paid if i == len(orig) - 1
+                               else min(left, int(p["s"] or 0)))
+                        if amt > 0:
+                            conn.execute(
+                                "INSERT INTO pos_payments (order_id,"
+                                "business_id,day_id,method,amount_fils,"
+                                "reference,kind,created_by,created_at) "
+                                "VALUES (?,?,?,?,?,?, 'refund',?,?)",
+                                (oid, bid, o["day_id"], p["method"], amt,
+                                 ("Complimentary: " + reason)[:80],
+                                 actor_name, now_iso()))
+                            left -= amt
+                conn.execute(
+                    "UPDATE pos_orders SET status='completed',"
+                    "complimentary=1,comp_amount_fils=total_fils,"
+                    "comp_reason=?,comp_by=?,completed_at=?,settled_at=?,"
+                    "kitchen_status='served',updated_at=? WHERE id=?",
+                    (reason[:300], actor_name, now_iso(), now_iso(),
+                     now_iso(), oid))
+                _pos_audit(conn, bid, actor_name, "order_complimentary",
+                           f"order {oid} amount={o['total_fils']}: "
+                           f"{reason[:150]}")
+            pos_recalc_order(conn, bid, oid)
+            pos_sync_table(conn, bid, o["table_id"])
+            conn.commit()
+            row = conn.execute("SELECT * FROM pos_orders WHERE id=?",
+                               (oid,)).fetchone()
+            publish("pos_updated", bid, {"business_id": bid, "action": action})
+            return 200, {"ok": True,
+                         "order": pos_order_view(conn, row),
+                         "state": pos_state(bid, actor)}
+        elif action == "expense_category_save":
+            cat = str(data.get("category") or "").strip()[:80]
+            sub = str(data.get("subcategory") or "").strip()[:80]
+            if not cat:
+                return _pos_err("Expense category is required")
+            conn.execute(
+                "INSERT INTO pos_expense_categories (business_id,category,"
+                "subcategory,is_active,created_at) VALUES (?,?,?,1,?) "
+                "ON CONFLICT(business_id,category,subcategory) "
+                "DO UPDATE SET is_active=1",
+                (bid, cat, sub, now_iso()))
+            result = {"expense_categories": _p43_expense_categories(conn, bid)}
+        elif action == "expense_category_delete":
+            conn.execute(
+                "UPDATE pos_expense_categories SET is_active=0 WHERE id=? "
+                "AND business_id=?", (data.get("id"), bid))
+            result = {"expense_categories": _p43_expense_categories(conn, bid)}
+        elif action in ("wallet_credit", "wallet_debit", "due_settle"):
+            phone = normalize_phone(data.get("phone")) or _digits(
+                data.get("phone"))
+            if not phone:
+                return _pos_err("Customer phone is required.")
+            amount = _pos_money(data.get("amount"))
+            if amount <= 0:
+                return _pos_err("Enter a valid amount.")
+            method = str(data.get("method") or "cash")[:30]
+            acc = _p43_account_for(conn, bid, phone,
+                                   str(data.get("name") or ""))
+            if action == "wallet_credit":
+                conn.execute(
+                    "UPDATE pos_customer_accounts SET "
+                    "wallet_balance_fils=COALESCE(wallet_balance_fils,0)+?,"
+                    "updated_at=? WHERE id=?", (amount, now_iso(), acc["id"]))
+                _p43_ledger(conn, bid, "wallet_credit", amount, method,
+                            phone, data.get("order_id"),
+                            note=data.get("note") or "Wallet top-up",
+                            actor=actor_name)
+                if data.get("order_id"):
+                    conn.execute(
+                        "UPDATE pos_orders SET wallet_credit_fils="
+                        "COALESCE(wallet_credit_fils,0)+? WHERE id=?",
+                        (amount, data["order_id"]))
+            elif action == "wallet_debit":
+                bal = int(acc["wallet_balance_fils"] or 0)
+                if amount > bal:
+                    return _pos_err(
+                        f"Wallet balance is only {_pos_fmt(bal)}.")
+                conn.execute(
+                    "UPDATE pos_customer_accounts SET "
+                    "wallet_balance_fils=wallet_balance_fils-?,updated_at=? "
+                    "WHERE id=?", (amount, now_iso(), acc["id"]))
+                _p43_ledger(conn, bid, "wallet_debit", amount, "wallet",
+                            phone, data.get("order_id"),
+                            note=data.get("note") or "Wallet spent",
+                            actor=actor_name)
+                if data.get("order_id"):
+                    conn.execute(
+                        "UPDATE pos_orders SET wallet_debit_fils="
+                        "COALESCE(wallet_debit_fils,0)+? WHERE id=?",
+                        (amount, data["order_id"]))
+            else:  # due_settle
+                amount = min(amount, int(acc["credit_balance_fils"] or 0))
+                if amount <= 0:
+                    return _pos_err("Customer has no due balance.")
+                conn.execute(
+                    "UPDATE pos_customer_accounts SET "
+                    "credit_balance_fils=credit_balance_fils-?,updated_at=? "
+                    "WHERE id=?", (amount, now_iso(), acc["id"]))
+                conn.execute(
+                    "INSERT INTO pos_credit_ledger (business_id,phone,"
+                    "order_id,amount_fils,kind,note,created_by,created_at) "
+                    "VALUES (?,?,?,?,'payment',?,?,?)",
+                    (bid, phone, data.get("order_id"), amount,
+                     str(data.get("note") or "Due settled")[:200],
+                     actor_name, now_iso()))
+                _p43_ledger(conn, bid, "due_received", amount, method,
+                            phone, data.get("order_id"),
+                            note=data.get("note") or "Due settled",
+                            actor=actor_name)
+            acc = conn.execute(
+                "SELECT * FROM pos_customer_accounts WHERE id=?",
+                (acc["id"],)).fetchone()
+            result = {"phone": phone, "amount_fils": amount,
+                      "wallet_balance_fils": int(
+                          acc["wallet_balance_fils"] or 0),
+                      "credit_balance_fils": int(
+                          acc["credit_balance_fils"] or 0)}
+        elif action == "cash_move_day":
+            if not day:
+                return _pos_err("POS day is closed. Open the day first.", 409)
+            kind = "out" if data.get("kind") == "out" else "in"
+            amount = _pos_money(data.get("amount"))
+            if amount <= 0 or not str(data.get("reason") or "").strip():
+                return _pos_err("Amount and reason are required for "
+                                "cash in/out.")
+            conn.execute(
+                "INSERT INTO pos_cash_movements (business_id,shift_id,"
+                "day_id,kind,amount_fils,reason,created_by,created_at) "
+                "VALUES (?,NULL,?,?,?,?,?,?)",
+                (bid, day["id"], kind, amount,
+                 str(data["reason"])[:200], actor_name, now_iso()))
+            _p43_ledger(conn, bid, f"cash_{kind}", amount, "cash",
+                        day_id=day["id"], note=data.get("reason"),
+                        actor=actor_name)
+            result = {"kind": kind, "amount_fils": amount}
+        elif action == "settings43_save":
+            result = {"settings43": pos43_save_settings(conn, bid, data)}
+        else:
+            return _pos_err("Unknown POS action")
+        conn.commit()
+        _pos_audit(conn, bid, actor_name, action,
+                   json.dumps(result)[:200] if result else "")
+        conn.commit()
+    publish("pos_updated", bid, {"business_id": bid, "action": action})
+    return 200, {"ok": True, "result": result,
+                 "state": pos_state(bid, actor)}
+
+
+# ---- v43 wrappers: calc (charges), day summary, state, action hooks ----
+_pos43_orig_calc = pos_calc
+def pos_calc(conn, bid, order, items):
+    calc = _pos43_orig_calc(conn, bid, order, items)
+    charges = int(order.get("charges_fils") or 0)
+    if charges:
+        st = pos_settings(conn, bid)
+        vat = float(st.get("vat_pct") or 0)
+        if st.get("tax_inclusive"):
+            charges_tax = int(round(charges * vat / (100.0 + vat))) if vat else 0
+            calc["total_fils"] = max(0, calc["total_fils"] + charges)
+        else:
+            charges_tax = int(round(charges * vat / 100.0)) if vat else 0
+            calc["total_fils"] = max(0, calc["total_fils"] + charges
+                                     + charges_tax)
+        calc["tax_fils"] += charges_tax
+        calc["charges_tax_fils"] = charges_tax
+    else:
+        calc["charges_tax_fils"] = 0
+    calc["charges_fils"] = charges
+    return calc
+
+
+_pos43_orig_day_summary = pos_day_summary
+def pos_day_summary(conn, bid, day):
+    base = _pos43_orig_day_summary(conn, bid, day)
+    try:
+        rep = pos43_day_report(conn, bid, day)
+        sm, ca = rep["summary"], rep["cash_audit"]
+        base.update({
+            "sales_fils": sm["total_sales_fils"],
+            "orders": sm["fulfilled_count"],
+            "discount_fils": sm["discount_fils"],
+            "tax_fils": sm["total_tax_fils"],
+            "expenses_fils": sm["total_expenses_fils"],
+            "expected_cash_fils": ca["expected_cash_fils"],
+            "collection_fils": sm["total_collection_fils"],
+            "tips_fils": sm["tips_fils"],
+            "complimentary_fils": sm["complimentary_fils"],
+            "z43": {"summary": sm, "cash_audit": ca,
+                    "revenue_id": rep["revenue_id"]},
+        })
+    except Exception:
+        pass
+    return base
+
+
+def _p43_state_extra(conn, bid):
+    pos43_init(conn)
+    cfg = pos43_settings(conn, bid)
+    day = pos_open_day(conn, bid) or conn.execute(
+        "SELECT * FROM pos_days WHERE business_id=? ORDER BY id DESC LIMIT 1",
+        (bid,)).fetchone()
+    summary = None
+    try:
+        rep = pos43_day_report(conn, bid, day)
+        summary = {"summary": rep["summary"], "cash_audit": rep["cash_audit"],
+                   "revenue_id": rep["revenue_id"], "day": rep["day"],
+                   "definitions": rep["definitions"]}
+    except Exception as exc:
+        summary = {"error": str(exc)[:200]}
+    return {"settings43": cfg, "channels": cfg["channel_options"],
+            "recent_customers": _p43_recent_customers(conn, bid),
+            "expense_categories": _p43_expense_categories(conn, bid),
+            "day_report": summary}
+
+
+_pos43_orig_state = pos_state
+def pos_state(bid, actor):
+    base = _pos43_orig_state(bid, actor)
+    base["version"] = APP_VERSION
+    if base.get("allowed"):
+        try:
+            with _db_lock, db() as conn:
+                base["v43"] = _p43_state_extra(conn, bid)
+                # Overview sales exclude complimentary/deleted/cancelled.
+                day = pos_open_day(conn, bid)
+                if day:
+                    rows = conn.execute(
+                        "SELECT * FROM pos_orders WHERE business_id=? AND "
+                        "day_id=?", (bid, day["id"])).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM pos_orders WHERE business_id=? AND "
+                        "substr(created_at,1,10)=?",
+                        (bid, billing_today().isoformat())).fetchall()
+                fulfilled = [r for r in rows
+                             if _p43_order_bucket(dict(r)) == "fulfilled"]
+                sales = sum(int(r["total_fils"] or 0) for r in fulfilled)
+                ov = base.get("overview") or {}
+                ov["sales_fils"] = sales
+                ov["sales_fmt"] = _pos_fmt(sales)
+                ov["orders_count"] = len(fulfilled)
+                ov["avg_ticket_fils"] = (int(sales / len(fulfilled))
+                                         if fulfilled else 0)
+                ov["avg_ticket_fmt"] = _pos_fmt(ov["avg_ticket_fils"])
+                base["overview"] = ov
+                for lst in ("orders", "history"):
+                    for o in base.get(lst) or []:
+                        if int(o.get("complimentary") or 0):
+                            o["method_label"] = "Complimentary"
+                        elif len(o.get("methods") or []) > 1:
+                            o["method_label"] = "Split (" + "+".join(
+                                _p43_pay_label(x) for x in o["methods"]) + ")"
+                        elif o.get("methods"):
+                            o["method_label"] = _p43_pay_label(
+                                o["methods"][0])
+                        o["sales_channel_label"] = _p43_channel_label(
+                            o.get("sales_channel") or o.get("order_type"))
+        except Exception as exc:
+            base["v43"] = {"error": str(exc)[:200]}
+    return base
+
+
+_pos43_orig_action = pos_action
+def pos_action(bid, actor, data):
+    data = dict(data or {})
+    action = str(data.get("action") or "")
+    if action in POS43_PERMS:
+        return pos43_action(bid, actor, data)
+    actor_name = (actor or {}).get("name") or "staff"
+    # ---- pre-process: channel / customer / charges on order save ----
+    if action in ("order_create", "order_update"):
+        ch = re.sub(r"[^a-z0-9_]", "_",
+                    str(data.get("sales_channel") or "").strip().lower())
+        if ch:
+            data["sales_channel"] = ch
+            if ch == "dine_in":
+                data["order_type"] = "dine_in"
+            elif ch in ("pickup", "counter", "takeaway"):
+                data["order_type"] = "takeaway"
+            else:  # delivery + aggregators ride the Delivery board
+                data["order_type"] = "delivery"
+        phone = normalize_phone(data.get("guest_phone")
+                                or data.get("phone") or "")
+        if phone:
+            data["guest_phone"] = phone
+    if action in ("order_pay", "order_settle"):
+        # Aggregator bills: an "online" payment means the aggregator paid.
+        try:
+            with _db_lock, db() as conn:
+                pos43_init(conn)
+                o = conn.execute(
+                    "SELECT sales_channel FROM pos_orders WHERE id=? AND "
+                    "business_id=?", (data.get("order_id"), bid)).fetchone()
+                ch = (o["sales_channel"] if o else "") or ""
+                if ch in dict(POS43_AGGREGATORS):
+                    for p in data.get("payments") or []:
+                        if isinstance(p, dict) and p.get("method") in (
+                                "online", "other"):
+                            p["method"] = ch
+        except Exception:
+            pass
+    code, obj = _pos43_orig_action(bid, actor, data)
+    if code != 200 or not isinstance(obj, dict):
+        return code, obj
+    try:
+        with _db_lock, db() as conn:
+            pos43_init(conn)
+            order = obj.get("order") if isinstance(obj, dict) else None
+            oid = (order or {}).get("id") or data.get("order_id")
+            # ---- order customer link + channel + charges ----
+            if action in ("order_create", "order_update") and oid:
+                o = conn.execute("SELECT * FROM pos_orders WHERE id=?",
+                                 (oid,)).fetchone()
+                if o:
+                    sets, vals = [], []
+                    ch = data.get("sales_channel") or o["sales_channel"] or {
+                        "dine_in": "dine_in", "takeaway": "pickup",
+                        "delivery": "delivery"}.get(o["order_type"], "counter")
+                    sets.append("sales_channel=?")
+                    vals.append(ch)
+                    if data.get("charges") is not None:
+                        sets.append("charges_fils=?")
+                        vals.append(_pos_money(data.get("charges")))
+                    if data.get("other_charge_label") is not None:
+                        sets.append("other_charge_label=?")
+                        vals.append(str(data["other_charge_label"])[:80])
+                    if data.get("customer_notes") is not None:
+                        sets.append("customer_notes=?")
+                        vals.append(str(data["customer_notes"])[:1000])
+                    if sets:
+                        conn.execute(
+                            f"UPDATE pos_orders SET {','.join(sets)} "
+                            "WHERE id=?", (*vals, oid))
+                    # Save bill -> customer list (CRM), linked to order.
+                    phone = normalize_phone(
+                        data.get("guest_phone") or o["guest_phone"] or "")
+                    cust_id = data.get("customer_id") or o["customer_id"]
+                    if data.get("save_customer", True) and phone:
+                        cust, _created = upsert_customer(
+                            bid, phone,
+                            name=str(data.get("guest_name")
+                                     or o["guest_name"] or "")[:80],
+                            email=str(data.get("customer_email")
+                                      or data.get("email") or "")[:120],
+                            tags=str(data.get("customer_tags")
+                                     or data.get("tags") or "")[:300],
+                            notes=str(data.get("customer_notes")
+                                      or "")[:3000],
+                            source="pos", conn=conn)
+                        if cust:
+                            cust_id = cust["id"]
+                            addr = str(data.get("customer_address")
+                                       or o["customer_address"] or "")[:300]
+                            area = str(data.get("area")
+                                       or o["area"] or "")[:80]
+                            if addr or area:
+                                conn.execute(
+                                    "UPDATE customers SET address="
+                                    "CASE WHEN ?<>'' THEN ? ELSE address END,"
+                                    "area=CASE WHEN ?<>'' THEN ? ELSE area "
+                                    "END,updated_at=? WHERE id=?",
+                                    (addr, addr, area, area, now_iso(),
+                                     cust_id))
+                            _p43_account_for(conn, bid, phone,
+                                             o["guest_name"] or "")
+                    if cust_id:
+                        conn.execute(
+                            "UPDATE pos_orders SET customer_id=? WHERE id=?",
+                            (cust_id, oid))
+                    row = pos_recalc_order(conn, bid, oid)
+                    calc = pos_calc(conn, bid, dict(row), [dict(r) for r in
+                        conn.execute("SELECT * FROM pos_order_items WHERE "
+                                     "order_id=?", (oid,)).fetchall()])
+                    conn.execute(
+                        "UPDATE pos_orders SET charges_tax_fils=? WHERE id=?",
+                        (calc.get("charges_tax_fils") or 0, oid))
+                    conn.commit()
+                    row = conn.execute("SELECT * FROM pos_orders WHERE id=?",
+                                       (oid,)).fetchone()
+                    obj["order"] = pos_order_view(conn, row)
+                    if cust_id:
+                        crow = conn.execute(
+                            "SELECT * FROM customers WHERE id=?",
+                            (cust_id,)).fetchone()
+                        if crow:
+                            obj["customer"] = _p43_customer_view(
+                                conn, bid, crow)
+            # ---- settle: tips + wallet debit ledger ----
+            if action in ("order_pay", "order_settle") and oid:
+                o = conn.execute("SELECT * FROM pos_orders WHERE id=?",
+                                 (oid,)).fetchone()
+                if o:
+                    tip = _pos_money(data.get("tip"))
+                    if tip > 0:
+                        tip_method = str(data.get("tip_method")
+                                         or "cash")[:30]
+                        conn.execute(
+                            "INSERT INTO pos_payments (order_id,business_id,"
+                            "day_id,method,amount_fils,reference,kind,"
+                            "created_by,created_at) VALUES (?,?,?,?,?,"
+                            "'Tip','tip',?,?)",
+                            (oid, bid, o["day_id"], tip_method, tip,
+                             actor_name, now_iso()))
+                        conn.execute(
+                            "UPDATE pos_orders SET tip_fils="
+                            "COALESCE(tip_fils,0)+? WHERE id=?", (tip, oid))
+                    wallet_amt = 0
+                    for p in data.get("payments") or []:
+                        if isinstance(p, dict) and p.get("method") == "wallet":
+                            wallet_amt += _pos_money(p.get("amount"))
+                    if wallet_amt > 0:
+                        phone = normalize_phone(o["guest_phone"] or "") \
+                            or _digits(o["guest_phone"])
+                        acc = _p43_account_for(conn, bid, phone,
+                                               o["guest_name"] or "")
+                        if acc:
+                            conn.execute(
+                                "UPDATE pos_customer_accounts SET "
+                                "wallet_balance_fils=MAX(0,COALESCE("
+                                "wallet_balance_fils,0)-?),updated_at=? "
+                                "WHERE id=?", (wallet_amt, now_iso(),
+                                               acc["id"]))
+                        _p43_ledger(conn, bid, "wallet_debit", wallet_amt,
+                                    "wallet", phone, oid, o["day_id"],
+                                    "Wallet payment on bill", actor_name)
+                        conn.execute(
+                            "UPDATE pos_orders SET wallet_debit_fils="
+                            "COALESCE(wallet_debit_fils,0)+? WHERE id=?",
+                            (wallet_amt, oid))
+                    conn.commit()
+                    row = conn.execute("SELECT * FROM pos_orders WHERE id=?",
+                                       (oid,)).fetchone()
+                    if row:
+                        obj["order"] = pos_order_view(conn, row)
+            # ---- cancel: stamp + slip for auto-print ----
+            if action == "order_cancel" and oid:
+                conn.execute(
+                    "UPDATE pos_orders SET cancelled_by=?,cancelled_at=?,"
+                    "cancel_charge_fils=? WHERE id=?",
+                    (actor_name, now_iso(),
+                     _pos_money(data.get("cancel_charge")), oid))
+                conn.commit()
+                slip = pos43_cancel_slip(conn, bid, oid, duplicate=False,
+                                         mark_print=False)
+                if slip:
+                    obj["cancel_slip"] = slip
+                    obj["order"] = slip["order"]
+            # ---- expense category/subcategory/pay mode ----
+            if action == "expense_add":
+                e = conn.execute(
+                    "SELECT * FROM pos_expenses WHERE business_id=? "
+                    "ORDER BY id DESC LIMIT 1", (bid,)).fetchone()
+                if e:
+                    mode = str(data.get("pay_mode") or data.get("method")
+                               or e["method"] or "cash")[:30]
+                    conn.execute(
+                        "UPDATE pos_expenses SET category=?,subcategory=?,"
+                        "pay_mode=?,method=? WHERE id=?",
+                        (str(data.get("category") or "")[:80],
+                         str(data.get("subcategory") or "")[:80],
+                         mode, mode, e["id"]))
+                    if data.get("category"):
+                        conn.execute(
+                            "INSERT OR IGNORE INTO pos_expense_categories "
+                            "(business_id,category,subcategory,is_active,"
+                            "created_at) VALUES (?,?,?,1,?)",
+                            (bid, str(data["category"])[:80],
+                             str(data.get("subcategory") or "")[:80],
+                             now_iso()))
+                    conn.commit()
+            # ---- day comments / username / revenue id ----
+            if action == "day_open":
+                d = pos_open_day(conn, bid)
+                if d:
+                    rev = hashlib.sha256(
+                        f"{bid}:{d['id']}:{d['business_date']}".encode()
+                    ).hexdigest()[:4]
+                    conn.execute(
+                        "UPDATE pos_days SET start_comment=?,username=?,"
+                        "revenue_id=? WHERE id=?",
+                        (str(data.get("start_comment")
+                             or data.get("notes") or "")[:500],
+                         actor_name, rev, d["id"]))
+                    conn.commit()
+                    obj["opening_report"] = pos43_opening_report(
+                        conn, bid, None, actor_name)
+            if action == "day_close":
+                d = conn.execute(
+                    "SELECT * FROM pos_days WHERE business_id=? ORDER BY "
+                    "id DESC LIMIT 1", (bid,)).fetchone()
+                if d:
+                    rev = d["revenue_id"] or hashlib.sha256(
+                        f"{bid}:{d['id']}:{d['business_date']}".encode()
+                    ).hexdigest()[:4]
+                    conn.execute(
+                        "UPDATE pos_days SET close_comment=?,username=?,"
+                        "revenue_id=? WHERE id=?",
+                        (str(data.get("close_comment")
+                             or data.get("notes") or "")[:500],
+                         actor_name, rev, d["id"]))
+                    conn.commit()
+                    d = conn.execute("SELECT * FROM pos_days WHERE id=?",
+                                     (d["id"],)).fetchone()
+                    rep = pos43_day_report(conn, bid, d, actor_name)
+                    obj["z_report"] = {
+                        "report": rep,
+                        "html": pos43_report_html(conn, bid, rep),
+                        "text": pos43_report_text(rep)}
+            # ---- credit_pay (v42) -> due received ledger ----
+            if action == "credit_pay":
+                res = obj.get("result") or {}
+                amt = int(res.get("amount_fils") or 0)
+                if amt > 0:
+                    _p43_ledger(conn, bid, "due_received", amt,
+                                str(data.get("method") or "cash")[:30],
+                                res.get("phone") or data.get("phone") or "",
+                                data.get("order_id"),
+                                note=data.get("note") or "Due settled",
+                                actor=actor_name)
+                    conn.commit()
+            if action == "adv_settings_save":
+                if any(k in data for k in POS43_DEFAULT_SETTINGS):
+                    obj.setdefault("result", {})["settings43"] = \
+                        pos43_save_settings(conn, bid, data)
+                    conn.commit()
+            if isinstance(obj, dict) and obj.get("state"):
+                conn.commit()
+                obj["state"] = pos_state(bid, actor)
+    except Exception as exc:
+        if isinstance(obj, dict):
+            obj["v43_warning"] = str(exc)[:300]
+    return code, obj
+
+
+# Admin POS actions route through pos_action (fixes undefined name in v42).
+POS42_ACTION_PERMS = dict(POS42_PERMS)
+POS42_ACTION_PERMS.update(POS43_PERMS)
+
+_pos43_orig_admin_overview = pos_admin_overview
+def pos_admin_overview():
+    out = _pos43_orig_admin_overview()
+    out["version"] = APP_VERSION
+    try:
+        with _db_lock, db() as conn:
+            pos43_init(conn)
+            for b in out.get("businesses", []):
+                b["v43"] = {"settings43": pos43_settings(
+                    conn, b["business_id"])}
+    except Exception:
+        pass
+    return out
+
+
 V42_OVERLAY = r"""<style>
 .sw42-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
 .sw42-heat{display:grid;grid-template-columns:44px repeat(24,1fr);gap:2px;font-size:10px;overflow-x:auto}
@@ -21362,7 +23422,7 @@ window.__sw42={
 function inject(){
   try{
     var b=$('swVersionBadge');
-    if(b)b.textContent='ServeWisely v42 · Advanced POS';
+    if(b)b.textContent='ServeWisely v43 · Complete POS';
     var tabs=document.querySelector('.sw-pos-tabs');
     if(tabs&&!tabs.querySelector('[data-sw42]')&&!IS_ADMIN){
       [['reports','📈 Report Center'],['kds','👨‍🍳 KDS'],['ops','⚙ Advanced']].forEach(function(x){
@@ -21401,10 +23461,614 @@ setInterval(inject,900);inject();
 })();
 </script>
 """
-ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V42_OVERLAY + "</body>"
-PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V42_OVERLAY + "</body>"
+V43_OVERLAY = r"""<style>
+.sw43-panel{border:1px solid #1f4d3a;background:rgba(20,211,162,.06);border-radius:14px;padding:12px;margin:12px 0}
+.sw43-panel h4{margin:0 0 8px;font-size:14px}
+.sw43-drop{position:absolute;left:0;right:0;top:100%;z-index:120;background:#0f1a2e;border:1px solid #2a3a56;border-radius:12px;box-shadow:0 18px 40px rgba(0,0,0,.5);overflow:hidden}
+.sw43-drop button{display:block;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid rgba(148,163,184,.14);color:#e8eefc;padding:10px 12px;cursor:pointer;font-size:14px}
+.sw43-drop button.active,.sw43-drop button:hover{background:#16233c}
+.sw43-drop small{color:#94a3b8;display:block;margin-top:2px}
+.sw43-chip{border:1px solid #2a3a56;background:#0b1424;color:#e8eefc;border-radius:999px;padding:6px 11px;cursor:pointer;font-size:13px}
+.sw43-modal{position:fixed;inset:0;background:rgba(2,6,16,.78);z-index:200;display:flex;align-items:flex-end;justify-content:center}
+.sw43-sheet{background:#0f1a2e;color:#e8eef7;width:min(760px,100%);max-height:94dvh;overflow:auto;border-radius:20px 20px 0 0;padding:20px;border:1px solid #24344f}
+@media(min-width:700px){.sw43-modal{align-items:center;padding:20px}.sw43-sheet{border-radius:20px}}
+.sw43-sheet input,.sw43-sheet select,.sw43-sheet textarea{width:100%;background:#0b1424;color:#e8eefc;border:1px solid #2a3a56;border-radius:10px;padding:11px;font-size:16px;box-sizing:border-box}
+.sw43-sheet label{display:block;font-size:12.5px;color:#94a3b8;margin:11px 0 5px}
+.sw43-thermal-wrap{background:#fff;border-radius:10px;padding:10px;overflow:auto}
+.sw43-thermal-wrap .sw-thermal{color:#111}
+</style>
+<script>
+/* ===== ServeWisely v43: customer-on-order, cancel slip, Z report ===== */
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+function $(id){return document.getElementById(id);}
+function E(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function money(f){return 'AED '+(Number(f||0)/100).toFixed(2);}
+function val(id){var e=$(id);return e?e.value.trim():'';}
+function num(id){var v=parseFloat(val(id));return isNaN(v)?0:v;}
+function toast43(m,err){if(window.toast)toast(m,err);else alert(m);}
+var FORM={channel:'',address:'',area:'',notes:'',email:'',tags:'',charges:'',charge_label:''};
+var SEL=null,STATE43=null,AC={items:[],idx:-1,input:null,timer:null};
+var CHANNELS=[['counter','Counter'],['dine_in','Dine In'],['pickup','Pickup'],
+ ['delivery','Delivery'],['talabat','Talabat'],['noon_food','Noon Food'],
+ ['deliveroo','Deliveroo'],['eateasy','Eateasy'],['keeta','Keeta']];
+function post(data){
+  data=Object.assign({},data,{__v43:1});
+  if(IS_ADMIN){
+    var bid=null;
+    try{var a=window.__sw42Admin;if(a&&a.businesses&&a.businesses[0])bid=a.businesses[0].business_id;}catch(_){}
+    if(bid)data.business_id=bid;
+    return api('/admin/api/pos/action',{method:'POST',body:JSON.stringify(data)});
+  }
+  return api('/portal/api/pos/action',{method:'POST',body:JSON.stringify(data)});
+}
+function modal43(html){
+  close43();
+  var m=document.createElement('div');m.className='sw43-modal';m.id='sw43Modal';
+  m.innerHTML='<div class="sw43-sheet">'+html+'</div>';
+  m.addEventListener('click',function(e){if(e.target===m)close43();});
+  document.body.appendChild(m);return m;
+}
+function close43(){var m=$('sw43Modal');if(m)m.remove();}
+function printHtml43(title,html,copies){
+  copies=Math.max(1,Math.min(5,copies||1));
+  var body='';
+  for(var i=0;i<copies;i++)body+='<div style="page-break-after:'+(i<copies-1?'always':'auto')+'">'+html+'</div>';
+  var doc='<!DOCTYPE html><html><head><meta charset="utf-8"><title>'+E(title)+'</title><style>'+
+   '@page{size:80mm auto;margin:0}body{margin:0;width:80mm;font-family:Arial,Helvetica,sans-serif}'+
+   '.sw-thermal{background:#fff;color:#111;width:80mm;max-width:100%;margin:auto;padding:4mm 3mm;box-sizing:border-box;font-size:13px;line-height:1.45}'+
+   '.sw-thermal.w58{width:58mm;font-size:11.5px}.sw-thermal .c{text-align:center}.sw-thermal .b{font-weight:800}'+
+   '.sw-thermal .big{font-size:19px;font-weight:900}.sw-thermal .logo{max-width:34mm;max-height:30mm;object-fit:contain;display:block;margin:0 auto 2mm}'+
+   '.sw-thermal .rule{border-top:1.5px solid #111;margin:2.2mm 0}.sw-thermal table{width:100%;border-collapse:collapse}'+
+   '.sw-thermal th,.sw-thermal td{vertical-align:top;padding:.6mm 0;text-align:left}.sw-thermal .r{text-align:right}'+
+   '.sw-thermal .dup{border:2px solid #111;text-align:center;font-weight:900;padding:1mm;margin:2mm 0;letter-spacing:.12em}'+
+   '@media print{body{width:80mm}.sw-thermal{width:80mm}}'+
+   '</style></head><body>'+body+'</body></html>';
+  var f=document.createElement('iframe');
+  f.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+  document.body.appendChild(f);
+  f.srcdoc=doc;
+  f.onload=function(){setTimeout(function(){
+    try{f.contentWindow.focus();f.contentWindow.print();}catch(e){toast43('Print blocked by browser',true);}
+    setTimeout(function(){f.remove();},1500);
+  },250);};
+}
+function showSlip(slip,auto){
+  if(!slip)return;
+  window.__sw43Slip=slip;
+  modal43('<h3>✕ Cancelled bill slip</h3>'+
+   '<p style="color:#94a3b8">Bill '+(slip.order_no||'')+' · Token '+E(slip.token_code||'')+
+   ' · Refund <b>'+E(slip.refund_fmt||'')+'</b>'+(auto?' · auto-print '+(slip.auto_print?'ON':'OFF'):'')+'</p>'+
+   '<div class="sw43-thermal-wrap">'+slip.html+'</div>'+
+   '<div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">'+
+   '<button class="btn" onclick="__sw43.printSlip()">🖨 Print slip ('+(slip.copies||1)+' cop'+((slip.copies||1)>1?'ies':'y')+')</button>'+
+   '<button class="btn ghost" onclick="__sw43.reprintSlip('+slip.order_id+')">DUPLICATE reprint</button>'+
+   '<button class="btn ghost" onclick="__sw43.close()">Close</button></div>');
+  if(auto&&slip.auto_print)printHtml43('Cancelled bill',slip.html,slip.copies||1);
+}
+function showReport(z,duplicate){
+  if(!z)return;
+  window.__sw43Z=z;
+  var sm=(z.report&&z.report.summary)||{};
+  modal43('<h3>🌙 Closing Report (Z)'+(duplicate?' — DUPLICATE':'')+'</h3>'+
+   '<p style="color:#94a3b8">Total Sales <b>'+money(sm.total_sales_fils)+'</b> · Collection <b>'+
+   money(sm.total_collection_fils)+'</b> · Expected Cash <b>'+money(sm.closing_balance_fils)+'</b></p>'+
+   '<div class="sw43-thermal-wrap">'+z.html+'</div>'+
+   '<div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">'+
+   '<button class="btn" onclick="__sw43.printZ()">🖨 Print 80mm</button>'+
+   '<button class="btn ghost" onclick="__sw43.zReport(null,true)">DUPLICATE reprint</button>'+
+   '<button class="btn ghost" onclick="__sw43.sendZ()">📲 WhatsApp closing report</button>'+
+   '<button class="btn ghost" onclick="__sw43.close()">Close</button></div>');
+}
+/* ---- fetch intercept: augment POS payloads + react to responses ---- */
+var _fetch=window.fetch;
+window.fetch=function(input,opts){
+  var url=typeof input==='string'?input:(input&&input.url)||'';
+  var isPos=/\/api\/pos\/action/.test(url)&&opts&&opts.method==='POST'&&opts.body;
+  var data=null;
+  if(isPos){
+    try{data=JSON.parse(opts.body);}catch(_){}
+    if(data&&!data.__v43){
+      try{
+        if(data.action==='order_create'||data.action==='order_update'){
+          if(FORM.channel)data.sales_channel=FORM.channel;
+          if(SEL&&SEL.id)data.customer_id=SEL.id;
+          data.customer_address=val('sw43Address')||FORM.address||data.customer_address||'';
+          data.area=val('sw43Area')||FORM.area||data.area||'';
+          data.customer_notes=val('sw43Notes')||FORM.notes||'';
+          data.customer_email=FORM.email||'';data.customer_tags=FORM.tags||'';
+          if(FORM.charges!=='')data.charges=parseFloat(FORM.charges)||0;
+          data.other_charge_label=FORM.charge_label||'';
+          data.save_customer=true;
+        }
+        if(data.action==='order_settle'||data.action==='order_pay'){
+          data.payments=data.payments||[];
+          var agg=num('sw43AggAmt'),wal=num('sw43WalletAmt'),cred=num('sw43CreditAmt');
+          if(agg>0)data.payments.push({method:val('sw43AggMethod')||'talabat',amount:agg});
+          if(wal>0)data.payments.push({method:'wallet',amount:wal});
+          if(cred>0)data.payments.push({method:'credit',amount:cred});
+          if(num('sw43Tip')>0){data.tip=num('sw43Tip');data.tip_method=val('sw43TipMethod')||'cash';}
+          if(SEL&&SEL.phone)data.phone=SEL.phone;
+        }
+        if(data.action==='expense_add'){
+          data.category=val('sw43ExpCat');data.subcategory=val('sw43ExpSub');
+          data.pay_mode=val('sw43ExpMode')||'cash';data.method=data.pay_mode;
+        }
+        if(data.action==='day_open')data.start_comment=val('sw43StartComment')||data.notes||'';
+        if(data.action==='day_close')data.close_comment=val('sw43CloseComment')||data.notes||'';
+        if(data.action==='order_cancel')data.cancel_charge=num('cbCharge');
+        opts=Object.assign({},opts,{body:JSON.stringify(data)});
+      }catch(e){console.error('[ServeWisely v43 augment]',e);}
+    }
+  }
+  var p=_fetch.call(window,input,opts);
+  if(isPos&&data&&!data.__v43){
+    p.then(function(r){
+      try{r.clone().json().then(function(obj){
+        if(!obj)return;
+        if(obj.customer)selectCustomer(obj.customer,false);
+        if(data.action==='order_cancel'&&obj.cancel_slip)
+          setTimeout(function(){showSlip(obj.cancel_slip,true);},350);
+        if(data.action==='day_close'&&obj.z_report)
+          setTimeout(function(){showReport(obj.z_report,false);},350);
+        if(data.action==='day_open'&&obj.opening_report)
+          toast43('☀ Day opened — opening report ready in Day tab');
+      }).catch(function(){});}catch(_){}
+    }).catch(function(){});
+  }
+  return p;
+};
+/* ---- customer autocomplete ---- */
+function setField(id,v){
+  var e=$(id);if(!e)return;e.value=v||'';
+  e.dispatchEvent(new Event('change',{bubbles:true}));
+}
+function selectCustomer(c,fill){
+  SEL=c;
+  FORM.address=c.address||'';FORM.area=c.area||'';FORM.notes=c.notes||'';
+  FORM.email=c.email||'';FORM.tags=c.tags||'';
+  if(fill!==false){
+    setField('posGuest',c.name||'');setField('posPhone',c.phone||'');
+  }
+  if($('sw43Address'))$('sw43Address').value=FORM.address;
+  if($('sw43Area'))$('sw43Area').value=FORM.area;
+  if($('sw43Notes'))$('sw43Notes').value=FORM.notes;
+  paintSel();
+}
+function paintSel(){
+  var el=$('sw43Sel');if(!el)return;
+  if(!SEL){el.innerHTML='<small style="color:#94a3b8">No customer selected — type name/phone above, or quick-add below. Saving the bill adds the customer to the Customers list.</small>';return;}
+  el.innerHTML='<b>👤 '+E(SEL.name||'Customer')+'</b> · '+E(SEL.phone||'')+
+   (SEL.address?'<br><small>📍 '+E(SEL.address)+(SEL.area?' ('+E(SEL.area)+')':'')+'</small>':'')+
+   '<br><small style="color:#94a3b8">⭐ '+(SEL.loyalty_points||0)+' pts · Due '+money(SEL.credit_balance_fils)+
+   ' · Wallet '+money(SEL.wallet_balance_fils)+' · '+(SEL.orders_count||0)+' orders'+
+   (SEL.last_order?' · Last '+E(SEL.last_order.token_code||'')+' '+E(SEL.last_order.total_fmt||''):'')+'</small>';
+}
+function closeDrop(){document.querySelectorAll('.sw43-drop').forEach(function(d){d.remove();});AC.items=[];AC.idx=-1;}
+function showDrop(input,items){
+  closeDrop();AC.items=items;AC.input=input;AC.idx=items.length?0:-1;
+  if(!items.length)return;
+  var parent=input.parentNode;parent.style.position='relative';
+  var d=document.createElement('div');d.className='sw43-drop';d.id='sw43Drop';
+  d.innerHTML=items.map(function(c,i){
+    return '<button type="button" data-i="'+i+'" class="'+(i===0?'active':'')+'">'+
+     '<b>'+E(c.name||'Customer')+'</b> · '+E(c.phone||'')+
+     '<small>'+(c.address?('📍 '+E(c.address)+(c.area?' ('+E(c.area)+')':'')+' · '):'')+
+     '⭐ '+(c.loyalty_points||0)+' pts · Due '+money(c.credit_balance_fils)+
+     ' · Wallet '+money(c.wallet_balance_fils)+
+     (c.last_order?' · Last order '+E(c.last_order.token_code||'')+' '+E(c.last_order.total_fmt||''):'')+
+     '</small></button>';}).join('');
+  d.querySelectorAll('button').forEach(function(b){
+    b.addEventListener('mousedown',function(ev){
+      ev.preventDefault();selectCustomer(AC.items[parseInt(b.dataset.i,10)]);closeDrop();
+    });});
+  parent.appendChild(d);
+}
+function wireAutocomplete(input){
+  if(!input||input.dataset.sw43ac)return;
+  input.dataset.sw43ac='1';input.setAttribute('autocomplete','off');
+  input.addEventListener('input',function(){
+    var q=input.value.trim(),digits=q.replace(/\D/g,'');
+    var isPhone=input.id==='posPhone';
+    if(isPhone&&SEL&&digits&&SEL.phone.indexOf(digits)<0)SEL=null,paintSel();
+    if((isPhone&&digits.length<5)||(!isPhone&&q.length<3)){closeDrop();return;}
+    clearTimeout(AC.timer);
+    AC.timer=setTimeout(async function(){
+      try{
+        var r=await post({action:'customer_autocomplete',q:q});
+        var items=(r.result&&r.result.customers)||[];
+        if(document.activeElement===input)showDrop(input,items);
+      }catch(e){closeDrop();}
+    },180);
+  });
+  input.addEventListener('keydown',function(ev){
+    var d=$('sw43Drop');if(!d)return;
+    if(ev.key==='ArrowDown'||ev.key==='ArrowUp'){
+      ev.preventDefault();
+      AC.idx=Math.max(0,Math.min(AC.items.length-1,AC.idx+(ev.key==='ArrowDown'?1:-1)));
+      d.querySelectorAll('button').forEach(function(b,i){b.classList.toggle('active',i===AC.idx);});
+    }else if(ev.key==='Enter'&&AC.idx>=0&&AC.items[AC.idx]){
+      ev.preventDefault();selectCustomer(AC.items[AC.idx]);closeDrop();
+    }else if(ev.key==='Escape')closeDrop();
+  });
+  input.addEventListener('blur',function(){setTimeout(closeDrop,200);});
+}
+async function loadState43(){
+  if(STATE43||IS_ADMIN)return STATE43;
+  try{
+    var s=await api('/portal/api/pos/state');
+    STATE43=s.v43||{};
+    if(STATE43.channels&&STATE43.channels.length)
+      CHANNELS=STATE43.channels.map(function(c){return [c.key,c.label];});
+  }catch(_){STATE43={};}
+  return STATE43;
+}
+function injectCart(){
+  var guest=$('posGuest');if(!guest)return;
+  wireAutocomplete(guest);wireAutocomplete($('posPhone'));
+  if($('sw43CustPanel')){paintSel();return;}
+  var anchor=guest.closest('.sw-pos-form')||guest.parentNode;
+  var panel=document.createElement('div');
+  panel.className='sw43-panel';panel.id='sw43CustPanel';
+  panel.innerHTML='<h4>👤 Customer details</h4><div id="sw43Sel"></div>'+
+   '<div id="sw43Recent" class="row" style="gap:6px;flex-wrap:wrap;margin:8px 0"></div>'+
+   '<div class="sw-pos-form">'+
+   '<div class="sw-pos-2"><div><label>Order channel</label><select id="sw43Channel">'+
+   '<option value="">Auto (from order type)</option>'+
+   CHANNELS.map(function(c){return '<option value="'+c[0]+'"'+(FORM.channel===c[0]?' selected':'')+'>'+E(c[1])+'</option>';}).join('')+
+   '</select></div><div><label>Area</label><input id="sw43Area" value="'+E(FORM.area)+'" placeholder="Muwaileh, Al Majaz…"></div></div>'+
+   '<label>Address</label><input id="sw43Address" value="'+E(FORM.address)+'" placeholder="Building, street, landmark">'+
+   '<label>Customer notes</label><input id="sw43Notes" value="'+E(FORM.notes)+'" placeholder="Less spicy, gate code…">'+
+   '<div class="sw-pos-2"><div><label>Other charges (AED)</label><input type="number" step="0.01" id="sw43Charges" value="'+E(FORM.charges)+'" placeholder="Packaging, extra delivery…"></div>'+
+   '<div><label>Charge label</label><input id="sw43ChargeLabel" value="'+E(FORM.charge_label)+'" placeholder="Packaging"></div></div></div>'+
+   '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">'+
+   '<button class="btn sm" onclick="__sw43.saveCustomer()">💾 Save customer</button>'+
+   '<button class="btn ghost sm" onclick="__sw43.editCustomer()">✏ Edit</button>'+
+   '<button class="btn ghost sm" onclick="__sw43.profile()">👤 Profile & history</button>'+
+   '<button class="btn ghost sm" onclick="__sw43.clearCustomer()">Clear</button></div>';
+  anchor.parentNode.insertBefore(panel,anchor.nextSibling);
+  ['sw43Channel','sw43Area','sw43Address','sw43Notes','sw43Charges','sw43ChargeLabel'].forEach(function(id){
+    var e=$(id);if(!e)return;
+    e.addEventListener('input',function(){
+      FORM.channel=val('sw43Channel');FORM.area=val('sw43Area');
+      FORM.address=val('sw43Address');FORM.notes=val('sw43Notes');
+      FORM.charges=val('sw43Charges');FORM.charge_label=val('sw43ChargeLabel');
+    });});
+  paintSel();
+  loadState43().then(function(st){
+    var sel=$('sw43Channel');
+    if(sel&&st&&st.channels&&st.channels.length){
+      var cur=FORM.channel;
+      sel.innerHTML='<option value="">Auto (from order type)</option>'+
+       st.channels.map(function(c){return '<option value="'+E(c.key)+'"'+(cur===c.key?' selected':'')+'>'+E(c.label)+'</option>';}).join('');
+    }
+    var rec=(st&&st.recent_customers)||[];
+    var box=$('sw43Recent');
+    if(box&&rec.length){
+      box.innerHTML='<small style="color:#94a3b8;width:100%">Recent customers:</small>'+
+       rec.slice(0,6).map(function(c,i){
+         return '<button type="button" class="sw43-chip" data-rec="'+i+'">'+
+          E(c.name||c.phone)+' · '+E(c.phone)+'</button>';}).join('');
+      box.querySelectorAll('[data-rec]').forEach(function(b){
+        b.onclick=function(){selectCustomer(rec[parseInt(b.dataset.rec,10)]);};});
+    }
+  });
+}
+function injectPay(){
+  if(!$('payCash')||$('sw43PayExtra'))return;
+  var form=document.querySelector('#swPosModal .sw-pos-form');
+  if(!form)return;
+  var d=document.createElement('div');d.id='sw43PayExtra';
+  d.innerHTML='<div class="sw-pos-2"><div><label>Tip (AED)</label>'+
+   '<input type="number" step="0.01" id="sw43Tip"></div>'+
+   '<div><label>Tip method</label><select id="sw43TipMethod"><option value="cash">Cash</option>'+
+   '<option value="card">Card</option><option value="online">Online</option></select></div></div>'+
+   '<div class="sw-pos-2"><div><label>Aggregator paid (AED)</label>'+
+   '<input type="number" step="0.01" id="sw43AggAmt"></div>'+
+   '<div><label>Aggregator</label><select id="sw43AggMethod">'+
+   CHANNELS.filter(function(c){return ['talabat','noon_food','deliveroo','eateasy','keeta'].indexOf(c[0])>=0;})
+    .map(function(c){return '<option value="'+c[0]+'"'+(FORM.channel===c[0]?' selected':'')+'>'+E(c[1])+'</option>';}).join('')+
+   '</select></div></div>'+
+   '<div class="sw-pos-2"><div><label>Wallet (AED)</label><input type="number" step="0.01" id="sw43WalletAmt"></div>'+
+   '<div><label>Credit / Due (AED)</label><input type="number" step="0.01" id="sw43CreditAmt"></div></div>';
+  form.appendChild(d);
+}
+function injectExpense(){
+  if(!$('expLabel')||$('sw43ExpExtra'))return;
+  var form=$('expLabel').closest('.sw-pos-form');if(!form)return;
+  var d=document.createElement('div');d.id='sw43ExpExtra';
+  d.innerHTML='<div class="sw-pos-2"><div><label>Category</label>'+
+   '<input id="sw43ExpCat" list="sw43ExpCats" placeholder="Bakery, Fresh Items…">'+
+   '<datalist id="sw43ExpCats"></datalist></div>'+
+   '<div><label>Sub-category</label><input id="sw43ExpSub" placeholder="Bread, Mint…"></div></div>'+
+   '<label>Pay mode</label><select id="sw43ExpMode"><option value="cash">Cash</option>'+
+   '<option value="card">Card</option><option value="online">Online</option></select>'+
+   '<button class="btn ghost sm" style="margin-top:8px" onclick="__sw43.expenseCats()">🗂 Manage expense categories</button>';
+  form.appendChild(d);
+  loadState43().then(function(st){
+    var dl=$('sw43ExpCats');
+    if(dl&&st&&st.expense_categories)
+      dl.innerHTML=st.expense_categories.map(function(c){
+        return '<option value="'+E(c.category)+'">';}).join('');
+  });
+}
+function injectDay(){
+  if($('dayNotes')&&!$('sw43StartComment')){
+    var i=document.createElement('div');
+    i.innerHTML='<label>Start Day Comment</label><input id="sw43StartComment" placeholder="Opening comment for Z report">';
+    $('dayNotes').parentNode.appendChild(i);
+  }
+  if($('dayCounted')&&!$('sw43DayExtra')){
+    var d=document.createElement('div');d.id='sw43DayExtra';
+    d.innerHTML='<label>Close Day Comment</label><input id="sw43CloseComment" placeholder="Closing comment for Z report">'+
+     '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px">'+
+     '<button class="btn ghost" onclick="__sw43.zReport()">🌙 Closing Z Report</button>'+
+     '<button class="btn ghost" onclick="__sw43.openingReport()">☀ Opening Report</button>'+
+     '<button class="btn ghost" onclick="__sw43.cashMove(\'in\')">💵 Cash In</button>'+
+     '<button class="btn ghost" onclick="__sw43.cashMove(\'out\')">💸 Cash Out</button></div>';
+    $('dayCounted').closest('.sw-pos-form').appendChild(d);
+  }
+}
+function injectHistory(){
+  document.querySelectorAll('button[onclick*="__swPos.receipt("]').forEach(function(btn){
+    var m=/receipt\((\d+)\)/.exec(btn.getAttribute('onclick')||'');
+    if(!m)return;
+    var row=btn.closest('.sw-pos-total');if(!row||row.dataset.sw43)return;
+    row.dataset.sw43='1';
+    var id=m[1],txt=row.textContent||'';
+    var wrap=document.createElement('span');
+    wrap.className='row';wrap.style.cssText='gap:6px;flex-wrap:wrap';
+    var html='';
+    if(/cancelled|void|refunded/.test(txt))
+      html+='<button class="btn ghost sm" onclick="__sw43.reprintSlip('+id+')">✕ Cancel slip</button>';
+    else if(/deleted/.test(txt))
+      html+='<button class="btn ghost sm" onclick="__sw43.restoreBill('+id+')">↩ Restore</button>';
+    else{
+      html+='<button class="btn ghost sm" onclick="__sw43.complimentary('+id+')">🎁 Complimentary</button>'+
+            '<button class="btn ghost sm" onclick="__sw43.deleteBill('+id+')">🗑 Delete</button>';
+    }
+    wrap.innerHTML=html;row.appendChild(wrap);
+  });
+  document.querySelectorAll('button[onclick*="__swPos.reopenDay("]').forEach(function(btn){
+    var m=/reopenDay\((\d+)\)/.exec(btn.getAttribute('onclick')||'');
+    if(!m||btn.dataset.sw43)return;btn.dataset.sw43='1';
+    var b=document.createElement('button');
+    b.className='btn ghost sm';b.textContent='🌙 Z Report';
+    b.onclick=function(){window.__sw43.zReport(parseInt(m[1],10));};
+    btn.parentNode.insertBefore(b,btn.nextSibling);
+  });
+  var cb=$('cbReason');
+  if(cb&&!$('cbCharge')){
+    var d=document.createElement('div');
+    d.innerHTML='<label>Cancel charge (AED, optional)</label>'+
+     '<input type="number" step="0.01" id="cbCharge" placeholder="0.00">'+
+     '<p style="color:#94a3b8;font-size:13px">Cancellation slip will auto-print (setting in POS settings).</p>';
+    cb.parentNode.appendChild(d);
+  }
+}
+window.__sw43={
+  close:close43,
+  printSlip:function(){var s=window.__sw43Slip;if(s)printHtml43('Cancelled bill',s.html,s.copies||1);},
+  reprintSlip:async function(id){
+    try{var r=await post({action:'cancel_slip',order_id:id,duplicate:true,print:true});
+      showSlip(r.result.cancel_slip,false);}catch(e){toast43(e.message,true);}
+  },
+  printZ:function(){var z=window.__sw43Z;if(z)printHtml43('Closing Report',z.html,1);},
+  zReport:async function(dayId,duplicate){
+    try{var r=await post({action:'z_report',day_id:dayId||undefined,duplicate:!!duplicate});
+      showReport(r.result,!!duplicate);}catch(e){toast43(e.message,true);}
+  },
+  openingReport:async function(){
+    try{var r=await post({action:'opening_report43'});var o=r.result.opening;
+      window.__sw43Opening=o;
+      modal43('<h3>☀ Opening Report</h3><div class="sw43-thermal-wrap">'+o.html+'</div>'+
+       '<div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">'+
+       '<button class="btn" onclick="__sw43.printOpening()">🖨 Print 80mm</button>'+
+       '<button class="btn ghost" onclick="__sw43.sendOpening()">📲 WhatsApp opening report</button>'+
+       '<button class="btn ghost" onclick="__sw43.close()">Close</button></div>');
+    }catch(e){toast43(e.message,true);}
+  },
+  printOpening:function(){var o=window.__sw43Opening;if(o)printHtml43('Opening Report',o.html,1);},
+  sendZ:async function(){
+    try{var r=await post({action:'report_send',kind:'closing'});
+      toast43(r.result&&r.result.ok?'📲 Closing report sent on WhatsApp':'WhatsApp send failed — check report history / wa.me link',!(r.result&&r.result.ok));
+    }catch(e){toast43(e.message,true);}
+  },
+  sendOpening:async function(){
+    try{var r=await post({action:'report_send',kind:'opening'});
+      toast43(r.result&&r.result.ok?'📲 Opening report sent on WhatsApp':'WhatsApp send failed — check recipients',!(r.result&&r.result.ok));
+    }catch(e){toast43(e.message,true);}
+  },
+  saveCustomer:async function(){
+    try{
+      var r=await post({action:'customer_save_order',quick_add:!SEL,
+        customer_id:SEL?SEL.id:undefined,
+        name:val('posGuest'),phone:val('posPhone'),
+        address:val('sw43Address'),area:val('sw43Area'),
+        notes:val('sw43Notes'),email:FORM.email,tags:FORM.tags});
+      selectCustomer(r.customer);STATE43=null;
+      toast43(r.created?'👤 Customer added to Customers list':'👤 Customer saved');
+    }catch(e){
+      if(/already belongs/.test(e.message)&&confirm(e.message+'\n\nMerge into that customer?')){
+        try{var r2=await post({action:'customer_save_order',merge:true,
+          customer_id:SEL?SEL.id:undefined,name:val('posGuest'),phone:val('posPhone'),
+          address:val('sw43Address'),area:val('sw43Area'),notes:val('sw43Notes')});
+          selectCustomer(r2.customer);toast43('👤 Customers merged');
+        }catch(e2){toast43(e2.message,true);}
+      }else toast43(e.message,true);
+    }
+  },
+  editCustomer:function(){
+    var c=SEL||{name:val('posGuest'),phone:val('posPhone'),address:FORM.address,
+      area:FORM.area,email:FORM.email,tags:FORM.tags,notes:FORM.notes};
+    modal43('<h3>✏ Edit customer</h3>'+
+     '<label>Name</label><input id="ecName" value="'+E(c.name||'')+'">'+
+     '<label>Phone</label><input id="ecPhone" value="'+E(c.phone||'')+'">'+
+     '<label>Address</label><input id="ecAddress" value="'+E(c.address||'')+'">'+
+     '<div class="sw-pos-2"><div><label>Area</label><input id="ecArea" value="'+E(c.area||'')+'"></div>'+
+     '<div><label>Email</label><input id="ecEmail" value="'+E(c.email||'')+'"></div></div>'+
+     '<label>Tags</label><input id="ecTags" value="'+E(c.tags||'')+'" placeholder="VIP, regular…">'+
+     '<label>Notes</label><textarea id="ecNotes" rows="3">'+E(c.notes||'')+'</textarea>'+
+     '<div class="row" style="gap:8px;margin-top:14px">'+
+     '<button class="btn" onclick="__sw43.saveEdit()">Save customer</button>'+
+     '<button class="btn ghost" onclick="__sw43.close()">Cancel</button></div>');
+  },
+  saveEdit:async function(merge){
+    try{
+      var r=await post({action:'customer_save_order',merge:!!merge,
+        customer_id:SEL?SEL.id:undefined,name:val('ecName'),phone:val('ecPhone'),
+        address:val('ecAddress'),area:val('ecArea'),email:val('ecEmail'),
+        tags:val('ecTags'),notes:val('ecNotes')});
+      selectCustomer(r.customer);STATE43=null;close43();
+      toast43('👤 Customer updated in Customers list');
+    }catch(e){
+      if(/already belongs/.test(e.message)&&confirm(e.message+'\n\nMerge into that customer?'))
+        return window.__sw43.saveEdit(true);
+      toast43(e.message,true);
+    }
+  },
+  clearCustomer:function(){
+    SEL=null;FORM={channel:FORM.channel,address:'',area:'',notes:'',email:'',tags:'',charges:FORM.charges,charge_label:FORM.charge_label};
+    setField('posGuest','');setField('posPhone','');
+    ['sw43Address','sw43Area','sw43Notes'].forEach(function(id){if($(id))$(id).value='';});
+    paintSel();
+  },
+  profile:async function(){
+    var payload=SEL&&SEL.id?{customer_id:SEL.id}:{phone:val('posPhone')};
+    if(!payload.customer_id&&!payload.phone){toast43('Select or type a customer first',true);return;}
+    try{
+      var r=await post(Object.assign({action:'customer_profile'},payload));
+      var c=r.customer;selectCustomer(c);
+      window.__sw43Profile=c;
+      modal43('<h3>👤 '+E(c.name||'Customer')+'</h3>'+
+       '<p style="color:#94a3b8">'+E(c.phone||'')+(c.address?'<br>📍 '+E(c.address)+(c.area?' ('+E(c.area)+')':''):'')+
+       '<br>⭐ '+(c.loyalty_points||0)+' pts · Due <b>'+money(c.credit_balance_fils)+'</b>'+
+       ' · Wallet <b>'+money(c.wallet_balance_fils)+'</b> · '+(c.orders_count||0)+' orders · Spent '+money(c.total_spent_fils)+'</p>'+
+       '<div class="sw-pos-2"><div><label>Amount (AED)</label><input type="number" step="0.01" id="pfAmt"></div>'+
+       '<div><label>Method</label><select id="pfMethod"><option value="cash">Cash</option><option value="card">Card</option><option value="online">Online</option></select></div></div>'+
+       '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">'+
+       '<button class="btn ghost sm" onclick="__sw43.wallet(\'wallet_credit\')">＋ Wallet top-up</button>'+
+       '<button class="btn ghost sm" onclick="__sw43.wallet(\'wallet_debit\')">− Wallet spend</button>'+
+       '<button class="btn ghost sm" onclick="__sw43.wallet(\'due_settle\')">💵 Settle due</button>'+
+       '<button class="btn ghost sm" onclick="__sw43.editCustomer()">✏ Edit</button></div>'+
+       '<h4 style="margin:16px 0 8px">Order history</h4>'+
+       ((r.history||[]).map(function(o){
+         return '<div class="sw-pos-total"><span><b>'+E(o.token_code||o.order_label)+'</b> · '+
+          E(String(o.created_at||'').slice(0,16).replace('T',' '))+' · '+E(o.status)+'</span><b>'+E(o.total_fmt)+'</b></div>';
+       }).join('')||'<p style="color:#94a3b8">No orders yet.</p>')+
+       '<div class="row" style="margin-top:14px"><button class="btn ghost" onclick="__sw43.close()">Close</button></div>');
+    }catch(e){toast43(e.message,true);}
+  },
+  wallet:async function(action){
+    var c=window.__sw43Profile;if(!c)return;
+    try{var r=await post({action:action,phone:c.phone,amount:num('pfAmt'),method:val('pfMethod')});
+      toast43('✅ Done · Wallet '+money(r.result.wallet_balance_fils)+' · Due '+money(r.result.credit_balance_fils));
+      window.__sw43.profile();
+    }catch(e){toast43(e.message,true);}
+  },
+  complimentary:async function(id){
+    var reason=prompt('Complimentary reason (required):','Owner / staff meal');
+    if(!reason)return;
+    try{await post({action:'order_complimentary',order_id:id,reason:reason});
+      toast43('🎁 Bill marked complimentary — excluded from collection, shown in Z report');
+      if(window.__swPos&&__swPos.tab)__swPos.tab('orders');
+    }catch(e){toast43(e.message,true);}
+  },
+  deleteBill:async function(id){
+    var reason=prompt('Delete reason (required). Paid bills cannot be deleted:','Wrong entry');
+    if(!reason)return;
+    try{await post({action:'order_delete',order_id:id,reason:reason});
+      toast43('🗑 Bill deleted (soft-delete, shown separately in Z report)');
+      if(window.__swPos&&__swPos.tab)__swPos.tab('orders');
+    }catch(e){toast43(e.message,true);}
+  },
+  restoreBill:async function(id){
+    try{await post({action:'order_restore',order_id:id});
+      toast43('↩ Bill restored');
+      if(window.__swPos&&__swPos.tab)__swPos.tab('orders');
+    }catch(e){toast43(e.message,true);}
+  },
+  cashMove:async function(kind){
+    var amt=prompt(kind==='in'?'Cash IN amount (AED):':'Cash OUT amount (AED):');
+    if(!amt)return;
+    var reason=prompt('Reason (required):',kind==='in'?'Owner cash in':'Cash out');
+    if(!reason)return;
+    try{await post({action:'cash_move_day',kind:kind,amount:parseFloat(amt)||0,reason:reason});
+      toast43('💵 Cash '+kind+' recorded for Cash Audit');
+    }catch(e){toast43(e.message,true);}
+  },
+  expenseCats:async function(){
+    var st=await loadState43();
+    var cats=(st&&st.expense_categories)||[];
+    modal43('<h3>🗂 Expense categories</h3>'+
+     cats.map(function(c){
+       return '<div class="sw-pos-total"><span>'+E(c.category)+' · '+E(c.subcategory||'-')+'</span>'+
+        '<button class="btn ghost sm" onclick="__sw43.delExpCat('+c.id+')">Delete</button></div>';}).join('')+
+     '<label>Category</label><input id="ncCat" placeholder="Bakery">'+
+     '<label>Sub-category</label><input id="ncSub" placeholder="Bread">'+
+     '<div class="row" style="gap:8px;margin-top:14px">'+
+     '<button class="btn" onclick="__sw43.addExpCat()">Add category</button>'+
+     '<button class="btn ghost" onclick="__sw43.close()">Close</button></div>');
+  },
+  addExpCat:async function(){
+    try{await post({action:'expense_category_save',category:val('ncCat'),subcategory:val('ncSub')});
+      STATE43=null;toast43('🗂 Expense category saved');window.__sw43.expenseCats();
+    }catch(e){toast43(e.message,true);}
+  },
+  delExpCat:async function(id){
+    try{await post({action:'expense_category_delete',id:id});
+      STATE43=null;window.__sw43.expenseCats();
+    }catch(e){toast43(e.message,true);}
+  },
+  saveSettings43:async function(){
+    try{
+      var chans=val('s43Channels').split(',').map(function(x){return x.trim();}).filter(Boolean);
+      await post({action:'settings43_save',
+        cancel_auto_print:!!($('s43CancelAuto')&&$('s43CancelAuto').checked),
+        cancel_copies:parseInt(val('s43CancelCopies'),10)||1,
+        channels:chans});
+      STATE43=null;toast43('⚙ v43 POS settings saved');
+    }catch(e){toast43(e.message,true);}
+  }
+};
+function injectSettings(){
+  if(!$('psCur')||$('sw43Settings'))return;
+  var form=$('psCur').closest('.sw-pos-form');if(!form)return;
+  var d=document.createElement('div');d.id='sw43Settings';d.className='sw43-panel';
+  d.innerHTML='<h4>🧾 v43: cancel slip & channels</h4>'+
+   '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="s43CancelAuto" checked style="width:auto"> Auto-print cancellation slip</label>'+
+   '<label>Cancel slip copies</label><input type="number" min="1" max="5" id="s43CancelCopies" value="1">'+
+   '<label>Order channels (comma separated)</label>'+
+   '<input id="s43Channels" value="counter,dine_in,pickup,delivery,talabat,noon_food,deliveroo,eateasy,keeta">'+
+   '<button class="btn ghost sm" style="margin-top:10px" onclick="__sw43.saveSettings43()">Save v43 settings</button>';
+  form.appendChild(d);
+  loadState43().then(function(st){
+    var s=st&&st.settings43;if(!s)return;
+    if($('s43CancelAuto'))$('s43CancelAuto').checked=!!s.cancel_auto_print;
+    if($('s43CancelCopies'))$('s43CancelCopies').value=s.cancel_copies||1;
+    if($('s43Channels')&&s.channels)$('s43Channels').value=s.channels.join(',');
+  });
+}
+function inject(){
+  try{
+    var b=$('swVersionBadge');
+    if(b&&b.textContent!=='ServeWisely v43 · Complete POS')
+      b.textContent='ServeWisely v43 · Complete POS';
+    injectCart();injectPay();injectExpense();injectDay();
+    injectHistory();injectSettings();
+  }catch(e){console.error('[ServeWisely v43]',e);}
+}
+setInterval(inject,700);inject();
+})();
+</script>
+"""
+
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V42_OVERLAY + V43_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V42_OVERLAY + V43_OVERLAY + "</body>"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Advanced POS) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Complete POS) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
