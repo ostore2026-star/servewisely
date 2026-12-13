@@ -93,6 +93,20 @@ def publish(event_type, business_id, data=None):
             _subscribers.remove(sub)
     return evt
 
+def biz_identity(business_id):
+    """Public identity subset broadcast on rename/profile change (v32)."""
+    try:
+        with _db_lock, db() as conn:
+            row = conn.execute("SELECT * FROM businesses WHERE id=?", (business_id,)).fetchone()
+        if not row:
+            return {}
+        d = dict(row)
+        return {"business": {k: d.get(k) for k in
+                ("id","name","type","location","logo","brand_color","ai_enabled",
+                 "owner_name","owner_avatar","owner_title")}}
+    except Exception:
+        return {}
+
 def subscriber_count():
     with _sub_lock:
         return len(_subscribers)
@@ -3071,7 +3085,7 @@ def retry_message(biz, msg):
                 "error_code": err.code, "error": str(err)}
 
 
-APP_VERSION = "31.0"
+APP_VERSION = "32.0"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -3176,6 +3190,12 @@ class Handler(BaseHTTPRequestHandler):
                     and q.get("hub.verify_token", [""])[0] == VERIFY_TOKEN):
                 return self.send_bytes(200, q.get("hub.challenge", [""])[0])
             return self.send_bytes(403, "Forbidden")
+        if path == "/manifest.webmanifest":
+            return self.send_json(200, {
+                "name": "ServeWisely", "short_name": "ServeWisely",
+                "start_url": "/portal", "scope": "/", "display": "standalone",
+                "background_color": "#0b1220", "theme_color": "#0b1220",
+                "icons": []})
         if path == "/admin":
             return self.send_bytes(200, ADMIN_HTML, "text/html; charset=utf-8")
         if path == "/portal":
@@ -3521,7 +3541,9 @@ class Handler(BaseHTTPRequestHandler):
                         f"INSERT INTO businesses ({','.join(BIZ_FIELDS)},created_at) VALUES ({','.join('?' * len(BIZ_FIELDS))},?)",
                         (*vals, now_iso()))
                     bid = cur.lastrowid
-                return self.send_json(200, {"ok": True, "id": bid})
+                publish("profile_changed", bid, dict(biz_identity(bid), by="admin"))
+                return self.send_json(200, {"ok": True, "id": bid,
+                                            "profile": biz_identity(bid).get("business")})
             if path == "/admin/api/businesses/update":
                 ok, err = validate_logo(data.get("logo", ""))
                 if not ok:
@@ -3534,7 +3556,10 @@ class Handler(BaseHTTPRequestHandler):
                 vals[BIZ_FIELDS.index("auto_pause_on_human_reply")] = 1 if data.get("auto_pause_on_human_reply", True) else 0
                 with _db_lock, db() as conn:
                     conn.execute(f"UPDATE businesses SET {sets} WHERE id=?", (*vals, bid))
-                return self.send_json(200, {"ok": True})
+                ident = biz_identity(bid)
+                publish("profile_changed", bid, dict(ident, by="admin"))
+                publish("business_updated", bid, dict(ident, by="admin"))
+                return self.send_json(200, {"ok": True, "profile": ident.get("business")})
             if path == "/admin/api/businesses/delete":
                 with _db_lock, db() as conn:
                     conn.execute("DELETE FROM sessions WHERE business_id=?", (data.get("id"),))
@@ -3909,8 +3934,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(400, {"error": "Business name is required"})
                 with _db_lock, db() as conn:
                     conn.execute(f"UPDATE businesses SET {','.join(sets)} WHERE id=?", (*vals, bid))
-                publish("business_updated", bid, {"by": "portal"})
-                return self.send_json(200, {"ok": True})
+                ident = biz_identity(bid)
+                publish("profile_changed", bid, dict(ident, by="portal"))
+                publish("business_updated", bid, dict(ident, by="portal"))
+                return self.send_json(200, {"ok": True, "profile": ident.get("business")})
             if path == "/portal/api/my-profile":
                 # Own profile only. Role/permissions/username in payload are
                 # ignored — a member can never escalate via this endpoint.
@@ -3943,7 +3970,7 @@ class Handler(BaseHTTPRequestHandler):
                     with _db_lock, db() as conn:
                         conn.execute(f"UPDATE businesses SET {','.join(sets)} WHERE id=?",
                                      (*vals, bid))
-                publish("business_updated", bid, {"my_profile": True})
+                publish("profile_changed", bid, dict(biz_identity(bid), my_profile=True))
                 return self.send_json(200, {"ok": True,
                                             "actor": actor_from_session(sess)})
             if path == "/portal/api/change-password":
@@ -3980,7 +4007,12 @@ class Handler(BaseHTTPRequestHandler):
 
 ADMIN_HTML = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest">
 <title>ServeWisely Admin — Service Rescue Radar</title>
 <style>
 :root{--bg:#0b1220;--panel:#111a2e;--panel2:#16223c;--line:#223254;--text:#e8eefc;--muted:#93a4c4;--teal:#14d3a2;--green:#22c55e;--red:#f0524f;--amber:#f5a623;--blue:#3b82f6;--radius:14px}
@@ -6140,7 +6172,12 @@ function crmApplyBrand(){
 
 PORTAL_HTML = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest">
 <title>ServeWisely Portal — Business Dashboard</title>
 <style>
 :root{--bg:#0b1220;--panel:#111a2e;--panel2:#16223c;--line:#223254;--text:#e8eefc;--muted:#93a4c4;--teal:#14d3a2;--green:#22c55e;--red:#f0524f;--amber:#f5a623;--blue:#3b82f6;--radius:14px}
@@ -11917,8 +11954,8 @@ function paintDebug(resp){
 function ensureBadge(){
   if($('swVersionBadge'))return;
   var b=document.createElement('div');b.id='swVersionBadge';
-  b.textContent='ServeWisely v31 · server filters';
-  b.title='If you do not see v31, the old version is still deployed or cached.';
+  b.textContent='ServeWisely v32 · server filters';
+  b.title='If you do not see v32, the old version is still deployed or cached.';
   document.body.appendChild(b);
 }
 /* ---- wrap core list renders: they paint all chats, we repaint exact
@@ -12262,7 +12299,354 @@ ADMIN_HTML = ADMIN_HTML.replace("</body>", V31_OVERLAY + "</body>")
 PORTAL_HTML = PORTAL_HTML.replace("</body>", V31_OVERLAY + "</body>")
 
 
+# ------------------------------------------------------------ v32 identity + mobile app
+# 1) Business rename reflects everywhere live: bottom identity block showed
+#    the login username (owner_name empty) and never refreshed. v32 paints
+#    "{Business name} · {role} / @{username}" and syncs sidebar, composer,
+#    tab title, mobile top bar from profile state + profile_changed events
+#    (polled identity check covers other viewers; username never changes).
+# 2) Mobile app responsiveness: bottom nav + More sheet, mobile top bar,
+#    inbox list->chat full-screen with back button, details slide-over,
+#    single-column cards, 44px targets, keyboard-safe composer.
+V32_OVERLAY = r"""
+<style>
+/* ===== v32 mobile app shell (desktop unchanged) ===== */
+#swMobileTop,#swBottomNav,#swMoreSheet,#swMoreBackdrop{display:none}
+@media(max-width:820px){
+  html{-webkit-text-size-adjust:100%}
+  body{overflow-x:hidden}
+  #shell aside{display:none!important}
+  main{padding:64px 12px calc(84px + env(safe-area-inset-bottom))!important;max-width:100vw}
+  .topbar{flex-wrap:wrap;gap:8px}
+  .topbar h1{font-size:22px}
+  .topbar .search{display:none;width:100%;max-width:none;order:5}
+  body.sw-search-open .topbar .search{display:block}
+  .topbar .search input{width:100%;min-height:44px;font-size:16px}
+  #bizFilter{min-height:44px;max-width:46vw}
+  /* top app bar */
+  #swMobileTop{display:flex;position:fixed;top:0;left:0;right:0;z-index:55;
+    align-items:center;gap:10px;padding:calc(8px + env(safe-area-inset-top)) 12px 8px;
+    background:rgba(11,18,32,.94);backdrop-filter:blur(10px);
+    border-bottom:1px solid var(--line,#22304d)}
+  #swMobileTop .sw-m-ava{width:36px;height:36px;border-radius:11px;flex:none;
+    display:flex;align-items:center;justify-content:center;font-weight:800;
+    background:var(--brand,#14d3a2);color:#06281e;overflow:hidden}
+  #swMobileTop .sw-m-ava img{width:100%;height:100%;object-fit:cover}
+  #swMobileTop .sw-m-name{flex:1;min-width:0;line-height:1.15}
+  #swMobileTop .sw-m-name b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:15px}
+  #swMobileTop .sw-m-name small{color:var(--muted,#93a4c4);font-size:11.5px}
+  #swMobileTop .sw-m-live{font-size:11px;font-weight:700;color:#6ee7b7;white-space:nowrap}
+  #swMobileTop button{min-width:44px;min-height:44px;border-radius:12px;border:1px solid var(--line,#22304d);
+    background:var(--panel2,#16223c);color:var(--text,#e8eefc);font-size:17px}
+  /* bottom navigation */
+  #swBottomNav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:56;
+    background:rgba(11,18,32,.97);border-top:1px solid var(--line,#22304d);
+    padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+  body.sw-kb #swBottomNav{display:none}
+  #swBottomNav button{flex:1;position:relative;display:flex;flex-direction:column;align-items:center;
+    gap:2px;background:none;border:0;color:var(--muted,#93a4c4);font-size:11px;font-weight:700;
+    min-height:52px;padding:6px 2px;border-radius:12px;cursor:pointer}
+  #swBottomNav button .sw-bn-ico{font-size:20px;line-height:1}
+  #swBottomNav button.active{color:#14d3a2;background:rgba(20,211,162,.12)}
+  #swBottomNav .sw-bn-badge{position:absolute;top:2px;right:calc(50% - 22px);min-width:18px;height:18px;
+    border-radius:99px;background:#ef4444;color:#fff;font-size:11px;font-weight:800;
+    display:flex;align-items:center;justify-content:center;padding:0 5px}
+  /* More sheet */
+  #swMoreBackdrop{display:block;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:57;
+    opacity:0;pointer-events:none;transition:opacity .2s}
+  #swMoreBackdrop.open{opacity:1;pointer-events:auto}
+  #swMoreSheet{display:block;position:fixed;left:0;right:0;bottom:0;z-index:58;
+    background:var(--panel,#101a2e);border-top:1px solid var(--line,#22304d);
+    border-radius:20px 20px 0 0;padding:14px 14px calc(16px + env(safe-area-inset-bottom));
+    transform:translateY(105%);transition:transform .25s ease;max-height:82dvh;overflow:auto}
+  #swMoreSheet.open{transform:none}
+  #swMoreSheet h3{margin:2px 4px 10px;font-size:16px}
+  #swMoreSheet button{display:flex;width:100%;align-items:center;gap:12px;min-height:52px;
+    background:var(--panel2,#16223c);border:1px solid var(--line,#22304d);color:var(--text,#e8eefc);
+    border-radius:14px;padding:10px 14px;margin:0 0 8px;font-size:15px;font-weight:700;text-align:left}
+  /* content: single column, touch targets, no overflow */
+  .kpis{grid-template-columns:1fr 1fr!important;gap:10px}
+  .grid2,.grid3{grid-template-columns:1fr!important}
+  .card{border-radius:16px}
+  button,.btn,.chip{min-height:44px}
+  input,select,textarea{font-size:16px!important;min-height:44px;max-width:100%}
+  table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .bubble{max-width:86%!important}
+  .bubble img,.bubble video{max-width:100%;height:auto}
+  .bubble audio{max-width:230px}
+  .sys-pill,.bubble.event{max-width:94%}
+  .modal,.drawer,[role="dialog"]{max-width:100vw!important;width:100vw!important;
+    max-height:94dvh;overflow:auto;border-radius:18px 18px 0 0}
+  /* inbox: list full screen -> chat full screen */
+  body.sw-inbox main{padding-bottom:calc(84px + env(safe-area-inset-bottom))!important}
+  .chat-layout,.chatwrap{grid-template-columns:1fr!important;height:auto!important}
+  .chat-layout>.card:first-child,.chatwrap>.card:first-child{max-height:none!important}
+  body.sw-chat-open .chat-layout>.card:first-child,
+  body.sw-chat-open .chatwrap>.card:first-child{display:none!important}
+  body:not(.sw-chat-open) #threadCard{display:none!important}
+  body.sw-chat-open #threadCard{display:flex!important;flex-direction:column;
+    height:calc(var(--vvh,100dvh) - 196px)!important;min-height:320px}
+  body.sw-kb.sw-chat-open #threadCard{height:calc(var(--vvh,100dvh) - 118px)!important}
+  #thread{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch}
+  #swBackBtn{display:inline-flex!important;min-width:44px;min-height:44px;align-items:center;
+    justify-content:center;border-radius:12px;border:1px solid var(--line,#22304d);
+    background:var(--panel2,#16223c);color:var(--text,#e8eefc);font-size:19px;margin-right:8px;flex:none}
+  /* details / assignment slide-over sheet */
+  #guestDetailsCard{position:fixed!important;top:0;right:0;bottom:0;z-index:59;
+    width:min(380px,94vw)!important;height:100dvh!important;overflow-y:auto;
+    transform:translateX(105%);transition:transform .25s ease;margin:0!important;
+    border-radius:18px 0 0 18px;box-shadow:-24px 0 60px rgba(0,0,0,.55)}
+  body.sw-details-open #guestDetailsCard{transform:none}
+  .quick{flex-wrap:nowrap!important;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:4px}
+  .quick button{flex:none}
+  #swInboxHead{flex-wrap:wrap}
+}
+@media(min-width:821px){#swBackBtn{display:none!important}}
+</style>
+<script>
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function actor(){try{return (window.__swMe&&__swMe.actor)||null;}catch(_){return null;}}
+function biz(){
+  try{
+    if(!IS_ADMIN){var p=(typeof profile!=='undefined')?profile:null;if(p&&p.name)return p;}
+    else{var bs=(typeof businesses!=='undefined')?businesses:null;
+      var sel=$('bizFilter');var id=sel?sel.value:'';
+      if(bs&&bs.length&&id){return bs.filter(function(b){
+        return String(b.id)===String(id);})[0]||null;}
+      return null; /* no business selected: admin identity, not arbitrary biz */}
+  }catch(_){}
+  return null;
+}
+
+/* ---------- 1) identity sync: rename reflects everywhere live ---------- */
+var lastIdentSig='';
+function applyIdentity(){
+  var b=biz();if(!b||!b.name)return;
+  var a=actor();
+  var role=a?(a.role||'owner'):(IS_ADMIN?'admin':'owner');
+  var uname=a?a.username:'';
+  var sig=[b.id,b.name,b.type,b.location,b.logo,role,uname].join('|');
+  if(sig===lastIdentSig)return;
+  lastIdentSig=sig;
+  var bn=$('bizName');if(bn)bn.textContent=b.name;
+  var bm=$('bizMeta');if(bm)bm.textContent=(b.type||'')+(b.location?' · '+b.location:'');
+  var who=$('whoami');
+  if(who){who.dataset.teamDone='1';
+    who.innerHTML=esc(b.name)+' · '+esc(role)+
+      (uname?'<br><span style="opacity:.75">@'+esc(uname)+'</span>':'');}
+  document.title=b.name+' · ServeWisely '+(IS_ADMIN?'Admin':'Portal');
+  var rt=$('replyText');
+  if(rt)rt.placeholder='Reply as '+b.name+' on WhatsApp…';
+  var mt=$('manualText');
+  if(mt)mt.placeholder='Reply as '+b.name+' on WhatsApp…';
+  document.querySelectorAll('[data-biz-name]').forEach(function(el){el.textContent=b.name;});
+  var mn=document.querySelector('#swMobileTop .sw-m-name b');
+  if(mn)mn.textContent=b.name;
+  var ma=document.querySelector('#swMobileTop .sw-m-ava');
+  if(ma){ma.innerHTML=b.logo?'<img alt="" src="'+esc(b.logo)+'">'
+    :esc(b.name.trim().split(/\s+/).map(function(w){return w[0];}).slice(0,2).join('').toUpperCase());}
+  var foot=document.querySelector('.side-foot');
+  if(foot&&!IS_ADMIN){
+    var first=foot.childNodes[1];
+    if(first&&first.nodeType===3)first.textContent='AI assistant online · '+b.name;
+  }
+  window.__swIdentity={name:b.name,role:role,username:uname};
+}
+/* profile_changed arrives via existing SSE/poll loadAll -> profile state;
+   this 1.5s identity check paints it everywhere without re-login/refresh.
+   Also catches renames made by admin/another viewer. */
+setInterval(applyIdentity,1500);
+/* v32: fetch identity directly every 5s so a rename by admin/another
+   viewer reflects here live even if RT polling is degraded. */
+var _identFetching=false;
+function fetchIdentity(){
+  if(_identFetching||document.hidden)return;
+  var tok=localStorage.getItem(IS_ADMIN?'sw_admin_token':'sw_portal_token');
+  if(!tok&&!IS_ADMIN)return;
+  _identFetching=true;
+  var url=IS_ADMIN?'/admin/api/businesses':'/portal/api/profile';
+  var headers={'Authorization':'Bearer '+(tok||'')};
+  if(IS_ADMIN)headers['X-Admin-Password']=localStorage.getItem('sw_pw')||'';
+  fetch(url,{headers:headers}).then(function(r){
+    return r.ok?r.json():null;
+  }).then(function(d){
+    if(!d)return;
+    try{
+      if(IS_ADMIN){if(Array.isArray(d))businesses=d;}
+      else if(d.name){profile=d;}
+    }catch(_){}
+    applyIdentity();
+  }).catch(function(){}).then(function(){_identFetching=false;});
+}
+setInterval(fetchIdentity,5000);
+document.addEventListener('visibilitychange',fetchIdentity);
+
+/* ---------- 2) mobile app shell ---------- */
+var NAV=IS_ADMIN
+  ?[['overview','▦','Overview'],['businesses','▤','Businesses'],
+    ['conversations','💬','Chats'],['alerts','⚠','Alerts']]
+  :[['overview','◈','Overview'],['inbox','💬','Inbox'],
+    ['customers','👥','Customers'],['alerts','⚠','Alerts']];
+var MORE=IS_ADMIN
+  ?[['customers','👥 Customers'],['team','👥 Team'],['settings','⚙ Settings']]
+  :[['profile','▤ My Business'],['team','👥 Team'],
+    ['password','🔑 Password']];
+function curPage(){
+  try{return IS_ADMIN?((typeof view!=='undefined')?view:'overview')
+                     :((typeof page!=='undefined')?page:'overview');}
+  catch(_){return 'overview';}
+}
+function go(p){if(window.show)show(p);closeMore();}
+function badgeFor(p){
+  var el=null;
+  if(p==='inbox')el=$('navAttention');
+  if(p==='alerts')el=$('navAlerts')||$('alertCount');
+  if(!el||el.classList.contains('hidden'))return 0;
+  return parseInt(el.textContent,10)||0;
+}
+function buildShell(){
+  if($('swBottomNav'))return;
+  var top=document.createElement('div');top.id='swMobileTop';
+  top.innerHTML='<div class="sw-m-ava">SW</div>'+
+    '<div class="sw-m-name"><b>ServeWisely</b><small id="swMobileSub">'+
+    (IS_ADMIN?'Admin':'Owner Portal')+'</small></div>'+
+    '<span class="sw-m-live" id="swMobileLive">● Live</span>'+
+    '<button type="button" id="swMobileSearch" aria-label="Search">🔍</button>';
+  document.body.appendChild(top);
+  var nav=document.createElement('nav');nav.id='swBottomNav';
+  nav.setAttribute('aria-label','Mobile');
+  nav.innerHTML=NAV.map(function(n){
+    return '<button type="button" data-mpage="'+n[0]+'">'+
+      '<span class="sw-bn-ico">'+n[1]+'</span>'+n[2]+
+      '<span class="sw-bn-badge" data-mbadge="'+n[0]+'" style="display:none"></span></button>';
+  }).join('')+'<button type="button" data-mpage="__more">'+
+    '<span class="sw-bn-ico">☰</span>More</button>';
+  document.body.appendChild(nav);
+  nav.addEventListener('click',function(e){
+    var btn=e.target.closest('button[data-mpage]');if(!btn)return;
+    if(btn.dataset.mpage==='__more'){openMore();return;}
+    go(btn.dataset.mpage);
+  });
+  var bd=document.createElement('div');bd.id='swMoreBackdrop';
+  bd.addEventListener('click',closeMore);
+  document.body.appendChild(bd);
+  var sheet=document.createElement('div');sheet.id='swMoreSheet';
+  sheet.innerHTML='<h3>More</h3>'+MORE.map(function(m){
+      return '<button type="button" data-more="'+m[0]+'">'+m[1]+'</button>';
+    }).join('')+'<button type="button" data-more="__logout">↩ Log out</button>';
+  document.body.appendChild(sheet);
+  sheet.addEventListener('click',function(e){
+    var btn=e.target.closest('button[data-more]');if(!btn)return;
+    if(btn.dataset.more==='__logout'){closeMore();
+      if(window.logout)logout();return;}
+    go(btn.dataset.more);
+  });
+  $('swMobileSearch').addEventListener('click',function(){
+    document.body.classList.toggle('sw-search-open');
+    var inp=$('search')||$('globalSearch');
+    if(inp&&document.body.classList.contains('sw-search-open'))inp.focus();
+  });
+  lastIdentSig='';applyIdentity();
+}
+function openMore(){buildShell();
+  $('swMoreSheet').classList.add('open');
+  $('swMoreBackdrop').classList.add('open');}
+function closeMore(){var s=$('swMoreSheet'),b=$('swMoreBackdrop');
+  if(s)s.classList.remove('open');if(b)b.classList.remove('open');}
+
+/* inbox list -> chat toggle + back button + details sheet */
+function chatOpen(){
+  try{var c=(typeof current!=='undefined')?current:null;
+    return !!(c&&(c.guest||c.guest_number||c.number));}catch(_){return false;}
+}
+function ensureBackBtn(){
+  var card=$('threadCard');if(!card||$('swBackBtn'))return;
+  var head=card.querySelector('.row')||card.firstElementChild;
+  if(!head)return;
+  var btn=document.createElement('button');
+  btn.id='swBackBtn';btn.type='button';btn.textContent='‹';
+  btn.setAttribute('aria-label','Back to chats');
+  btn.addEventListener('click',function(){
+    document.body.classList.remove('sw-chat-open','sw-details-open');
+    try{current=null;}catch(_){}
+    if(window.rtAdapter&&rtAdapter.clearSelection)rtAdapter.clearSelection();
+    var p=curPage();if(window.show)show(p);
+  });
+  head.insertBefore(btn,head.firstChild);
+}
+document.addEventListener('click',function(e){
+  var t=e.target;
+  if(t.closest&&t.closest('button')&&
+     /Details|📌/.test(t.closest('button').textContent||'')&&
+     t.closest('#threadCard')){
+    if(window.innerWidth<=820)
+      document.body.classList.toggle('sw-details-open');
+  }
+  if(t.id==='guestDetailsCard')document.body.classList.remove('sw-details-open');
+},true);
+
+/* keyboard-safe viewport height */
+function vp(){
+  var h=window.visualViewport?window.visualViewport.height:window.innerHeight;
+  document.documentElement.style.setProperty('--vvh',h+'px');
+  document.body.classList.toggle('sw-kb',
+    window.innerHeight-h>150&&window.innerWidth<=820);
+}
+if(window.visualViewport){
+  window.visualViewport.addEventListener('resize',vp);
+  window.visualViewport.addEventListener('scroll',vp);
+}
+window.addEventListener('resize',vp);vp();
+
+/* lightweight sync tick: shell, active tab, badges, live pill, chat state.
+   Signature-guarded: zero DOM writes when nothing changed. */
+var lastTickSig='';
+function tick(){
+  var shell=$('shell');
+  var loggedIn=shell&&!shell.classList.contains('hidden');
+  document.body.classList.toggle('sw-logged-in',!!loggedIn);
+  if(loggedIn)buildShell();
+  var p=curPage(),open=chatOpen();
+  var sig=[loggedIn,p,open,
+    NAV.map(function(n){return badgeFor(n[0]);}).join(','),
+    ($('swMobileLive')||{}).textContent].join('|');
+  var live=document.querySelector('#swInboxHead .badge, .rt-pill, #liveStatus');
+  var ml=$('swMobileLive');
+  if(ml&&live&&live.textContent&&ml.textContent!==live.textContent.trim().slice(0,18))
+    ml.textContent=live.textContent.trim().slice(0,18);
+  if(sig===lastTickSig)return;
+  lastTickSig=sig;
+  document.body.classList.toggle('sw-chat-open',!!open);
+  document.body.classList.toggle('sw-inbox',
+    p==='inbox'||p==='conversations');
+  if(!open)document.body.classList.remove('sw-details-open');
+  ensureBackBtn();
+  document.querySelectorAll('#swBottomNav button[data-mpage]').forEach(function(b){
+    b.classList.toggle('active',b.dataset.mpage===p);
+    var bd=b.querySelector('.sw-bn-badge');
+    if(bd){var n=badgeFor(b.dataset.mpage);
+      bd.textContent=n;bd.style.display=n?'flex':'none';}
+  });
+  var sub=$('swMobileSub');
+  if(sub){var t=$('pageTitle');
+    sub.textContent=(t?t.textContent:'')+(IS_ADMIN?' · Admin':' · Owner Portal');}
+}
+setInterval(tick,700);tick();applyIdentity();
+window.__swV32={version:'32.0',applyIdentity:applyIdentity,
+  openMore:openMore,closeMore:closeMore};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V32_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V32_OVERLAY + "</body>")
+
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v31 (login lands on Overview) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v32 (identity sync + mobile app) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
