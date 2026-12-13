@@ -111,7 +111,10 @@ def biz_identity(business_id):
         d = dict(row)
         return {"business": {k: d.get(k) for k in
                 ("id","name","type","location","logo","brand_color","ai_enabled",
-                 "owner_name","owner_avatar","owner_title")}}
+                 "owner_name","owner_avatar","owner_title","legal_name","name_ar",
+                 "address","city","contact_phone","trn","contact_email","website",
+                 "kitchen_name","token_prefix","paper_width","show_logo",
+                 "show_trn","show_arabic")}}
     except Exception:
         return {}
 
@@ -3176,7 +3179,7 @@ def retry_message(biz, msg):
                 "error_code": err.code, "error": str(err)}
 
 
-APP_VERSION = "38.0"
+APP_VERSION = "39.0"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -3658,6 +3661,8 @@ class Handler(BaseHTTPRequestHandler):
                         f"INSERT INTO businesses ({','.join(BIZ_FIELDS)},created_at) VALUES ({','.join('?' * len(BIZ_FIELDS))},?)",
                         (*vals, now_iso()))
                     bid = cur.lastrowid
+                with _db_lock, db() as conn:
+                    pos_save_print_fields(conn, bid, data); conn.commit()
                 publish("profile_changed", bid, dict(biz_identity(bid), by="admin"))
                 notify_admin(bid, "business_created", "New business created",
                              f"{data.get('name') or 'A business'} was added to ServeWisely.",
@@ -3679,7 +3684,9 @@ class Handler(BaseHTTPRequestHandler):
                 vals[BIZ_FIELDS.index("ai_enabled")] = 1 if data.get("ai_enabled", True) else 0
                 vals[BIZ_FIELDS.index("auto_pause_on_human_reply")] = 1 if data.get("auto_pause_on_human_reply", True) else 0
                 with _db_lock, db() as conn:
+                    pos_init(conn)
                     conn.execute(f"UPDATE businesses SET {sets} WHERE id=?", (*vals, bid))
+                    pos_save_print_fields(conn, bid, data); conn.commit()
                 ident = biz_identity(bid)
                 publish("profile_changed", bid, dict(ident, by="admin"))
                 publish("business_updated", bid, dict(ident, by="admin"))
@@ -4094,7 +4101,11 @@ class Handler(BaseHTTPRequestHandler):
                         "location", "policies", "tone", "ai_enabled", "quick_replies",
                         "logo", "brand_color", "auto_pause_on_human_reply",
                         "owner_name", "owner_avatar", "owner_title",
-                        "owner_phone", "owner_email"]
+                        "owner_phone", "owner_email", "legal_name", "name_ar",
+                        "address", "city", "contact_phone", "trn",
+                        "contact_email", "website", "kitchen_name",
+                        "token_prefix", "paper_width", "show_logo",
+                        "show_trn", "show_arabic"]
                 if "logo" in data:
                     ok, err = validate_logo(data.get("logo", ""))
                     if not ok:
@@ -4110,12 +4121,17 @@ class Handler(BaseHTTPRequestHandler):
                 for f in safe:
                     if f in data:
                         sets.append(f"{f}=?")
-                        vals.append((1 if data[f] else 0) if f in ("ai_enabled","auto_pause_on_human_reply") else str(data[f]).strip())
+                        vals.append((1 if data[f] in (1, True, "1", "true", "on") else 0)
+                                if f in ("ai_enabled", "auto_pause_on_human_reply",
+                                         "show_logo", "show_trn", "show_arabic")
+                                else (58 if str(data[f]) == "58" else 80)
+                                if f == "paper_width" else str(data[f]).strip()[:300])
                 if not sets:
                     return self.send_json(400, {"error": "nothing to update"})
                 if "name" in data and not str(data["name"]).strip():
                     return self.send_json(400, {"error": "Business name is required"})
                 with _db_lock, db() as conn:
+                    pos_init(conn)
                     conn.execute(f"UPDATE businesses SET {','.join(sets)} WHERE id=?", (*vals, bid))
                 ident = biz_identity(bid)
                 publish("profile_changed", bid, dict(ident, by="portal"))
@@ -12197,7 +12213,7 @@ function paintDebug(resp){
 function ensureBadge(){
   if($('swVersionBadge'))return;
   var b=document.createElement('div');b.id='swVersionBadge';
-  b.textContent='ServeWisely v38 · POS Reception';
+  b.textContent='ServeWisely v39 · KOT & Bill';
   b.title='If you do not see v32, the old version is still deployed or cached.';
   document.body.appendChild(b);
 }
@@ -15039,7 +15055,7 @@ async function requestPlan(){
 
 /* ---------------- wiring ---------------- */
 function ensureNav(){ensureAdminNav();ensurePortalNav();
-  var b=$('swVersionBadge');if(b)b.textContent='ServeWisely v38 · POS Reception';}
+  var b=$('swVersionBadge');if(b)b.textContent='ServeWisely v39 · KOT & Bill';}
 try{
   var _show33=show;
   show=function(p){
@@ -15132,8 +15148,8 @@ function paint(){
   var sig=[IS_ADMIN?'admin':'portal',roleLine(),bizName,logo,
     prof?(prof.owner_name||''):''].join('|');
   var badge=$('swVersionBadge');
-  if(badge&&badge.textContent!=='ServeWisely v38 · POS Reception')
-    badge.textContent='ServeWisely v38 · POS Reception';
+  if(badge&&badge.textContent!=='ServeWisely v39 · KOT & Bill')
+    badge.textContent='ServeWisely v39 · KOT & Bill';
   if(sig===lastSig&&foot&&foot.querySelector('.sw-foot-role'))return;
   lastSig=sig;
   if(foot){
@@ -15254,8 +15270,8 @@ function tag(el,key){
 }
 function paint(){
   var badge=$('swVersionBadge');
-  if(badge&&badge.textContent!=='ServeWisely v38 · POS Reception')
-    badge.textContent='ServeWisely v38 · POS Reception';
+  if(badge&&badge.textContent!=='ServeWisely v39 · KOT & Bill')
+    badge.textContent='ServeWisely v39 · KOT & Bill';
   if(IS_ADMIN||!ENT)return;
   /* nav locks (sidebar + mobile bottom nav + More sheet) */
   document.querySelectorAll('#nav button[data-page]').forEach(function(b){
@@ -15672,8 +15688,8 @@ setInterval(function(){
   var badge=document.querySelector('nav button[data-view="billing"] .sw-req-badge');
   if(IS_ADMIN&&lastPending>0&&!badge)refreshAdminRequests();
   var b=document.querySelector('#swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v38 · POS Reception')
-    b.textContent='ServeWisely v38 · POS Reception';
+  if(b&&b.textContent!=='ServeWisely v39 · KOT & Bill')
+    b.textContent='ServeWisely v39 · KOT & Bill';
 },2000);
 window.__swV36={version:'36.0',finishBoot:finishBoot,paintCache:paintCache,
   captureCache:captureCache,clearCache:clearCache,
@@ -16018,8 +16034,8 @@ function attachSse(){
 setInterval(function(){
   ensureBells();attachSse();
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v38 · POS Reception')
-    b.textContent='ServeWisely v38 · POS Reception';
+  if(b&&b.textContent!=='ServeWisely v39 · KOT & Bill')
+    b.textContent='ServeWisely v39 · KOT & Bill';
 },900);
 setInterval(function(){if(!document.hidden)refresh(false);},15000);
 setTimeout(function(){ensureBells();refresh(false);},1200);
@@ -16057,7 +16073,21 @@ def pos_init(conn):
                  ("pos_tax_inclusive", "INTEGER DEFAULT 1"),
                  ("pos_receipt_header", "TEXT DEFAULT ''"),
                  ("pos_receipt_footer", "TEXT DEFAULT 'Thank you! Please visit again.'"),
-                 ("pos_order_types", "TEXT DEFAULT 'dine_in,takeaway,delivery'")):
+                 ("pos_order_types", "TEXT DEFAULT 'dine_in,takeaway,delivery'"),
+                 ("legal_name", "TEXT DEFAULT ''"),
+                 ("name_ar", "TEXT DEFAULT ''"),
+                 ("address", "TEXT DEFAULT ''"),
+                 ("city", "TEXT DEFAULT ''"),
+                 ("contact_phone", "TEXT DEFAULT ''"),
+                 ("trn", "TEXT DEFAULT ''"),
+                 ("contact_email", "TEXT DEFAULT ''"),
+                 ("website", "TEXT DEFAULT ''"),
+                 ("kitchen_name", "TEXT DEFAULT 'Food kitchen'"),
+                 ("token_prefix", "TEXT DEFAULT 'P'"),
+                 ("paper_width", "INTEGER DEFAULT 80"),
+                 ("show_logo", "INTEGER DEFAULT 1"),
+                 ("show_trn", "INTEGER DEFAULT 1"),
+                 ("show_arabic", "INTEGER DEFAULT 1")):
         if c not in bcols:
             conn.execute(f"ALTER TABLE businesses ADD COLUMN {c} {t}")
     conn.executescript("""
@@ -16136,6 +16166,19 @@ def pos_init(conn):
         CREATE INDEX IF NOT EXISTS idx_pos_pay ON pos_payments(business_id,day_id);
     """)
 
+    for _tbl, _col, _ddl in (
+            ("pos_categories", "name_ar", "TEXT DEFAULT ''"),
+            ("pos_items", "name_ar", "TEXT DEFAULT ''"),
+            ("pos_modifiers", "name_ar", "TEXT DEFAULT ''"),
+            ("pos_orders", "kot_no", "INTEGER DEFAULT 0"),
+            ("pos_orders", "token_code", "TEXT DEFAULT ''"),
+            ("pos_orders", "kot_prints", "INTEGER DEFAULT 0"),
+            ("pos_orders", "bill_prints", "INTEGER DEFAULT 0"),
+            ("pos_order_items", "name_ar", "TEXT DEFAULT ''")):
+        _cols = {r[1] for r in conn.execute(f"PRAGMA table_info({_tbl})").fetchall()}
+        if _cols and _col not in _cols:
+            conn.execute(f"ALTER TABLE {_tbl} ADD COLUMN {_col} {_ddl}")
+
 def _pos_audit(conn, bid, actor, action, detail=""):
     conn.execute("INSERT INTO pos_audit (business_id,actor,action,detail,created_at) "
                  "VALUES (?,?,?,?,?)", (bid, str(actor or "")[:80], action,
@@ -16160,7 +16203,50 @@ def pos_settings(conn, bid):
                         "dine_in,takeaway,delivery").split(",") if x in POS_ORDER_TYPES],
         "phone_number_id": d.get("phone_number_id") or "",
         "location": d.get("location") or "",
+        "logo": d.get("logo") or "",
+        "legal_name": d.get("legal_name") or d.get("name") or "",
+        "name_ar": d.get("name_ar") or "",
+        "address": d.get("address") or d.get("location") or "",
+        "city": d.get("city") or "",
+        "contact_phone": d.get("contact_phone") or d.get("manager_number") or "",
+        "trn": d.get("trn") or "",
+        "contact_email": d.get("contact_email") or "",
+        "website": d.get("website") or "",
+        "kitchen_name": d.get("kitchen_name") or "Food kitchen",
+        "token_prefix": (d.get("token_prefix") or "P")[:4],
+        "paper_width": 58 if int(d.get("paper_width") or 80) == 58 else 80,
+        "show_logo": bool(d.get("show_logo", 1)),
+        "show_trn": bool(d.get("show_trn", 1)),
+        "show_arabic": bool(d.get("show_arabic", 1)),
     }
+
+PRINT_FIELDS = ("legal_name", "name_ar", "address", "city", "contact_phone",
+                "trn", "contact_email", "website", "kitchen_name",
+                "token_prefix", "paper_width", "show_logo", "show_trn",
+                "show_arabic")
+
+def pos_save_print_fields(conn, bid, data):
+    """Unified print/business fields: one source for My Business, admin
+    edit and POS settings; KOT/bill read them via pos_settings."""
+    pos_init(conn)
+    sets, vals = [], []
+    for f in PRINT_FIELDS:
+        if f not in (data or {}):
+            continue
+        v = data[f]
+        if f in ("show_logo", "show_trn", "show_arabic"):
+            v = 1 if v in (1, True, "1", "true", "on") else 0
+        elif f == "paper_width":
+            v = 58 if str(v) == "58" else 80
+        elif f == "token_prefix":
+            v = (str(v or "P").strip() or "P")[:4]
+        else:
+            v = str(v or "").strip()[:300]
+        sets.append(f"{f}=?"); vals.append(v)
+    if sets:
+        conn.execute(f"UPDATE businesses SET {','.join(sets)} WHERE id=?",
+                     (*vals, bid))
+    return bool(sets)
 
 def pos_access(bid):
     """(allowed, reason, settings, entitlements). All gates must pass."""
@@ -16192,6 +16278,210 @@ def _pos_money(v):
 def _pos_fmt(fils, currency="AED"):
     return f"{currency} {int(fils or 0)/100:,.2f}"
 
+
+# Full GrandPa Chef menu seed (supplied separately; structure ready).
+# Format: [{"name": category, "name_ar": "", "items": [
+#   {"name": "", "name_ar": "", "price": 0, "description": "",
+#    "image": "https://...", "variants": [{"name": "Small",
+#    "name_ar": "صغير", "price": 0}]}]}]
+GRANDPA_MENU_SEED = []
+
+def _menu_norm_name(v):
+    return " ".join(str(v or "").strip().lower().split())
+
+def _menu_parse(data):
+    """Normalize menu import payload (dict/list/JSON text/CSV text) to
+    [{name, name_ar, items:[{...}]}]. Raises ValueError with reason."""
+    import csv as _csv, io as _io
+    if isinstance(data, str):
+        text = data.strip()
+        if not text:
+            raise ValueError("Paste or upload menu JSON/CSV first.")
+        if text[0] in "[{":
+            try:
+                data = json.loads(text)
+            except Exception as exc:
+                raise ValueError(f"Invalid JSON: {exc}")
+        else:
+            rows = list(_csv.DictReader(_io.StringIO(text)))
+            if not rows:
+                raise ValueError("CSV has no rows.")
+            cats = {}
+            for r in rows:
+                r = {(k or "").strip().lower(): (v or "").strip()
+                     for k, v in r.items() if k}
+                cat = r.get("category") or "Menu"
+                item = {"name": r.get("item") or r.get("name") or "",
+                        "name_ar": r.get("name_ar") or r.get("arabic") or "",
+                        "price": r.get("price") or r.get("rate") or 0,
+                        "description": r.get("description") or "",
+                        "image": r.get("image") or r.get("image_url") or "",
+                        "tags": r.get("tags") or ""}
+                if item["name"]:
+                    cats.setdefault(cat, {"name": cat,
+                                          "name_ar": r.get("category_ar") or "",
+                                          "items": []})["items"].append(item)
+            data = list(cats.values())
+    if isinstance(data, dict):
+        if isinstance(data.get("categories"), list):
+            data = data["categories"]
+        elif isinstance(data.get("items"), list):
+            cats = {}
+            for it in data["items"]:
+                cat = str(it.get("category") or "Menu")
+                cats.setdefault(cat, {"name": cat, "items": []})["items"].append(it)
+            data = list(cats.values())
+        elif isinstance(data.get("menu"), list):
+            data = data["menu"]
+        else:
+            raise ValueError("JSON must have 'categories' or 'items'.")
+    if not isinstance(data, list) or not data:
+        raise ValueError("Menu data is empty.")
+    out, errors = [], []
+    for ci, c in enumerate(data):
+        if not isinstance(c, dict):
+            errors.append(f"Category #{ci+1} is not an object"); continue
+        cname = str(c.get("name") or c.get("category") or "Menu").strip()[:60]
+        items = []
+        for ii, it in enumerate(c.get("items") or []):
+            if not isinstance(it, dict) or not str(it.get("name") or "").strip():
+                errors.append(f"{cname} item #{ii+1} has no name"); continue
+            variants = []
+            for v in it.get("variants") or it.get("options") or []:
+                if isinstance(v, dict) and str(v.get("name") or "").strip():
+                    variants.append({"name": str(v["name"]).strip()[:80],
+                                     "name_ar": str(v.get("name_ar") or "")[:80],
+                                     "price": v.get("price"),
+                                     "price_fils": v.get("price_fils")})
+            mods = []
+            for m in it.get("modifiers") or it.get("addons") or it.get("add_ons") or []:
+                if isinstance(m, dict) and str(m.get("name") or "").strip():
+                    mods.append({"name": str(m["name"]).strip()[:80],
+                                 "name_ar": str(m.get("name_ar") or "")[:80],
+                                 "group_name": str(m.get("group_name") or "Add-ons")[:60],
+                                 "price": m.get("price") or 0})
+            img = str(it.get("image") or it.get("image_url") or "")[:500]
+            if img and not (img.startswith("https://") or img.startswith("http://")
+                            or img.startswith("data:image/")):
+                img = ""
+            items.append({
+                "name": str(it["name"]).strip()[:100],
+                "name_ar": str(it.get("name_ar") or it.get("arabic") or "")[:100],
+                "price": it.get("price") if it.get("price") is not None
+                         else round(int(it.get("price_fils") or 0) / 100, 2),
+                "cost": it.get("cost") or 0,
+                "description": str(it.get("description") or "")[:300],
+                "image": img, "tags": str(it.get("tags") or "")[:80],
+                "tax_pct": it.get("tax_pct"),
+                "is_available": it.get("is_available", it.get("available", True)),
+                "variants": variants, "modifiers": mods})
+        out.append({"name": cname,
+                    "name_ar": str(c.get("name_ar") or "")[:60],
+                    "items": items})
+    if not any(c["items"] for c in out):
+        raise ValueError("No valid menu items found. " + "; ".join(errors[:3]))
+    return out, errors
+
+def pos_import_menu(conn, bid, data, mode="import", replace_example=False):
+    """Preview or import menu. Dedupe/update by category+item name."""
+    pos_init(conn)
+    cats, errors = _menu_parse(data)
+    total = sum(len(c["items"]) for c in cats)
+    existing = {}
+    for r in conn.execute(
+            "SELECT i.id,i.name,c.name cat FROM pos_items i "
+            "LEFT JOIN pos_categories c ON c.id=i.category_id "
+            "WHERE i.business_id=? AND i.is_active=1", (bid,)).fetchall():
+        existing[(_menu_norm_name(r["cat"]), _menu_norm_name(r["name"]))] = r["id"]
+    dupes = sum(1 for c in cats for it in c["items"]
+                if (_menu_norm_name(c["name"]), _menu_norm_name(it["name"])) in existing)
+    preview = {"categories": len(cats), "items": total,
+               "new_items": total - dupes, "updated_items": dupes,
+               "errors": errors[:10],
+               "sample": [{"category": c["name"], "name": it["name"],
+                           "name_ar": it["name_ar"], "price": it["price"]}
+                          for c in cats for it in c["items"]][:12],
+               "category_names": [c["name"] for c in cats]}
+    if mode == "preview":
+        return preview
+    if replace_example:
+        example = {"chicken wings", "hummus & bread", "chicken biryani",
+                   "butter chicken", "grilled platter", "fresh mint lemonade",
+                   "karak tea", "kunafa"}
+        rows = conn.execute(
+            "SELECT id,name FROM pos_items WHERE business_id=? AND is_active=1",
+            (bid,)).fetchall()
+        if rows and all(_menu_norm_name(r["name"]) in example for r in rows):
+            conn.execute("UPDATE pos_items SET is_active=0 WHERE business_id=?", (bid,))
+            conn.execute("UPDATE pos_categories SET is_active=0 WHERE business_id=?", (bid,))
+            conn.execute("UPDATE pos_modifiers SET is_active=0 WHERE business_id=?", (bid,))
+            existing = {}
+    created = updated = 0
+    for si, c in enumerate(cats):
+        row = conn.execute(
+            "SELECT * FROM pos_categories WHERE business_id=? AND is_active=1 "
+            "AND lower(name)=lower(?)", (bid, c["name"])).fetchone()
+        if row:
+            cid = row["id"]
+            conn.execute("UPDATE pos_categories SET name_ar=? WHERE id=?",
+                         (c["name_ar"] or row["name_ar"] or "", cid))
+        else:
+            cid = conn.execute(
+                "INSERT INTO pos_categories (business_id,name,name_ar,sort_order,created_at) "
+                "VALUES (?,?,?,?,?)", (bid, c["name"], c["name_ar"], si, now_iso())).lastrowid
+        for ii, it in enumerate(c["items"]):
+            price_fils = _pos_money(it["price"])
+            img = it["image"]
+            if img.startswith("data:image/") and len(img) > 200000:
+                img = ""
+            vals = (cid, it["name"], it["name_ar"], it["description"],
+                    price_fils, _pos_money(it["cost"]), img,
+                    float(it["tax_pct"]) if it["tax_pct"] not in (None, "") else None,
+                    it["tags"], 1 if it["is_available"] else 0, ii, now_iso())
+            key = (_menu_norm_name(c["name"]), _menu_norm_name(it["name"]))
+            if key in existing:
+                iid = existing[key]
+                conn.execute(
+                    "UPDATE pos_items SET category_id=?,name=?,name_ar=?,description=?,"
+                    "price_fils=?,cost_fils=?,image=CASE WHEN ?='' THEN image ELSE ? END,"
+                    "tax_pct=?,tags=?,is_available=?,sort_order=?,updated_at=? WHERE id=?",
+                    vals[:6] + (img, img) + vals[7:] + (iid,))
+                updated += 1
+            else:
+                iid = conn.execute(
+                    "INSERT INTO pos_items (business_id,category_id,name,name_ar,description,"
+                    "price_fils,cost_fils,image,tax_pct,tags,is_available,sort_order,"
+                    "created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (bid,) + vals[:11] + (now_iso(), now_iso())).lastrowid
+                existing[key] = iid
+                created += 1
+            # variants -> modifier group with price delta from base
+            for v in it["variants"]:
+                if v.get("price") is not None:
+                    delta = _pos_money(v["price"]) - price_fils
+                else:
+                    delta = int(v.get("price_fils") or 0)
+                _pos_upsert_modifier(conn, bid, iid, "Variant", v["name"],
+                                     v["name_ar"], delta)
+            for m in it["modifiers"]:
+                _pos_upsert_modifier(conn, bid, iid, m["group_name"], m["name"],
+                                     m["name_ar"], _pos_money(m["price"]))
+    return dict(preview, created=created, updated=updated)
+
+def _pos_upsert_modifier(conn, bid, item_id, group, name, name_ar, price_fils):
+    row = conn.execute(
+        "SELECT id FROM pos_modifiers WHERE business_id=? AND item_id=? "
+        "AND lower(group_name)=lower(?) AND lower(name)=lower(?) AND is_active=1",
+        (bid, item_id, group, name)).fetchone()
+    if row:
+        conn.execute("UPDATE pos_modifiers SET name_ar=?,price_fils=? WHERE id=?",
+                     (name_ar or "", int(price_fils), row["id"]))
+    else:
+        conn.execute(
+            "INSERT INTO pos_modifiers (business_id,item_id,group_name,name,name_ar,"
+            "price_fils,created_at) VALUES (?,?,?,?,?,?,?)",
+            (bid, item_id, group, name, name_ar or "", int(price_fils), now_iso()))
+
 def pos_seed(conn, bid):
     """Example tables/menu only when empty; fully editable/deletable."""
     if conn.execute("SELECT COUNT(*) c FROM pos_tables WHERE business_id=?",
@@ -16201,6 +16491,17 @@ def pos_seed(conn, bid):
                          "VALUES (?,?,?,?,?,?,?)",
                          (bid, f"T{i}", 4 if i <= 6 else 6,
                           "Main" if i <= 6 else "Family", i, now_iso(), now_iso()))
+    if GRANDPA_MENU_SEED:
+        _bn = conn.execute("SELECT name FROM businesses WHERE id=?",
+                           (bid,)).fetchone()
+        _nm = (_bn["name"] if _bn else "").lower()
+        if "grandpa" in _nm or "demo" in _nm:
+            try:
+                pos_import_menu(conn, bid, GRANDPA_MENU_SEED,
+                                mode="import", replace_example=True)
+                return
+            except Exception as exc:
+                print("GRANDPA MENU SEED ERROR:", repr(exc), flush=True)
     if conn.execute("SELECT COUNT(*) c FROM pos_categories WHERE business_id=?",
                     (bid,)).fetchone()["c"] == 0:
         menu = [("Starters", [("Chicken Wings", 28, "Crispy wings, house sauce", "spicy"),
@@ -16291,6 +16592,20 @@ def pos_order_view(conn, row, with_items=True):
               "total_fils", "paid_fils", "balance_fils", "refunded_fils"):
         d[k.replace("_fils", "_fmt")] = _pos_fmt(d.get(k))
     d["order_label"] = f"#{d.get('order_no') or d['id']}"
+    d["kot_no"] = int(d.get("kot_no") or d.get("order_no") or d["id"])
+    if not d.get("token_code"):
+        _pfx = "P"
+        try:
+            _r = conn.execute("SELECT token_prefix FROM businesses WHERE id=?",
+                              (d["business_id"],)).fetchone()
+            _pfx = ((_r["token_prefix"] if _r else "") or "P")[:4]
+        except Exception:
+            pass
+        d["token_code"] = (d.get("table_name") if d.get("order_type") == "dine_in"
+                           and d.get("table_name") else
+                           f"{'D' if d.get('order_type') == 'delivery' else _pfx} {d['kot_no']}")
+    d["total_qty"] = sum(float(i.get("qty") or 0) for i in items)
+    d["cashier"] = d.get("created_by") or ""
     return d
 
 def pos_recalc_order(conn, bid, order_id):
@@ -16531,7 +16846,8 @@ POS_ACTION_PERM = {
     "day_open": "pos.day_close", "day_close": "pos.day_close",
     "day_reopen": "pos.day_close", "order_void": "pos.refund",
     "order_refund": "pos.refund", "settings_save": "pos.manage_menu",
-    "send_receipt_whatsapp": "pos.order",
+    "send_receipt_whatsapp": "pos.order", "print_mark": "pos.order",
+    "menu_import": "pos.manage_menu",
 }
 
 def _pos_err(msg, code=400):
@@ -16596,14 +16912,15 @@ def pos_action(bid, actor, data):
             name = str(data.get("name") or "").strip()[:60]
             if not name:
                 return _pos_err("Category name is required")
+            name_ar = str(data.get("name_ar") or "")[:60]
             if data.get("id"):
-                conn.execute("UPDATE pos_categories SET name=?,sort_order=? "
+                conn.execute("UPDATE pos_categories SET name=?,name_ar=?,sort_order=? "
                              "WHERE id=? AND business_id=?",
-                             (name, int(data.get("sort_order") or 0), data["id"], bid))
+                             (name, name_ar, int(data.get("sort_order") or 0), data["id"], bid))
             else:
-                conn.execute("INSERT INTO pos_categories (business_id,name,sort_order,created_at) "
-                             "VALUES (?,?,?,?)",
-                             (bid, name, int(data.get("sort_order") or 0), now_iso()))
+                conn.execute("INSERT INTO pos_categories (business_id,name,name_ar,sort_order,created_at) "
+                             "VALUES (?,?,?,?,?)",
+                             (bid, name, name_ar, int(data.get("sort_order") or 0), now_iso()))
         elif action == "category_delete":
             conn.execute("UPDATE pos_categories SET is_active=0 WHERE id=? AND business_id=?",
                          (data.get("id"), bid))
@@ -16619,6 +16936,7 @@ def pos_action(bid, actor, data):
             stock = data.get("stock_qty")
             low = data.get("low_stock")
             vals = (data.get("category_id") or None, name,
+                    str(data.get("name_ar") or "")[:100],
                     str(data.get("description") or "")[:300],
                     _pos_money(data.get("price")), _pos_money(data.get("cost")),
                     image, (float(data["tax_pct"]) if data.get("tax_pct") not in (None, "")
@@ -16630,17 +16948,17 @@ def pos_action(bid, actor, data):
                     (float(low) if low not in (None, "") else None),
                     int(data.get("sort_order") or 0), now_iso())
             if data.get("id"):
-                conn.execute("UPDATE pos_items SET category_id=?,name=?,description=?,"
+                conn.execute("UPDATE pos_items SET category_id=?,name=?,name_ar=?,description=?,"
                              "price_fils=?,cost_fils=?,image=?,tax_pct=?,prep_minutes=?,"
                              "tags=?,is_available=?,stock_qty=?,low_stock=?,sort_order=?,"
                              "updated_at=? WHERE id=? AND business_id=?",
                              vals + (data["id"], bid))
             else:
-                conn.execute("INSERT INTO pos_items (business_id,category_id,name,description,"
+                conn.execute("INSERT INTO pos_items (business_id,category_id,name,name_ar,description,"
                              "price_fils,cost_fils,image,tax_pct,prep_minutes,tags,"
                              "is_available,stock_qty,low_stock,sort_order,created_at,updated_at) "
-                             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                             (bid,) + vals[:13] + (now_iso(), now_iso()))
+                             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                             (bid,) + vals[:14] + (now_iso(), now_iso()))
         elif action == "item_delete":
             conn.execute("UPDATE pos_items SET is_active=0 WHERE id=? AND business_id=?",
                          (data.get("id"), bid))
@@ -16653,33 +16971,45 @@ def pos_action(bid, actor, data):
             name = str(data.get("name") or "").strip()[:80]
             if not name:
                 return _pos_err("Modifier name is required")
+            name_ar = str(data.get("name_ar") or "")[:80]
             if data.get("id"):
-                conn.execute("UPDATE pos_modifiers SET item_id=?,group_name=?,name=?,price_fils=? "
+                conn.execute("UPDATE pos_modifiers SET item_id=?,group_name=?,name=?,name_ar=?,price_fils=? "
                              "WHERE id=? AND business_id=?",
                              (data.get("item_id") or None,
-                              str(data.get("group_name") or "Add-ons")[:60], name,
+                              str(data.get("group_name") or "Add-ons")[:60], name, name_ar,
                               _pos_money(data.get("price")), data["id"], bid))
             else:
-                conn.execute("INSERT INTO pos_modifiers (business_id,item_id,group_name,name,price_fils,created_at) "
-                             "VALUES (?,?,?,?,?,?)",
+                conn.execute("INSERT INTO pos_modifiers (business_id,item_id,group_name,name,name_ar,price_fils,created_at) "
+                             "VALUES (?,?,?,?,?,?,?)",
                              (bid, data.get("item_id") or None,
-                              str(data.get("group_name") or "Add-ons")[:60], name,
+                              str(data.get("group_name") or "Add-ons")[:60], name, name_ar,
                               _pos_money(data.get("price")), now_iso()))
         elif action == "modifier_delete":
             conn.execute("UPDATE pos_modifiers SET is_active=0 WHERE id=? AND business_id=?",
                          (data.get("id"), bid))
         elif action == "settings_save":
-            types = [t for t in (data.get("order_types") or []) if t in POS_ORDER_TYPES]
-            conn.execute(
-                "UPDATE businesses SET pos_currency=?,pos_vat_pct=?,pos_service_pct=?,"
-                "pos_tax_inclusive=?,pos_receipt_header=?,pos_receipt_footer=?,"
-                "pos_order_types=? WHERE id=?",
-                (str(data.get("currency") or "AED")[:8],
-                 float(data.get("vat_pct") or 0), float(data.get("service_pct") or 0),
-                 1 if data.get("tax_inclusive", True) else 0,
-                 str(data.get("receipt_header") or "")[:200],
-                 str(data.get("receipt_footer") or "")[:200],
-                 ",".join(types or list(POS_ORDER_TYPES)), bid))
+            _sets, _vals = [], []
+            for _k, _col, _fn in (
+                    ("currency", "pos_currency", lambda v: str(v or "AED")[:8]),
+                    ("vat_pct", "pos_vat_pct", lambda v: float(v or 0)),
+                    ("service_pct", "pos_service_pct", lambda v: float(v or 0)),
+                    ("tax_inclusive", "pos_tax_inclusive",
+                     lambda v: 1 if v in (1, True, "1", "true") else 0),
+                    ("receipt_header", "pos_receipt_header",
+                     lambda v: str(v or "")[:200]),
+                    ("receipt_footer", "pos_receipt_footer",
+                     lambda v: str(v or "")[:200])):
+                if _k in data:
+                    _sets.append(f"{_col}=?"); _vals.append(_fn(data[_k]))
+            if "order_types" in data:
+                types = [t for t in (data.get("order_types") or [])
+                         if t in POS_ORDER_TYPES]
+                _sets.append("pos_order_types=?")
+                _vals.append(",".join(types or list(POS_ORDER_TYPES)))
+            if _sets:
+                conn.execute(f"UPDATE businesses SET {','.join(_sets)} WHERE id=?",
+                             (*_vals, bid))
+            pos_save_print_fields(conn, bid, data)
         # ---- day ----
         elif action == "day_open":
             if day:
@@ -16742,6 +17072,42 @@ def pos_action(bid, actor, data):
                 return _pos_err("Only owner/manager can reopen a closed day.", 403)
             conn.execute("UPDATE pos_days SET status='open',closed_by='',closed_at=NULL WHERE id=?",
                          (row["id"],))
+        elif action == "menu_import":
+            try:
+                result = pos_import_menu(
+                    conn, bid, data.get("data") if data.get("data") is not None
+                    else data.get("text") or "",
+                    mode="preview" if data.get("mode") == "preview" else "import",
+                    replace_example=bool(data.get("replace_example")))
+            except ValueError as exc:
+                return _pos_err(str(exc))
+            conn.commit()
+            _pos_audit(conn, bid, actor_name, "menu_import",
+                       f"{result.get('items')} items mode={data.get('mode')}")
+            conn.commit()
+            publish("pos_updated", bid, {"business_id": bid, "action": action})
+            return 200, {"ok": True, "result": result,
+                         "state": pos_state(bid, actor)}
+        elif action == "print_mark":
+            kind = "kot" if data.get("kind") == "kot" else "bill"
+            col = "kot_prints" if kind == "kot" else "bill_prints"
+            row = conn.execute(
+                "SELECT * FROM pos_orders WHERE id=? AND business_id=?",
+                (data.get("order_id"), bid)).fetchone()
+            if not row:
+                return _pos_err("Order not found", 404)
+            duplicate = int(row[col] or 0) > 0
+            conn.execute(f"UPDATE pos_orders SET {col}={col}+1,updated_at=? WHERE id=?",
+                         (now_iso(), row["id"]))
+            conn.commit()
+            _pos_audit(conn, bid, actor_name, f"print_{kind}",
+                       f"order {row['id']} duplicate={duplicate}")
+            conn.commit()
+            row = conn.execute("SELECT * FROM pos_orders WHERE id=?",
+                               (row["id"],)).fetchone()
+            return 200, {"ok": True, "duplicate": duplicate, "kind": kind,
+                         "order": pos_order_view(conn, row),
+                         "settings": pos_settings(conn, bid)}
         # ---- orders ----
         elif action in ("order_create", "order_update", "order_items", "order_status",
                         "order_hold", "order_pay", "order_transfer", "order_merge",
@@ -16822,16 +17188,20 @@ def _pos_set_items(conn, bid, order_id, items_data, st):
             else:
                 mname, mprice = str(m)[:80], 0
             if mname:
-                mods.append({"name": mname, "price_fils": mprice})
+                mods.append({"name": mname, "price_fils": mprice,
+                             "name_ar": str(m.get("name_ar") or "")[:80]
+                             if isinstance(m, dict) else ""})
                 mods_fils += mprice
         line = int(round((unit + mods_fils) * qty))
         tax = (item["tax_pct"] if item and item["tax_pct"] is not None
                else st["vat_pct"])
+        name_ar = ((item["name_ar"] if item and "name_ar" in item.keys() else "")
+                   or str(entry.get("name_ar") or ""))[:100]
         conn.execute(
-            "INSERT INTO pos_order_items (order_id,business_id,item_id,name,qty,"
+            "INSERT INTO pos_order_items (order_id,business_id,item_id,name,name_ar,qty,"
             "unit_price_fils,modifiers,modifiers_fils,line_total_fils,tax_pct,notes,created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            (order_id, bid, item["id"] if item else None, name, qty, unit,
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (order_id, bid, item["id"] if item else None, name, name_ar, qty, unit,
              json.dumps(mods), mods_fils, line, float(tax),
              str(entry.get("notes") or "")[:200], now_iso()))
         if item:
@@ -16864,12 +17234,18 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
         nxt = conn.execute(
             "SELECT COALESCE(MAX(order_no),0)+1 n FROM pos_orders "
             "WHERE business_id=? AND day_id=?", (bid, day["id"])).fetchone()["n"]
+        kot = conn.execute(
+            "SELECT COALESCE(MAX(kot_no),0)+1 n FROM pos_orders "
+            "WHERE business_id=? AND day_id=?", (bid, day["id"])).fetchone()["n"]
+        _pfx = (st.get("token_prefix") or "P")[:4]
+        token = (table["name"] if table else
+                 f"{'D' if otype == 'delivery' else _pfx} {kot}")
         cur = conn.execute(
-            "INSERT INTO pos_orders (business_id,day_id,order_no,order_type,table_id,"
+            "INSERT INTO pos_orders (business_id,day_id,order_no,kot_no,token_code,order_type,table_id,"
             "table_name,guest_name,guest_phone,guest_count,waiter,status,notes,"
             "discount_pct,discount_fils,created_by,created_at,updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?)",
-            (bid, day["id"], nxt, otype, table["id"] if table else None,
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?)",
+            (bid, day["id"], nxt, kot, token, otype, table["id"] if table else None,
              table["name"] if table else str(data.get("table_name") or "")[:40],
              str(data.get("guest_name") or "")[:80],
              _digits(data.get("guest_phone") or "")[:20],
@@ -16971,8 +17347,8 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
         if not table:
             return _pos_err("Target table not found", 404)
         old_table = order["table_id"]
-        conn.execute("UPDATE pos_orders SET table_id=?,table_name=?,order_type='dine_in',"
-                     "updated_at=? WHERE id=?", (table["id"], table["name"], now_iso(), oid))
+        conn.execute("UPDATE pos_orders SET table_id=?,table_name=?,token_code=?,order_type='dine_in',"
+                     "updated_at=? WHERE id=?", (table["id"], table["name"], table["name"], now_iso(), oid))
         pos_sync_table(conn, bid, old_table); pos_sync_table(conn, bid, table["id"])
         row = pos_recalc_order(conn, bid, oid)
     elif action == "order_merge":
@@ -16997,11 +17373,18 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
         nxt = conn.execute("SELECT COALESCE(MAX(order_no),0)+1 n FROM pos_orders "
                            "WHERE business_id=? AND day_id=?",
                            (bid, order["day_id"])).fetchone()["n"]
+        kot = conn.execute("SELECT COALESCE(MAX(kot_no),0)+1 n FROM pos_orders "
+                           "WHERE business_id=? AND day_id=?",
+                           (bid, order["day_id"])).fetchone()["n"]
+        _pfx = (st.get("token_prefix") or "P")[:4]
+        token = (order["table_name"] if order["order_type"] == "dine_in"
+                 and order["table_name"] else
+                 f"{'D' if order['order_type'] == 'delivery' else _pfx} {kot}")
         cur = conn.execute(
-            "INSERT INTO pos_orders (business_id,day_id,order_no,order_type,table_id,"
+            "INSERT INTO pos_orders (business_id,day_id,order_no,kot_no,token_code,order_type,table_id,"
             "table_name,guest_name,guest_phone,guest_count,waiter,status,notes,"
-            "created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,'billing',?,?,?,?)",
-            (bid, order["day_id"], nxt, order["order_type"], order["table_id"],
+            "created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'billing',?,?,?,?)",
+            (bid, order["day_id"], nxt, kot, token, order["order_type"], order["table_id"],
              order["table_name"], order["guest_name"], order["guest_phone"],
              order["guest_count"], order["waiter"],
              f"Split from #{order['order_no']}", actor_name, now_iso(), now_iso()))
@@ -17131,17 +17514,28 @@ def pos_admin_action(data):
                             icon="🧾", link_page="pos",
                             dedupe_key=f"postoggle:{bid}:{enabled}:{now_iso()[:16]}")
         elif action == "settings":
-            types = [t for t in (data.get("order_types") or []) if t in POS_ORDER_TYPES]
-            conn.execute(
-                "UPDATE businesses SET pos_currency=?,pos_vat_pct=?,pos_service_pct=?,"
-                "pos_tax_inclusive=?,pos_receipt_header=?,pos_receipt_footer=?,"
-                "pos_order_types=? WHERE id=?",
-                (str(data.get("currency") or "AED")[:8],
-                 float(data.get("vat_pct") or 0), float(data.get("service_pct") or 0),
-                 1 if data.get("tax_inclusive", True) else 0,
-                 str(data.get("receipt_header") or "")[:200],
-                 str(data.get("receipt_footer") or "")[:200],
-                 ",".join(types or list(POS_ORDER_TYPES)), bid))
+            _sets, _vals = [], []
+            for _k, _col, _fn in (
+                    ("currency", "pos_currency", lambda v: str(v or "AED")[:8]),
+                    ("vat_pct", "pos_vat_pct", lambda v: float(v or 0)),
+                    ("service_pct", "pos_service_pct", lambda v: float(v or 0)),
+                    ("tax_inclusive", "pos_tax_inclusive",
+                     lambda v: 1 if v in (1, True, "1", "true") else 0),
+                    ("receipt_header", "pos_receipt_header",
+                     lambda v: str(v or "")[:200]),
+                    ("receipt_footer", "pos_receipt_footer",
+                     lambda v: str(v or "")[:200])):
+                if _k in data:
+                    _sets.append(f"{_col}=?"); _vals.append(_fn(data[_k]))
+            if "order_types" in data:
+                types = [t for t in (data.get("order_types") or [])
+                         if t in POS_ORDER_TYPES]
+                _sets.append("pos_order_types=?")
+                _vals.append(",".join(types or list(POS_ORDER_TYPES)))
+            if _sets:
+                conn.execute(f"UPDATE businesses SET {','.join(_sets)} WHERE id=?",
+                             (*_vals, bid))
+            pos_save_print_fields(conn, bid, data)
             # quick table setup
             count = int(data.get("table_count") or 0)
             if count:
@@ -17154,6 +17548,22 @@ def pos_admin_action(data):
                                  (bid, f"T{i}", 4, "Main", i, now_iso(), now_iso()))
             conn.commit()
             publish("pos_updated", bid, {"business_id": bid, "action": "settings"})
+        elif action == "menu_import":
+            try:
+                result = pos_import_menu(
+                    conn, bid, data.get("data") if data.get("data") is not None
+                    else data.get("text") or "",
+                    mode="preview" if data.get("mode") == "preview" else "import",
+                    replace_example=bool(data.get("replace_example")))
+            except ValueError as exc:
+                return _pos_err(str(exc))
+            conn.commit()
+            _pos_audit(conn, bid, "admin", "menu_import",
+                       f"{result.get('items')} items")
+            conn.commit()
+            publish("pos_updated", bid, {"business_id": bid, "action": action})
+            return 200, {"ok": True, "result": result,
+                         "pos": pos_admin_overview()}
         elif action == "force_close_day":
             day = pos_open_day(conn, bid)
             if not day:
@@ -17322,6 +17732,18 @@ V38_OVERLAY = r"""<style>
 .sw-pos-modal{position:fixed;inset:0;background:rgba(2,6,16,.74);z-index:95;display:flex;align-items:flex-end;justify-content:center}
 .sw-pos-sheet{background:#0f1a2e;color:#e8eef7;width:min(720px,100%);max-height:94dvh;overflow:auto;border-radius:20px 20px 0 0;padding:20px;border:1px solid #24344f}
 @media(min-width:700px){.sw-pos-modal{align-items:center;padding:20px}.sw-pos-sheet{border-radius:20px}}
+.sw-thermal{background:#fff;color:#111;width:80mm;max-width:100%;margin:auto;padding:4mm 3mm;box-sizing:border-box;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:1.45}
+.sw-thermal.w58{width:58mm;font-size:11.5px}
+.sw-thermal .c{text-align:center}.sw-thermal .b{font-weight:800}
+.sw-thermal .big{font-size:19px;font-weight:900}.sw-thermal .logo{max-width:34mm;max-height:30mm;object-fit:contain;filter:grayscale(1) contrast(1.25);display:block;margin:0 auto 2mm}
+.sw-thermal .rule{border-top:1.5px solid #111;margin:2.2mm 0}
+.sw-thermal table{width:100%;border-collapse:collapse}
+.sw-thermal th,.sw-thermal td{vertical-align:top;padding:.6mm 0;text-align:left}
+.sw-thermal .r{text-align:right}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate}
+.sw-thermal .mod{font-size:.92em;padding-left:3mm}
+.sw-thermal .tot td{padding:1mm 0}.sw-thermal .grand{font-size:19px;font-weight:900}
+.sw-thermal .dup{border:2px solid #111;text-align:center;font-weight:900;padding:1mm;margin:2mm 0;letter-spacing:.12em}
+.sw-thermal .avoid{page-break-inside:avoid;break-inside:avoid}
 .sw-pos-receipt{background:#fff;color:#111;font-family:ui-monospace,Menlo,monospace;font-size:13px;line-height:1.55;padding:18px;border-radius:8px;white-space:pre-wrap;max-width:340px;margin:auto}
 .sw-pos-chart{display:flex;align-items:flex-end;gap:3px;height:110px;padding-top:8px}
 .sw-pos-chart i{flex:1;background:linear-gradient(180deg,#38bdf8,#14d3a2);border-radius:4px 4px 0 0;min-height:2px}
@@ -17352,8 +17774,8 @@ function can(p){return !S||(S.permissions||[]).indexOf(p)>=0;}
 function host(){return IS_ADMIN?$('posPage'):$('page');}
 function ensureNav(){
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v38 · POS Reception')
-    b.textContent='ServeWisely v38 · POS Reception';
+  if(b&&b.textContent!=='ServeWisely v39 · KOT & Bill')
+    b.textContent='ServeWisely v39 · KOT & Bill';
   var nav=$('nav');if(!nav)return;
   if(IS_ADMIN){
     if(!nav.querySelector('[data-view="pos"]')){
@@ -17635,7 +18057,7 @@ function viewMenu(){
       '<button class="btn ghost sm" onclick="__swPos.catDelete('+c.id+')">Delete</button></span></div>'+
       items.map(function(i){
         return '<div class="sw-pos-line">'+(i.image?'<img src="'+E(i.image)+'" style="width:46px;height:46px;object-fit:cover;border-radius:9px">':'')+
-          '<div class="grow"><b>'+E(i.name)+'</b> <span style="color:#14d3a2;font-weight:800">'+E(i.price_fmt)+'</span>'+
+          '<div class="grow"><b>'+E(i.name)+'</b>'+(i.name_ar?' <span dir="rtl" lang="ar">'+E(i.name_ar)+'</span>':'')+' <span style="color:#14d3a2;font-weight:800">'+E(i.price_fmt)+'</span>'+
           (i.description?'<div><small style="color:var(--muted)">'+E(i.description)+'</small></div>':'')+
           '<div><small>'+E(i.tags||'')+(i.stock_qty!=null?' · stock '+i.stock_qty:'')+
           ' · prep '+i.prep_minutes+'m</small></div></div>'+
@@ -17655,7 +18077,7 @@ function viewMenu(){
   return '<div class="sw-pos-bar"><button class="btn" onclick="__swPos.itemEdit()">+ Add item</button>'+
     '<button class="btn ghost" onclick="__swPos.catEdit()">+ Category</button>'+
     '<button class="btn ghost" onclick="__swPos.modEdit()">+ Modifier / add-on</button>'+
-    '<button class="btn ghost" onclick="__swPos.settingsEdit()">⚙ POS settings</button></div>'+
+    '<button class="btn ghost" onclick="__swPos.settingsEdit()">⚙ POS settings</button>'+'<button class="btn ghost" onclick="__swPos.importMenu()">⬆ Import menu</button></div>'+
     cats+(uncat.length?'<div class="card"><h3>Uncategorised</h3>'+
       uncat.map(function(i){return '<div class="sw-pos-total"><span>'+E(i.name)+'</span><b>'+E(i.price_fmt)+'</b></div>';}).join('')+'</div>':'')+
     '<div class="card"><h3>Modifiers & add-ons</h3>'+(mods||'<div class="empty">No modifiers yet. Example: Extra cheese +AED 5.</div>')+'</div>';
@@ -17735,36 +18157,178 @@ function openOrder(o){
     guest_count:o.guest_count,waiter:o.waiter,status:o.status,notes:o.notes,
     discount_pct:o.discount_pct||0,discount_fils:o.discount_fils||0,
     paid_fils:o.paid_fils||0,
-    items:(o.items||[]).map(function(i){return {item_id:i.item_id,name:i.name,
+    items:(o.items||[]).map(function(i){return {item_id:i.item_id,name:i.name,name_ar:i.name_ar||'',
       qty:i.qty,unit_price_fils:i.unit_price_fils,modifiers:i.modifiers||[],
       notes:i.notes||'',line_id:i.id};})};
   TAB='orders';render();
 }
-function receiptText(o){
-  var st=S.settings;
-  var lines=[st.receipt_header||st.business_name,st.location||'',
-    'Receipt #'+o.order_no+'  '+String(o.created_at||'').slice(0,16).replace('T',' '),
-    o.order_type.replace('_',' ')+(o.table_name?' · Table '+o.table_name:''),
-    '--------------------------------'];
-  (o.items||[]).forEach(function(i){
-    lines.push(i.qty+' x '+i.name+'  '+i.line_total_fmt);
-    (i.modifiers||[]).forEach(function(m){lines.push('   + '+m.name);});
-    if(i.notes)lines.push('   ('+i.notes+')');
-  });
-  lines.push('--------------------------------','Subtotal '+o.subtotal_fmt);
-  if(o.discount_fils)lines.push('Discount -'+o.discount_fmt);
-  if(o.service_fils)lines.push('Service '+o.service_fmt);
-  lines.push((st.tax_inclusive?'VAT included ':'VAT ')+o.tax_fmt,
-    'TOTAL '+o.total_fmt,'Paid '+o.paid_fmt,
-    'Balance '+o.balance_fmt,'--------------------------------',st.receipt_footer);
-  return lines.filter(Boolean).join('\n');
+function pDate(iso){
+  var d=iso?new Date(iso):new Date();if(isNaN(d))d=new Date();
+  var mon=['January','February','March','April','May','June','July','August',
+    'September','October','November','December'][d.getMonth()];
+  var h=d.getHours(),ap=h>=12?'PM':'AM';h=h%12||12;
+  function p2(n){return (n<10?'0':'')+n;}
+  return d.getDate()+' '+mon+' '+d.getFullYear()+' '+p2(h)+':'+p2(d.getMinutes())+' '+ap;
 }
-function printText(title,text){
-  var w=window.open('','_blank','width=420,height=640');
-  if(!w){modal('<h3>'+E(title)+'</h3><div class="sw-pos-receipt">'+E(text)+'</div>');return;}
-  w.document.write('<title>'+E(title)+'</title><style>body{font-family:ui-monospace,monospace;'+
-    'font-size:13px;line-height:1.55;white-space:pre-wrap;width:80mm;margin:8px}</style>'+E(text));
-  w.document.close();w.focus();setTimeout(function(){w.print();},250);
+function typeLabel(t){return t==='takeaway'?'Pickup':t==='delivery'?'Delivery':'Dine-in';}
+function arHtml(st,text){return (st.show_arabic&&text)?
+  '<div class="ar" dir="rtl" lang="ar">'+E(text)+'</div>':'';}
+function arInline(st,text){return (st.show_arabic&&text)?
+  ' <span class="ar" dir="rtl" lang="ar">'+E(text)+'</span>':'';}
+function qtyFmt(q){return Number(q||0).toFixed(2);}
+function itemRowsKot(o,st){
+  return (o.items||[]).map(function(i){
+    var mods=(i.modifiers||[]).map(function(m){
+      return '<div class="mod">1 x '+E(m.name)+arInline(st,m.name_ar)+'</div>';}).join('');
+    return '<tr><td><div>'+E(i.name)+'</div>'+arHtml(st,i.name_ar)+mods+
+      (i.notes?'<div class="mod">📝 '+E(i.notes)+'</div>':'')+
+      '</td><td class="r b">'+Number(i.qty||0)+'</td></tr>';}).join('');
+}
+function kotHtml(o,st,duplicate){
+  var totalQty=(o.items||[]).reduce(function(a,i){return a+Number(i.qty||0);},0);
+  var title=o.status&&o.status!=='open'&&o.status!=='new'?
+    o.status.charAt(0).toUpperCase()+o.status.slice(1)+' Order':'New Order';
+  return '<div class="sw-thermal'+(st.paper_width===58?' w58':'')+'">'+
+    (duplicate?'<div class="dup">DUPLICATE</div>':'')+
+    '<div class="c"><div>'+E(title)+'</div><div class="big">KOT No :'+
+    E(o.kot_no||o.order_no||'—')+'</div><div class="b">'+E(o.token_code||o.table_name||'')+
+    '</div><div class="b">'+E(typeLabel(o.order_type))+' |</div><div>'+
+    E(pDate(o.created_at))+'</div><div>Guests:'+E(o.guest_count||1)+'&nbsp;&nbsp;&nbsp;'+
+    E(o.cashier||o.created_by||'')+'</div><div class="b">'+
+    E(st.kitchen_name||'Food kitchen')+'</div></div><div class="rule"></div>'+
+    '<table><thead><tr><th>Item'+arHtml(st,'غرض')+'</th><th class="r">Qty'+
+    arHtml(st,'الكمية')+'</th></tr></thead><tbody>'+itemRowsKot(o,st)+
+    '</tbody></table><div class="rule"></div><div class="avoid"><b>Total Qty</b>'+
+    (st.show_arabic?'<div><span class="ar" dir="rtl" lang="ar">اجمالي الكمية</span>: '+
+      qtyFmt(totalQty)+'</div>':'<div>'+qtyFmt(totalQty)+'</div>')+'</div></div>';
+}
+function billHtml(o,st,duplicate){
+  var cur=st.currency||'AED';
+  function amt(f){return cur+' '+(Number(f||0)/100).toFixed(2);}
+  function rate(f){return String(Math.round(Number(f||0)/100*100)/100).replace(/\.00$/,'');}
+  var rows=(o.items||[]).map(function(i){
+    var mods=(i.modifiers||[]).map(function(m){
+      return '<div class="mod">1 x '+E(m.name)+
+        (st.show_arabic&&m.name_ar?' ('+E(m.name_ar)+')':'')+'</div>';}).join('');
+    return '<tr><td><div>'+E(i.name)+'</div>'+arHtml(st,i.name_ar)+mods+
+      (i.notes?'<div class="mod">('+E(i.notes)+')</div>':'')+
+      '</td><td class="r">'+Number(i.qty||0)+'</td><td class="r">'+
+      rate(i.unit_price_fils)+'</td><td class="r">'+rate(i.line_total_fils)+'</td></tr>';}).join('');
+  var totalQty=(o.items||[]).reduce(function(a,i){return a+Number(i.qty||0);},0);
+  var withoutTax=Math.max(0,(o.total_fils||0)-(o.tax_fils||0)-(o.service_fils||0));
+  var pays=(o.payments||[]).filter(function(p){return p.kind==='payment';});
+  var change=pays.reduce(function(a,p){return a+(p.change_fils||0);},0);
+  var payLines=pays.map(function(p){
+    return '<tr><td style="text-transform:capitalize">'+E(p.method)+'</td><td class="r">'+
+      amt(p.amount_fils)+'</td></tr>';}).join('');
+  return '<div class="sw-thermal'+(st.paper_width===58?' w58':'')+'">'+
+    (duplicate?'<div class="dup">DUPLICATE</div>':'')+
+    '<div class="c">'+
+    (st.show_logo&&st.logo?'<img class="logo" src="'+E(st.logo)+'" alt="">':'')+
+    arHtml(st,st.name_ar)+
+    '<div class="b" style="font-size:16px">'+E(st.legal_name||st.business_name)+'</div>'+
+    (st.address?'<div>'+E(st.address)+(st.city&&st.address.indexOf(st.city)<0?
+      ' '+E(st.city):'')+'</div>':'')+
+    (st.contact_phone?'<div>Contact No: '+E(st.contact_phone)+'</div>':'')+
+    (st.show_trn&&st.trn?'<div>TRN No: '+E(st.trn)+'</div>':'')+
+    (st.contact_email?'<div>'+E(st.contact_email)+'</div>':'')+
+    (st.website?'<div>'+E(st.website)+'</div>':'')+
+    (st.receipt_header?'<div>'+E(st.receipt_header)+'</div>':'')+
+    '<div>'+E(pDate(o.created_at))+'</div><div class="b">Customer Copy</div>'+
+    '<div class="b">'+E(typeLabel(o.order_type))+'</div>'+
+    '<div class="b">KOT No: '+E(o.kot_no||o.order_no||'—')+'</div></div>'+
+    '<div class="rule"></div><table><tr><td class="b">'+E(o.token_code||o.table_name||'')+
+    '</td><td class="r">User : '+E(o.cashier||o.created_by||'')+'</td></tr></table>'+
+    '<div class="rule"></div><table><thead><tr><th>Item'+arHtml(st,'غرض')+
+    '</th><th class="r">Qty'+arHtml(st,'الكمية')+'</th><th class="r">Rate'+
+    arHtml(st,'السعر')+'</th><th class="r">Total'+arHtml(st,'الاجمالي')+
+    '</th></tr></thead><tbody>'+rows+'</tbody></table><div class="rule"></div>'+
+    '<table class="tot avoid">'+
+    '<tr><td><b>Total :</b></td><td class="r"><b>'+Number(totalQty)+'</b></td>'+
+    '<td class="r"><b>'+amt(o.subtotal_fils)+'</b></td></tr>'+
+    (o.discount_fils?'<tr><td>Discount</td><td></td><td class="r">-'+
+      amt(o.discount_fils)+'</td></tr>':'')+
+    (o.service_fils?'<tr><td>Service Charge</td><td></td><td class="r">'+
+      amt(o.service_fils)+'</td></tr>':'')+
+    '<tr><td>Total Without Tax'+arHtml(st,'المجموع بدون ضريبة')+
+    '</td><td></td><td class="r">'+amt(withoutTax)+'</td></tr>'+
+    '<tr><td>Total'+arInline(st,'الاجمالي')+' Vat:</td><td></td><td class="r">('+
+    E(st.vat_pct)+'% '+(st.tax_inclusive?'Incl.':'Excl.')+') '+amt(o.tax_fils)+'</td></tr>'+
+    '<tr class="grand"><td>Grand Total'+arHtml(st,'المجموع الإجمالي:')+
+    '</td><td></td><td class="r">'+amt(o.total_fils)+'</td></tr></table>'+
+    (payLines?'<div class="rule"></div><table class="tot avoid">'+payLines+
+      (change?'<tr><td>Change</td><td class="r">'+amt(change)+'</td></tr>':'')+
+      (o.balance_fils?'<tr><td><b>Balance</b></td><td class="r"><b>'+
+        amt(o.balance_fils)+'</b></td></tr>':'')+'</table>':'')+
+    '<div class="rule"></div><div class="c">'+
+    (st.receipt_footer?'<div>'+E(st.receipt_footer)+'</div>':'')+
+    '<div>Powered by ServeWisely</div></div></div>';
+}
+function thermalCss(st){
+  var w=(st&&st.paper_width===58)?58:80;
+  return '@page{size:'+w+'mm auto;margin:0}'+
+    'html,body{margin:0;padding:0;background:#fff}'+
+    'body{width:'+w+'mm}'+
+    '.sw-thermal{background:#fff;color:#111;width:'+w+'mm;box-sizing:border-box;'+
+    'padding:4mm 3mm;font-family:Arial,Helvetica,sans-serif;font-size:'+
+    (w===58?'11.5px':'13px')+';line-height:1.45}'+
+    '.sw-thermal .c{text-align:center}.sw-thermal .b{font-weight:800}'+
+    '.sw-thermal .big{font-size:19px;font-weight:900}'+
+    '.sw-thermal .logo{max-width:34mm;max-height:30mm;object-fit:contain;'+
+    'filter:grayscale(1) contrast(1.25);display:block;margin:0 auto 2mm}'+
+    '.sw-thermal .rule{border-top:1.5px solid #111;margin:2.2mm 0}'+
+    '.sw-thermal table{width:100%;border-collapse:collapse}'+
+    '.sw-thermal th,.sw-thermal td{vertical-align:top;padding:.6mm 0;text-align:left}'+
+    '.sw-thermal .r{text-align:right}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate}'+
+    '.sw-thermal .mod{font-size:.92em;padding-left:3mm}'+
+    '.sw-thermal .tot td{padding:1mm 0}.sw-thermal .grand{font-size:19px;font-weight:900}'+
+    '.sw-thermal .dup{border:2px solid #111;text-align:center;font-weight:900;'+
+    'padding:1mm;margin:2mm 0;letter-spacing:.12em}'+
+    '.sw-thermal .avoid{page-break-inside:avoid;break-inside:avoid}'+
+    '@media print{body{width:'+w+'mm}.sw-thermal{width:'+w+'mm}}';
+}
+function printHtml(title,html,st){
+  var w=window.open('','_blank','width=420,height=720');
+  if(!w){modal('<h3>'+E(title)+'</h3>'+html);return;}
+  w.document.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>'+
+    E(title)+'</title><style>'+thermalCss(st)+'</style></head><body>'+html+
+    '</body></html>');
+  w.document.close();w.focus();
+  setTimeout(function(){try{w.print();}catch(_){}},350);
+}
+function printFieldsHtml(px,st){
+  function inp(id,label,v,ph){return '<div><label>'+label+'</label><input id="'+px+id+
+    '" value="'+E(v||'')+'" placeholder="'+E(ph||'')+'"></div>';}
+  function chk(id,label,on){return '<label style="display:flex;gap:6px;align-items:center">'+
+    '<input type="checkbox" id="'+px+id+'" '+(on?'checked':'')+' style="width:auto"> '+label+'</label>';}
+  return '<h3 style="margin-top:16px">🧾 Bill &amp; KOT print details</h3>'+
+    '<p style="color:var(--muted);font-size:13px">These print on every bill/KOT and update immediately.</p>'+
+    '<div class="sw-pos-2">'+inp('Legal','Legal name (bill)',st.legal_name,'Grandpa Chef Restaurant LLC')+
+    inp('NameAr','Arabic business name',st.name_ar,'مطعم الشيف الطاهي')+'</div>'+
+    '<div class="sw-pos-2">'+inp('Address','Address',st.address,'Muwaileh Commercial')+
+    inp('City','City / Emirate',st.city,'Sharjah - UAE')+'</div>'+
+    '<div class="sw-pos-2">'+inp('Phone','Contact phone',st.contact_phone,'065614327')+
+    inp('Trn','TRN / Tax registration no.',st.trn,'104639396800003')+'</div>'+
+    '<div class="sw-pos-2">'+inp('Email','Email',st.contact_email,'')+
+    inp('Website','Website',st.website,'')+'</div>'+
+    '<div class="sw-pos-2">'+inp('Kitchen','Kitchen section name',st.kitchen_name,'Food kitchen')+
+    inp('Token','Pickup token prefix',st.token_prefix,'P')+'</div>'+
+    '<div class="sw-pos-2"><div><label>Paper width</label><select id="'+px+'Paper">'+
+    '<option value="80"'+(st.paper_width!==58?' selected':'')+'>80mm</option>'+
+    '<option value="58"'+(st.paper_width===58?' selected':'')+'>58mm</option></select></div>'+
+    '<div><label>Show on bill</label><div class="row" style="gap:12px;flex-wrap:wrap">'+
+    chk('ShowLogo','Logo',st.show_logo)+chk('ShowTrn','TRN',st.show_trn)+
+    chk('ShowAr','Arabic labels',st.show_arabic)+'</div></div></div>';
+}
+function collectPrint(px){
+  function c(id){var e=$(px+id);return e?e.checked:true;}
+  return {legal_name:val(px+'Legal'),name_ar:val(px+'NameAr'),
+    address:val(px+'Address'),city:val(px+'City'),
+    contact_phone:val(px+'Phone'),trn:val(px+'Trn'),
+    contact_email:val(px+'Email'),website:val(px+'Website'),
+    kitchen_name:val(px+'Kitchen'),token_prefix:val(px+'Token')||'P',
+    paper_width:parseInt(val(px+'Paper'),10)||80,
+    show_logo:c('ShowLogo'),show_trn:c('ShowTrn'),show_arabic:c('ShowAr')};
 }
 /* ---------------- admin ---------------- */
 function renderAdmin(){
@@ -17785,6 +18349,7 @@ function renderAdmin(){
       (st.enabled?'Disable POS':'Enable POS')+'</button>'+
       '<button class="btn ghost sm" onclick="__swPos.adminSettings('+b.business_id+')">⚙ Settings</button>'+
       '<button class="btn ghost sm" onclick="__swPos.adminReport('+b.business_id+')">📊 Report</button>'+
+      '<button class="btn ghost sm" onclick="__swPos.importMenu('+b.business_id+')">⬆ Import menu</button>'+
       (b.day?'<button class="btn ghost sm" onclick="__swPos.adminForceClose('+b.business_id+')">Force close day</button>':'')+
       '</span></div></div>';
     }).join('');
@@ -17823,7 +18388,7 @@ window.__swPos={
     var line=CART.items.filter(function(l){return l.item_id===id&&
       !(l.modifiers||[]).length&&!l.notes;})[0];
     if(line)line.qty+=1;
-    else CART.items.push({item_id:id,name:item.name,qty:1,modifiers:[],notes:''});
+    else CART.items.push({item_id:id,name:item.name,name_ar:item.name_ar||'',qty:1,modifiers:[],notes:''});
     TAB='orders';render();
   },
   qty:function(idx,d){var l=CART.items[idx];if(!l)return;
@@ -17852,7 +18417,7 @@ window.__swPos={
     var chosen=[];
     document.querySelectorAll('[data-mod]:checked').forEach(function(cb){
       var m=(S.modifiers||[]).filter(function(x){return String(x.id)===cb.dataset.mod;})[0];
-      if(m)chosen.push({name:m.name,price_fils:m.price_fils});
+      if(m)chosen.push({name:m.name,name_ar:m.name_ar||'',price_fils:m.price_fils});
     });
     CART.items[idx].modifiers=chosen;closeModal();render();
   },
@@ -17926,32 +18491,56 @@ window.__swPos={
       if(o.status==='completed')this.receipt(o.id);
     }catch(e){}
   },
-  kot:function(){
+  kot:async function(){
     if(!CART||!CART.items.length){toast('No items for KOT',true);return;}
-    var lines=['*** KITCHEN ORDER ***',
-      (CART.id?'Order #'+CART.order_no:'New order')+' · '+CART.order_type.replace('_',' ')+
-      (CART.table_name?' · Table '+CART.table_name:''),
-      new Date().toLocaleString(),'--------------------------------'];
-    CART.items.forEach(function(l){
-      var item=(S.items||[]).filter(function(i){return i.id===l.item_id;})[0];
-      lines.push(l.qty+' x '+(item?item.name:l.name));
-      (l.modifiers||[]).forEach(function(m){lines.push('   + '+m.name);});
-      if(l.notes)lines.push('   📝 '+l.notes);
-    });
-    printText('KOT',lines.join('\n'));
+    var st=S.settings,o=null;
+    if(CART.id){
+      try{var r=await api('/portal/api/pos/order?id='+CART.id);
+        o=r.order;st=r.settings||st;}catch(e){toast(e.message,true);return;}
+    }else{
+      o={order_type:CART.order_type,table_name:CART.table_name||'',
+        token_code:CART.table_name||((CART.order_type==='delivery'?'D':
+          (st.token_prefix||'P'))+' —'),guest_count:CART.guest_count||1,
+        created_by:'',status:'open',created_at:new Date().toISOString(),
+        items:CART.items.map(function(l){
+          var item=(S.items||[]).filter(function(i){return i.id===l.item_id;})[0];
+          return {name:item?item.name:l.name,
+            name_ar:(item&&item.name_ar)||l.name_ar||'',qty:l.qty,
+            modifiers:l.modifiers||[],notes:l.notes||''};})};
+    }
+    this._print={kind:'kot',order:o,settings:st,duplicate:!!(o.kot_prints>0)};
+    modal('<h3>🍳 KOT preview</h3>'+kotHtml(o,st,this._print.duplicate)+
+      '<div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">'+
+      '<button class="btn" onclick="__swPos.doPrint()">🖨 Print KOT</button>'+
+      '<button class="btn ghost" onclick="__swPos.closeModal()">Close</button></div>');
   },
   receipt:async function(id){
     try{var r=await api('/portal/api/pos/order?id='+id);
-      var text=receiptText(r.order);
-      modal('<h3>🧾 Receipt</h3><div class="sw-pos-receipt">'+E(text)+'</div>'+
+      var st=r.settings||S.settings,o=r.order;
+      this._print={kind:'bill',order:o,settings:st,duplicate:!!(o.bill_prints>0)};
+      modal('<h3>🧾 Bill preview</h3>'+billHtml(o,st,this._print.duplicate)+
         '<div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">'+
-        '<button class="btn" onclick="__swPos.printReceipt('+id+')">🖨 Print 80mm</button>'+
+        '<button class="btn" onclick="__swPos.doPrint()">🖨 Print bill</button>'+
         '<button class="btn ghost" onclick="__swPos.waReceiptId('+id+')">WhatsApp receipt</button>'+
         '<button class="btn ghost" onclick="__swPos.closeModal()">Close</button></div>');
-      this._receipt=text;
     }catch(e){toast(e.message,true);}
   },
-  printReceipt:function(){printText('Receipt',this._receipt||'');},
+  doPrint:async function(){
+    var p=this._print;if(!p)return;
+    var html=p.kind==='kot'?kotHtml(p.order,p.settings,p.duplicate):
+      billHtml(p.order,p.settings,p.duplicate);
+    if(p.order&&p.order.id){
+      try{var r=await act({action:'print_mark',order_id:p.order.id,
+        kind:p.kind},true);
+        p.order=r.order;p.settings=r.settings||p.settings;
+        p.duplicate=!!r.duplicate;
+        html=p.kind==='kot'?kotHtml(p.order,p.settings,p.duplicate):
+          billHtml(p.order,p.settings,p.duplicate);
+      }catch(e){return;}
+    }
+    printHtml(p.kind==='kot'?'KOT':'Bill',html,p.settings);
+  },
+  printReceipt:function(){this.doPrint();},
   waReceipt:function(){if(CART&&CART.id)this.waReceiptId(CART.id);},
   waReceiptId:async function(id){
     var phone=prompt('Guest WhatsApp number (with country code):',
@@ -18041,20 +18630,20 @@ window.__swPos={
   catEdit:function(id){
     var c=(S.categories||[]).filter(function(x){return x.id===id;})[0]||{};
     modal('<h3>'+(id?'Edit':'Add')+' category</h3><div class="sw-pos-form">'+
-      '<label>Name</label><input id="catName" value="'+E(c.name||'')+'" placeholder="Mains">'+
+      '<label>Name</label><input id="catName" value="'+E(c.name||'')+'" placeholder="Mains">'+'<label>Arabic name</label><input id="catNameAr" dir="rtl" value="'+E(c.name_ar||'')+'">'+
       '<label>Sort order</label><input type="number" id="catSort" value="'+(c.sort_order||0)+'"></div>'+
       '<div class="row" style="gap:8px;margin-top:14px"><button class="btn" onclick="__swPos.saveCat('+(id||0)+')">Save</button>'+
       '<button class="btn ghost" onclick="__swPos.closeModal()">Cancel</button></div>');
   },
   saveCat:async function(id){try{await act({action:'category_save',id:id||null,
-    name:val('catName'),sort_order:num('catSort')},true);closeModal();render();}catch(e){}},
+    name:val('catName'),name_ar:val('catNameAr'),sort_order:num('catSort')},true);closeModal();render();}catch(e){}},
   catDelete:async function(id){if(!confirm('Delete category? Items become uncategorised.'))return;
     try{await act({action:'category_delete',id:id},true);render();}catch(e){}},
   itemEdit:function(id){
     var i=(S.items||[]).filter(function(x){return x.id===id;})[0]||{};
     this._itemImage=i.image||'';
     modal('<h3>'+(id?'Edit':'Add')+' menu item</h3><div class="sw-pos-form">'+
-      '<label>Name</label><input id="itName" value="'+E(i.name||'')+'">'+
+      '<label>Name</label><input id="itName" value="'+E(i.name||'')+'">'+'<label>Arabic name (prints on KOT/bill)</label><input id="itNameAr" dir="rtl" value="'+E(i.name_ar||'')+'">'+
       '<label>Description</label><textarea id="itDesc" rows="2">'+E(i.description||'')+'</textarea>'+
       '<div class="sw-pos-2"><div><label>Price (AED)</label><input type="number" step="0.01" id="itPrice" value="'+(i.price||'')+'"></div>'+
       '<div><label>Cost (AED)</label><input type="number" step="0.01" id="itCost" value="'+(i.cost||'')+'"></div></div>'+
@@ -18086,7 +18675,7 @@ window.__swPos={
     img.src=url;
   },
   saveItem:async function(id){try{await act({action:'item_save',id:id||null,
-    name:val('itName'),description:val('itDesc'),price:num('itPrice'),cost:num('itCost'),
+    name:val('itName'),name_ar:val('itNameAr'),description:val('itDesc'),price:num('itPrice'),cost:num('itCost'),
     category_id:val('itCat')?parseInt(val('itCat'),10):null,
     tax_pct:val('itTax')===''?null:num('itTax'),prep_minutes:num('itPrep'),
     tags:val('itTags'),stock_qty:val('itStock')===''?null:num('itStock'),
@@ -18100,7 +18689,7 @@ window.__swPos={
     var m=(S.modifiers||[]).filter(function(x){return x.id===id;})[0]||{};
     modal('<h3>'+(id?'Edit':'Add')+' modifier</h3><div class="sw-pos-form">'+
       '<label>Group</label><input id="mdGroup" value="'+E(m.group_name||'Add-ons')+'" placeholder="Add-ons / Spice level">'+
-      '<label>Name</label><input id="mdName" value="'+E(m.name||'')+'" placeholder="Extra cheese">'+
+      '<label>Name</label><input id="mdName" value="'+E(m.name||'')+'" placeholder="Extra cheese">'+'<label>Arabic name</label><input id="mdNameAr" dir="rtl" value="'+E(m.name_ar||'')+'" placeholder="صغير">'+
       '<label>Extra price (AED)</label><input type="number" step="0.01" id="mdPrice" value="'+(m.price||0)+'">'+
       '<label>Only for item (blank = all items)</label><select id="mdItem"><option value="">All items</option>'+
       (S.items||[]).map(function(i){return '<option value="'+i.id+'"'+
@@ -18109,7 +18698,7 @@ window.__swPos={
       '<button class="btn ghost" onclick="__swPos.closeModal()">Cancel</button></div>');
   },
   saveMod:async function(id){try{await act({action:'modifier_save',id:id||null,
-    group_name:val('mdGroup'),name:val('mdName'),price:num('mdPrice'),
+    group_name:val('mdGroup'),name:val('mdName'),name_ar:val('mdNameAr'),price:num('mdPrice'),
     item_id:val('mdItem')?parseInt(val('mdItem'),10):null},true);
     closeModal();render();}catch(e){}},
   modDelete:async function(id){try{await act({action:'modifier_delete',id:id},true);render();}catch(e){}},
@@ -18127,17 +18716,17 @@ window.__swPos={
       ['dine_in','takeaway','delivery'].map(function(t){
         return '<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-otype="'+t+'" '+
           ((st.order_types||[]).indexOf(t)>=0?'checked':'')+' style="width:auto"> '+t.replace('_',' ')+'</label>';
-      }).join('')+'</div></div>'+
+      }).join('')+'</div>'+printFieldsHtml('ps',st)+'</div>'+
       '<div class="row" style="gap:8px;margin-top:14px"><button class="btn" onclick="__swPos.saveSettings()">Save settings</button>'+
       '<button class="btn ghost" onclick="__swPos.closeModal()">Cancel</button></div>');
   },
   saveSettings:async function(){
     var types=[];document.querySelectorAll('[data-otype]:checked').forEach(function(c){
       types.push(c.dataset.otype);});
-    try{await act({action:'settings_save',currency:val('psCur'),vat_pct:num('psVat'),
+    try{await act(Object.assign({action:'settings_save',currency:val('psCur'),vat_pct:num('psVat'),
       service_pct:num('psSvc'),tax_inclusive:val('psIncl')==='1',
       receipt_header:val('psHead'),receipt_footer:val('psFoot'),
-      order_types:types},true);closeModal();render();toast('POS settings saved');}catch(e){}
+      order_types:types},collectPrint('ps')),true);closeModal();render();toast('POS settings saved');}catch(e){}
   },
   /* day */
   openDay:async function(){try{await act({action:'day_open',
@@ -18181,6 +18770,64 @@ window.__swPos={
     a.href=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/csv'}));
     a.download='pos-report-'+REP.from+'-'+REP.to+'.csv';a.click();
   },
+  importMenu:function(bid){
+    this._importBid=bid||null;
+    modal('<h3>⬆ Import menu</h3>'+
+      '<p style="color:var(--muted);line-height:1.6">Paste JSON or CSV, or choose a file. '+
+      'JSON: {"categories":[{"name":"Shawarma","name_ar":"","items":[{"name":"Chicken Saj Shawarma",'+
+      '"name_ar":"شاورما دجاج","price":12,"image":"https://…",'+
+      '"variants":[{"name":"Small","name_ar":"صغير","price":10}]}]}]}<br>'+
+      'CSV columns: category,item,name_ar,price,description,image</p>'+
+      '<div class="sw-pos-form"><label>Menu file (.json / .csv)</label>'+
+      '<input type="file" accept=".json,.csv,.txt" onchange="__swPos.importFile(this)">'+
+      '<label>Or paste menu JSON / CSV</label>'+
+      '<textarea id="impText" rows="9" placeholder="Paste menu here…"></textarea>'+
+      '<label style="display:flex;gap:8px;align-items:center">'+
+      '<input type="checkbox" id="impReplace" style="width:auto"> '+
+      'Replace example menu (only if menu is still the example)</label></div>'+
+      '<div id="impPreview" style="margin-top:10px"></div>'+
+      '<div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">'+
+      '<button class="btn ghost" onclick="__swPos.previewImport()">Preview</button>'+
+      '<button class="btn" onclick="__swPos.doImport()">Import menu</button>'+
+      '<button class="btn ghost" onclick="__swPos.closeModal()">Cancel</button></div>');
+  },
+  importFile:function(input){
+    var f=input.files&&input.files[0];if(!f)return;
+    var rd=new FileReader();
+    rd.onload=function(){$('impText').value=String(rd.result||'');};
+    rd.readAsText(f);
+  },
+  _importCall:async function(mode){
+    var payload={action:'menu_import',mode:mode,text:val('impText'),
+      replace_example:$('impReplace')&&$('impReplace').checked};
+    if(this._importBid){
+      var r=await post('/admin/api/pos/action',
+        Object.assign({business_id:this._importBid},payload));
+      if(r.pos)ADMIN=r.pos;
+      return r;
+    }
+    return act(payload,true);
+  },
+  previewImport:async function(){
+    try{var r=await this._importCall('preview');var p=r.result||{};
+      $('impPreview').innerHTML='<div class="card"><b>'+p.categories+
+        ' categories · '+p.items+' items</b><br><small style="color:var(--muted)">'+
+        p.new_items+' new · '+p.updated_items+' will update (same category + name)'+
+        ((p.errors||[]).length?'<br>⚠ '+E(p.errors.join('; ')):'')+'</small>'+
+        (p.sample||[]).map(function(x){
+          return '<div class="sw-pos-total"><span>'+E(x.category)+' · '+E(x.name)+
+            (x.name_ar?' <span dir="rtl" lang="ar">'+E(x.name_ar)+'</span>':'')+
+            '</span><b>'+E(x.price)+'</b></div>';}).join('')+'</div>';
+    }catch(e){}
+  },
+  doImport:async function(){
+    if(!confirm('Import this menu now? Existing items with the same category + name will be updated.'))return;
+    try{var r=await this._importCall('import');var p=r.result||{};
+      closeModal();
+      if(this._importBid)renderAdmin();else render();
+      toast('🍽 Menu imported: '+p.created+' new, '+p.updated+' updated');
+    }catch(e){}
+  },
   closeModal:closeModal,
   /* admin */
   adminToggle:async function(bid,on){
@@ -18197,16 +18844,17 @@ window.__swPos={
       '<div class="sw-pos-2"><div><label>Service charge %</label><input type="number" step="0.1" id="asSvc" value="'+st.service_pct+'"></div>'+
       '<div><label>Quick setup: total tables</label><input type="number" id="asTables" placeholder="e.g. 12"></div></div>'+
       '<label>Receipt header</label><input id="asHead" value="'+E(st.receipt_header)+'">'+
-      '<label>Receipt footer</label><input id="asFoot" value="'+E(st.receipt_footer)+'"></div>'+
+      '<label>Receipt footer</label><input id="asFoot" value="'+E(st.receipt_footer)+'">'+
+      printFieldsHtml('as',st)+'</div>'+
       '<div class="row" style="gap:8px;margin-top:14px"><button class="btn" onclick="__swPos.adminSaveSettings()">Save</button>'+
       '<button class="btn ghost" onclick="__swPos.closeModal()">Cancel</button></div>');
   },
   adminSaveSettings:async function(){
-    try{var r=await post('/admin/api/pos/action',{business_id:this._adminBid,
+    try{var r=await post('/admin/api/pos/action',Object.assign({business_id:this._adminBid,
       action:'settings',currency:val('asCur'),vat_pct:num('asVat'),
       service_pct:num('asSvc'),tax_inclusive:true,receipt_header:val('asHead'),
       receipt_footer:val('asFoot'),table_count:num('asTables'),
-      order_types:['dine_in','takeaway','delivery']});
+      order_types:['dine_in','takeaway','delivery']},collectPrint('as')));
       ADMIN=r.pos;closeModal();renderAdmin();toast('POS settings saved');
     }catch(e){toast(e.message,true);}
   },
@@ -18267,7 +18915,109 @@ ensureNav();
 ADMIN_HTML = ADMIN_HTML.replace("</body>", V38_OVERLAY + "</body>")
 PORTAL_HTML = PORTAL_HTML.replace("</body>", V38_OVERLAY + "</body>")
 
+# ------------------------------------------------------------ v39 print details overlay
+V39_OVERLAY = r"""<style>
+.sw-print-card .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:640px){.sw-print-card .grid2{grid-template-columns:1fr}}
+</style>
+<script>
+/* ===== ServeWisely v39: Bill & KOT print details in My Business / admin ===== */
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+function $(id){return document.getElementById(id);}
+function E(s){return String(s==null?'':s).replace(/[&<>\"']/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+var FIELDS=[['legal_name','Legal name (bill)','Grandpa Chef Restaurant LLC'],
+  ['name_ar','Arabic business name','مطعم الشيف الطاهي'],
+  ['address','Address','Muwaileh Commercial'],
+  ['city','City / Emirate','Sharjah - UAE'],
+  ['contact_phone','Contact phone','065614327'],
+  ['trn','TRN / Tax registration no.','104639396800003'],
+  ['contact_email','Email',''],['website','Website',''],
+  ['kitchen_name','Kitchen section name','Food kitchen'],
+  ['token_prefix','Pickup token prefix','P']];
+function cardHtml(b){
+  var inp=FIELDS.map(function(f){
+    return '<div><label>'+f[1]+'</label><input id="swp_'+f[0]+'" value="'+
+      E(b[f[0]]||'')+'" placeholder="'+E(f[2])+'"'+
+      (f[0]==='name_ar'?' dir="rtl"':'')+'></div>';}).join('');
+  function chk(id,label,on){return '<label style="display:flex;gap:6px;align-items:center">'+
+    '<input type="checkbox" id="swp_'+id+'" '+(on?'checked':'')+
+    ' style="width:auto"> '+label+'</label>';}
+  return '<h3>🧾 Bill &amp; KOT print details</h3>'+
+    '<p style="color:var(--muted);margin-top:0">Printed on every POS bill and KOT. '+
+    'Update here and bills/KOTs update immediately. Logo is set in Logo &amp; brand.</p>'+
+    '<div class="grid2">'+inp+
+    '<div><label>Paper width</label><select id="swp_paper_width">'+
+    '<option value="80"'+(Number(b.paper_width)!==58?' selected':'')+'>80mm</option>'+
+    '<option value="58"'+(Number(b.paper_width)===58?' selected':'')+'>58mm</option></select></div>'+
+    '<div><label>Show on bill</label><div class="row" style="gap:12px;flex-wrap:wrap">'+
+    chk('show_logo','Logo',b.show_logo!==0&&b.show_logo!==false)+
+    chk('show_trn','TRN',b.show_trn!==0&&b.show_trn!==false)+
+    chk('show_arabic','Arabic labels',b.show_arabic!==0&&b.show_arabic!==false)+
+    '</div></div></div>'+
+    '<div class="row" style="justify-content:flex-end;margin-top:14px">'+
+    '<button class="btn" onclick="__swPrint.save()">Save print details</button></div>';
+}
+function collect(){
+  var d={};
+  FIELDS.forEach(function(f){var e=$('swp_'+f[0]);d[f[0]]=e?e.value.trim():'';});
+  d.paper_width=parseInt(($('swp_paper_width')||{}).value,10)||80;
+  ['show_logo','show_trn','show_arabic'].forEach(function(k){
+    var e=$('swp_'+k);d[k]=e?e.checked:true;});
+  return d;
+}
+window.__swPrint={save:async function(){
+  var d=collect();
+  try{
+    if(IS_ADMIN){
+      var bid=parseInt(($('f_id')||{}).value,10);
+      if(!bid){toast('Save the business first, then save print details.',true);return;}
+      await api('/admin/api/pos/action',{method:'POST',
+        body:JSON.stringify(Object.assign({business_id:bid,action:'settings'},d))});
+      var b=(window.businesses||[]).filter(function(x){return x.id===bid;})[0];
+      if(b)Object.assign(b,d);
+    }else{
+      await api('/portal/api/profile/update',{method:'POST',
+        body:JSON.stringify(d)});
+      if(window.profile)Object.assign(profile,d);
+    }
+    toast('🧾 Print details saved — bills & KOTs updated');
+  }catch(e){toast('Save failed: '+e.message,true);}
+}};
+function inject(){
+  try{
+    if(IS_ADMIN){
+      var modal=$('modalRoot');
+      if(!modal||!$('f_name')||$('swPrintCard'))return;
+      var bid=parseInt(($('f_id')||{}).value,10);
+      var b=(window.businesses||[]).filter(function(x){return x.id===bid;})[0]||{};
+      var sec=document.createElement('div');
+      sec.className='section sw-print-card';sec.id='swPrintCard';
+      sec.innerHTML=cardHtml(b);
+      var saveBtn=modal.querySelector('button[onclick="saveBusiness()"]');
+      var row=saveBtn?saveBtn.closest('.row'):null;
+      if(row&&row.parentNode)row.parentNode.insertBefore(sec,row);
+      else modal.querySelector('.modal').appendChild(sec);
+    }else{
+      var page=$('page');
+      if(!page||!$('p_name')||$('swPrintCard'))return;
+      var card=document.createElement('div');
+      card.className='card sw-print-card';card.id='swPrintCard';
+      card.innerHTML=cardHtml(window.profile||{});
+      page.appendChild(card);
+    }
+  }catch(e){console.error('[ServeWisely v39] print card',e);}
+}
+setInterval(inject,700);inject();
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V39_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V39_OVERLAY + "</body>"
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v38 (POS Reception) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v39 (KOT & Bill) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
