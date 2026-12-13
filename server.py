@@ -12864,7 +12864,7 @@ function vp(){
 }
 if(window.visualViewport){
   window.visualViewport.addEventListener('resize',vp);
-  window.visualViewport.addEventListener('scroll',vp);
+  window.visualViewport.addEventListener('scroll',vp,{passive:true});
 }
 window.addEventListener('resize',vp);vp();
 
@@ -25863,6 +25863,957 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V50_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V50_OVERLAY + "</body>"
 
 
+
+# ------------------------------------------------------------ v51 tables/customer/fullscreen
+# Small table edit/delete icons, Default/Custom/Temporary tags,
+# customer popup modal (inline panel caused scroll hang), POS expand.
+APP_VERSION = "51.0"
+
+_V51_DEFAULT_KEYS = {(n.lower(), a.lower()) for n, a, s, so in _V50_DEFAULT_TABLES}
+_V51_KINDS = ("default", "custom", "temporary")
+
+def _v51_ensure_kind_col(conn):
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(pos_tables)")}
+        if cols and "table_kind" not in cols:
+            conn.execute("ALTER TABLE pos_tables ADD COLUMN "
+                         "table_kind TEXT DEFAULT ''")
+    except Exception:
+        pass
+
+def _v51_classify(name, area, kind=""):
+    kind = str(kind or "").strip().lower()
+    if kind in _V51_KINDS:
+        return kind
+    if ((name or "").strip().lower(), (area or "Main").strip().lower()) \
+            in _V51_DEFAULT_KEYS:
+        return "default"
+    return "custom"
+
+def _v51_classify_all(conn, bid):
+    _v51_ensure_kind_col(conn)
+    try:
+        rows = conn.execute(
+            "SELECT id,name,area,table_kind FROM pos_tables "
+            "WHERE business_id=?", (bid,)).fetchall()
+    except Exception:
+        return
+    for r in rows:
+        kind = _v51_classify(r["name"], r["area"], r["table_kind"])
+        if kind != (r["table_kind"] or ""):
+            conn.execute("UPDATE pos_tables SET table_kind=? WHERE id=?",
+                         (kind, r["id"]))
+
+_v51_orig_seed = pos_seed
+def pos_seed(conn, bid):
+    out = _v51_orig_seed(conn, bid)
+    _v51_classify_all(conn, bid)
+    return out
+
+_v51_orig_state = pos_state
+def pos_state(bid, actor):
+    base = _v51_orig_state(bid, actor)
+    if isinstance(base.get("tables"), list):
+        for t in base["tables"]:
+            if isinstance(t, dict):
+                t["table_kind"] = _v51_classify(
+                    t.get("name"), t.get("area"), t.get("table_kind"))
+                t["table_tag"] = t["table_kind"].title()
+    base["version"] = APP_VERSION
+    return base
+
+_v51_orig_action = pos_action
+def pos_action(bid, actor, data):
+    action = str((data or {}).get("action") or "")
+    if action == "table_save":
+        kind = str(data.get("table_kind") or "").strip().lower()
+        if kind and kind not in _V51_KINDS:
+            return _pos_err("Table type must be Default, Custom or Temporary")
+        existing = None
+        with _db_lock, db() as conn:
+            pos_init(conn)
+            _v51_ensure_kind_col(conn)
+            _v51_classify_all(conn, bid)
+            if data.get("id"):
+                r = conn.execute(
+                    "SELECT name,area,table_kind FROM pos_tables "
+                    "WHERE id=? AND business_id=?",
+                    (data["id"], bid)).fetchone()
+                if r:
+                    existing = _v51_classify(r["name"], r["area"],
+                                             r["table_kind"])
+            conn.commit()
+        # rename keeps classification; default tables stay default;
+        # later-added tables default to Temporary unless Custom chosen
+        if existing == "default":
+            kind = "default"
+        elif existing:
+            kind = kind if kind in ("custom", "temporary") else existing
+        else:
+            kind = kind if kind in ("custom", "temporary") else "temporary"
+        code, obj = _v51_orig_action(bid, actor, data)
+        if code == 200:
+            try:
+                with _db_lock, db() as conn:
+                    _v51_ensure_kind_col(conn)
+                    if data.get("id"):
+                        conn.execute(
+                            "UPDATE pos_tables SET table_kind=? WHERE id=? "
+                            "AND business_id=?", (kind, data["id"], bid))
+                    else:
+                        conn.execute(
+                            "UPDATE pos_tables SET table_kind=? WHERE id=("
+                            "SELECT MAX(id) FROM pos_tables WHERE "
+                            "business_id=? AND lower(name)=lower(?))",
+                            (kind, bid, str(data.get("name") or "")))
+                    conn.commit()
+            except Exception:
+                pass
+            if isinstance(obj, dict):
+                obj = dict(obj, table_kind=kind, table_tag=kind.title())
+        return code, obj
+    code, obj = _v51_orig_action(bid, actor, data)
+    if action == "day_close" and code == 200:
+        # temporary tables auto-remove at day close only when free;
+        # occupied/reserved temporary tables are never auto-deleted
+        try:
+            removed = []
+            with _db_lock, db() as conn:
+                _v51_ensure_kind_col(conn)
+                _v51_classify_all(conn, bid)
+                rows = conn.execute(
+                    "SELECT * FROM pos_tables WHERE business_id=? AND "
+                    "is_active=1 AND table_kind='temporary'",
+                    (bid,)).fetchall()
+                for r in rows:
+                    status = (r["status"] or "available").lower()
+                    open_orders = conn.execute(
+                        "SELECT COUNT(*) c FROM pos_orders WHERE "
+                        "business_id=? AND table_id=? AND status IN (%s)" %
+                        ",".join("?" * len(_V50_LIVE_ORDER_STATUSES)),
+                        (bid, r["id"]) + _V50_LIVE_ORDER_STATUSES
+                    ).fetchone()["c"]
+                    if status in ("occupied", "billing", "reserved") \
+                            or open_orders or (r["reservation_time"] or ""):
+                        continue
+                    conn.execute(
+                        "UPDATE pos_tables SET is_active=0,updated_at=? "
+                        "WHERE id=?", (now_iso(), r["id"]))
+                    removed.append(r["name"])
+                if removed:
+                    _pos_audit(conn, bid,
+                               (actor or {}).get("name") or "staff",
+                               "temporary_tables_removed",
+                               ", ".join(removed))
+                conn.commit()
+            if removed and isinstance(obj, dict):
+                obj = dict(obj, removed_temporary_tables=removed)
+        except Exception:
+            pass
+    return code, obj
+
+V51_OVERLAY = r"""
+<style>
+/* ===== v51: small table tools + kind tags ===== */
+.sw50-table-tools{top:6px!important;right:6px!important;gap:4px!important}
+.sw50-table-tools button{width:26px!important;height:26px!important;
+  border-radius:8px!important;font-size:12px!important;line-height:1;
+  opacity:.72;padding:0;display:flex;align-items:center;justify-content:center}
+.sw50-table-tools button:hover,.sw50-table-tools button:focus{opacity:1}
+.sw50-table-wrap>.sw-pos-table{padding-right:66px!important}
+.sw51-tag{display:inline-block;vertical-align:middle;margin-left:5px;
+  font-size:10px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;
+  padding:2px 7px;border-radius:999px;border:1px solid}
+.sw51-tag.default{color:#5eead4;border-color:#134e4a;background:rgba(20,211,162,.12)}
+.sw51-tag.custom{color:#93c5fd;border-color:#1e3a5f;background:rgba(56,189,248,.12)}
+.sw51-tag.temporary{color:#fcd34d;border-color:#5b430a;background:rgba(245,158,11,.14)}
+/* inline customer panel removed: popup modal instead (scroll-hang fix) */
+[data-sw45-panel="customer"],#sw43CustPanel{display:none!important}
+/* ===== v51: customer popup ===== */
+.sw51-modal{position:fixed;inset:0;z-index:240;background:rgba(2,6,16,.78);
+  display:flex;align-items:center;justify-content:center;padding:16px;
+  box-sizing:border-box}
+.sw51-sheet{background:#0f1a2e;color:#e8eefc;border:1px solid #24344f;
+  border-radius:20px;width:min(560px,100%);max-height:min(92dvh,860px);
+  display:flex;flex-direction:column;overflow:hidden;
+  box-shadow:0 30px 80px rgba(0,0,0,.65)}
+.sw51-head{flex:none;display:flex;gap:12px;align-items:center;
+  padding:18px 20px 12px;border-bottom:1px solid rgba(148,163,184,.16)}
+.sw51-head h3{margin:0;font-size:19px}.sw51-head p{margin:3px 0 0;color:#93a4c4;font-size:13px}
+.sw51-x{margin-left:auto;flex:none;width:34px;height:34px;border-radius:10px;
+  border:1px solid #2a3a56;background:#0b1424;color:#e8eefc;cursor:pointer;font-size:15px}
+.sw51-body{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:16px 20px}
+.sw51-foot{flex:none;display:flex;gap:9px;flex-wrap:wrap;
+  padding:13px 20px 18px;border-top:1px solid rgba(148,163,184,.18);
+  background:rgba(11,20,36,.95)}
+.sw51-body label{display:block;font-size:12.5px;font-weight:700;color:#93a4c4;margin:12px 0 5px}
+.sw51-body label:first-child{margin-top:0}
+.sw51-body input,.sw51-body textarea,.sw51-body select{width:100%;box-sizing:border-box;
+  background:#0b1424;border:1px solid #24344f;border-radius:11px;color:#e8eefc;
+  padding:11px 12px;font-size:15px}
+.sw51-2{display:grid;grid-template-columns:1fr 1fr;gap:11px}
+.sw51-summary{display:flex;gap:11px;align-items:center;border:1px solid #1f4d3a;
+  background:linear-gradient(135deg,rgba(20,211,162,.14),rgba(56,189,248,.07));
+  border-radius:14px;padding:11px 12px;margin-bottom:6px;min-width:0}
+.sw51-summary .grow{flex:1;min-width:0}.sw51-summary b{display:block;overflow-wrap:anywhere}
+.sw51-summary small{color:#93a4c4;overflow-wrap:anywhere;line-height:1.5}
+.sw51-recent{display:flex;gap:7px;flex-wrap:wrap;margin:10px 0 2px}
+.sw51-recent button{border:1px solid #24344f;background:#0b1424;color:#cfe3ff;
+  border-radius:999px;padding:7px 12px;font-weight:700;cursor:pointer;max-width:100%;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sw51-drop{position:relative}
+.sw51-drop-list{position:absolute;left:0;right:0;top:calc(100% + 5px);z-index:5;
+  background:#0b1424;border:1px solid #2a3a56;border-radius:13px;overflow:hidden;
+  box-shadow:0 18px 44px rgba(0,0,0,.55);max-height:264px;overflow-y:auto;
+  overscroll-behavior:contain}
+.sw51-drop-list button{display:block;width:100%;text-align:left;background:none;
+  border:0;border-bottom:1px solid rgba(148,163,184,.12);color:#e8eefc;
+  padding:11px 13px;cursor:pointer}
+.sw51-drop-list button:hover,.sw51-drop-list button.active{background:rgba(20,211,162,.14)}
+.sw51-drop-list small{display:block;color:#93a4c4;margin-top:2px;overflow-wrap:anywhere}
+.sw51-err{color:#fca5a5;font-weight:700;font-size:13.5px;margin-top:12px;display:none}
+body.sw51-lock{overflow:hidden!important}
+/* ===== v51: POS expand / fullscreen ===== */
+.sw51-expand{flex:none}
+#sw44Shell:fullscreen,#page:fullscreen{background:var(--bg,#0b1220);
+  overflow-y:auto;padding:14px;box-sizing:border-box}
+.sw51-fs{position:fixed!important;inset:0!important;z-index:130!important;
+  background:var(--bg,#0b1220);overflow-y:auto!important;
+  overscroll-behavior:contain;padding:14px;box-sizing:border-box;margin:0!important}
+.sw51-fs .sw44-main-tabs,.sw51-fs .sw49-tabs{position:sticky;top:0;z-index:20;
+  background:var(--bg,#0b1220);padding-top:6px}
+#sw44Shell:fullscreen .sw44-main-tabs{position:sticky;top:0;z-index:20;
+  background:var(--bg,#0b1220);padding-top:6px}
+@media(max-width:560px){.sw51-2{grid-template-columns:1fr}
+  .sw51-modal{padding:8px;align-items:flex-end}
+  .sw51-sheet{max-height:94dvh;border-radius:18px 18px 12px 12px}
+  .sw51-foot .btn{flex:1 1 42%}}
+</style>
+<script>
+/* ===== ServeWisely v51: table tags, customer popup, POS expand =====
+   Scroll-hang root cause: tapping Customer opened the inline panel and
+   v50 smooth-scrollIntoView + focus + MutationObserver cart restructuring
+   fought the page scroll. The popup replaces the inline panel entirely;
+   the page behind is locked and never scrolls. */
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+function $(id){return document.getElementById(id);}
+function E(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function money(f){return 'AED '+(Number(f||0)/100).toFixed(2);}
+function toast51(m,err){if(window.toast)toast(m,err);else alert(m);}
+function posPost(data){
+  if(IS_ADMIN){
+    var bid=null;
+    try{var a=window.__sw42Admin;
+      if(a&&a.businesses&&a.businesses[0])bid=a.businesses[0].business_id;}catch(_){}
+    if(bid)data=Object.assign({},data,{business_id:bid});
+    return api('/admin/api/pos/action',{method:'POST',body:JSON.stringify(data)});
+  }
+  return api('/portal/api/pos/action',{method:'POST',body:JSON.stringify(data)});
+}
+
+/* ---------- table kind map (captured from state/action responses) ---------- */
+var KIND_BY_ID={},KIND_BY_NAME={};
+var DEFAULT_NAMES={'t1':1,'t2':1,'t3':1,'t4':1,'t5':1,'t6':1,
+  'outside t1':1,'outside t2':1};
+function captureTables(obj){
+  try{
+    var tables=(obj&&obj.tables)||(obj&&obj.state&&obj.state.tables)||null;
+    if(!tables||!tables.length)return;
+    tables.forEach(function(t){
+      var kind=t.table_kind||(DEFAULT_NAMES[String(t.name||'').toLowerCase()]
+        ?'default':'custom');
+      if(t.id)KIND_BY_ID[t.id]=kind;
+      if(t.name)KIND_BY_NAME[String(t.name).toLowerCase()]=kind;
+    });
+    enhanceTables51();
+  }catch(_){}
+}
+var origFetch=window.fetch?window.fetch.bind(window):null;
+if(origFetch)window.fetch=function(input,opts){
+  try{
+    var url=typeof input==='string'?input:(input&&input.url)||'';
+    if(/\/pos\/action/.test(url)&&opts&&opts.body){
+      var d=JSON.parse(opts.body);
+      if(d.action==='table_save'){
+        var sel=$('tbKind');
+        if(sel)d.table_kind=sel.value;
+        opts=Object.assign({},opts,{body:JSON.stringify(d)});
+      }
+    }
+  }catch(_){}
+  var p=origFetch(input,opts);
+  try{
+    var u2=typeof input==='string'?input:(input&&input.url)||'';
+    if(/\/pos\/(state|action)/.test(u2))
+      p.then(function(r){r.clone().json().then(captureTables)
+        .catch(function(){});}).catch(function(){});
+  }catch(_){}
+  return p;
+};
+function kindOf(id,name){
+  return KIND_BY_ID[id]||KIND_BY_NAME[String(name||'').toLowerCase()]||
+    (DEFAULT_NAMES[String(name||'').toLowerCase()]?'default':'custom');
+}
+function enhanceTables51(){
+  document.querySelectorAll('.sw-pos-table[onclick*="tableTap"]').forEach(
+    function(card){
+      var m=/tableTap\((\d+)\)/.exec(card.getAttribute('onclick')||'');
+      if(!m)return;
+      var id=parseInt(m[1],10);
+      var b=card.querySelector('b');
+      var name=b?b.textContent.trim():'';
+      var kind=kindOf(id,name);
+      var tag=card.querySelector('.sw51-tag');
+      if(!tag){
+        tag=document.createElement('span');
+        var pill=card.querySelector('.sw-pos-pill');
+        if(pill&&pill.nextSibling)card.insertBefore(tag,pill.nextSibling);
+        else if(pill)card.appendChild(tag);
+        else card.insertBefore(tag,card.firstChild);
+      }
+      var cls='sw51-tag '+kind,label=kind.charAt(0).toUpperCase()+kind.slice(1);
+      if(tag.className!==cls)tag.className=cls;
+      if(tag.textContent!==label)tag.textContent=label;
+      tag.title=kind==='default'?'Default table (T1–T6, Outside T1/T2)':
+        kind==='temporary'?'Temporary table — auto-removed at day close when free':
+        'Custom table added by you';
+    });
+}
+/* add/edit table form: type choice (Temporary default for added tables) */
+function injectTableKind(){
+  var nameEl=$('tbName');if(!nameEl||$('tbKind'))return;
+  var form=nameEl.closest('.sw-pos-form');if(!form)return;
+  var existing=KIND_BY_NAME[nameEl.value.trim().toLowerCase()];
+  var isEdit=!!nameEl.value.trim();
+  var wrap=document.createElement('div');
+  if(existing==='default'){
+    wrap.innerHTML='<label>Table type</label>'+
+      '<input id="tbKind" value="default" type="hidden">'+
+      '<p style="margin:4px 0;color:#5eead4;font-weight:700">Default table</p>';
+  }else{
+    var cur=existing||'temporary';
+    wrap.innerHTML='<label>Table type</label><select id="tbKind">'+
+      '<option value="temporary"'+(cur==='temporary'?' selected':'')+
+      '>Temporary (extra table, auto-removed at day close when free)</option>'+
+      '<option value="custom"'+(cur==='custom'?' selected':'')+
+      '>Custom (permanent extra table)</option></select>';
+  }
+  form.appendChild(wrap);
+}
+
+/* ---------- customer popup modal ---------- */
+var SEL51=null,AC51={items:[],timer:null},LAST_FOCUS=null,SAVED_SCROLL=0;
+function fieldVal(id){var e=$(id);return e?e.value.trim():'';}
+function initials(name){
+  return String(name||'Guest').trim().split(/\s+/).slice(0,2)
+    .map(function(w){return (w[0]||'').toUpperCase();}).join('')||'G';
+}
+function summaryHtml(c){
+  if(!c)return '<span class="sw50-avatar">👤</span><span class="grow">'+
+    '<b>New customer</b><small>Type name or phone — saved customers '+
+    'appear below. Save adds them to the Customers list.</small></span>';
+  return '<span class="sw50-avatar">'+E(initials(c.name))+'</span>'+
+    '<span class="grow"><b>'+E(c.name||'Customer')+'</b><small>'+
+    E(c.phone||'')+(c.address?'<br>📍 '+E(c.address)+
+    (c.area?' ('+E(c.area)+')':''):'')+
+    '<br>⭐ '+(c.loyalty_points||0)+' pts · Due '+money(c.credit_balance_fils)+
+    ' · Wallet '+money(c.wallet_balance_fils)+' · '+(c.orders_count||0)+
+    ' orders</small></span>';
+}
+function closeCustomer(){
+  var m=$('sw51CustModal');if(m)m.remove();
+  document.body.classList.remove('sw51-lock');
+  window.scrollTo(0,SAVED_SCROLL);
+  if(LAST_FOCUS&&LAST_FOCUS.focus)try{LAST_FOCUS.focus();}catch(_){}
+}
+function fillModal(c){
+  SEL51=c||null;
+  var set=function(id,v){if($(id))$(id).value=v||'';};
+  if(c){set('c51Name',c.name);set('c51Phone',c.phone);
+    set('c51Address',c.address);set('c51Area',c.area);
+    set('c51Email',c.email);set('c51Notes',c.notes);set('c51Tags',c.tags);}
+  var s=$('c51Summary');if(s)s.innerHTML=summaryHtml(c);
+  closeDrop51();
+}
+function closeDrop51(){var d=$('c51Drop');if(d)d.remove();AC51.items=[];}
+function showDrop51(input,items){
+  closeDrop51();AC51.items=items;AC51.input=input;
+  if(!items.length)return;
+  var d=document.createElement('div');d.className='sw51-drop-list';d.id='c51Drop';
+  d.innerHTML=items.map(function(c,i){
+    return '<button type="button" data-i="'+i+'"><b>'+E(c.name||'Customer')+
+      '</b> · '+E(c.phone||'')+'<small>'+
+      (c.address?'📍 '+E(c.address)+(c.area?' ('+E(c.area)+')':'')+' · ':'')+
+      '⭐ '+(c.loyalty_points||0)+' pts · Due '+money(c.credit_balance_fils)+
+      '</small></button>';}).join('');
+  d.querySelectorAll('button').forEach(function(b){
+    b.addEventListener('mousedown',function(ev){
+      ev.preventDefault();
+      fillModal(AC51.items[parseInt(b.dataset.i,10)]);
+    });});
+  input.parentNode.appendChild(d);
+}
+function wireAc51(input,isPhone){
+  if(!input)return;
+  input.addEventListener('input',function(){
+    var q=input.value.trim(),digits=q.replace(/\D/g,'');
+    if((isPhone&&digits.length<5)||(!isPhone&&q.length<3)){closeDrop51();return;}
+    clearTimeout(AC51.timer);
+    AC51.timer=setTimeout(async function(){
+      try{
+        var r=await posPost({action:'customer_autocomplete',q:q});
+        var items=(r.result&&r.result.customers)||r.customers||[];
+        if(document.activeElement===input)showDrop51(input,items);
+      }catch(_){closeDrop51();}
+    },180);
+  });
+  input.addEventListener('keydown',function(ev){
+    if(ev.key==='Escape')closeDrop51();
+  });
+  input.addEventListener('blur',function(){
+    /* only close THIS input's dropdown: a stale blur from the other
+       field must not kill a fresh dropdown (found in v51 testing) */
+    setTimeout(function(){if(AC51.input===input)closeDrop51();},200);});
+}
+function syncOrderFields(c){
+  var set=function(id,v){var e=$(id);if(e){e.value=v||'';
+    e.dispatchEvent(new Event('change',{bubbles:true}));}};
+  set('posGuest',c.name);set('posPhone',c.phone);
+  set('sw43Address',c.address);set('sw43Area',c.area);
+  set('sw43Notes',c.notes);
+  var ph=$('sw50CustPhone');if(ph)ph.value=c.phone||'';
+}
+async function saveCustomer51(useInOrder,merge){
+  var err=$('c51Err');
+  var data={action:'customer_save_order',merge:!!merge,
+    quick_add:!SEL51,customer_id:SEL51?SEL51.id:undefined,
+    name:fieldVal('c51Name'),phone:fieldVal('c51Phone'),
+    address:fieldVal('c51Address'),area:fieldVal('c51Area'),
+    email:fieldVal('c51Email'),notes:fieldVal('c51Notes'),
+    tags:fieldVal('c51Tags')};
+  function fail(msg){if(err){err.textContent=msg;err.style.display='block';}
+    toast51(msg,true);}
+  if(!data.name&&!data.phone)return fail('Add customer name or phone first.');
+  if(data.phone&&data.phone.replace(/\D/g,'').length<7)
+    return fail('Phone number looks too short — add country code, e.g. +971…');
+  if(data.email&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.email))
+    return fail('Email address does not look correct.');
+  if(err)err.style.display='none';
+  try{
+    var r=await posPost(data);
+    var c=r.customer||(r.result&&r.result.customer);
+    if(!c)throw new Error('Customer was not saved — please try again.');
+    SEL51=c;
+    if(useInOrder)syncOrderFields(c);
+    closeCustomer();
+    if(useInOrder&&window.__sw45&&__sw45.chips)
+      setTimeout(function(){try{__sw45.chips();}catch(_){}},60);
+    toast51(r.created?'👤 Customer added to Customers list'+
+      (useInOrder?' and added to this order':''):
+      '👤 Customer saved'+(useInOrder?' and added to this order':''));
+  }catch(e){
+    if(/already belongs/.test(e.message||'')&&
+       confirm(e.message+'\n\nMerge into that customer?'))
+      return saveCustomer51(useInOrder,true);
+    fail(e.message||'Could not save customer');
+  }
+}
+function openCustomer(){
+  if($('sw51CustModal'))return;
+  LAST_FOCUS=document.activeElement;
+  SAVED_SCROLL=window.scrollY||0;
+  /* keep inline panel hidden so legacy scrollIntoView never fires */
+  document.querySelectorAll('[data-sw45-panel="customer"]')
+    .forEach(function(p){p.style.display='none';});
+  var name=fieldVal('posGuest'),phone=fieldVal('posPhone');
+  var m=document.createElement('div');
+  m.className='sw51-modal';m.id='sw51CustModal';
+  m.setAttribute('role','dialog');m.setAttribute('aria-modal','true');
+  m.setAttribute('aria-label','Customer details');
+  m.innerHTML='<div class="sw51-sheet">'+
+    '<div class="sw51-head"><span class="sw50-avatar">👤</span><div>'+
+    '<h3>Customer details</h3><p>Saved to your Customers list — '+
+    'search by name or first 5–6 phone digits.</p></div>'+
+    '<button type="button" class="sw51-x" id="c51Close" aria-label="Close">✕</button></div>'+
+    '<div class="sw51-body">'+
+    '<div class="sw51-summary" id="c51Summary">'+summaryHtml(SEL51)+'</div>'+
+    '<div id="c51Recent" class="sw51-recent"></div>'+
+    '<label>Customer name</label><div class="sw51-drop">'+
+    '<input id="c51Name" autocomplete="off" placeholder="Type name — saved customers appear" value="'+E(name)+'"></div>'+
+    '<label>Phone / WhatsApp</label><div class="sw51-drop">'+
+    '<input id="c51Phone" autocomplete="off" inputmode="tel" placeholder="0581234567 — type 5–6 digits" value="'+E(phone)+'"></div>'+
+    '<label>Address</label><input id="c51Address" autocomplete="off" placeholder="Building, street, landmark" value="'+E(fieldVal('sw43Address'))+'">'+
+    '<div class="sw51-2"><div><label>Area</label>'+
+    '<input id="c51Area" autocomplete="off" placeholder="Muwaileh, Al Majaz…" value="'+E(fieldVal('sw43Area'))+'"></div>'+
+    '<div><label>Email (optional)</label>'+
+    '<input id="c51Email" autocomplete="off" inputmode="email" placeholder="name@email.com"></div></div>'+
+    '<div class="sw51-2"><div><label>Tags (optional)</label>'+
+    '<input id="c51Tags" autocomplete="off" placeholder="VIP, regular…"></div>'+
+    '<div><label>Notes</label>'+
+    '<input id="c51Notes" autocomplete="off" placeholder="Less spicy, gate code…" value="'+E(fieldVal('sw43Notes'))+'"></div></div>'+
+    '<div class="sw51-err" id="c51Err" role="alert"></div></div>'+
+    '<div class="sw51-foot">'+
+    '<button type="button" class="btn" id="c51SaveUse">✓ Save &amp; use in order</button>'+
+    '<button type="button" class="btn ghost" id="c51Save">💾 Save customer</button>'+
+    '<button type="button" class="btn ghost" id="c51Cancel">Cancel</button>'+
+    '</div></div>';
+  document.body.appendChild(m);
+  document.body.classList.add('sw51-lock');
+  $('c51Close').onclick=closeCustomer;
+  $('c51Cancel').onclick=closeCustomer;
+  $('c51Save').onclick=function(){saveCustomer51(false);};
+  $('c51SaveUse').onclick=function(){saveCustomer51(true);};
+  m.addEventListener('click',function(e){if(e.target===m)closeCustomer();});
+  wireAc51($('c51Name'),false);wireAc51($('c51Phone'),true);
+  ['c51Name','c51Phone'].forEach(function(id){
+    $(id).addEventListener('input',function(){
+      var s=$('c51Summary');
+      if(s&&!SEL51)s.innerHTML=summaryHtml(null);
+    });});
+  posPost({action:'customer_recent'}).then(function(r){
+    var rec=(r.result&&r.result.customers)||r.customers||[];
+    var box=$('c51Recent');if(!box||!rec.length)return;
+    box.innerHTML='<small style="color:#93a4c4;width:100%">Recent customers:</small>'+
+      rec.slice(0,6).map(function(c,i){
+        return '<button type="button" data-rec="'+i+'">'+
+          E(c.name||c.phone)+' · '+E(c.phone)+'</button>';}).join('');
+    box.querySelectorAll('[data-rec]').forEach(function(b){
+      b.onclick=function(){fillModal(rec[parseInt(b.dataset.rec,10)]);};});
+  }).catch(function(){});
+  setTimeout(function(){var f=$('c51Name');if(f)f.focus();},40);
+}
+/* intercept customer icon / legacy save-edit buttons -> popup.
+   Capture phase + stopPropagation: inline panel never opens, page
+   behind never scrolls (the hang). */
+document.addEventListener('click',function(e){
+  var t=e.target;
+  var icon=t.closest&&t.closest('[data-sw45-icon="customer"]');
+  var legacy=t.closest&&t.closest(
+    'button[onclick*="__sw43.saveCustomer"],button[onclick*="__sw43.editCustomer"],.sw50-cust-card');
+  if(icon||legacy){
+    e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
+    openCustomer();
+  }
+},true);
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape'&&$('sw51CustModal'))closeCustomer();
+  if(e.key==='Escape')exitFallbackFs();
+});
+
+/* ---------- POS expand / fullscreen ---------- */
+function fsTarget(){
+  return $('sw44Shell')||$('page');
+}
+function fsActive(){
+  return !!document.fullscreenElement||
+    !!document.querySelector('.sw51-fs');
+}
+function paintExpand(){
+  document.querySelectorAll('.sw51-expand').forEach(function(b){
+    b.textContent=fsActive()?'⛶ Exit expand':'⛶ Expand';
+  });
+}
+function exitFallbackFs(){
+  document.querySelectorAll('.sw51-fs').forEach(function(el){
+    el.classList.remove('sw51-fs');});
+  document.body.classList.remove('sw51-lock');
+  try{sessionStorage.removeItem('sw51_fs');}catch(_){}
+  paintExpand();
+}
+async function toggleExpand(){
+  var target=fsTarget();if(!target)return;
+  if(document.fullscreenElement){
+    try{await document.exitFullscreen();}catch(_){}
+    try{sessionStorage.removeItem('sw51_fs');}catch(_){}
+    paintExpand();return;
+  }
+  if(target.classList.contains('sw51-fs')){exitFallbackFs();return;}
+  try{sessionStorage.setItem('sw51_fs','1');}catch(_){}
+  if(target.requestFullscreen){
+    try{
+      await target.requestFullscreen();
+      paintExpand();return;
+    }catch(_){/* denied/mobile: CSS fallback below */}
+  }
+  target.classList.add('sw51-fs');
+  document.body.classList.add('sw51-lock');
+  paintExpand();
+}
+document.addEventListener('fullscreenchange',paintExpand);
+function injectExpand(){
+  var bars=[];
+  var head=document.querySelector('#sw44Head .sw-pos-bar');
+  if(head)bars.push(head);
+  var backend=document.querySelector('.sw49-tabs');
+  if(backend)bars.push(backend);
+  bars.forEach(function(bar){
+    if(bar.querySelector('.sw51-expand'))return;
+    var b=document.createElement('button');
+    b.type='button';b.className='btn ghost sm sw51-expand';
+    b.title='Expand POS to full screen';
+    b.onclick=toggleExpand;
+    bar.appendChild(b);
+  });
+  paintExpand();
+  /* remember preference: re-apply CSS expand (native needs a tap) */
+  try{
+    if(sessionStorage.getItem('sw51_fs')==='1'&&!fsActive()){
+      var t=fsTarget();
+      if(t&&($('sw44Shell')||document.querySelector('.sw49-tabs'))){
+        t.classList.add('sw51-fs');
+        document.body.classList.add('sw51-lock');
+        paintExpand();
+      }
+    }
+  }catch(_){}
+}
+
+function tick(){
+  enhanceTables51();injectTableKind();injectExpand();
+  document.querySelectorAll('[data-sw45-panel="customer"]')
+    .forEach(function(p){if(p.style.display!=='none')p.style.display='none';});
+  var b=$('swVersionBadge');
+  if(b&&b.textContent!=='ServeWisely v51 · Customer Popup')
+    b.textContent='ServeWisely v51 · Customer Popup';
+}
+tick();setInterval(tick,900);
+var obsTimer=null;
+try{new MutationObserver(function(){
+  clearTimeout(obsTimer);obsTimer=setTimeout(tick,120);
+}).observe(document.body,{childList:true,subtree:true});}catch(_){}
+window.__sw51={version:'51.0',openCustomer:openCustomer,
+  closeCustomer:closeCustomer,toggleExpand:toggleExpand,
+  enhanceTables:enhanceTables51,kindOf:kindOf};
+})();
+</script>
+"""
+
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V51_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V51_OVERLAY + "</body>"
+
+# ------------------------------------------------------------ v52 smooth scroll + route restore
+# Cursor hang: interval injectors/observers + blur/shadow repaint on
+# scroll. Reload: exact page/tab/board/range via sessionStorage + hash;
+# fresh login/reopened tab -> Overview unless deep-link hash.
+APP_VERSION = "52.0"
+V52_OVERLAY = r"""
+<style>
+/* ===== v52: smooth scrolling, cursor never hangs =====
+   Root causes: 51 setInterval injectors + 9 MutationObservers scanning
+   the whole DOM, backdrop blur + 39 box-shadows repainting on scroll,
+   hover repaints under a moving cursor, closed overlays still hit-
+   testing. Fixes below + scheduler pause while scrolling. */
+html,body{cursor:auto}
+button,a,[role="tab"],select,label{cursor:pointer}
+input,textarea{cursor:text}
+.hidden,[hidden]{pointer-events:none!important}
+#toasts,.sw-toasts{pointer-events:none}
+#toasts .toast,.sw-toasts .toast{pointer-events:auto}
+.card{contain:layout style}
+.guest,.sw-pos-line,.sw47-menu>*{content-visibility:auto;
+  contain-intrinsic-size:auto 72px}
+body.sw52-scrolling *,body.sw52-scrolling *::before,
+body.sw52-scrolling *::after{transition:none!important;
+  animation-play-state:paused!important;backdrop-filter:none!important;
+  -webkit-backdrop-filter:none!important}
+body.sw52-scrolling #page *,body.sw52-scrolling main *,
+body.sw52-scrolling #shell *{pointer-events:none!important}
+body.sw52-scrolling{cursor:default!important}
+</style>
+<script>
+/* ===== ServeWisely v52: smooth scroll + reload restores page/tab =====
+   Reload (same tab) -> exact page + POS tab + T/D/T board + POS Backend
+   tab + reports range. Fresh login / reopened tab -> Overview, unless
+   the URL hash is a deep link (#/pos/orders, #/billing, ...), which
+   restores after login. Back/forward work via hash routing. */
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var ALIVE_KEY=IS_ADMIN?'sw_admin_alive':'sw_portal_alive';
+var ROUTE_KEY=IS_ADMIN?'sw52_route_admin':'sw52_route_portal';
+function $(id){return document.getElementById(id);}
+
+/* ---------- scroll performance ---------- */
+var scrolling=false,scrollTimer=null,scrollEvents=0,scrollMaxMs=0;
+window.__sw52Scrolling=false;
+function onScroll(){
+  var t0=(window.performance&&performance.now)?performance.now():0;
+  scrollEvents++;
+  if(!scrolling){scrolling=true;window.__sw52Scrolling=true;
+    document.body.classList.add('sw52-scrolling');}
+  if(scrollTimer)clearTimeout(scrollTimer);
+  scrollTimer=setTimeout(function(){
+    scrolling=false;window.__sw52Scrolling=false;
+    document.body.classList.remove('sw52-scrolling');
+  },140);
+  if(t0){var dt=performance.now()-t0;if(dt>scrollMaxMs)scrollMaxMs=dt;}
+}
+document.addEventListener('scroll',onScroll,{passive:true,capture:true});
+document.addEventListener('wheel',onScroll,{passive:true});
+document.addEventListener('touchmove',onScroll,{passive:true});
+
+/* ---------- route state ---------- */
+var PAGES=IS_ADMIN?['overview','businesses','conversations','customers',
+  'alerts','settings','team','billing','pos','posbackend']
+  :['overview','inbox','customers','alerts','profile','team','billing',
+    'password','pos','posbackend'];
+var POS_TABS=['overview','tables','orders','menu','day','reports','kds',
+  'reportcenter','advanced'];
+var BOARDS=['table','delivery','takeaway'];
+var BACKEND_TABS=['reportcenter','advanced','reports'];
+var RANGES=['today','week','month','custom'];
+function clean(r){
+  if(!r||typeof r!=='object')return null;
+  var out={page:PAGES.indexOf(r.page)>=0?r.page:'overview'};
+  if(POS_TABS.indexOf(r.posTab)>=0)out.posTab=r.posTab;
+  if(BOARDS.indexOf(r.board)>=0)out.board=r.board;
+  if(BACKEND_TABS.indexOf(r.backendTab)>=0)out.backendTab=r.backendTab;
+  if(RANGES.indexOf(r.repRange)>=0)out.repRange=r.repRange;
+  if(RANGES.indexOf(r.advRange)>=0)out.advRange=r.advRange;
+  if(RANGES.indexOf(r.simpleRange)>=0)out.simpleRange=r.simpleRange;
+  return out;
+}
+function routeToHash(r){
+  r=clean(r)||{page:'overview'};
+  if(r.page==='pos'){
+    var h='#/pos/'+(r.posTab||'overview');
+    if(r.posTab==='tables'&&r.board)h+='/'+r.board;
+    if(r.posTab==='reports'&&r.repRange)h+='/'+r.repRange;
+    return h;
+  }
+  if(r.page==='posbackend'){
+    var b='#/posbackend/'+(r.backendTab||'reportcenter');
+    if(r.backendTab==='reports'&&r.simpleRange)b+='/'+r.simpleRange;
+    if(r.backendTab==='reportcenter'&&r.advRange)b+='/'+r.advRange;
+    return b;
+  }
+  return '#/'+r.page;
+}
+function parseHash(h){
+  h=String(h==null?location.hash:h||'').replace(/^#\/?/,'');
+  if(!h)return null;
+  var p=h.split('/').filter(Boolean);
+  if(!p.length||PAGES.indexOf(p[0])<0)return null;
+  var r={page:p[0]};
+  if(p[0]==='pos'){
+    if(POS_TABS.indexOf(p[1])>=0)r.posTab=p[1];
+    if(r.posTab==='tables'&&BOARDS.indexOf(p[2])>=0)r.board=p[2];
+    if(r.posTab==='reports'&&RANGES.indexOf(p[2])>=0)r.repRange=p[2];
+  }
+  if(p[0]==='posbackend'){
+    if(BACKEND_TABS.indexOf(p[1])>=0)r.backendTab=p[1];
+    if(r.backendTab==='reports'&&RANGES.indexOf(p[2])>=0)r.simpleRange=p[2];
+    if(r.backendTab==='reportcenter'&&RANGES.indexOf(p[2])>=0)r.advRange=p[2];
+  }
+  return clean(r);
+}
+function loadSession(){
+  try{return clean(JSON.parse(sessionStorage.getItem(ROUTE_KEY)||'null'));}
+  catch(_){return null;}
+}
+var aliveAtLoad=false;
+try{aliveAtLoad=sessionStorage.getItem(ALIVE_KEY)==='1';}catch(_){}
+var hashAtLoad=parseHash();
+var route=hashAtLoad||(aliveAtLoad?loadSession():null);
+var restored=false,applying=false,lastHash=location.hash;
+function save(r,push){
+  r=clean(r);if(!r)return;
+  route=r;
+  try{sessionStorage.setItem(ROUTE_KEY,JSON.stringify(r));}catch(_){}
+  var h=routeToHash(r);
+  if(location.hash!==h){
+    try{
+      if(push)history.pushState(null,'',h);
+      else history.replaceState(null,'',h);
+    }catch(_){location.hash=h;}
+    lastHash=h;
+  }
+}
+function shellVisible(){
+  var sh=$('shell');
+  return !!(sh&&!sh.classList.contains('hidden'));
+}
+function clickEl(el){if(el){el.click();return true;}return false;}
+function navButton(page){
+  return document.querySelector('#nav button[data-page="'+page+'"],'+
+    'nav button[data-view="'+page+'"],'+
+    '#swBottomNav button[data-mpage="'+page+'"]');
+}
+function activePage(){
+  var b=document.querySelector('#nav button.active[data-page],'+
+    'nav button.active[data-view]');
+  if(b)return b.dataset.page||b.dataset.view;
+  b=document.querySelector('#swBottomNav button.active[data-mpage]');
+  return b?b.dataset.mpage:null;
+}
+function captureFromDom(){
+  if(!shellVisible())return null;
+  var r=Object.assign({},route||{});
+  var p=activePage();if(p&&PAGES.indexOf(p)>=0)r.page=p;
+  var pt=document.querySelector('[data-pos-tab].active');
+  if(pt)r.posTab=pt.dataset.posTab;
+  else if(window.__sw44&&__sw44.current)r.posTab=__sw44.current();
+  var bb=document.querySelector('.sw-pos-subtabs button.active');
+  if(bb){var m=/board\('(\w+)'\)/.exec(bb.getAttribute('onclick')||'');
+    if(m&&BOARDS.indexOf(m[1])>=0)r.board=m[1];}
+  var bt=document.querySelector('[data-backend-tab].active');
+  if(bt)r.backendTab=bt.dataset.backendTab;
+  document.querySelectorAll('[data-rep-range]').forEach(function(b){
+    if(!b.classList.contains('ghost'))r.repRange=b.dataset.repRange;});
+  var sr=document.querySelector('[data-sw49-simple-range].sw49-range-active');
+  if(sr)r.simpleRange=sr.dataset.sw49SimpleRange;
+  document.querySelectorAll('button').forEach(function(b){
+    var m=/__sw42\.range\('(\w+)'\)/.exec(b.getAttribute('onclick')||'');
+    if(m&&b.classList.contains('sw49-range-active'))r.advRange=m[1];});
+  return clean(r);
+}
+/* apply route by clicking the real nav/tab buttons (works for every
+   overlay page: billing, POS, POS Backend, admin views). Retries while
+   async screens (POS state, backend) are still loading. */
+function applyRoute(r,attempt){
+  r=clean(r);if(!r)return;
+  attempt=attempt||0;
+  if(!shellVisible()){
+    if(attempt<60)setTimeout(function(){applyRoute(r,attempt+1);},250);
+    return;
+  }
+  applying=true;
+  var done=true;
+  try{
+    if(r.page==='posbackend'){
+      if(activePage()!=='posbackend'||!document.querySelector('[data-backend-tab]')){
+        if(window.__sw49&&__sw49.backend)__sw49.backend(r.backendTab||'reportcenter');
+        else if(!clickEl(navButton('posbackend')))done=false;
+      }else{
+        var bt=document.querySelector('[data-backend-tab="'+
+          (r.backendTab||'reportcenter')+'"]');
+        if(bt&&!bt.classList.contains('active'))bt.click();
+      }
+      if(r.backendTab==='reports'&&r.simpleRange){
+        var sr=document.querySelector('[data-sw49-simple-range="'+r.simpleRange+'"]');
+        if(sr&&!sr.classList.contains('sw49-range-active'))sr.click();
+        else if(!sr)done=false;
+      }
+      if(r.backendTab==='reportcenter'&&r.advRange&&r.advRange!=='today'){
+        var found=false;
+        document.querySelectorAll('button').forEach(function(b){
+          var m=/__sw42\.range\('(\w+)'\)/.exec(b.getAttribute('onclick')||'');
+          if(m&&m[1]===r.advRange){found=true;
+            if(!b.classList.contains('sw49-range-active'))b.click();}
+        });
+        if(!found)done=false;
+      }
+    }else{
+      if(activePage()!==r.page){
+        if(!clickEl(navButton(r.page))&&window.show)show(r.page);
+      }
+      if(r.page==='pos'&&r.posTab){
+        var pt=document.querySelector('[data-pos-tab="'+r.posTab+'"]');
+        if(pt){if(!pt.classList.contains('active'))pt.click();}
+        else if(window.__sw44&&__sw44.tab)__sw44.tab(r.posTab);
+        else done=false;
+        if(r.posTab==='tables'&&r.board){
+          var bb=null;
+          document.querySelectorAll('.sw-pos-subtabs button').forEach(function(b){
+            var m=/board\('(\w+)'\)/.exec(b.getAttribute('onclick')||'');
+            if(m&&m[1]===r.board)bb=b;});
+          if(bb){if(!bb.classList.contains('active'))bb.click();}
+          else done=false;
+        }
+        if(r.posTab==='reports'&&r.repRange&&r.repRange!=='today'){
+          var rb=document.querySelector('[data-rep-range="'+r.repRange+'"]');
+          if(rb){if(rb.classList.contains('ghost'))rb.click();}
+          else done=false;
+        }
+      }
+    }
+  }catch(_){done=false;}
+  applying=false;
+  if(!done&&attempt<40){
+    setTimeout(function(){applyRoute(r,attempt+1);},300);
+  }else{
+    restored=true;save(r,false);
+  }
+}
+/* capture user navigation -> session + hash (push for back/forward) */
+document.addEventListener('click',function(e){
+  var b=e.target&&e.target.closest?e.target.closest('button'):null;
+  if(!b)return;
+  var oc=b.getAttribute('onclick')||'';
+  if(/logout\s*\(/.test(oc)){
+    route={page:'overview'};
+    try{sessionStorage.removeItem(ROUTE_KEY);}catch(_){}
+    try{history.replaceState(null,'','#/overview');}catch(_){}
+    lastHash='#/overview';restored=false;return;
+  }
+  var r=Object.assign({},route||{page:'overview'}),hit=false;
+  var page=b.dataset.page||b.dataset.view||b.dataset.mpage||b.dataset.more;
+  if(page&&PAGES.indexOf(page)>=0){r.page=page;hit=true;}
+  if(b.dataset.posTab){r.page='pos';r.posTab=b.dataset.posTab;hit=true;}
+  var bm=/__swPos\.board\('(\w+)'\)/.exec(oc);
+  if(bm){r.page='pos';r.posTab='tables';r.board=bm[1];hit=true;}
+  if(b.dataset.backendTab){r.page='posbackend';
+    r.backendTab=b.dataset.backendTab;hit=true;}
+  if(b.dataset.repRange){r.repRange=b.dataset.repRange;hit=true;}
+  if(b.dataset.sw49SimpleRange){r.simpleRange=b.dataset.sw49SimpleRange;hit=true;}
+  var am=/__sw42\.range\('(\w+)'\)/.exec(oc);
+  if(am){r.advRange=am[1];hit=true;}
+  if(hit&&!applying){restored=true;save(r,true);}
+},true);
+window.addEventListener('hashchange',function(){
+  if(location.hash===lastHash)return;
+  lastHash=location.hash;
+  var r=parseHash();
+  if(r){route=r;applyRoute(r,0);}
+});
+window.addEventListener('popstate',function(){
+  var r=parseHash();
+  if(r&&routeToHash(r)!==routeToHash(route||{})){route=r;applyRoute(r,0);}
+});
+/* initial restore / fresh-session Overview */
+if(route){
+  applyRoute(route,0);
+}else{
+  try{sessionStorage.removeItem(ROUTE_KEY);}catch(_){}
+  route={page:'overview'};
+  var freshTries=0;
+  (function fresh(){
+    if(shellVisible()){
+      restored=true;
+      if(!location.hash)save(route,false);
+      return;
+    }
+    if(++freshTries<60)setTimeout(fresh,250);
+  })();
+}
+/* lightweight capture of internal navigation (e.g. save -> board):
+   1s, skipped while scrolling/hidden — never fights the cursor */
+setInterval(function(){
+  var b=$('swVersionBadge');
+  if(b&&b.textContent!=='ServeWisely v52 · Smooth & Restore')
+    b.textContent='ServeWisely v52 · Smooth & Restore';
+  if(scrolling||document.hidden||applying||!restored)return;
+  var r=captureFromDom();
+  if(r&&routeToHash(r)!==routeToHash(route||{}))save(r,false);
+},1000);
+window.__sw52={version:'52.0',route:function(){return route;},
+  apply:applyRoute,parseHash:parseHash,routeToHash:routeToHash,
+  capture:captureFromDom,
+  scrollStats:function(){return{events:scrollEvents,maxMs:scrollMaxMs,
+    scrolling:scrolling};}};
+})();
+</script>
+"""
+
+
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V52_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V52_OVERLAY + "</body>"
+
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -25871,7 +26822,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V50_OVERLAY + "</body>"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "50.0"
+APP_VERSION = "52.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v46 scheduler: one wrapper for every legacy setInterval — pause work in
@@ -25879,7 +26830,7 @@ _V46_SCHEDULER = r"""<script>
 (function(){var _si=window.setInterval,_ci=window.clearInterval;
 window.setInterval=function(fn,delay){var d=+delay||0;
   if(d>=500&&d<1000)d=1000;
-  if(d>=400){var orig=fn;fn=function(){if(document.hidden)return;return orig.apply(this,arguments);};}
+  if(d>=400){var orig=fn;fn=function(){if(document.hidden||window.__sw52Scrolling)return;return orig.apply(this,arguments);};}
   return _si.call(window,fn,d);};
 window.clearInterval=function(id){return _ci.call(window,id);};
 window.__sw46={version:'46.0'};})();
@@ -25920,9 +26871,16 @@ _V46_STATIC = {}
 _V46_PAGES = {}
 for _name, _html in (("portal", PORTAL_HTML), ("admin", ADMIN_HTML)):
     _html = _html.replace("ServeWisely v45 · Fast POS",
-                          "ServeWisely v50 · Tables & Panels")
+                          "ServeWisely v52 · Smooth & Restore")
     _html = _html.replace("ServeWisely v46 · Fast",
-                          "ServeWisely v50 · Tables & Panels")
+                          "ServeWisely v52 · Smooth & Restore")
+    for _old_badge in ("ServeWisely v47 · Status Sync",
+                       "ServeWisely v48 · Responsive",
+                       "ServeWisely v49 · POS Backend",
+                       "ServeWisely v50 · Tables & Panels",
+                       "ServeWisely v51 · Customer Popup"):
+        _html = _html.replace(_old_badge,
+                              "ServeWisely v52 · Smooth & Restore")
     _html = _html.replace("'/portal/api/pos/state?_='+Date.now()",
                           "'/portal/api/pos/state'")
     # scheduler must run before every other script: first script block
@@ -26199,5 +27157,5 @@ Handler.do_GET = _v48_do_get
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Tables & Panels) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Smooth Scroll & Route Restore) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
