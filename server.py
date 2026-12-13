@@ -1087,6 +1087,10 @@ def send_whatsapp_template(phone_number_id, to, template="hello_world", language
     return _graph_request("POST", f"{phone_number_id}/messages", body)
 
 def deliver_template(biz, guest, template="hello_world", language="en_US", actor=None):
+    _gate = feature_gate(biz["id"], "templates") or read_only_gate(biz["id"], "send templates")
+    if _gate:
+        return {"ok": False, "status": "failed", "error": _gate[1]["error"],
+                "code": _gate[1].get("code"), "feature": "templates"}
     text = f"Template: {template or 'hello_world'}"
     mid = store_message(biz["id"], guest, "manual", text, status="sending", author=actor)
     paused_now = maybe_auto_pause(biz, guest, actor) if actor else False
@@ -1282,9 +1286,24 @@ def prepare_guest_message(phone_number_id, guest, text, wa_inbound_id=None,
 def process_guest_analysis(ctx):
     biz, guest, text, mid = ctx["biz"], ctx["guest"], ctx["text"], ctx["mid"]
     manual_mode = ctx["manual_mode"]
+    _ent = entitlements_for_business(biz["id"])
+    _radar_on = bool(_ent["features"].get("radar_alerts"))
+    _ai_on = bool(_ent["features"].get("ai_replies"))
 
-    # ALWAYS analyze risk/issue, even when paused or AI is off.
+    # Analyze risk/issue when AI or Radar is entitled (even paused).
+    # With neither feature, keyword-score only for the record: no AI
+    # reply, no Radar alert, no manager WhatsApp.
     reply, risk, issue, alert_manager, analysis_ok = "", 0, "No issue", False, False
+    if not _ai_on and not _radar_on:
+        risk, issue, alert_manager = keyword_risk(text)
+        update_message_risk(mid, risk, issue)
+        upsert_customer(biz["id"], guest, source="whatsapp", risk=risk)
+        publish("risk_update", biz["id"], {"guest": guest, "message_id": mid,
+                "risk": risk, "issue": issue, "business_name": biz["name"],
+                "manual_mode": True, "entitlements_locked": True})
+        print(f"ENTITLEMENTS LOCKED biz={biz['name']} status={_ent['status']} "
+              f"plan={_ent['plan_name']} - no AI reply, no Radar alert", flush=True)
+        return
     try:
         result = ai_reply(biz, guest, text)
         reply = result.get("reply", "Thank you for your message.")
@@ -1323,7 +1342,7 @@ def process_guest_analysis(ctx):
         print("MANUAL MODE (paused/AI off) - Radar analyzed, no auto-reply. "
               f"risk={risk} issue={issue}", flush=True)
 
-    if alert_manager or risk >= 60:
+    if _radar_on and (alert_manager or risk >= 60):
         publish("radar_alert", biz["id"], {"guest": guest, "text": text, "reply": reply if not manual_mode else "",
                 "message_id": mid, "risk": risk, "issue": issue,
                 "severity": "critical" if risk >= 85 else "high",
@@ -2451,6 +2470,17 @@ def team_post(business_id, path, data, actor):
     if not business_id:
         return 400, {"error":"Choose a business first"}
     if path.endswith("/team/create"):
+        _gate = feature_gate(business_id, "team_members")
+        if _gate:
+            return _gate
+        _ent = entitlements_for_business(business_id)
+        _seats = _ent["limits"]["team_seats"]
+        if _ent["limits"]["team_seats_used"] >= _seats:
+            return 403, {"error": (f"Team seat limit reached: your {_ent['plan_name']} "
+                                   f"plan includes {_ent['limits']['team_seats_label']} "
+                                   f"active team member(s). Upgrade in Billing to add more."),
+                         "code": "team_seat_limit", "feature": "team_members",
+                         "entitlements": _ent}
         name = str(data.get("name") or "").strip()[:80]
         if not name:
             return 400, {"error":"Member name is required"}
@@ -2484,6 +2514,7 @@ def team_post(business_id, path, data, actor):
                  prof.get("avatar",""), prof.get("title",""), prof.get("phone",""),
                  prof.get("email",""), prof.get("bio","")))
             mid = cur.lastrowid
+        invalidate_entitlements(business_id)
         print(f"TEAM MEMBER CREATED business_id={business_id} username={username} role={role} by={(actor or {}).get('name')}", flush=True)
         return 200, {"ok":True,"id":mid,"username":username,"password":password,
                      "name":name,"role":role,"permissions":perms,"portal_path":"/portal"}
@@ -2525,11 +2556,27 @@ def team_post(business_id, path, data, actor):
         return 200, {"ok":True,"username":m["username"],"password":password,"portal_path":"/portal"}
     if path.endswith("/team/toggle"):
         mid = data.get("id"); active = 1 if data.get("is_active") else 0
+        if active:
+            _gate = feature_gate(business_id, "team_members")
+            if _gate:
+                return _gate
+            _ent = entitlements_for_business(business_id)
+            with _db_lock, db() as conn:
+                _m = conn.execute("SELECT is_active FROM team_members WHERE id=? AND business_id=?",
+                                  (mid, business_id)).fetchone()
+            if _m and not _m["is_active"] and \
+                    _ent["limits"]["team_seats_used"] >= _ent["limits"]["team_seats"]:
+                return 403, {"error": (f"Team seat limit reached: your {_ent['plan_name']} "
+                                       f"plan includes {_ent['limits']['team_seats_label']} "
+                                       f"active team member(s). Upgrade in Billing."),
+                             "code": "team_seat_limit", "feature": "team_members",
+                             "entitlements": _ent}
         with _db_lock, db() as conn:
             cur = conn.execute("UPDATE team_members SET is_active=?,"
                 "token_version=COALESCE(token_version,1)+1 WHERE id=? AND business_id=?",
                 (active, mid, business_id))
             if not cur.rowcount: return 404, {"error":"member not found"}
+        invalidate_entitlements(business_id)
         return 200, {"ok":True,"team":list_team(business_id)}
     if path.endswith("/team/delete"):
         mid = data.get("id")
@@ -2539,6 +2586,7 @@ def team_post(business_id, path, data, actor):
             if not cur.rowcount: return 404, {"error":"member not found"}
             conn.execute("UPDATE chat_assignments SET assigned_key=NULL,assigned_name='' "
                          "WHERE business_id=? AND assigned_key=?", (business_id, f"member:{mid}"))
+        invalidate_entitlements(business_id)
         return 200, {"ok":True,"team":list_team(business_id)}
     if path.endswith("/team/owner-profile"):
         prof, perr = clean_profile_fields(data, prefix="owner_")
@@ -2970,7 +3018,14 @@ def deliver_media_message(biz, guest, message_id, kind, data, mime, filename, ca
                 "error_code":exc.code,"error":str(exc)}
 
 def send_attachment(biz, guest, actor, data):
-    """JSON base64 attachment from portal/admin. Returns (code,obj)."""
+    """JSON base64 attachment from portal/admin. Returns (code,obj).
+    v35: plan-gated (voice_notes for audio/voice, attachments otherwise)
+    and blocked while the subscription is read-only."""
+    _mime0 = str(data.get("mime") or "").lower()
+    _feat = "voice_notes" if (data.get("voice") or _mime0.startswith("audio/")) else "attachments"
+    _gate = feature_gate(biz["id"], _feat) or read_only_gate(biz["id"], "send attachments")
+    if _gate:
+        return _gate
     guest = norm_guest(guest)
     filename = str(data.get("filename") or "attachment")[:160]
     _mime_raw = str(data.get("mime") or "application/octet-stream").strip().lower()
@@ -3054,6 +3109,18 @@ def retry_message(biz, msg):
     """Retry text or media outgoing message from stored data. v25: stored
     original audio goes through the same transcode/send pipeline as first
     send; failures return the real reason, never a generic error."""
+    _gate = read_only_gate(biz["id"], "resend messages")
+    if _gate:
+        return {"ok": False, "status": "failed", "message_id": msg.get("id"),
+                "error": _gate[1]["error"], "code": _gate[1].get("code")}
+    if msg.get("media_file_id") or msg.get("msg_type") in (
+            "image", "video", "audio", "voice", "document", "sticker"):
+        _feat = "voice_notes" if msg.get("msg_type") in ("audio", "voice") else "attachments"
+        _gate = feature_gate(biz["id"], _feat)
+        if _gate:
+            return {"ok": False, "status": "failed", "message_id": msg.get("id"),
+                    "error": _gate[1]["error"], "code": _gate[1].get("code"),
+                    "feature": _feat}
     try:
         if msg.get("media_file_id"):
             with _db_lock, db() as conn:
@@ -3087,7 +3154,7 @@ def retry_message(biz, msg):
                 "error_code": err.code, "error": str(err)}
 
 
-APP_VERSION = "33.0"
+APP_VERSION = "35.0"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -3388,6 +3455,10 @@ class Handler(BaseHTTPRequestHandler):
             if q.get("format", ["csv"])[0] == "json":
                 return self.send_json(200, custs)
             return self.send_bytes(200, customers_csv(custs), "text/csv; charset=utf-8")
+        if path == "/admin/api/entitlements":
+            if not bid:
+                return self.send_json(400, {"error": "Choose a business first"})
+            return self.send_json(200, entitlements_for_business(bid))
         if path == "/admin/api/billing":
             billing_daily_check()
             return self.send_json(200, admin_billing())
@@ -3433,7 +3504,7 @@ class Handler(BaseHTTPRequestHandler):
                                 wa_inbound_id=msg.get("id"),
                                 msg_type=mtype, media_id=media_id,
                                 guest_name=names.get(guest, ""))
-                            if ctx and media_id and mtype in ("image","video","audio","voice","document","sticker"):
+                            if ctx and media_id and mtype in ("image","video","audio","voice","document","sticker") and has_feature(ctx["biz"]["id"], "voice_notes" if mtype in ("audio","voice") else "attachments"):
                                 _m = msg.get(mtype) or {}
                                 with _db_lock, db() as _conn:
                                     _conn.execute(
@@ -3672,6 +3743,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"ok": True})
             if path == "/admin/api/reply":
                 bid, guest, text = data.get("business_id"), norm_guest(data.get("guest", "")), data.get("text", "")
+                _gate = read_only_gate(bid, "send messages") if bid else None
+                if _gate:
+                    return self.send_json(_gate[0], _gate[1])
                 with _db_lock, db() as conn:
                     biz = conn.execute("SELECT * FROM businesses WHERE id=?", (bid,)).fetchone()
                 if not biz:
@@ -3753,6 +3827,17 @@ class Handler(BaseHTTPRequestHandler):
         perm = portal_perm_for(path, "GET")
         if perm and not has_perm(actor, perm):
             return self.send_json(403, {"error": f"You do not have permission: {PERMISSION_LABELS.get(perm,perm)} ({perm})"})
+        _feat = portal_feature_for(path, "GET")
+        if _feat:
+            _gate = feature_gate(bid, _feat)
+            if _gate:
+                return self.send_json(_gate[0], _gate[1])
+        if path == "/portal/api/media" and not (
+                has_feature(bid, "attachments") or has_feature(bid, "voice_notes")):
+            _gate = feature_gate(bid, "attachments")
+            return self.send_json(_gate[0], _gate[1])
+        if path == "/portal/api/entitlements":
+            return self.send_json(200, entitlements_for_business(bid))
         if path == "/portal/api/me":
             with _db_lock, db() as conn:
                 biz = conn.execute("SELECT * FROM businesses WHERE id=?", (bid,)).fetchone()
@@ -3763,9 +3848,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"username": sess["username"], "business": d,
                                         "actor": actor, "permissions": actor["permissions"],
                                         "permission_labels": PERMISSION_LABELS,
-                                        "role_presets": ROLE_PRESETS})
+                                        "role_presets": ROLE_PRESETS,
+                                        "entitlements": entitlements_for_business(bid)})
         if path == "/portal/api/stats":
-            return self.send_json(200, admin_stats(bid))
+            _stats = admin_stats(bid)
+            if not has_feature(bid, "analytics_overview"):
+                # Basic Overview stays; advanced analytics are plan-gated.
+                _stats = dict(_stats)
+                _stats["risk_distribution"] = {"low": 0, "medium": 0, "high": 0, "critical": 0}
+                _stats["by_business"] = []
+                _stats["avg_risk"] = 0
+                _stats["analytics_locked"] = True
+            return self.send_json(200, _stats)
         if path == "/portal/api/conversations":
             if _filter_requested(q):
                 return self.send_json(200, filtered_conversations(
@@ -3852,6 +3946,16 @@ class Handler(BaseHTTPRequestHandler):
         # chat/assign has self-assign exception inside chat_action
         if perm and path != "/portal/api/chat/assign" and not has_perm(actor, perm):
             return self.send_json(403, {"error": f"You do not have permission: {PERMISSION_LABELS.get(perm,perm)} ({perm})"})
+        _feat = portal_feature_for(path, "POST", data)
+        if _feat:
+            _gate = feature_gate(bid, _feat)
+            if _gate:
+                return self.send_json(_gate[0], _gate[1])
+        if path in ("/portal/api/reply", "/portal/api/retry",
+                    "/portal/api/template-send", "/portal/api/attachment"):
+            _gate = read_only_gate(bid, "send messages")
+            if _gate:
+                return self.send_json(_gate[0], _gate[1])
         try:
             if path.startswith("/portal/api/billing/"):
                 code, obj = billing_portal_post(bid, path, data, actor)
@@ -4183,8 +4287,10 @@ code{background:#0d1628;border:1px solid var(--line);border-radius:7px;padding:2
       <button data-view="alerts" onclick="show('alerts')">◎ Radar Alerts <span class="count hidden" id="alertCount"></span></button>
       <button data-view="settings" onclick="show('settings')">⚙ Settings</button>
     </nav>
-    <div class="side-foot"><span class="dot"></span><span id="liveStatus">Live · real-time</span>
-      <div style="margin-top:10px"><button class="btn ghost sm" onclick="logout()">Logout</button></div>
+    <div class="side-foot" id="swSideFoot">
+      <div class="sw-foot-status"><span class="dot"></span><span id="liveStatus">Live · real-time</span></div>
+      <div class="sw-foot-role" id="whoami">Super admin · ServeWisely</div>
+      <button class="btn ghost sm sw-foot-logout" onclick="logout()">Log out</button>
     </div>
   </aside>
 
@@ -4277,7 +4383,8 @@ function sessionExpired(){
   if(_sessionExpiredShown)return;_sessionExpiredShown=true;
   if(window.RT&&RT.es)RT.es.close();
   if(window.RT&&RT.poll)clearInterval(RT.poll);
-  PW='';ADMIN_TOKEN='';localStorage.removeItem('sw_pw');localStorage.removeItem('sw_admin_token');
+  PW='';ADMIN_TOKEN='';try{sessionStorage.removeItem('sw_admin_alive');}catch(_){}
+  localStorage.removeItem('sw_pw');localStorage.removeItem('sw_admin_token');
   $('shell').classList.add('hidden');$('loginWrap').classList.remove('hidden');
   $('loginErr').textContent='Session expired, please log in again.';
 }
@@ -4306,17 +4413,28 @@ async function login(){
   try{const r=await fetch('/admin/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:PW})});
     const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error('bad');
     ADMIN_TOKEN=d.token;localStorage.setItem('sw_admin_token',ADMIN_TOKEN);
-    localStorage.setItem('sw_pw',PW);_sessionExpiredShown=false;enter();}
+    localStorage.setItem('sw_pw',PW);_sessionExpiredShown=false;
+    window.__swManualLogin=true;enter();}
   catch(e){$('loginErr').textContent='Wrong password. Try again.';}
 }
-function logout(){if(window.RT&&RT.es)RT.es.close();localStorage.removeItem('sw_pw');localStorage.removeItem('sw_admin_token');location.reload();}
+function logout(){if(window.RT&&RT.es)RT.es.close();
+  try{sessionStorage.removeItem('sw_admin_alive');}catch(_){}
+  localStorage.removeItem('sw_pw');localStorage.removeItem('sw_admin_token');location.reload();}
 function enter(){$('loginWrap').classList.add('hidden');$('shell').classList.remove('hidden');
-  /* v31: login (manual or saved-session load) always lands on
-     Overview — never restore the last-visited page (it sent users
-     straight to Conversations/Inbox after login). Navigation after
-     login is unchanged. */
+  /* v35 landing: explicit login -> Overview. Closing tab/browser and
+     coming back (new tab session, no sessionStorage alive flag) ->
+     Overview. Refreshing the same tab (alive flag present) -> stay
+     on the page you were on. */
   current=null;window._restoredGuest=false;
-  try{localStorage.removeItem('sw_admin_view');}catch(_){}
+  var _alive=false;try{_alive=sessionStorage.getItem('sw_admin_alive')==='1';
+    sessionStorage.setItem('sw_admin_alive','1');}catch(_){}
+  var _target='overview';
+  if(!window.__swManualLogin&&_alive){
+    var _saved=null;try{_saved=localStorage.getItem('sw_admin_view');}catch(_){}
+    if(_saved&&(_saved==='billing'||TITLES[_saved]))_target=_saved;
+  }
+  window.__swManualLogin=false;
+  window.__swLanding=_target;
   /* v24: never restore a persisted search/legacy risk filter on login —
      it hid guest chats invisibly (empty search box, Guests 1, no chats) */
   searchQ='';try{localStorage.removeItem('sw_admin_search');
@@ -4325,9 +4443,9 @@ function enter(){$('loginWrap').classList.add('hidden');$('shell').classList.rem
   const _rf0=$('riskFilter');if(_rf0)_rf0.value='';
   ['alertFilter','typeFilter'].forEach(id=>{const el=$(id),val=localStorage.getItem('sw_admin_'+id);
     if(el&&val!=null)el.value=val;});
-  if(!stats)setHtml($('view-overview'),
+  if(!stats&&_target==='overview')setHtml($('view-overview'),
     '<div class="card empty"><div class="big">▦</div>Loading overview…</div>');
-  show('overview');loadAll();}
+  show(_target);loadAll();}
 function show(v){
   if(!TITLES[v])v='overview';
   view=v;window._navSeq=(window._navSeq||0)+1;
@@ -6077,15 +6195,17 @@ function crmApplyBrand(){
   const b=(typeof profile!=='undefined'&&profile)||null; if(!b)return;
   if(b.brand_color)document.documentElement.style.setProperty('--teal',b.brand_color);
   const head=document.querySelector('.bizhead');
-  if(head&&!head.querySelector('.crm-biz-logo')){
-    const wrap=document.createElement('div'); wrap.className='crm-biz-logo';
-    wrap.style.cssText='margin-bottom:9px';
-    wrap.innerHTML=b.logo?`<img src="${b.logo}" alt="" style="width:54px;height:54px;border-radius:14px;object-fit:cover;border:1px solid var(--line)">`
-      :crmBizAvatar(b,54);
-    head.insertBefore(wrap,head.firstChild);
-  }else if(head&&b.logo){
-    const img=head.querySelector('.crm-biz-logo img');
-    if(img&&img.src!==b.logo)img.src=b.logo;
+  if(head){
+    /* v34: initials/logo always derive from CURRENT business name —
+       rename (GrandPa Chef Restaurant -> GC) and logo add/remove
+       repaint live instead of keeping the seed initials (DR) forever. */
+    let wrap=head.querySelector('.crm-biz-logo');
+    if(!wrap){wrap=document.createElement('div');wrap.className='crm-biz-logo';
+      wrap.style.cssText='margin-bottom:9px';head.insertBefore(wrap,head.firstChild);}
+    const _sig=(b.logo||'')+'|'+(b.name||'')+'|'+(b.brand_color||'');
+    if(wrap.dataset.brandSig!==_sig){wrap.dataset.brandSig=_sig;
+      wrap.innerHTML=b.logo?`<img src="${b.logo}" alt="" style="width:54px;height:54px;border-radius:14px;object-fit:cover;border:1px solid var(--line)">`
+        :crmBizAvatar(b,54);}
   }
 }
 /* ---- inject CSS ---- */
@@ -6304,9 +6424,10 @@ main{padding:18px 14px 92px}}
       <button data-page="profile" onclick="show('profile')">▤ My Business</button>
       <button data-page="password" onclick="show('password')">🔑 Password</button>
     </nav>
-    <div class="side-foot"><span class="dot"></span>AI assistant online<br>
-      <span id="whoami"></span><br><br>
-      <button class="btn ghost sm" onclick="logout()">Log out</button></div>
+    <div class="side-foot" id="swSideFoot">
+      <div class="sw-foot-status"><span class="dot"></span><span>AI assistant online</span></div>
+      <div class="sw-foot-role" id="whoami">Owner account · ServeWisely</div>
+      <button class="btn ghost sm sw-foot-logout" onclick="logout()">Log out</button></div>
   </aside>
   <main>
     <div class="topbar"><h1 id="pageTitle">Overview</h1>
@@ -6346,7 +6467,8 @@ function sessionExpired(){
   if(_sessionExpiredShown)return;_sessionExpiredShown=true;
   if(window.RT&&RT.es)RT.es.close();
   if(window.RT&&RT.poll)clearInterval(RT.poll);
-  TOKEN='';localStorage.removeItem('sw_portal_token');
+  try{sessionStorage.removeItem('sw_portal_alive');}catch(_){}
+TOKEN='';localStorage.removeItem('sw_portal_token');
   $('shell').classList.add('hidden');$('login').classList.remove('hidden');
   const e=$('li_err');if(e)e.textContent='Session expired, please log in again.';
 }
@@ -6376,6 +6498,7 @@ async function doLogin(){
     const d=await r.json().catch(()=>({}));
     if(!r.ok)throw new Error(d.error||'Login failed');
     TOKEN=d.token;localStorage.setItem('sw_portal_token',TOKEN);_sessionExpiredShown=false;
+    window.__swManualLogin=true;
     await enter();
   }catch(e){$('li_err').textContent=e.message;}
 }
@@ -6384,26 +6507,40 @@ async function enter(){
   profile=me.business;MY_BID=profile?profile.id:null;
   $('bizName').textContent=profile.name;
   $('bizMeta').textContent=(profile.type||'')+(profile.location?' · '+profile.location:'');
-  $('whoami').textContent='Logged in as '+me.username;
+  $('whoami').textContent=(me.actor&&me.actor.name&&me.actor.name!==me.username)
+    ? me.actor.name+' · '+(me.actor.role==='owner'?'Owner':me.actor.role)
+    : ((me.actor&&me.actor.role==='owner')?'Owner account · ServeWisely':'Team account · ServeWisely');
   $('login').classList.add('hidden');$('shell').classList.remove('hidden');
-  /* v31: login (manual or saved-session load) always lands on
-     Overview — never restore the last-visited page (it sent users
-     straight to Inbox after login). Navigation after login, inbox
-     keep-alive and selection-reset behaviour are unchanged. */
-  page='overview';current=null;window._restoredGuest=false;
-  try{localStorage.setItem('sw_portal_page','overview');}catch(_){}
-  document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page==='overview'));
-  $('pageTitle').textContent=TITLES.overview[0];$('pageSub').textContent=TITLES.overview[1];
-  if(stats&&profile)renderOverview();
-  else setHtml($('page'),
-    '<div class="card empty"><div class="big">◈</div>Loading overview…</div>');
+  /* v35 landing: explicit login -> Overview. New tab session
+     (closed tab/browser, came back) -> Overview. Refresh same tab
+     (sessionStorage alive flag) -> stay on current page. Inbox
+     keep-alive and selection-reset behaviour unchanged. */
+  var _alive=false;try{_alive=sessionStorage.getItem('sw_portal_alive')==='1';
+    sessionStorage.setItem('sw_portal_alive','1');}catch(_){}
+  var _target='overview';
+  if(!window.__swManualLogin&&_alive){
+    var _saved=null;try{_saved=localStorage.getItem('sw_portal_page');}catch(_){}
+    if(_saved&&(_saved==='billing'||TITLES[_saved]))_target=_saved;
+  }
+  window.__swManualLogin=false;
+  window.__swLanding=_target;
+  page=_target;current=null;window._restoredGuest=false;
+  try{localStorage.setItem('sw_portal_page',_target);}catch(_){}
+  document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===_target));
+  var _t=TITLES[_target]||['Billing & Plan','Your subscription, renewal date, payments and invoices'];
+  $('pageTitle').textContent=_t[0];$('pageSub').textContent=_t[1];
+  if(_target==='overview'&&stats&&profile)renderOverview();
+  else if(_target!=='billing')setHtml($('page'),
+    '<div class="card empty"><div class="big">◈</div>Loading…</div>');
   /* v24: never restore persisted search on login (invisible filter bug) */
   searchQ='';try{localStorage.removeItem('sw_portal_search');
     localStorage.removeItem('sw_portal_riskFilter');}catch(_){}
   const _se=$('search');if(_se)_se.value='';
   await loadAll();
+  if(_target!=='overview')show(_target);
 }
 function logout(silent){
+  try{sessionStorage.removeItem('sw_portal_alive');}catch(_){}
   if(TOKEN)fetch('/portal/api/logout',{method:'POST',
     headers:{'Authorization':'Bearer '+TOKEN}}).catch(()=>{});
   TOKEN='';localStorage.removeItem('sw_portal_token');
@@ -8061,15 +8198,17 @@ function crmApplyBrand(){
   const b=(typeof profile!=='undefined'&&profile)||null; if(!b)return;
   if(b.brand_color)document.documentElement.style.setProperty('--teal',b.brand_color);
   const head=document.querySelector('.bizhead');
-  if(head&&!head.querySelector('.crm-biz-logo')){
-    const wrap=document.createElement('div'); wrap.className='crm-biz-logo';
-    wrap.style.cssText='margin-bottom:9px';
-    wrap.innerHTML=b.logo?`<img src="${b.logo}" alt="" style="width:54px;height:54px;border-radius:14px;object-fit:cover;border:1px solid var(--line)">`
-      :crmBizAvatar(b,54);
-    head.insertBefore(wrap,head.firstChild);
-  }else if(head&&b.logo){
-    const img=head.querySelector('.crm-biz-logo img');
-    if(img&&img.src!==b.logo)img.src=b.logo;
+  if(head){
+    /* v34: initials/logo always derive from CURRENT business name —
+       rename (GrandPa Chef Restaurant -> GC) and logo add/remove
+       repaint live instead of keeping the seed initials (DR) forever. */
+    let wrap=head.querySelector('.crm-biz-logo');
+    if(!wrap){wrap=document.createElement('div');wrap.className='crm-biz-logo';
+      wrap.style.cssText='margin-bottom:9px';head.insertBefore(wrap,head.firstChild);}
+    const _sig=(b.logo||'')+'|'+(b.name||'')+'|'+(b.brand_color||'');
+    if(wrap.dataset.brandSig!==_sig){wrap.dataset.brandSig=_sig;
+      wrap.innerHTML=b.logo?`<img src="${b.logo}" alt="" style="width:54px;height:54px;border-radius:14px;object-fit:cover;border:1px solid var(--line)">`
+        :crmBizAvatar(b,54);}
   }
 }
 /* ---- inject CSS ---- */
@@ -8260,8 +8399,9 @@ function applyNavPerms(){
   const who=$('whoami');
   if(who&&ME&&ME.actor&&!who.dataset.teamDone){
     who.dataset.teamDone='1';
-    who.innerHTML=esc(ME.actor.name)+' · '+esc(ME.actor.role)+
-      '<br><span style="opacity:.75">@'+esc(ME.actor.username)+'</span>';
+    who.textContent=(ME.actor.name&&ME.actor.name!==ME.actor.username)
+      ? ME.actor.name+' · '+(ME.actor.role==='owner'?'Owner':ME.actor.role)
+      : ((ME.actor.role==='owner')?'Owner account · ServeWisely':'Team account · ServeWisely');
   }
 }
 
@@ -12457,15 +12597,19 @@ function applyIdentity(){
   var a=actor();
   var role=a?(a.role||'owner'):(IS_ADMIN?'admin':'owner');
   var uname=a?a.username:'';
-  var sig=[b.id,b.name,b.type,b.location,b.logo,role,uname].join('|');
+  var sig=[b.id,b.name,b.type,b.location,b.logo,b.owner_name||'',role,uname].join('|');
   if(sig===lastIdentSig)return;
   lastIdentSig=sig;
   var bn=$('bizName');if(bn)bn.textContent=b.name;
   var bm=$('bizMeta');if(bm)bm.textContent=(b.type||'')+(b.location?' · '+b.location:'');
   var who=$('whoami');
-  if(who){who.dataset.teamDone='1';
-    who.innerHTML=esc(b.name)+' · '+esc(role)+
-      (uname?'<br><span style="opacity:.75">@'+esc(uname)+'</span>':'');}
+  if(who&&!IS_ADMIN){who.dataset.teamDone='1';
+    var _on=(b.owner_name||'').trim();
+    var _an=a&&a.name&&a.name!==uname?a.name:'';
+    var _disp=_on||_an;
+    var _roleLbl=role==='owner'?'Owner':(role.charAt(0).toUpperCase()+role.slice(1));
+    who.textContent=_disp?(_disp+' · '+_roleLbl)
+      :((role==='owner'?'Owner account':'Team account')+' · ServeWisely');}
   document.title=b.name+' · ServeWisely '+(IS_ADMIN?'Admin':'Portal');
   var rt=$('replyText');
   if(rt)rt.placeholder='Reply as '+b.name+' on WhatsApp…';
@@ -12477,11 +12621,7 @@ function applyIdentity(){
   var ma=document.querySelector('#swMobileTop .sw-m-ava');
   if(ma){ma.innerHTML=b.logo?'<img alt="" src="'+esc(b.logo)+'">'
     :esc(b.name.trim().split(/\s+/).map(function(w){return w[0];}).slice(0,2).join('').toUpperCase());}
-  var foot=document.querySelector('.side-foot');
-  if(foot&&!IS_ADMIN){
-    var first=foot.childNodes[1];
-    if(first&&first.nodeType===3)first.textContent='AI assistant online · '+b.name;
-  }
+  /* v34: status line stays short — business name already in card above */
   window.__swIdentity={name:b.name,role:role,username:uname};
 }
 /* profile_changed arrives via existing SSE/poll loadAll -> profile state;
@@ -12743,6 +12883,232 @@ def billing_monthly_equiv(amount_fils, cycle, custom_days=30):
         return round(int(amount_fils or 0) / 12)
     return round(int(amount_fils or 0) * 30 / max(1, int(custom_days or 30)))
 
+
+# ------------------------------------------------------------ v35 entitlements
+# Real SaaS plan gating: a business gets exactly the features in its
+# plan. Trial/active/due-soon/past-due(grace) = features ON.
+# Expired(beyond grace)/suspended/cancelled/no-plan = premium features
+# OFF immediately; minimal access remains (login, Overview basic,
+# Inbox read-only, Billing to renew). Data is never deleted.
+FEATURE_CATALOG = [
+    ("ai_replies", "AI auto-replies", "AI answers guests on WhatsApp automatically"),
+    ("radar_alerts", "Service Rescue Radar", "Bad-review risk scoring, Radar alerts page and manager WhatsApp alerts"),
+    ("customers_crm", "Customers CRM", "Customer list, profiles and segments"),
+    ("team_members", "Team members", "Team logins with roles and permissions (seat limit applies)"),
+    ("chat_assignment", "Chat assignment", "Assign chats, status and priority workflow"),
+    ("attachments", "Attachments", "Send and receive photos, documents and videos"),
+    ("voice_notes", "Voice notes", "Record and send WhatsApp voice notes"),
+    ("quick_replies", "Quick replies", "One-tap reply templates in the inbox"),
+    ("templates", "WhatsApp templates", "Send approved template messages to start chats"),
+    ("search", "Global search", "Search guests, messages and issues"),
+    ("analytics_overview", "Advanced analytics", "Risk distribution and detailed overview analytics"),
+    ("export_import", "Export & import", "Export chats/customers and import customer lists"),
+    ("branding_logo", "Logo & branding", "Business logo and brand colour"),
+    ("internal_notes", "Internal notes", "Private team notes inside chats"),
+    ("guest_memory", "Guest memory", "Guest tags, VIP flags, notes and photo"),
+    ("billing_view", "Billing & invoices", "Plan, renewal, payments and invoices in the portal"),
+]
+FEATURE_KEYS = [k for k, _, _ in FEATURE_CATALOG]
+FEATURE_LABELS = {k: label for k, label, _ in FEATURE_CATALOG}
+PLAN_TIER_FEATURES = {
+    "starter": ["ai_replies", "radar_alerts", "customers_crm", "team_members",
+                "quick_replies", "billing_view"],
+    "growth": ["ai_replies", "radar_alerts", "customers_crm", "team_members",
+               "chat_assignment", "attachments", "voice_notes", "quick_replies",
+               "templates", "search", "internal_notes", "guest_memory",
+               "billing_view"],
+    "pro": list(FEATURE_KEYS),
+}
+PLAN_TIER_SEATS = {"starter": 2, "growth": 5, "pro": 999}
+ENTITLEMENT_ACTIVE_STATUSES = ("trial", "active", "due_soon", "past_due")
+_ENT_CACHE = {}
+
+def invalidate_entitlements(business_id=None):
+    if business_id is None:
+        _ENT_CACHE.clear()
+    else:
+        _ENT_CACHE.pop(int(business_id), None)
+
+def _plan_entitlements(plan_row):
+    """(feature key set, team_seats) for a plan row. Legacy custom plans
+    with entitlements never set (NULL) keep all features until edited."""
+    if not plan_row:
+        return set(), 0
+    d = dict(plan_row)
+    raw = d.get("entitlements")
+    if raw is None:
+        feats = set(FEATURE_KEYS)
+    else:
+        try:
+            feats = {k for k in json.loads(raw or "[]") if k in FEATURE_KEYS}
+        except Exception:
+            feats = set()
+    seats = d.get("team_seats")
+    try:
+        seats = int(seats) if seats is not None else 999
+    except Exception:
+        seats = 999
+    return feats, seats
+
+def entitlements_for_business(business_id):
+    """Effective entitlements right now. Cached <=5s; invalidated on any
+    billing/plan change so suspend/upgrade applies immediately."""
+    try:
+        bid = int(business_id)
+    except Exception:
+        bid = business_id
+    hit = _ENT_CACHE.get(bid)
+    if hit and time.time() - hit[0] < 5:
+        return hit[1]
+    with _db_lock, db() as conn:
+        billing_init(conn)
+        sub_row = current_sub_row(conn, bid)
+        sub = dict(sub_row) if sub_row else None
+        status, days = billing_status(sub) if sub else ("no_plan", None)
+        plan_row = None
+        if sub and sub.get("plan_id"):
+            plan_row = conn.execute("SELECT * FROM plans WHERE id=?",
+                                    (sub["plan_id"],)).fetchone()
+        plan_feats, seats = _plan_entitlements(plan_row)
+        seats_used = conn.execute(
+            "SELECT COUNT(*) c FROM team_members WHERE business_id=? AND is_active=1",
+            (bid,)).fetchone()["c"]
+        # lowest active plan that includes each feature (upgrade hint)
+        needed = {}
+        for pr in conn.execute(
+                "SELECT * FROM plans WHERE is_active=1 ORDER BY sort_order,id").fetchall():
+            pf, _ = _plan_entitlements(pr)
+            for k in pf:
+                needed.setdefault(k, pr["name"])
+    active = status in ENTITLEMENT_ACTIVE_STATUSES
+    read_only = not active
+    reasons = {
+        "no_plan": "No plan is assigned yet. Ask ServeWisely to assign a plan to unlock features.",
+        "expired": "Your subscription has expired. Renew to unlock your plan features again.",
+        "suspended": "Your subscription is suspended. Contact ServeWisely or renew to unlock features.",
+        "cancelled": "Your subscription is cancelled. Contact ServeWisely to restart and unlock features.",
+    }
+    catalog = []
+    features = {}
+    for key, label, desc in FEATURE_CATALOG:
+        included = key in plan_feats
+        # Billing stays reachable while read-only so the owner can renew.
+        effective = bool(active and included) or key == "billing_view"
+        features[key] = effective
+        catalog.append({"key": key, "label": label, "description": desc,
+                        "included": included, "effective": effective,
+                        "needed_plan": needed.get(key, "a higher plan")})
+    data = {
+        "business_id": bid, "status": status,
+        "status_label": BILLING_STATUS_LABELS.get(status, status),
+        "plan_id": sub.get("plan_id") if sub else None,
+        "plan_name": plan_row["name"] if plan_row else "No plan",
+        "cycle": sub.get("cycle") if sub else None,
+        "renewal_date": sub.get("renewal_date") if sub else None,
+        "days_remaining": days, "active": active, "read_only": read_only,
+        "reason": "" if active else reasons.get(status, ""),
+        "features": features,
+        "plan_features": {k: (k in plan_feats) for k in FEATURE_KEYS},
+        "catalog": catalog,
+        "limits": {"team_seats": seats if active else 0,
+                   "plan_team_seats": seats, "team_seats_used": seats_used,
+                   "team_seats_label": "Unlimited" if seats >= 999 else str(seats)},
+        "enforcement": ("Plan features are on during trial, active, due-soon and "
+                        "past-due grace. Expired, suspended, cancelled or no-plan "
+                        "businesses keep login, basic Overview, read-only Inbox and "
+                        "Billing; premium features lock until renewal/reactivation. "
+                        "Data is never deleted."),
+    }
+    _ENT_CACHE[bid] = (time.time(), data)
+    return data
+
+def has_feature(business_id, key):
+    try:
+        return bool(entitlements_for_business(business_id)["features"].get(key))
+    except Exception:
+        return False
+
+def feature_gate(business_id, key):
+    """None if allowed, else (403, obj) with feature_not_in_plan."""
+    ent = entitlements_for_business(business_id)
+    if ent["features"].get(key):
+        return None
+    label = FEATURE_LABELS.get(key, key)
+    if ent["read_only"]:
+        msg = (f"{label} is locked: {ent['reason']} "
+               f"Open Billing to renew or contact ServeWisely.")
+    else:
+        need = next((c["needed_plan"] for c in ent["catalog"]
+                     if c["key"] == key), "a higher plan")
+        msg = (f"{label} is not included in your {ent['plan_name']} plan. "
+               f"It is available on the {need} plan — request an upgrade in Billing.")
+    return 403, {"error": msg, "code": "feature_not_in_plan", "feature": key,
+                 "feature_label": label, "plan_name": ent["plan_name"],
+                 "status": ent["status"], "entitlements": ent}
+
+def read_only_gate(business_id, action="send messages"):
+    ent = entitlements_for_business(business_id)
+    if not ent["read_only"]:
+        return None
+    return 403, {"error": (f"Your account is read-only, so you cannot {action} right now. "
+                           f"{ent['reason']}"),
+                 "code": "subscription_read_only", "status": ent["status"],
+                 "plan_name": ent["plan_name"], "entitlements": ent}
+
+def publish_entitlements(business_id):
+    invalidate_entitlements(business_id)
+    try:
+        ent = entitlements_for_business(business_id)
+    except Exception:
+        ent = {}
+    publish("entitlements_changed", business_id,
+            {"business_id": business_id, "entitlements": ent})
+    publish("billing_updated", business_id, {"business_id": business_id})
+
+def portal_feature_for(path, method="GET", data=None):
+    """Map portal API path -> plan feature key (None = basic access:
+    login, Overview basic, Inbox read, Billing/renew, profile basics)."""
+    data = data or {}
+    if path.startswith("/portal/api/customers/export") or \
+            path.startswith("/portal/api/customers/import") or \
+            path == "/portal/api/thread/export":
+        return "export_import"
+    if path.startswith("/portal/api/customers"):
+        return "customers_crm"
+    if path.startswith("/portal/api/team"):
+        if path.endswith("/team/owner-profile"):
+            return None
+        if path.endswith("/team/auto-assign"):
+            return "chat_assignment"
+        return "team_members"
+    if path in ("/portal/api/chat/assign", "/portal/api/chat/status",
+                "/portal/api/chat/join"):
+        return "chat_assignment"
+    if path == "/portal/api/chat/note":
+        return "internal_notes"
+    if path.startswith("/portal/api/alerts"):
+        return "radar_alerts"
+    if path == "/portal/api/search":
+        return "search"
+    if path == "/portal/api/template-send":
+        return "templates"
+    if path == "/portal/api/guest/update":
+        return "guest_memory"
+    if path == "/portal/api/attachment":
+        mime = str(data.get("mime") or "").lower()
+        if data.get("voice") or mime.startswith("audio/"):
+            return "voice_notes"
+        return "attachments"
+    if path == "/portal/api/profile/update":
+        if "logo" in data or "brand_color" in data:
+            return "branding_logo"
+        if "quick_replies" in data:
+            return "quick_replies"
+        if data.get("ai_enabled"):
+            return "ai_replies"
+        return None
+    return None
+
 def billing_init(conn):
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS plans (
@@ -12783,6 +13149,20 @@ def billing_init(conn):
         CREATE INDEX IF NOT EXISTS idx_pay_biz ON payments(business_id,paid_date);
         CREATE INDEX IF NOT EXISTS idx_bev_biz ON billing_events(business_id,id);
     """)
+    _pcols = {r[1] for r in conn.execute("PRAGMA table_info(plans)").fetchall()}
+    if "entitlements" not in _pcols:
+        conn.execute("ALTER TABLE plans ADD COLUMN entitlements TEXT")
+    if "team_seats" not in _pcols:
+        conn.execute("ALTER TABLE plans ADD COLUMN team_seats INTEGER")
+    # v35: backfill entitlement tiers for the seeded example plans (only
+    # where never set). Unknown legacy custom plans keep NULL = all
+    # features until admin edits them in the feature matrix.
+    for _nm, _tier in (("Starter", "starter"), ("Growth", "growth"), ("Pro", "pro")):
+        _row = conn.execute("SELECT id,entitlements FROM plans WHERE name=?", (_nm,)).fetchone()
+        if _row and not _row["entitlements"]:
+            conn.execute("UPDATE plans SET entitlements=?,team_seats=? WHERE id=?",
+                         (json.dumps(PLAN_TIER_FEATURES[_tier]),
+                          PLAN_TIER_SEATS[_tier], _row["id"]))
     if conn.execute("SELECT COUNT(*) c FROM plans").fetchone()["c"] == 0:
         seed = [
             ("Starter", "Editable example plan — change prices/features any time.",
@@ -12797,14 +13177,19 @@ def billing_init(conn):
              199900, 539700, 1919000, 249900, 14, 3),
         ]
         for name, desc, feats, mo, q, y, setup, trial, sort in seed:
+            _tier = name.lower()
             conn.execute(
                 "INSERT INTO plans (name,description,features,monthly_fils,quarterly_fils,"
-                "yearly_fils,setup_fee_fils,trial_days,is_active,sort_order,created_at,updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,1,?,?,?)",
+                "yearly_fils,setup_fee_fils,trial_days,is_active,sort_order,created_at,updated_at,"
+                "entitlements,team_seats) "
+                "VALUES (?,?,?,?,?,?,?,?,1,?,?,?,?,?)",
                 (name, desc, json.dumps(feats), mo, q, y, setup, trial, sort,
-                 now_iso(), now_iso()))
+                 now_iso(), now_iso(),
+                 json.dumps(PLAN_TIER_FEATURES.get(_tier, [])),
+                 PLAN_TIER_SEATS.get(_tier, 2)))
     # Backfill: every existing business gets a current no-plan subscription so
-    # admin sees a clear "assign a plan" prompt. No-plan never blocks AI.
+    # admin sees a clear "assign a plan" prompt. v35: no-plan = read-only
+    # limited access until a plan is assigned.
     for b in conn.execute("SELECT id FROM businesses").fetchall():
         if not conn.execute(
                 "SELECT id FROM subscriptions WHERE business_id=? AND is_current=1",
@@ -12831,6 +13216,11 @@ def plan_view(row):
         d[k.replace("_fils", "")] = round(int(d.get(k) or 0) / 100, 2)
         d[k.replace("_fils", "_fmt")] = _bfmt(d.get(k))
     d["is_active"] = bool(d.get("is_active"))
+    _feats, _seats = _plan_entitlements(row)
+    d["entitlements"] = [k for k in FEATURE_KEYS if k in _feats]
+    d["entitlement_labels"] = [FEATURE_LABELS[k] for k in d["entitlements"]]
+    d["team_seats"] = _seats
+    d["team_seats_label"] = "Unlimited" if _seats >= 999 else str(_seats)
     return d
 
 def billing_status(sub, today=None):
@@ -12887,6 +13277,16 @@ def sub_view(conn, row, today=None):
         d.get("amount_fils"), d.get("cycle"), d.get("custom_days"))
     d["monthly_equiv_fmt"] = _bfmt(d["monthly_equiv_fils"])
     d["ai_blocked"] = status in ("expired", "suspended", "cancelled")
+    try:
+        _ent = entitlements_for_business(d.get("business_id"))
+        d["entitlements"] = _ent
+        d["features_on"] = [FEATURE_LABELS[k] for k in FEATURE_KEYS
+                            if _ent["features"].get(k)]
+        d["read_only"] = _ent["read_only"]
+    except Exception:
+        d["entitlements"] = None
+        d["features_on"] = []
+        d["read_only"] = d["ai_blocked"]
     d["cancel_at_period_end"] = bool(d.get("cancel_at_period_end"))
     renewal = _bdate(d.get("renewal_date"))
     start = _bdate(d.get("start_date"))
@@ -12905,16 +13305,11 @@ def current_sub_row(conn, business_id):
         "ORDER BY id DESC LIMIT 1", (business_id,)).fetchone()
 
 def billing_ai_blocked(business_id):
-    """Expired (beyond grace) / suspended / cancelled -> AI auto-reply off.
-    Manual inbox + Radar keep working; data is never deleted. No-plan and
-    past-due-within-grace never block."""
+    """v35: AI auto-reply only when the plan includes ai_replies AND the
+    subscription is trial/active/due-soon/past-due-grace. Expired,
+    suspended, cancelled and no-plan businesses get no AI replies."""
     try:
-        with _db_lock, db() as conn:
-            row = current_sub_row(conn, business_id)
-            if not row:
-                return False
-            status, _ = billing_status(dict(row))
-            return status in ("expired", "suspended", "cancelled")
+        return not has_feature(business_id, "ai_replies")
     except Exception:
         return False
 
@@ -12951,13 +13346,20 @@ def billing_for_business(business_id):
                          "owner_email": bd.get("owner_email") or "",
                          "manager_number": bd.get("manager_number") or ""},
             "subscription": sub, "plans": plans, "payments": payments,
+            "entitlements": entitlements_for_business(business_id),
+            "feature_catalog": [{"key": k, "label": l, "description": d}
+                                for k, l, d in FEATURE_CATALOG],
             "events": events, "requests": requests, "today": today.isoformat(),
             "currency": BILLING_CURRENCY,
             "contact": {"whatsapp": SERVE_WISELY_WHATSAPP, "email": SERVE_WISELY_EMAIL},
-            "enforcement": ("If a subscription expires beyond its grace period, AI "
-                            "auto-replies pause automatically. Manual inbox replies and "
-                            "Radar alerts keep working and no data is deleted. "
-                            "Renewing reactivates AI immediately.")}
+            "enforcement": ("Your plan features stay on during trial, active, due-soon "
+                            "and past-due grace. If the subscription expires beyond "
+                            "grace, is suspended or cancelled, premium features lock "
+                            "immediately: AI replies and Radar alerts pause, sending "
+                            "becomes read-only, and locked modules need renewal or an "
+                            "upgrade. Login, basic Overview, read-only Inbox and "
+                            "Billing always remain, and no data is deleted. Renewing "
+                            "or upgrading unlocks features immediately.")}
 
 def admin_billing():
     today = billing_today()
@@ -13023,6 +13425,8 @@ def admin_billing():
     for v in by_plan.values():
         v["mrr_fmt"] = _bfmt(v["mrr_fils"])
     return {"today": today.isoformat(), "currency": BILLING_CURRENCY,
+            "feature_catalog": [{"key": k, "label": l, "description": d}
+                                for k, l, d in FEATURE_CATALOG],
             "plans": plans, "businesses": sorted(businesses, key=_days),
             "payments": payments, "requests": requests, "events": events,
             "summary": {
@@ -13077,6 +13481,18 @@ def billing_admin_post(path, data):
             feats = data.get("features")
             if isinstance(feats, str):
                 feats = [x.strip() for x in feats.splitlines() if x.strip()]
+            ent_in = data.get("entitlements")
+            if ent_in is None:
+                ent_list = None  # legacy caller: keep existing / all for new
+            elif isinstance(ent_in, dict):
+                ent_list = [k for k in FEATURE_KEYS if ent_in.get(k)]
+            else:
+                ent_list = [k for k in FEATURE_KEYS if k in set(ent_in or [])]
+            seats_in = data.get("team_seats")
+            try:
+                seats_val = max(0, min(999, int(seats_in))) if seats_in not in (None, "") else None
+            except Exception:
+                seats_val = None
             vals = (name, str(data.get("description") or "")[:500],
                     json.dumps(list(feats or [])[:30]),
                     _bmoney(data.get("monthly")), _bmoney(data.get("quarterly")),
@@ -13086,20 +13502,42 @@ def billing_admin_post(path, data):
                     int(data.get("sort_order") or 0))
             pid = data.get("id")
             if pid:
+                old = conn.execute("SELECT * FROM plans WHERE id=?", (pid,)).fetchone()
+                if ent_list is None:
+                    ent_json = old["entitlements"] if old else None
+                else:
+                    ent_json = json.dumps(ent_list)
+                if seats_val is None:
+                    seats_val = old["team_seats"] if old else 999
                 conn.execute(
                     "UPDATE plans SET name=?,description=?,features=?,monthly_fils=?,"
                     "quarterly_fils=?,yearly_fils=?,setup_fee_fils=?,trial_days=?,"
-                    "is_active=?,sort_order=?,updated_at=? WHERE id=?",
-                    (*vals, now_iso(), pid))
+                    "is_active=?,sort_order=?,updated_at=?,entitlements=?,team_seats=? WHERE id=?",
+                    (*vals, now_iso(), ent_json, seats_val, pid))
             else:
                 cur = conn.execute(
                     "INSERT INTO plans (name,description,features,monthly_fils,quarterly_fils,"
-                    "yearly_fils,setup_fee_fils,trial_days,is_active,sort_order,created_at,updated_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (*vals, now_iso(), now_iso()))
+                    "yearly_fils,setup_fee_fils,trial_days,is_active,sort_order,created_at,updated_at,"
+                    "entitlements,team_seats) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (*vals, now_iso(), now_iso(),
+                     json.dumps(ent_list) if ent_list is not None else None,
+                     seats_val if seats_val is not None else 999))
                 pid = cur.lastrowid
-            _billing_event(conn, None, None, "plan_saved", f"Plan {name} saved")
+            _billing_event(conn, None, None, "plan_saved",
+                           f"Plan {name} saved · features: "
+                           f"{', '.join(ent_list) if ent_list is not None else 'unchanged'}"
+                           f" · seats {seats_val}")
             row = conn.execute("SELECT * FROM plans WHERE id=?", (pid,)).fetchone()
-            return 200, {"ok": True, "plan": plan_view(row)}
+            affected = [r["business_id"] for r in conn.execute(
+                "SELECT business_id FROM subscriptions WHERE plan_id=? AND is_current=1",
+                (pid,)).fetchall()]
+            conn.commit()
+            invalidate_entitlements()
+            for _bid in affected:
+                publish_entitlements(_bid)
+            return 200, {"ok": True, "plan": plan_view(row),
+                         "affected_businesses": affected}
         if path == "/admin/api/billing/plan/deactivate":
             conn.execute("UPDATE plans SET is_active=0,updated_at=? WHERE id=?",
                          (now_iso(), data.get("id")))
@@ -13148,8 +13586,8 @@ def billing_admin_post(path, data):
             _billing_event(conn, bid, cur.lastrowid, "subscription_assigned",
                            f"{plan['name'] if plan else 'No plan'} · {cycle} · "
                            f"{_bfmt(amount_fils)} · renewal {renewal.isoformat()}")
-            publish("billing_updated", bid, {"business_id": bid})
             conn.commit()
+            publish_entitlements(bid)
             return 200, {"ok": True, "billing": billing_for_business(bid)}
         if not sub_row:
             return 404, {"error": "subscription not found"}
@@ -13192,9 +13630,10 @@ def billing_admin_post(path, data):
             _billing_event(conn, bid, sub["id"], "payment_recorded",
                            f"{inv} · {_bfmt(amount_fils)} · {data.get('method') or 'bank_transfer'}"
                            + (f" · renewal extended to {period_end.isoformat()}" if extend and period_end else ""))
-            publish("billing_updated", bid, {"business_id": bid, "invoice": inv})
+            invalidate_entitlements(bid)
             pay = conn.execute("SELECT * FROM payments WHERE id=?", (cur.lastrowid,)).fetchone()
             conn.commit()
+            publish_entitlements(bid)
             return 200, {"ok": True, "payment": payment_view(pay),
                          "billing": billing_for_business(bid)}
         if path == "/admin/api/billing/action":
@@ -13212,7 +13651,7 @@ def billing_admin_post(path, data):
             elif action == "suspend":
                 conn.execute("UPDATE subscriptions SET status_override='suspended',updated_at=? WHERE id=?",
                              (now_iso(), sub["id"]))
-                detail = "Suspended by admin (AI auto-reply off, inbox accessible)"
+                detail = "Suspended by admin (features locked, read-only inbox + Billing)"
             elif action == "reactivate":
                 conn.execute("UPDATE subscriptions SET status_override='',"
                              "cancel_at_period_end=0,updated_at=? WHERE id=?",
@@ -13279,8 +13718,8 @@ def billing_admin_post(path, data):
             else:
                 return 400, {"error": "unknown billing action"}
             _billing_event(conn, bid, sub["id"], f"action_{action}", detail)
-            publish("billing_updated", bid, {"business_id": bid})
             conn.commit()
+            publish_entitlements(bid)
             return 200, {"ok": True, "detail": detail, "billing": billing_for_business(bid)}
         if path == "/admin/api/billing/request/resolve":
             rid = data.get("request_id")
@@ -13505,10 +13944,16 @@ function renderAdminBilling(){
     '<p style="color:var(--muted)">'+E(p.description)+'</p>'+
     '<p><b>'+E(p.monthly_fmt)+'</b>/month · <b>'+E(p.quarterly_fmt)+'</b>/quarter · <b>'+E(p.yearly_fmt)+'</b>/year<br>'+
     'Setup '+E(p.setup_fee_fmt)+' · Trial '+p.trial_days+' days</p>'+
-    '<ul>'+(p.features||[]).map(function(f){return '<li>'+E(f)+'</li>';}).join('')+'</ul></div>';}).join('');
+    '<p style="color:var(--muted)">👥 Team seats: <b>'+E(p.team_seats_label||p.team_seats)+'</b> · '+
+    (p.entitlements?p.entitlements.length:0)+' plan features</p>'+
+    '<ul>'+(p.entitlement_labels||p.features||[]).map(function(f){return '<li>'+E(f)+'</li>';}).join('')+'</ul></div>';}).join('');
   var rows=bizRows().map(function(b){var u=b.subscription;
     return '<tr><td><b>'+E(b.name)+'</b><div style="color:var(--muted)">'+E(b.location||'')+'</div></td>'+
-    '<td>'+E(u.plan_name)+'<div style="color:var(--muted)">'+E(u.cycle_label)+'</div></td>'+
+    '<td>'+E(u.plan_name)+'<div style="color:var(--muted)">'+E(u.cycle_label)+'</div>'+
+    '<div style="color:var(--muted);font-size:12px">'+(u.features_on?u.features_on.length:0)+' features on'+
+    (u.read_only?' · 🔒 read-only':'')+
+    (u.entitlements?' · seats '+u.entitlements.limits.team_seats_used+'/'+E(u.entitlements.limits.team_seats_label):'')+
+    '</div></td>'+
     '<td><b>'+E(u.amount_fmt)+'</b><div style="color:var(--muted)">'+E(u.monthly_equiv_fmt)+'/mo equiv.</div></td>'+
     '<td>'+E(u.start_date||'—')+'</td><td><b>'+E(u.renewal_date||'—')+'</b><div>'+daysTxt(u)+'</div></td>'+
     '<td>'+badge(u)+(u.cancel_at_period_end?'<div style="color:#fbbf24">cancels at period end</div>':'')+'</td>'+
@@ -13531,7 +13976,7 @@ function renderAdminBilling(){
     '<td><button class="btn ghost sm" onclick="__swBill.invoice('+p.id+')">Invoice</button></td></tr>';}).join('')
     ||'<tr><td colspan="7"><div class="empty">No payments recorded yet. Record the first payment from a business row above.</div></td></tr>';
   host.innerHTML=
-    (s.no_plan?'<div class="sw-bill-banner">⚠ '+s.no_plan+' business(es) have <b>no plan assigned</b> yet. Assign a plan below to start their subscription and renewal tracking. AI keeps running until a plan is assigned.</div>':'')+
+    (s.no_plan?'<div class="sw-bill-banner">⚠ '+s.no_plan+' business(es) have <b>no plan assigned</b> yet. Assign a plan below to unlock their features — until then they have read-only limited access (login, basic Overview, read-only Inbox, Billing).</div>':'')+
     (s.expiring_7?'<div class="sw-bill-banner">⏰ <b>'+s.expiring_7+' subscription(s) renew within 7 days.</b> Send reminders from the business rows below.</div>':'')+
     '<div class="kpis">'+
     '<div class="kpi"><div class="label">MRR (monthly recurring)</div><div class="value" style="font-size:24px">'+E(s.mrr_fmt)+'</div><div class="delta">quarterly/yearly normalized</div></div>'+
@@ -13561,7 +14006,7 @@ function renderAdminBilling(){
     '<div class="card sw-bill-table"><table><tr><th>Business</th><th>Plan</th><th>Amount</th><th>Start</th><th>Renewal</th><th>Status</th><th>Actions</th></tr>'+rows+'</table></div>'+
     '<h3 style="margin:20px 0 10px">Recent payments & invoices</h3>'+
     '<div class="card sw-bill-table"><table><tr><th>Invoice</th><th>Business</th><th>Paid</th><th>Amount</th><th>Method</th><th>Period</th><th></th></tr>'+pays+'</table></div>'+
-    '<p style="color:var(--muted)">Payments are recorded manually after you receive them (bank transfer, cash, card, or your own payment link). ServeWisely does not process cards itself. Expired beyond grace = AI auto-reply pauses; manual inbox and Radar keep working.</p>';
+    '<p style="color:var(--muted)">Payments are recorded manually after you receive them (bank transfer, cash, card, or your own payment link). ServeWisely does not process cards itself. Expired beyond grace / suspended / cancelled = plan features lock immediately (AI and Radar pause, sending read-only); login, basic Overview, read-only Inbox and Billing remain, and renewing unlocks everything.</p>';
 }
 function decorateBusinesses(){
   if(!IS_ADMIN||!BDATA)return;
@@ -13589,7 +14034,18 @@ function editPlan(id){
   modal('<h3>'+(id?'Edit plan':'Add plan')+'</h3>'+
   '<label>Plan name</label><input id="bp_name" value="'+E(p.name)+'" placeholder="Starter / Growth / Pro">'+
   '<label>Description</label><input id="bp_desc" value="'+E(p.description)+'">'+
-  '<label>Features (one per line)</label><textarea id="bp_feats" rows="4">'+E((p.features||[]).join('\n'))+'</textarea>'+
+  '<label>Features (one per line, shown to customers)</label><textarea id="bp_feats" rows="3">'+E((p.features||[]).join('\n'))+'</textarea>'+
+  '<label>Plan feature access — tick exactly what this plan unlocks</label>'+
+  '<div id="bp_ent" style="display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;margin:6px 0 4px">'+
+  (BDATA.feature_catalog||[]).map(function(f){
+    var on=(p.entitlements||[]).indexOf(f.key)>=0;
+    return '<label style="display:flex;gap:8px;align-items:flex-start;margin:0;font-size:13.5px;color:inherit">'+
+      '<input type="checkbox" data-ent="'+E(f.key)+'"'+(on?' checked':'')+
+      ' style="width:auto;margin-top:3px"><span><b>'+E(f.label)+'</b><br>'+
+      '<span style="color:var(--muted);font-size:12px">'+E(f.description)+'</span></span></label>';
+  }).join('')+'</div>'+
+  '<label>Team seats included (999 = unlimited)</label>'+
+  '<input id="bp_seats" type="number" min="0" max="999" value="'+(p.team_seats==null?2:p.team_seats)+'">'+
   '<div class="sw-bill-2"><div><label>Monthly (AED)</label><input id="bp_mo" type="number" min="0" step="0.01" value="'+p.monthly+'"></div>'+
   '<div><label>Quarterly (AED)</label><input id="bp_q" type="number" min="0" step="0.01" value="'+p.quarterly+'"></div>'+
   '<div><label>Yearly (AED)</label><input id="bp_y" type="number" min="0" step="0.01" value="'+p.yearly+'"></div>'+
@@ -13600,8 +14056,11 @@ function editPlan(id){
   '<button class="btn ghost" onclick="__swBill.closeModal()">Cancel</button></div>');
 }
 async function savePlan(id){
-  try{await post('/admin/api/billing/plan/save',{id:id||null,name:val('bp_name'),
-    description:val('bp_desc'),features:val('bp_feats'),monthly:num('bp_mo'),
+  var _ent=[];document.querySelectorAll('#bp_ent input[data-ent]').forEach(function(c){
+      if(c.checked)_ent.push(c.dataset.ent);});
+    try{await post('/admin/api/billing/plan/save',{id:id||null,name:val('bp_name'),
+    description:val('bp_desc'),features:val('bp_feats'),entitlements:_ent,
+    team_seats:parseInt(val('bp_seats')||'0',10),monthly:num('bp_mo'),
     quarterly:num('bp_q'),yearly:num('bp_y'),setup_fee:num('bp_setup'),
     trial_days:parseInt(val('bp_trial')||'0',10),is_active:val('bp_active')==='1'});
     closeModal();toast('Plan saved');loadAdminBilling();}
@@ -13663,7 +14122,7 @@ async function savePay(id){
 async function act(id,action){
   var data={business_id:id,action:action};
   if(action==='extend'){var d=prompt('Extend renewal by how many days?','30');if(!d)return;data.days=parseInt(d,10);}
-  if(action==='suspend'&&!confirm('Suspend? AI auto-replies will pause. Manual inbox stays accessible.'))return;
+  if(action==='suspend'&&!confirm('Suspend? Plan features will lock immediately (AI/Radar pause, sending read-only). Login, read-only Inbox and Billing stay accessible.'))return;
   if(action==='cancel'){data.immediate=confirm('Cancel immediately?\n\nOK = cancel now (AI off).\nCancel = cancel at period end.');}
   try{var r=await post('/admin/api/billing/action',data);toast(r.detail||'Done');loadAdminBilling();}
   catch(e){toast(e.message,true);}
@@ -13719,7 +14178,7 @@ function bannerFor(u){
   else if(u.status==='expired'){bad=true;msg='🔴 Your subscription has expired and <b>AI auto-replies are paused</b>. Manual inbox replies and Radar alerts still work, and your data is safe. Renew to reactivate AI immediately.';}
   else if(u.status==='suspended'){bad=true;msg='🔴 Your subscription is suspended and AI auto-replies are paused. Manual inbox still works. Please contact ServeWisely.';}
   else if(u.status==='cancelled'){bad=true;msg='Your subscription is cancelled. AI auto-replies are off; your data and manual inbox remain available. Contact ServeWisely to restart.';}
-  else if(u.status==='no_plan')msg='Your plan setup is pending with ServeWisely. AI keeps running meanwhile.';
+  else if(u.status==='no_plan')msg='Your plan setup is pending with ServeWisely. Features unlock as soon as a plan is assigned — meanwhile you have read-only access.';
   if(!msg)return '';
   return '<div class="sw-bill-banner'+(bad?' bad':'')+'" id="swBillBanner">'+msg+
     ' <a href="#" onclick="show(\'billing\');return false">View billing →</a></div>';
@@ -13754,7 +14213,13 @@ function renderPortalBilling(){
     :'<a class="btn" target="_blank" rel="noopener" href="https://wa.me/'+E(BDATA.contact.whatsapp)+'?text='+
       encodeURIComponent('Hello ServeWisely, we are '+b.name+'. We would like to renew our '+u.plan_name+' plan ('+u.amount_fmt+'). Please share payment details.')+
       '">💬 Renew on WhatsApp</a>';
-  var feats=u.plan?(u.plan.features||[]).map(function(f){return '<li>'+E(f)+'</li>';}).join(''):'';
+  var _ent=BDATA.entitlements||{};
+  var feats=(_ent.catalog||[]).map(function(f){
+    return '<li style="'+(f.effective?'':'color:var(--muted)')+'">'+
+      (f.effective?'✅ ':'🔒 ')+E(f.label)+
+      (f.effective?'':' — available on the '+E(f.needed_plan)+' plan')+'</li>';}).join('');
+  var _seats=_ent.limits?('<p>👥 Team seats: <b>'+_ent.limits.team_seats_used+' / '+
+    E(_ent.limits.team_seats_label)+'</b> used</p>'):'';
   var pays=(BDATA.payments||[]).map(function(p){
     return '<tr><td><b>'+E(p.invoice_number)+'</b></td><td>'+E(p.paid_date)+'</td><td><b>'+E(p.amount_fmt)+'</b></td>'+
     '<td>'+E(String(p.method||'').replace(/_/g,' '))+'</td><td>'+E(p.period_start||'—')+' → '+E(p.period_end||'—')+'</td>'+
@@ -13775,7 +14240,7 @@ function renderPortalBilling(){
     '<div class="sw-bill-progress"><i style="width:'+(u.period_progress||0)+'%"></i></div>'+
     '<div class="row" style="gap:10px;flex-wrap:wrap;margin-top:12px">'+payBtn+
     '<a class="btn ghost" href="mailto:'+E(BDATA.contact.email)+'?subject='+encodeURIComponent('ServeWisely renewal — '+b.name)+'">✉ Email ServeWisely</a></div>'+
-    (feats?'<h4>Your plan includes</h4><ul>'+feats+'</ul>':'')+
+    (feats?'<h4>Your plan features</h4>'+_seats+'<ul>'+feats+'</ul>':'')+
     '<p style="color:var(--muted)">'+E(BDATA.enforcement)+'</p></div>'+
     '<div class="card"><h3>Change / upgrade plan</h3>'+
     '<div class="sw-bill-2"><div><label>Choose plan</label><select id="req_plan">'+planOpts+'</select></div>'+
@@ -13800,7 +14265,7 @@ async function requestPlan(){
 
 /* ---------------- wiring ---------------- */
 function ensureNav(){ensureAdminNav();ensurePortalNav();
-  var b=$('swVersionBadge');if(b)b.textContent='ServeWisely v33 · billing & renewals';}
+  var b=$('swVersionBadge');if(b)b.textContent='ServeWisely v35 · plan features';}
 try{
   var _show33=show;
   show=function(p){
@@ -13824,7 +14289,7 @@ setInterval(function(){
 ensureNav();
 try{new MutationObserver(function(){ensureNav();}).observe(document.body,{childList:true});}catch(_){}
 setTimeout(function(){ensureNav();if(!IS_ADMIN)loadPortalBilling(false);},1200);
-window.__swBill={version:'33.0',closeModal:closeModal,editPlan:editPlan,savePlan:savePlan,
+window.__swBill={version:'35.0',closeModal:closeModal,editPlan:editPlan,savePlan:savePlan,
   editSub:editSub,saveSub:saveSub,recordPay:recordPay,savePay:savePay,act:act,
   reminder:reminder,sendReminder:sendReminder,resolveReq:resolveReq,invoice:showInvoice,
   requestPlan:requestPlan,
@@ -13838,7 +14303,311 @@ ADMIN_HTML = ADMIN_HTML.replace("</body>", V33_OVERLAY + "</body>")
 PORTAL_HTML = PORTAL_HTML.replace("</body>", V33_OVERLAY + "</body>")
 
 
+
+# ------------------------------------------------------------ v34 sidebar identity polish
+V34_OVERLAY = """
+<style>
+/* ===== v34 clean sidebar identity ===== */
+.side-foot{padding:14px 10px 12px}
+.sw-foot-status{display:flex;align-items:center;gap:8px;font-size:13px;
+  font-weight:700;color:var(--text,#e8eefc);line-height:1.35}
+.sw-foot-status .dot{flex:none;margin:0}
+.sw-foot-role{font-size:12px;color:var(--muted,#93a4c4);margin:3px 0 12px 17px;
+  line-height:1.4;overflow-wrap:anywhere}
+.sw-foot-logout{margin-left:17px}
+</style>
+<script>
+/* ===== ServeWisely v34: clean sidebar identity, live initials =====
+   Bottom block, no repetition, no @username handle:
+     ● AI assistant online
+       Owner account · ServeWisely        (or "Usama · Owner" if set)
+     [Log out]
+   Business name lives once, in the card above. Username stays only in
+   Password / My Profile where it is functionally needed. */
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s==null?'':s).replace(/[&<>\"']/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function initials(name){
+  var words=String(name||'').trim().split(/\\s+/).filter(function(w){
+    return /[A-Za-z0-9]/.test(w);});
+  if(!words.length)return '?';
+  return words.slice(0,2).map(function(w){
+    return w.replace(/[^A-Za-z0-9]/g,'').charAt(0).toUpperCase();}).join('')||'?';
+}
+function roleLine(){
+  if(IS_ADMIN)return 'Super admin · ServeWisely';
+  var a=null;try{a=(window.__swMe&&__swMe.actor)||null;}catch(_){}
+  var prof=null;try{prof=(typeof profile!=='undefined')?profile:null;}catch(_){}
+  var role=(a&&a.role)||'owner';
+  var ownerName=prof&&(prof.owner_name||'').trim();
+  var actorName=(a&&a.name&&a.name!==a.username)?a.name:'';
+  var disp=(role==='owner'&&ownerName)?ownerName:actorName;
+  var lbl=role==='owner'?'Owner':(role.charAt(0).toUpperCase()+role.slice(1));
+  return disp?(disp+' · '+lbl)
+    :((role==='owner'?'Owner account':'Team account')+' · ServeWisely');
+}
+var lastSig='';
+function paint(){
+  var foot=document.querySelector('.side-foot');
+  var prof=null;try{prof=(typeof profile!=='undefined')?profile:null;}catch(_){}
+  var bizName=(!IS_ADMIN&&prof&&prof.name)||'';
+  var logo=(!IS_ADMIN&&prof&&prof.logo)||'';
+  var sig=[IS_ADMIN?'admin':'portal',roleLine(),bizName,logo,
+    prof?(prof.owner_name||''):''].join('|');
+  var badge=$('swVersionBadge');
+  if(badge&&badge.textContent!=='ServeWisely v35 · plan features')
+    badge.textContent='ServeWisely v35 · plan features';
+  if(sig===lastSig&&foot&&foot.querySelector('.sw-foot-role'))return;
+  lastSig=sig;
+  if(foot){
+    var status=foot.querySelector('.sw-foot-status');
+    if(!status){
+      /* upgrade any legacy side-foot markup in place, keep logout btn */
+      var btn=foot.querySelector('button');
+      foot.innerHTML='<div class="sw-foot-status"><span class="dot"></span><span>'+
+        (IS_ADMIN?'<span id="liveStatus">Live · real-time</span>':'AI assistant online')+
+        '</span></div><div class="sw-foot-role" id="whoami"></div>';
+      if(btn){btn.classList.add('sw-foot-logout');foot.appendChild(btn);}
+      status=foot.querySelector('.sw-foot-status');
+    }
+    if(!IS_ADMIN){
+      var st=status.querySelector('span:last-child');
+      if(st&&st.textContent!=='AI assistant online')st.textContent='AI assistant online';
+    }
+    var who=$('whoami');
+    if(who){who.classList.add('sw-foot-role');
+      var line=roleLine();
+      if(who.textContent!==line)who.textContent=line;}
+  }
+  /* business-card avatar: logo overrides, else initials from CURRENT name */
+  if(!IS_ADMIN&&bizName){
+    var head=document.querySelector('.bizhead');
+    if(head){
+      var wrap=head.querySelector('.crm-biz-logo');
+      if(!wrap){wrap=document.createElement('div');wrap.className='crm-biz-logo';
+        wrap.style.cssText='margin-bottom:9px';head.insertBefore(wrap,head.firstChild);}
+      var bsig=logo+'|'+bizName+'|'+((prof&&prof.brand_color)||'');
+      if(wrap.dataset.brandSig!==bsig){
+        wrap.dataset.brandSig=bsig;
+        var col=(prof&&prof.brand_color)||'#14d3a2';
+        wrap.innerHTML=logo
+          ?'<img src="'+esc(logo)+'" alt="" style="width:54px;height:54px;border-radius:14px;object-fit:cover;border:1px solid var(--line)">'
+          :'<span style="display:inline-flex;width:54px;height:54px;border-radius:14px;background:'+
+            esc(col)+';color:#04241b;font-weight:850;font-size:19px;align-items:center;'+
+            'justify-content:center;vertical-align:middle;margin-right:9px">'+
+            esc(initials(bizName))+'</span>';
+      }
+    }
+    var bn=$('bizName');if(bn&&bn.textContent!==bizName)bn.textContent=bizName;
+  }
+}
+setInterval(paint,1000);paint();
+try{new MutationObserver(function(){paint();}).observe(document.body,{childList:true});}catch(_){}
+window.__swV34={version:'35.0',paint:paint,initials:initials,roleLine:roleLine};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V34_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V34_OVERLAY + "</body>")
+
+
+# ------------------------------------------------------------ v35 entitlements UI
+V35_OVERLAY = r"""<style>
+/* ===== v35 plan feature locks ===== */
+.sw-ent-locked{opacity:.55!important}
+.sw-ent-lock{display:inline-block;margin-left:6px;font-size:12px}
+nav button.sw-ent-locked{opacity:.65}
+#swEntBanner{border-radius:14px;padding:13px 16px;margin:0 0 14px;font-size:14px;
+  line-height:1.5;border:1px solid #7f1d2d;background:#2b1118;color:#fecdd3}
+#swEntBanner a{color:inherit;font-weight:800}
+.sw-ent-check{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px}
+@media(max-width:560px){.sw-ent-check{grid-template-columns:1fr}}
+</style>
+<script>
+/* ===== ServeWisely v35: plan feature entitlements (portal locks) =====
+   Server is authoritative (403 feature_not_in_plan); this layer paints
+   🔒 locks live and explains upgrades. Polls entitlements every 4s so
+   suspend / cancel / upgrade / payment unlocks without re-login. */
+(function(){
+'use strict';
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var ENT=null,lastSig='',firstLoad=true;
+var PAGE_FEATURE={customers:'customers_crm',alerts:'radar_alerts',team:'team_members'};
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function locked(key){return !!(ENT&&ENT.features&&!ENT.features[key]);}
+function catOf(key){return ((ENT&&ENT.catalog)||[]).filter(function(c){
+  return c.key===key;})[0]||{label:key,needed_plan:'a higher plan'};}
+function closeModal(){var m=$('swEntModal');if(m)m.remove();}
+function upgradeModal(key){
+  if(IS_ADMIN||!ENT)return;
+  var c=catOf(key);closeModal();
+  var m=document.createElement('div');m.className='sw-bill-modal';m.id='swEntModal';
+  var why=ENT.read_only
+    ? esc(ENT.reason||'Your subscription is not active.')
+    : 'It is available on the <b>'+esc(c.needed_plan)+'</b> plan. Your current plan is <b>'+
+      esc(ENT.plan_name)+'</b>.';
+  m.innerHTML='<div class="sw-bill-sheet"><h3>🔒 '+esc(c.label)+'</h3>'+
+    '<p>'+esc(c.description||'')+'</p><p>'+why+'</p>'+
+    '<p style="color:var(--muted)">Your data is safe. Renewing or upgrading unlocks '+
+    'features immediately — no need to log in again.</p>'+
+    '<div class="row" style="gap:10px;flex-wrap:wrap;margin-top:14px">'+
+    '<button class="btn" id="swEntGoBilling">💳 View Billing / Renew</button>'+
+    '<button class="btn ghost" id="swEntClose">Close</button></div></div>';
+  m.addEventListener('click',function(e){if(e.target===m)closeModal();});
+  document.body.appendChild(m);
+  $('swEntClose').onclick=closeModal;
+  $('swEntGoBilling').onclick=function(){closeModal();show('billing');};
+}
+function tag(el,key){
+  if(!el||!key)return;
+  if(el.dataset.entFeature!==key)el.dataset.entFeature=key;
+  var isLocked=locked(key);
+  el.classList.toggle('sw-ent-locked',isLocked);
+  if(isLocked)el.setAttribute('aria-disabled','true');
+  else el.removeAttribute('aria-disabled');
+  if(el.tagName==='BUTTON'||el.getAttribute('role')==='button'){
+    var lock=el.querySelector('.sw-ent-lock');
+    if(isLocked&&!lock){
+      lock=document.createElement('span');lock.className='sw-ent-lock';
+      lock.textContent='🔒';el.appendChild(lock);
+    }else if(!isLocked&&lock){lock.remove();}
+  }
+}
+function paint(){
+  var badge=$('swVersionBadge');
+  if(badge&&badge.textContent!=='ServeWisely v35 · plan features')
+    badge.textContent='ServeWisely v35 · plan features';
+  if(IS_ADMIN||!ENT)return;
+  /* nav locks (sidebar + mobile bottom nav + More sheet) */
+  document.querySelectorAll('#nav button[data-page]').forEach(function(b){
+    var f=PAGE_FEATURE[b.dataset.page];if(f)tag(b,f);});
+  document.querySelectorAll('#swBottomNav button,#swMoreSheet button').forEach(function(b){
+    var pg=b.dataset.page||b.dataset.more||'';
+    var f=PAGE_FEATURE[pg];if(f)tag(b,f);});
+  /* composer controls */
+  document.querySelectorAll('#threadCard button').forEach(function(b){
+    var t=(b.textContent||'').trim();
+    if(t.indexOf('📎')===0)tag(b,'attachments');
+    if(b.id==='swVoiceBtn'||t==='🎤')tag(b,'voice_notes');
+  });
+  document.querySelectorAll('#threadCard .quick').forEach(function(el){
+    tag(el,'quick_replies');});
+  var search=$('search');if(search)tag(search,'search');
+  document.querySelectorAll('button,a').forEach(function(b){
+    var t=(b.textContent||'').trim().toLowerCase();
+    if(/export|import/.test(t)&&/customer|chat|csv|json/.test(t))tag(b,'export_import');
+    else if(t.indexOf('internal note')>=0)tag(b,'internal_notes');
+    else if(t.indexOf('template')>=0&&/send|whatsapp/.test(t))tag(b,'templates');
+  });
+  var assign=$('assignSlot');if(assign)tag(assign,'chat_assignment');
+  ['gp_tags','gp_vip','gp_notes'].forEach(function(id){
+    var el=$(id);if(el)tag(el,'guest_memory');});
+  document.querySelectorAll('input[type="file"]').forEach(function(el){
+    var ctx=((el.id||'')+' '+(el.name||'')).toLowerCase();
+    if(ctx.indexOf('logo')>=0)tag(el,'branding_logo');});
+  /* read-only composer */
+  var box=$('replyText');
+  if(box){
+    if(ENT.read_only){
+      if(!box.dataset.entRo){box.dataset.entRo='1';
+        box.dataset.entPlaceholder=box.placeholder||'';}
+      box.readOnly=true;
+      box.placeholder='🔒 Read-only — renew in Billing to reply to guests';
+    }else if(box.dataset.entRo){
+      delete box.dataset.entRo;box.readOnly=false;
+      box.placeholder=box.dataset.entPlaceholder||box.placeholder;
+    }
+  }
+  /* read-only banner */
+  var main=document.querySelector('main');
+  var old=$('swEntBanner');
+  if(ENT.read_only&&main){
+    var html='🔒 <b>Read-only mode.</b> '+esc(ENT.reason||'')+
+      ' Login, basic Overview, read-only Inbox and Billing remain available. '+
+      '<a href="#" id="swEntBannerLink">Renew / view Billing →</a>';
+    if(!old){
+      old=document.createElement('div');old.id='swEntBanner';
+      var top=main.querySelector('.topbar');
+      if(top&&top.nextSibling)main.insertBefore(old,top.nextSibling);
+      else main.insertBefore(old,main.firstChild);
+    }
+    if(old.innerHTML!==html){old.innerHTML=html;
+      var link=$('swEntBannerLink');
+      if(link)link.onclick=function(e){e.preventDefault();show('billing');};}
+  }else if(old){old.remove();}
+  /* if current page just locked live, move to Overview */
+  try{
+    var cur=(typeof page!=='undefined')?page:null;
+    if(cur&&PAGE_FEATURE[cur]&&locked(PAGE_FEATURE[cur])){
+      toast('🔒 '+catOf(PAGE_FEATURE[cur]).label+' locked on your '+
+            ENT.plan_name+' plan',true);
+      show('overview');
+    }
+  }catch(_){}
+}
+async function refresh(){
+  if(IS_ADMIN)return;
+  var shell=$('shell');
+  if(!shell||shell.classList.contains('hidden'))return;
+  try{
+    var ent=await api('/portal/api/entitlements');
+    var sig=JSON.stringify([ent.status,ent.plan_name,ent.features,
+      ent.limits&&ent.limits.team_seats]);
+    var changed=sig!==lastSig;
+    ENT=ent;window.__swEnt=ent;
+    if(changed){
+      if(!firstLoad){
+        toast(ent.read_only
+          ? '🔒 Plan features locked ('+ent.status_label+') — see Billing'
+          : '✅ Plan updated: '+ent.plan_name+' features are live');
+      }
+      lastSig=sig;firstLoad=false;
+    }
+    paint();
+  }catch(_){/* billing poll / next tick retries */}
+}
+/* locked clicks explain instead of acting */
+document.addEventListener('click',function(e){
+  if(IS_ADMIN||!ENT)return;
+  var el=e.target.closest?e.target.closest('[data-ent-feature]'):null;
+  if(!el)return;
+  var key=el.dataset.entFeature;
+  if(locked(key)){
+    e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
+    upgradeModal(key);
+  }
+},true);
+/* programmatic navigation to locked pages */
+try{
+  var _show35=show;
+  show=function(p){
+    if(!IS_ADMIN&&ENT&&PAGE_FEATURE[p]&&locked(PAGE_FEATURE[p])){
+      upgradeModal(PAGE_FEATURE[p]);
+      return _show35('overview');
+    }
+    var r=_show35(p);
+    setTimeout(paint,60);
+    return r;
+  };
+}catch(e){console.error('[ServeWisely v35] show wrap',e);}
+setInterval(function(){refresh();paint();},4000);
+setTimeout(refresh,900);
+try{new MutationObserver(function(){paint();}).observe(document.body,{childList:true});}catch(_){}
+window.__swV35={version:'35.0',refresh:refresh,paint:paint,
+  entitlements:function(){return ENT;},locked:locked,upgrade:upgradeModal};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V35_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V35_OVERLAY + "</body>")
+
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v33 (billing & renewals) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v35 (plan feature entitlements) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
