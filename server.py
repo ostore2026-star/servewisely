@@ -18293,7 +18293,7 @@ function tabsHtml(){
   return '<div class="sw-pos-tabs sw44-main-tabs" id="sw44Tabs" role="tablist">'+
     POS_TABS.map(function(t){
     return '<button type="button" role="tab" data-pos-tab="'+t[0]+'" class="'+
-      (TAB===t[0]?'active':'')+'" onclick="__sw44.tab(\''+t[0]+'\')">'+t[1]+'</button>';
+      (TAB===t[0]?'active':'')+'" onclick="__sw44.tab(\''+t[0]+'\',event)">'+t[1]+'</button>';
   }).join('')+'</div>';
 }
 function render(){
@@ -18534,14 +18534,18 @@ function viewOrders(){
   var open=(S.orders||[]).map(function(o){
     var due=o.due_fils!=null?o.due_fils:Math.max(0,(o.total_fils||0)-(o.paid_fils||0));
     var typeIcon={dine_in:'🍽',takeaway:'🛍',delivery:'🛵'}[o.order_type]||'🧾';
-    return '<button type="button" class="sw47-open-card" data-open-order="'+o.id+'" '+
+    var sel=!!(CART&&CART.id===o.id);
+    return '<button type="button" class="sw47-open-card'+(sel?' sw78-selected':'')+
+      '" data-open-order="'+o.id+'" aria-pressed="'+(sel?'true':'false')+'" '+
+      'title="Tap to load this order in the cart" '+
       'onclick="__swPos.openOrderById('+o.id+')">'+
       '<span class="sw47-open-top"><b>'+typeIcon+' '+E(o.token_code||o.order_label)+'</b>'+
       kitchenTag(o)+'</span>'+
       '<span class="sw47-open-sub">'+E(o.table_name||o.guest_name||
-        o.order_type.replace('_',' '))+' · ⏱ '+ageLabel(o)+'</span>'+
+        o.order_type.replace('_',' '))+' · '+(o.items_count||0)+' item(s) · ⏱ '+ageLabel(o)+'</span>'+
       '<span class="sw47-open-due">Due <b>'+money(due)+'</b>'+
-      '<small> / '+E(o.total_fmt)+'</small></span></button>';
+      '<small> / Total '+E(o.total_fmt)+'</small></span>'+
+      (sel?'<span class="sw78-sel-lbl">● Open in cart</span>':'')+'</button>';
   }).join('');
   var cats='<button class="'+(CAT==='all'?'active':'')+'" onclick="__swPos.cat(\'all\')">All</button>'+
     (S.categories||[]).map(function(c){
@@ -18566,9 +18570,14 @@ function viewOrders(){
     'Open the day before taking orders. <button class="btn sm" '+
     'onclick="__sw44.tab(\'day\')">Open day</button></div>';
   return dayWarn+
-    (open?'<div class="sw47-open-strip"><div class="sw47-open-head">'+
-      '<h3>🔴 Open orders</h3><span>'+(S.orders||[]).length+' live · tap to load</span></div>'+
-      '<div class="sw47-open-row">'+open+'</div></div>':'')+
+    '<div class="sw47-open-strip"><div class="sw47-open-head">'+
+    '<h3>🔴 Open orders</h3><span>'+(S.orders||[]).length+
+    ' live · tap an order to load it in the cart</span>'+
+    '<button type="button" class="btn sm sw78-newbtn" '+
+    'onclick="__swPos.newOrder()">+ New order</button></div>'+
+    (open?'<div class="sw47-open-row">'+open+'</div>':
+      '<p class="sw78-open-empty">No open orders. Tap a table on T/D/T or '+
+      'start a new order, add items, then Save.</p>')+'</div>'+
     '<div class="sw-pos-layout sw47-layout"><div class="sw47-menucol"><div class="sw-pos-bar sw47-searchbar">'+
     '<input placeholder="🔍 Search menu…" value="'+E(SEARCH)+'" oninput="__swPos.search(this.value)" style="flex:1;min-width:180px">'+
     '<button class="btn sw47-newbtn" onclick="__swPos.newOrder()">+ New order</button></div>'+
@@ -18633,6 +18642,17 @@ function historyHtml(){
     (_allRows.length>HIST_LIMIT?'<button class="btn ghost" style="margin-top:10px" onclick="__swPos.moreHistory()">Show more history ('+(_allRows.length-HIST_LIMIT)+' more)</button>':'');
 }
 function cartHtml(){
+  if(CART&&CART._loadError)return '<div class="sw77-cart-state" role="alert">'+
+    '<div class="sw77-brand">ServeWisely</div><h3>⚠ Could not load '+
+    E(CART.table_name||CART.token_code||'this bill')+'</h3>'+
+    '<p>'+E(CART._loadError)+'</p>'+
+    '<button type="button" class="btn" onclick="__swPos.openOrderById('+
+    CART.id+')">↻ Retry loading bill</button></div>';
+  if(CART&&CART._loading)return '<div class="sw77-cart-state" '+
+    'aria-live="polite"><div class="sw77-brand">ServeWisely</div>'+
+    '<div class="sw77-spin" aria-hidden="true"></div>'+
+    '<h3>Loading '+(CART.table_name?E(CART.table_name)+' bill':'bill')+'…</h3>'+
+    '<p>Fetching items, customer and total due.</p></div>';
   if(!CART)return '<h3>Current order</h3><p style="color:var(--muted);line-height:1.6">'+
     'Tap a table, tap <b>+ New order</b>, or tap menu items to start. '+
     'Dine-in, takeaway and delivery supported.</p>';
@@ -19174,12 +19194,19 @@ function renderAdmin(){
     }).join('');
 }
 window.__swPos={
-  tab:function(t){if(window.__sw44)return __sw44.tab(t);return this._tabCore(t);},
-  _tabCore:function(t){
-    /* v76 intent: directly clicking Orders/Billing after Save/Settle
-       shows a fresh empty cart. An order explicitly opened from an
-       occupied table/delivery/takeaway/history is preserved. */
-    if(t==='orders'&&CART&&CART.id&&OPEN_INTENT!==CART.id)
+  tab:function(t,ev){if(window.__sw44)return __sw44.tab(t,ev);
+    return this._tabCore(t,ev);},
+  _tabCore:function(t,ev){
+    /* v77 root fix: fresh-clear ONLY on an actual trusted pointer click
+       on the Orders/Billing tab itself. Programmatic navigation (route
+       guards el.click() -> isTrusted=false, __sw44.tab() calls, the
+       occupied-table open sequence) must NEVER clear the cart, and an
+       explicitly opened order (OPEN_INTENT) is always preserved. */
+    var _realClick=!!(ev&&ev.isTrusted&&ev.currentTarget&&
+      ev.currentTarget.dataset&&ev.currentTarget.dataset.posTab==='orders');
+    if(t==='orders'&&_realClick&&!OPEN_INTENT&&
+       !(window.__sw77Opening&&window.__sw77Opening.id)&&
+       CART&&CART.id)
       CART=freshCart76();
     TAB=t;MENU_LIMIT=30;HIST_LIMIT=50;
     if(t==='reports'&&!REP){var d=new Date().toISOString().slice(0,10);
@@ -19345,7 +19372,11 @@ window.__swPos={
     /* v76: occupied table -> load THAT order full (items/modifiers/
        customer/total) so it can be settled or added to. Authoritative
        detail fetch, never a slim/empty cart. */
-    if(o){this.openOrderById(o.id);return;}
+    if(o){/* v77: intent + opening marker set synchronously, before
+       any route/tab change or fetch, so nothing can fresh-clear it */
+      setOpenIntent(o.id);
+      window.__sw77Opening={id:o.id,at:Date.now()};
+      this.openOrderById(o.id);return;}
     setOpenIntent(null);
     CART={order_type:'dine_in',table_id:tid,table_name:t?t.name:'',
       guest_count:t?t.guest_count:0,waiter:t?t.waiter:'',items:[]};
@@ -19353,26 +19384,52 @@ window.__swPos={
     toast('New order for table '+(t?t.name:tid)+' — tap menu items');
   },
   openOrderById:function(id){
-    /* v76: always fetch authoritative detail for an explicitly opened
-       order (occupied table / delivery / takeaway / history / open
-       strip). Optimistic local open only when items are already
-       present, then verified against the server if still pristine. */
+    /* v77 explicit-open sequence: (1) intent+opening marker set
+       synchronously BEFORE route/tab change; (2) cart shows branded
+       loading (never a fake empty New order) while the authoritative
+       detail is fetched; (3) full bill renders; (4) failure shows an
+       error with Retry, intent kept. Optimistic local open only when
+       items are already present, then verified if still pristine. */
+    setOpenIntent(id);
+    window.__sw77Opening={id:id,at:Date.now()};
     var local=(S.orders||[]).concat(S.history||[]).filter(function(x){return x.id===id;})[0];
     var optimistic=!!(local&&Array.isArray(local.items)&&local.items.length);
     if(optimistic)openOrder(local);
+    else{
+      CART={id:id,order_type:(local&&local.order_type)||'dine_in',
+        table_id:local?local.table_id:null,
+        table_name:(local&&local.table_name)||'',
+        token_code:(local&&local.token_code)||'',
+        guest_name:(local&&local.guest_name)||'',
+        guest_count:(local&&local.guest_count)||0,
+        status:(local&&local.status)||'open',
+        total_fils:(local&&local.total_fils)||0,
+        due_fils:local?local.due_fils:null,
+        _loading:true,_opened:true,items:[]};
+      TAB='orders';BODY_SIG='';BODY_CACHE={};BODY_NODES={};render();
+    }
     var sigAtOpen=optimistic?JSON.stringify((CART&&CART.items)||[]):null;
+    var done=function(){if(window.__sw77Opening&&
+      window.__sw77Opening.id===id)window.__sw77Opening=null;};
     return api('/portal/api/pos/order?id='+id).then(function(r){
       var o=r.order;
       if(o&&(o.status==='completed'||o.status==='cancelled'||o.status==='void')){
-        openOrder(o);return o;}
-      if(!optimistic){openOrder(o);return o;}
+        done();openOrder(o);return o;}
+      if(!optimistic){openOrder(o);done();return o;}
       /* replace with server truth only if user has not edited yet */
       if(CART&&CART.id===id&&
          JSON.stringify(CART.items||[])===sigAtOpen)openOrder(o);
-      return o;
+      done();return o;
     }).catch(function(e){
-      if(!optimistic)toast(e.message,true);
-      else toast('Opened from this screen — could not refresh bill: '+e.message,true);
+      done();
+      if(optimistic){
+        toast('Opened from this screen — could not refresh bill: '+e.message,true);
+      }else if(CART&&CART.id===id){
+        CART._loading=false;
+        CART._loadError=e.message||'Network error';
+        BODY_SIG='';BODY_CACHE={};BODY_NODES={};render();
+      }
+      throw e;
     });
   },
   addItem:function(id){
@@ -19488,8 +19545,6 @@ window.__swPos={
       items:JSON.parse(JSON.stringify(CART.items))};
     var board=CART.order_type==='delivery'?'delivery':
       CART.order_type==='takeaway'?'takeaway':'table';
-    var boardLbl={table:'🍽 Table',delivery:'🛵 Delivery',takeaway:'🛍 Takeaway'}[board];
-    var tableId=CART.table_id||null;
     /* v74: delta is computed SERVER-side against the last KOT printed
        snapshot stored on the order, so it is accurate across devices
        and reloads. First save prints the full KOT; later saves print
@@ -19517,21 +19572,15 @@ window.__swPos={
           ' · '+(o.total_fmt||money(cartTotals().total))+' due');
         return r;
       }
-      /* v74: cart empties BEFORE the board paints — behind the T/D/T
-         redirect there is a fresh empty New order, never the saved cart */
+      /* v78 normal POS process: Save only / Save & Print KOT saves the
+         order, clears the cart to a fresh New order and STAYS on
+         Orders/Billing (no T/D/T redirect). The saved order is occupied
+         on T/D/T and appears in the Open orders strip above, where a
+         tap loads it back into the cart to add items or settle. */
       CART=freshCart76();
-      BOARD=['table','delivery','takeaway'].indexOf(o.board)>=0?o.board:board;
-      TAB='tables';render();
-      var highlight=function(){
-        var el=document.querySelector('[data-order-box="'+oid+'"]')||
-          (tableId?document.querySelector(
-            '[data-table-card="'+tableId+'"]'):null);
-        if(el){el.classList.add('sw74-highlight');
-          try{el.scrollIntoView({behavior:'smooth',block:'center'});}catch(_){}
-          setTimeout(function(){el.classList.remove('sw74-highlight');},4500);}
-      };
-      if(window.requestAnimationFrame)requestAnimationFrame(highlight);
-      else setTimeout(highlight,30);
+      if(['table','delivery','takeaway'].indexOf(o.board)>=0)BOARD=o.board;
+      else BOARD=board;
+      TAB='orders';BODY_SIG='';BODY_CACHE={};BODY_NODES={};render();
       if(opts.printKot&&oid){
         try{
           if(!window.__sw72||!__sw72.directPrint)
@@ -19546,7 +19595,8 @@ window.__swPos={
               printRes.kot_title.indexOf('Correction')>=0)
             ?'Correction KOT printed':'KOT printed';
           toast('✅ Order saved · '+kotLbl+' · '+
-            (o.token_code||('#'+(o.order_no||'')))+' · '+boardLbl+' board');
+            (o.token_code||('#'+(o.order_no||'')))+
+            ' · cart clear — tap it in Open orders to add items or settle');
         }catch(printErr){
           /* order is saved and cart is clear; only printing failed */
           try{sessionStorage.setItem('sw74_reprint',JSON.stringify(
@@ -19555,11 +19605,12 @@ window.__swPos={
           if(window.__sw74)__sw74.banner();
           toast('Order saved, but KOT print failed: '+
             ((printErr&&printErr.message)||'printer error')+
-            ' — tap Reprint KOT on the board',true);
+            ' — tap Reprint KOT above',true);
         }
       }else{
         toast('✅ Order saved · '+(o.token_code||('#'+(o.order_no||'')))+
-          ' · '+(o.total_fmt||'')+' due · '+boardLbl+' board');
+          ' · '+(o.total_fmt||'')+' due · cart clear — tap it in Open '+
+          'orders to add items or settle');
         if(S.settings.print_on_save&&oid)this.receipt(oid);
       }
       return r;
@@ -19627,7 +19678,10 @@ window.__swPos={
            to Orders/Billing never resurrects the paid bill. */
         if(window.__sw73)__sw73.settled(o.id);
         CART=freshCart76();
-        BOARD=o.board||BOARD;TAB='tables';render();
+        /* v78: normal POS — stay on Orders/Billing with a fresh empty
+           cart; bill preview opens on top, closing it leaves fresh. */
+        BOARD=o.board||BOARD;TAB='orders';BODY_SIG='';BODY_CACHE={};
+        BODY_NODES={};render();
         this.receipt(o.id);
       }else{
         /* partial: keep the open cart, refresh paid/balance truth */
@@ -24840,7 +24894,7 @@ window.__sw44={
   net:net,
   onState:function(st){stateSig=sigOf(st);net(true);},
   retry:function(){net(true);if(window.__swPos)__swPos.load(true);},
-  tab:function(t){
+  tab:function(t,ev){
     if(ORDER.indexOf(t)<0)t='overview';
     var my=++seq;
     var body=$('sw44Body');
@@ -24862,7 +24916,7 @@ window.__sw44={
       }
       return;
     }
-    if(window.__swPos&&__swPos._tabCore)__swPos._tabCore(t); /* synchronous paint */
+    if(window.__swPos&&__swPos._tabCore)__swPos._tabCore(t,ev); /* synchronous paint; ev only for real tab clicks */
     paintActive();
   }
 };
@@ -25143,7 +25197,7 @@ function hook(){
   if(__swPos._state)ingest(__swPos._state());
   if(window.__sw44&&__sw44.tab&&!__sw44._sw47){
     var origTab=__sw44.tab;
-    __sw44.tab=function(t){var r=origTab(t);
+    __sw44.tab=function(t,ev){var r=origTab(t,ev);
       if(__swPos._state)ingest(__swPos._state());paint();return r;};
     __sw44._sw47=true;
   }
@@ -25701,7 +25755,7 @@ def pos_action(bid, actor, data):
     return code, obj
 
 
-V49_OVERLAY = '<style>\n/* ===== v49 POS Backend + understandable reports/advanced ===== */\n.sw49-tabs{display:flex;gap:8px;overflow-x:auto;padding:4px 0 12px;flex-wrap:nowrap;overscroll-behavior-x:contain}\n.sw49-tabs button{flex:none;border:1px solid var(--line,#24344f);background:#0f1a2e;color:var(--text,#e8eefc);border-radius:999px;padding:11px 18px;font-weight:800;min-height:46px;cursor:pointer;white-space:nowrap}\n.sw49-tabs button.active{background:#14d3a2;color:#04241a;border-color:#14d3a2}\n.sw49-sum{border:1px solid #1f4d3a;background:linear-gradient(135deg,rgba(20,211,162,.12),rgba(56,189,248,.06));border-radius:16px;padding:16px;margin:0 0 14px}\n.sw49-sum h3{margin:0 0 8px}.sw49-sum p{margin:5px 0;line-height:1.65;color:var(--text,#e8eefc)}\n.sw49-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(170px,100%),1fr));gap:10px;margin:12px 0}\n.sw49-card{border:1px solid var(--line,#24344f);background:#0f1a2e;border-radius:14px;padding:13px;min-width:0}\n.sw49-card small{display:block;color:var(--muted,#93a4c4);font-weight:700;margin-bottom:5px}\n.sw49-card b{font-size:20px;overflow-wrap:anywhere}\n.sw49-card span{display:block;color:var(--muted,#93a4c4);font-size:12.5px;margin-top:4px;line-height:1.45}\n.sw49-secnav{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 12px}\n.sw49-secnav button{border:1px solid var(--line,#24344f);background:#0b1424;color:#cfe3ff;border-radius:999px;padding:8px 13px;font-weight:700;cursor:pointer;min-height:40px}\n.sw49-explain{color:var(--muted,#93a4c4);line-height:1.55;margin:4px 0 12px;font-size:13.5px}\n.sw49-collapse{float:right}\n.sw49-wa{border:1px solid #14532d;background:rgba(37,211,102,.07);border-radius:14px;padding:13px;margin:12px 0}\n.sw49-wa .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:9px}\n.sw49-range-active{background:#14d3a2!important;color:#04241a!important;border-color:#14d3a2!important}\n@media(max-width:820px){.sw49-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}\n@media(max-width:420px){.sw49-cards{grid-template-columns:minmax(0,1fr)}}\n</style>\n<script>\n/* ===== ServeWisely v49: cash shortage popup, Chrome password-prompt fix,\n   WhatsApp report/receipt deep links, POS Backend page, clear reports ===== */\n(function(){\n"use strict";\nvar IS_ADMIN=!!document.querySelector(\'nav button[data-view]\');\nfunction $(id){return document.getElementById(id);}\nfunction E(s){return String(s==null?\'\':s).replace(/[&<>"]/g,function(c){\n  return {\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\'}[c];});}\nfunction money(f){return \'AED \'+(Number(f||0)/100).toFixed(2);}\nfunction toast49(m,err){if(window.toast)toast(m,err);else __swAlert(m);}\nvar BACKEND_TAB=\'reportcenter\';\n\n/* ---------- 2. Chrome "Update password?" fix ----------\n   Root cause: the hidden login username+password pair stayed filled in the\n   DOM while SPA actions changed many inputs, so Chrome\'s password manager\n   heuristically offered to update the saved password. Fix: clear login\n   password once inside the app, autocomplete=off everywhere except real\n   login/change-password, buttons type=button, no form submits. */\nvar PW_OK={pw:1,li_pass:1,cp_cur:1,cp_new:1,cp_new2:1};\nfunction hardenForms(root){\n  try{\n    (root||document).querySelectorAll(\'form\').forEach(function(f){\n      f.setAttribute(\'autocomplete\',\'off\');\n      if(!f.dataset.sw49){f.dataset.sw49=\'1\';\n        f.addEventListener(\'submit\',function(e){e.preventDefault();});}\n    });\n    (root||document).querySelectorAll(\'button:not([type])\').forEach(function(b){\n      b.type=\'button\';});\n    (root||document).querySelectorAll(\'input,select,textarea\').forEach(function(inp){\n      var id=inp.id||\'\';\n      if(inp.type===\'password\'&&PW_OK[id]){\n        inp.setAttribute(\'autocomplete\',id.indexOf(\'cp_new\')===0?\'new-password\':\'current-password\');\n        return;\n      }\n      if(inp.type===\'password\'){inp.type=\'text\';inp.setAttribute(\'autocomplete\',\'new-password\');return;}\n      if(id===\'cl_user\')inp.setAttribute(\'autocomplete\',\'username\');\n      else if(id===\'cl_pass\')inp.setAttribute(\'autocomplete\',\'new-password\');\n      else if(!inp.getAttribute(\'autocomplete\'))inp.setAttribute(\'autocomplete\',\'off\');\n      if(/user|login/i.test(id)&&id!==\'li_user\'&&id!==\'cl_user\')\n        inp.setAttribute(\'autocomplete\',\'off\');\n    });\n    /* inside the app: login password must not sit filled in hidden DOM */\n    var shell=$(\'shell\'),login=$(\'login\');\n    var inside=IS_ADMIN?!!document.querySelector(\'nav button[data-view]\')\n      :(shell&&!shell.classList.contains(\'hidden\'));\n    if(inside){[\'pw\',\'li_pass\'].forEach(function(id){\n      var e=$(id);if(e&&e.value)e.value=\'\';});}\n  }catch(_){}\n}\n\n/* ---------- fetch wrapper: cash variance popup + report capture ---------- */\nvar origFetch=window.fetch.bind(window);\nwindow.__sw49Reports={};\nasync function cashPopup(d){\n  var v=d.variance_fils||0,short=v<0;\n  var msg=(short?\'⚠️ Cash shortage \'+money(-v):\'⚠️ Cash excess \'+money(v))+\n    \'\\n\\nExpected cash: \'+money(d.expected_cash_fils)+\n    \'\\nCounted cash: \'+money(d.counted_cash_fils)+\n    \'\\nDifference: \'+(v<0?\'−\':\'+\')+money(Math.abs(v))+\n    \'\\n\\n\'+(short?\'The drawer has \'+money(-v)+\' LESS than expected.\':\n      \'The drawer has \'+money(v)+\' MORE than expected.\')+\n    \'\\nClose anyway? A comment will be asked next.\';\n  if(!await __swConfirm(msg))return null;\n  var comment=await __swPrompt(\'Comment for \'+(short?\'shortage\':\'excess\')+\' of \'+\n    money(Math.abs(v))+\' (required):\',\'\')||\'\';\n  if(!comment.trim()){toast49(\'Comment is required to close with a cash difference\',true);return null;}\n  return comment.trim();\n}\nif(origFetch)window.fetch=async function(input,opts){\n  opts=opts||{};\n  var url=typeof input===\'string\'?input:(input&&input.url)||\'\';\n  var res=await origFetch(input,opts);\n  try{\n    if(/\\/pos\\/(advanced-)?reports/.test(url)&&res.ok){\n      res.clone().json().then(function(j){\n        window.__sw49Reports[url.indexOf(\'advanced\')>=0?\'advanced\':\'simple\']=j;\n        setTimeout(injectSummary,60);\n      }).catch(function(){});\n    }\n    if(res.status===409&&/\\/pos\\/action/.test(url)&&opts.body){\n      var data={};try{data=JSON.parse(opts.body);}catch(_){}\n      if((data.action===\'day_close\'||data.action===\'shift_close\')&&\n         !data.cash_variance_confirmed){\n        var d=await res.clone().json().catch(function(){return{};});\n        if(d.code===\'cash_variance\'){\n          var comment=await cashPopup(d);\n          if(comment==null)return res; /* user cancelled: original 409 surfaces */\n          data.cash_variance_confirmed=true;\n          data.cash_variance_comment=comment;\n          data.notes=((data.notes||data.handover_note||\'\')+\n            \' Cash difference comment: \'+comment).trim();\n          if(data.action===\'shift_close\')data.handover_note=data.notes;\n          return origFetch(input,Object.assign({},opts,{body:JSON.stringify(data)}));\n        }\n      }\n    }\n  }catch(_){}\n  return res;\n};\n\n/* ---------- POS Backend page ---------- */\nfunction ensureBackendNav(){\n  if(IS_ADMIN)return;\n  try{if(window.TITLES)TITLES.posbackend=[\'POS Backend\',\n    \'Report Center and Advanced POS — organised and easy\'];}catch(_){}\n  var nav=$(\'nav\');\n  if(nav&&!nav.querySelector(\'[data-page="posbackend"]\')){\n    var b=document.createElement(\'button\');b.type=\'button\';\n    b.dataset.page=\'posbackend\';b.textContent=\'🗄 POS Backend\';\n    b.onclick=function(){showBackend(BACKEND_TAB);};\n    var pos=nav.querySelector(\'[data-page="pos"]\');\n    if(pos&&pos.nextSibling)nav.insertBefore(b,pos.nextSibling);\n    else if(pos)nav.appendChild(b);else nav.appendChild(b);\n  }\n  var sheet=$(\'swMoreSheet\');\n  if(sheet&&!sheet.querySelector(\'[data-more="posbackend"]\')){\n    var mb=document.createElement(\'button\');mb.type=\'button\';\n    mb.dataset.more=\'posbackend\';mb.textContent=\'🗄 POS Backend\';\n    mb.onclick=function(){if(window.__swV32)__swV32.closeMore();\n      showBackend(BACKEND_TAB);};\n    var posM=sheet.querySelector(\'[data-more="pos"]\');\n    if(posM&&posM.nextSibling)sheet.insertBefore(mb,posM.nextSibling);\n    else sheet.appendChild(mb);\n  }\n}\nfunction backendShell(){\n  return \'<div class="sw49-tabs" role="tablist">\'+\n    [[\'reportcenter\',\'📈 Report Center\'],[\'advanced\',\'⚙ Advanced POS\']].map(function(t){\n      return \'<button type="button" role="tab" data-backend-tab="\'+t[0]+\'" class="\'+\n        (BACKEND_TAB===t[0]?\'active\':\'\')+\'" onclick="__sw49.backend(\\\'\'+t[0]+\'\\\')">\'+\n        t[1]+\'</button>\';}).join(\'\')+\'</div>\'+\n    \'<div id="sw49BackendBody"><div class="card empty">Loading…</div></div>\';\n}\nvar BACKEND_SEQ=0,BACKEND_CACHE={};\nasync function showBackend(tab){\n  BACKEND_TAB=(tab===\'advanced\')?\'advanced\':\'reportcenter\';window.__sw54BackendTab=BACKEND_TAB;\n  window.__sw49Backend=true;window.__sw59Page=\'posbackend\';window.__sw53Page=\'posbackend\';\n  var mySeq=++BACKEND_SEQ;\n  document.querySelectorAll(\'#nav button\').forEach(function(b){\n    b.classList.toggle(\'active\',b.dataset.page===\'posbackend\');});\n  var t=$(\'pageTitle\'),sub=$(\'pageSub\'),page=$(\'page\');\n  if(t)t.textContent=\'POS Backend\';\n  if(sub)sub.textContent=\'Report Center and Advanced POS — organised and easy\';\n  try{localStorage.setItem(\'sw_portal_page\',\'posbackend\');}catch(_){}\n  var existing=$(\'sw49BackendBody\');\n  if(existing&&page&&page.querySelector(\'[data-backend-tab]\')){\n    page.querySelectorAll(\'[data-backend-tab]\').forEach(function(b){b.classList.toggle(\'active\',b.dataset.backendTab===BACKEND_TAB);});\n    if(BACKEND_CACHE[BACKEND_TAB])existing.innerHTML=BACKEND_CACHE[BACKEND_TAB];\n  }else if(page){delete page.dataset.htmlSig;page.innerHTML=backendShell();\n    if(BACKEND_CACHE[BACKEND_TAB])$(\'sw49BackendBody\').innerHTML=BACKEND_CACHE[BACKEND_TAB];}\n  if(BACKEND_TAB===\'reportcenter\'&&window.__sw42)await __sw42.reports();\n  else if(BACKEND_TAB===\'advanced\'&&window.__sw42)await __sw42.ops();\n  if(mySeq!==BACKEND_SEQ||!window.__sw49Backend)return;\n  var bb=$(\'sw49BackendBody\');if(bb&&bb.innerHTML&&bb.innerHTML.indexOf(\'Loading\')<0)BACKEND_CACHE[BACKEND_TAB]=bb.innerHTML;\n  /* v54: no Reports tab in Backend; Yesterday lives in Report Center */\n  setTimeout(function(){injectSummary();organizeAdvanced();injectWaSettings();},80);\n}\nfunction leaveBackend(){window.__sw49Backend=false;if(window.__sw59Page===\'posbackend\')window.__sw59Page=null;BACKEND_SEQ++;}\n/* leaving via any other nav clears backend mode */\ndocument.addEventListener(\'click\',async function(e){\n  var b=e.target.closest&&e.target.closest(\'#nav button[data-page],#swBottomNav button[data-mpage],[data-more]\');\n  if(b){var p=b.dataset.page||b.dataset.mpage||b.dataset.more;\n    if(p&&p!==\'posbackend\'&&p!==\'__more\')leaveBackend();}\n},true);\n/* deep links: old POS tabs redirect to Backend */\nfunction hookPosTabs(){\n  if(window.__sw44&&!__sw44.__sw49){\n    var orig=__sw44.tab;\n    __sw44.tab=function(t){\n      if(t===\'reportcenter\'||t===\'advanced\'){showBackend(t);return;}\n      leaveBackend();return orig(t);};\n    __sw44.__sw49=true;\n  }\n}\n\n/* ---------- understandable summary (plain English first) ---------- */\nfunction summaryHtml(rep,kind){\n  if(!rep)return \'\';\n  var t=rep.totals||{};\n  var pays={};(rep.by_payment||[]).forEach(function(r){pays[r.key]=r.sales_fils;});\n  var top=(rep.top_items||[])[0];\n  var sales=t.sales_fils||0,orders=t.orders_count||t.orders||0;\n  var avg=t.avg_ticket_fils||(orders?Math.round(sales/orders):0);\n  var cards=[\n    [\'💰 Sales\',money(sales),orders+\' completed order(s)\'],\n    [\'🧾 Orders\',orders,\'average bill \'+money(avg)],\n    [\'💵 Cash\',money(pays.cash||0),\'collected in cash\'],\n    [\'💳 Card\',money(pays.card||0),\'collected by card\'],\n    [\'🌐 Online\',money(pays.online||0),\'online / aggregator\'],\n    [\'🏷 Discount given\',money(t.discount_fils||0),\'including promotions\'],\n    [\'🧾 VAT\',money(t.tax_fils||0),\'tax included in prices\'],\n    [\'📤 Expenses\',money(t.expenses_fils||0),\'recorded expenses\'],\n    [\'📈 Profit (est.)\',money(t.net_profit_fils!=null?t.net_profit_fils:\n      (t.gross_profit_fils||0)),\'after food cost & expenses\'],\n    [\'⭐ Top item\',top?E(top.name):\'—\',top?(\'sold ×\'+top.qty):\'no sales yet\'],\n    [\'🕐 Peak hour\',t.peak_hour==null?\'—\':t.peak_hour+\':00\',\'busiest sales hour\']\n  ];\n  return \'<div class="sw49-sum" data-sw49-summary="\'+kind+\'">\'+\n    \'<h3>📌 Simple summary · \'+E(rep.from||\'\')+\' → \'+E(rep.to||\'\')+\'</h3>\'+\n    \'<p>You sold <b>\'+money(sales)+\'</b> in <b>\'+orders+\' order(s)</b>\'+\n    (orders?\', average bill <b>\'+money(avg)+\'</b>\':\'\')+\'. \'+\n    \'Cash \'+money(pays.cash||0)+\' · Card \'+money(pays.card||0)+\n    \' · Online \'+money(pays.online||0)+\'.\'+\n    (top?\' Best seller: <b>\'+E(top.name)+\'</b> (×\'+top.qty+\').\':\'\')+\'</p>\'+\n    \'<div class="sw49-cards">\'+cards.map(function(c){\n      return \'<div class="sw49-card"><small>\'+c[0]+\'</small><b>\'+c[1]+\n        \'</b><span>\'+c[2]+\'</span></div>\';}).join(\'\')+\'</div>\'+\n    \'<p style="color:var(--muted);font-size:13px">Profit is an estimate from item costs. \'+\n    \'VAT is already included in menu prices. Details are below.</p></div>\';\n}\nfunction injectSummary(){\n  try{\n    var adv=window.__sw49Reports.advanced,sim=window.__sw49Reports.simple;\n    var hostEl=$(\'sw49BackendBody\')||$(\'sw44Body\');\n    if(hostEl&&adv&&BACKEND_TAB===\'reportcenter\'&&window.__sw49Backend&&\n       !hostEl.querySelector(\'[data-sw49-summary="advanced"]\')){\n      var bar=hostEl.querySelector(\'.sw-pos-bar\');\n      var div=document.createElement(\'div\');div.innerHTML=summaryHtml(adv,\'advanced\');\n      if(bar&&bar.nextSibling)hostEl.insertBefore(div.firstChild,bar.nextSibling);\n      else hostEl.insertBefore(div.firstChild,hostEl.firstChild);\n    }\n    if(hostEl&&sim&&!hostEl.querySelector(\'[data-sw49-summary="simple"]\')&&\n       document.querySelector(\'[data-rep-range]\')){\n      var bar2=hostEl.querySelector(\'.sw-pos-bar\');\n      var d2=document.createElement(\'div\');d2.innerHTML=summaryHtml(sim,\'simple\');\n      if(bar2&&bar2.nextSibling)hostEl.insertBefore(d2.firstChild,bar2.nextSibling);\n    }\n    /* range buttons: clear active state */\n    document.querySelectorAll(\'button\').forEach(function(b){\n      var m=/__sw42\\.range\\(\'(\\w+)\'\\)/.exec(b.getAttribute(\'onclick\')||\'\');\n      if(m&&adv){\n        var span=(new Date(adv.to)-new Date(adv.from))/864e5+1;\n        var on=(m[1]===\'today\'&&span===1)||(m[1]===\'week\'&&span===7)||\n               (m[1]===\'month\'&&(span===30||span>=28));\n        b.classList.toggle(\'sw49-range-active\',!!on);\n        b.textContent={today:\'Today\',yesterday:\'Yesterday\',week:\'Week\',month:\'Month\'}[m[1]];\n      }\n    });\n  }catch(_){}\n}\nasync function renderSimpleReports(){\n  var body=$(\'sw49BackendBody\');if(!body)return;\n  body.innerHTML=\'<div class="card empty">Loading reports…</div>\';\n  try{\n    var to=new Date().toISOString().slice(0,10);\n    var rep=await api(\'/portal/api/pos/reports?from=\'+to+\'&to=\'+to);\n    window.__sw49Reports.simple=rep;\n    body.innerHTML=\'<div class="sw-pos-bar">\'+\n      [\'today\',\'yesterday\',\'week\',\'month\'].map(function(r){\n        return \'<button type="button" class="btn ghost sm" data-sw49-simple-range="\'+r+\n          \'" onclick="__sw49.simpleRange(\\\'\'+r+\'\\\')">\'+\n          {today:\'Today\',yesterday:\'Yesterday\',week:\'Week\',month:\'Month\'}[r]+\'</button>\';}).join(\'\')+\n      \'<button type="button" class="btn ghost sm" onclick="window.print()">🖨 Print</button></div>\'+\n      summaryHtml(rep,\'simple\')+\n      \'<div class="card"><h3>Daily sales</h3>\'+(rep.daily||[]).map(function(d){\n        return \'<div class="sw-pos-total"><span>\'+E(d.date)+\'</span><b>\'+E(d.sales_fmt)+\'</b></div>\';\n      }).join(\'\')+\'</div>\'+\n      \'<div class="cols"><div class="card"><h3>By payment</h3>\'+(rep.by_payment||[]).map(function(r){\n        return \'<div class="sw-pos-total"><span>\'+E(r.key)+\'</span><b>\'+E(r.sales_fmt)+\'</b></div>\';\n      }).join(\'\')+\'</div><div class="card"><h3>Top items</h3>\'+(rep.top_items||[]).map(function(r){\n        return \'<div class="sw-pos-total"><span>\'+E(r.name)+\' ×\'+r.qty+\'</span><b>\'+E(r.sales_fmt)+\'</b></div>\';\n      }).join(\'\')+\'</div></div>\';\n    markSimpleRange(\'today\');\n  }catch(e){body.innerHTML=\'<div class="card empty">Could not load reports: \'+E(e.message)+\'</div>\';}\n}\nfunction markSimpleRange(r){\n  document.querySelectorAll(\'[data-sw49-simple-range]\').forEach(function(b){\n    b.classList.toggle(\'sw49-range-active\',b.dataset.sw49SimpleRange===r);});\n}\nasync function simpleRange(r){\n  markSimpleRange(r);\n  var now=new Date(),to=now.toISOString().slice(0,10),from=to;\n  if(r===\'yesterday\'){to=new Date(now-864e5).toISOString().slice(0,10);from=to;}\n  if(r===\'week\')from=new Date(now-6*864e5).toISOString().slice(0,10);\n  if(r===\'month\')from=to.slice(0,8)+\'01\';\n  var rep=await api(\'/portal/api/pos/reports?from=\'+from+\'&to=\'+to);\n  window.__sw49Reports.simple=rep;\n  var body=$(\'sw49BackendBody\');\n  if(body){var old=body.querySelector(\'[data-sw49-summary="simple"]\');\n    if(old){var d=document.createElement(\'div\');d.innerHTML=summaryHtml(rep,\'simple\');\n      old.replaceWith(d.firstChild);}}\n}\n\n/* ---------- Advanced POS: organised sections ---------- */\nvar ADV_EXPLAIN=[\n  [/Promotion/,\'🎟 Promotions\',\'Coupons, happy hour and deals that discount bills automatically or by code.\'],\n  [/Loyalty/,\'⭐ Loyalty & Credit\',\'Customer points and khata (credit) balances.\'],\n  [/Inventory/,\'📦 Inventory\',\'Stock in, wastage, favorites, SKU and kitchen station per item.\'],\n  [/Shifts/,\'🕐 Shifts & Cash\',\'Cashier shifts, cash in/out and drawer closing with shortage popup.\'],\n  [/Reservations/,\'📅 Reservations\',\'Table bookings and scheduled future orders.\'],\n  [/WhatsApp reports/,\'📲 WhatsApp Reports & Printer\',\'Owner/manager report numbers, auto reports and print copies.\']];\nfunction organizeAdvanced(){\n  try{\n    var hostEl=$(\'sw49BackendBody\')||$(\'sw44Body\');\n    if(!hostEl||hostEl.querySelector(\'[data-sw49-secnav]\'))return;\n    var cards=Array.prototype.slice.call(hostEl.querySelectorAll(\'.card\'));\n    var found=[];\n    cards.forEach(function(card,i){\n      var h=card.querySelector(\'h3\');if(!h)return;\n      ADV_EXPLAIN.forEach(function(x){\n        if(x[0].test(h.textContent)&&!card.dataset.sw49Sec){\n          card.dataset.sw49Sec=\'1\';card.id=\'sw49Sec\'+i;\n          h.textContent=x[1];\n          var p=document.createElement(\'p\');p.className=\'sw49-explain\';\n          p.textContent=x[2];h.after(p);\n          var btn=document.createElement(\'button\');btn.type=\'button\';\n          btn.className=\'btn ghost sm sw49-collapse\';btn.textContent=\'Hide\';\n          btn.onclick=function(){\n            var hide=card.classList.toggle(\'sw49-collapsed\');\n            Array.prototype.forEach.call(card.children,function(ch){\n              if(ch!==h&&ch!==p&&ch!==btn)ch.style.display=hide?\'none\':\'\';});\n            btn.textContent=hide?\'Show\':\'Hide\';};\n          card.insertBefore(btn,card.firstChild);\n          found.push({id:card.id,label:x[1]});\n        }});\n    });\n    if(found.length>1){\n      var nav=document.createElement(\'div\');nav.className=\'sw49-secnav\';\n      nav.dataset.sw49Secnav=\'1\';\n      nav.innerHTML=found.map(function(f){\n        return \'<button type="button" onclick="document.getElementById(\\\'\'+f.id+\n          \'\\\').scrollIntoView({behavior:\\\'smooth\\\',block:\\\'start\\\'})">\'+f.label+\'</button>\';\n      }).join(\'\');\n      hostEl.insertBefore(nav,hostEl.firstChild);\n    }\n  }catch(_){}\n}\n\n/* ---------- WhatsApp numbers settings + deep links ---------- */\nfunction posApi(data){\n  return api(IS_ADMIN?\'/admin/api/pos/action\':\'/portal/api/pos/action\',\n    {method:\'POST\',body:JSON.stringify(data)});\n}\nasync function waSettings(){\n  var st=await api(\'/portal/api/pos/state\');\n  return ((st.advanced||{}).settings42)||{};\n}\nfunction injectWaSettings(){\n  try{\n    var hostEl=$(\'sw49BackendBody\')||$(\'sw44Body\');\n    if(!hostEl||hostEl.querySelector(\'[data-sw49-wa-settings]\'))return;\n    if(!hostEl.querySelector(\'#rpRecips\'))return;\n    var div=document.createElement(\'div\');div.className=\'sw49-wa\';\n    div.dataset.sw49WaSettings=\'1\';\n    div.innerHTML=\'<h4 style="margin:0">📲 WhatsApp report numbers</h4>\'+\n      \'<p class="sw49-explain">Closing/opening reports open in WhatsApp for the \'+\n      \'manager and owner. WhatsApp sends from the account logged in on this \'+\n      \'device/browser — log in with the business number below.</p>\'+\n      \'<div class="sw-pos-form"><div class="sw-pos-2">\'+\n      \'<div><label>Business WhatsApp (sender)</label><input id="wa49Sender" placeholder="+971563005790"></div>\'+\n      \'<div><label>Manager WhatsApp</label><input id="wa49Manager" placeholder="+9715…"></div></div>\'+\n      \'<div class="sw-pos-2"><div><label>Owner WhatsApp</label><input id="wa49Owner" placeholder="+9715…"></div>\'+\n      \'<div><label>&nbsp;</label><button type="button" class="btn" onclick="__sw49.saveWaNumbers()">Save WhatsApp numbers</button></div></div></div>\'+\n      \'<div class="row">\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'closing\\\',\\\'manager\\\')">📲 Closing report to Manager</button>\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'closing\\\',\\\'owner\\\')">📲 Closing report to Owner</button>\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'opening\\\',\\\'manager\\\')">📲 Opening report to Manager</button>\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'opening\\\',\\\'owner\\\')">📲 Opening report to Owner</button></div>\';\n    var card=hostEl.querySelector(\'#rpRecips\').closest(\'.card\');\n    if(card)card.insertBefore(div,card.firstChild.nextSibling);\n    waSettings().then(function(cfg){\n      if($(\'wa49Sender\'))$(\'wa49Sender\').value=cfg.whatsapp_sender_number?(\'+\'+cfg.whatsapp_sender_number):\'\';\n      if($(\'wa49Manager\'))$(\'wa49Manager\').value=cfg.manager_whatsapp?(\'+\'+cfg.manager_whatsapp):\'\';\n      if($(\'wa49Owner\'))$(\'wa49Owner\').value=cfg.owner_whatsapp?(\'+\'+cfg.owner_whatsapp):\'\';\n    }).catch(function(){});\n  }catch(_){}\n}\nasync function saveWaNumbers(){\n  var v=function(id){return ($(id)||{}).value||\'\';};\n  await posApi({action:\'adv_settings_save\',\n    whatsapp_sender_number:v(\'wa49Sender\'),manager_whatsapp:v(\'wa49Manager\'),\n    owner_whatsapp:v(\'wa49Owner\')});\n  toast49(\'WhatsApp numbers saved ✅\');\n}\nasync function ensureNumber(role,cfg){\n  var num=role===\'manager\'?cfg.manager_whatsapp:cfg.owner_whatsapp;\n  if(num)return num;\n  var entered=await __swPrompt(\'Add \'+role+\' WhatsApp number (with country code):\',\'+971\');\n  if(!entered)return null;\n  var data={action:\'adv_settings_save\'};\n  data[role===\'manager\'?\'manager_whatsapp\':\'owner_whatsapp\']=entered;\n  await posApi(data);\n  return entered.replace(/\\D/g,\'\');\n}\nasync function waReport(kind,role){\n  try{\n    var r=await posApi({action:\'wa_report_links\',kind:kind});\n    var res=r.result||r;\n    var target=(res.recipients||[]).filter(function(x){return x.role===role;})[0];\n    if(!target||!target.phone){\n      var cfg=res.settings||await waSettings();\n      var num=await ensureNumber(role,cfg);\n      if(!num)return;\n      r=await posApi({action:\'wa_report_links\',kind:kind});res=r.result||r;\n      target=(res.recipients||[]).filter(function(x){return x.role===role;})[0];\n    }\n    if(!target){toast49(\'No \'+role+\' number saved yet\',true);return;}\n    var full=await __swConfirm(\'Send FULL \'+kind+\' report to \'+role+\' (+\'+target.phone+\')?\\n\\n\'+\n      \'OK = full report\\nCancel = short summary\\n\\n\'+\n      \'WhatsApp will open — send from business number +\'+\n      (res.sender||\'971563005790\')+\' (account logged in on this device).\');\n    var link=full?target.wa_link:target.summary_link;\n    window.open(link,\'_blank\',\'noopener\');\n    posApi({action:\'wa_link_opened\',kind:kind,recipient:target.phone,\n      wa_link:link}).catch(function(){});\n    toast49(\'WhatsApp opened for \'+role+\' — press Send in WhatsApp 📲\');\n  }catch(e){toast49(e.message,true);}\n}\nasync function waReceipt(orderId,phoneHint){\n  try{\n    var phone=phoneHint||await __swPrompt(\'Customer WhatsApp number (with country code):\',\'+971\');\n    if(!phone)return;\n    var r=await posApi({action:\'wa_receipt_link\',order_id:orderId,phone:phone});\n    var res=r.result||r;\n    window.open(res.wa_link,\'_blank\',\'noopener\');\n    posApi({action:\'wa_link_opened\',kind:\'receipt\',recipient:res.phone,\n      wa_link:res.wa_link,order_id:orderId}).catch(function(){});\n    toast49(\'WhatsApp opened for customer — send from business number +\'+\n      (res.sender||\'971563005790\'));\n  }catch(e){toast49(e.message,true);}\n}\n/* intercept old WhatsApp buttons -> deep-link flow */\ndocument.addEventListener(\'click\',async function(e){\n  var b=e.target.closest&&e.target.closest(\'button\');\n  if(!b)return;\n  var oc=b.getAttribute(\'onclick\')||\'\';\n  var m=/waReceiptId\\((\\d+)\\)/.exec(oc);\n  if(m){e.preventDefault();e.stopPropagation();waReceipt(parseInt(m[1],10));return;}\n  if(/sendZ\\(\\)|sendReport\\(\'closing\'\\)/.test(oc)){\n    e.preventDefault();e.stopPropagation();\n    var role=await __swPrompt(\'Send closing report to manager or owner? Type: manager / owner\',\'manager\');\n    if(role)waReport(\'closing\',/owner/i.test(role)?\'owner\':\'manager\');\n    return;}\n  if(/sendOpening\\(\\)|sendReport\\(\'opening\'\\)/.test(oc)){\n    e.preventDefault();e.stopPropagation();\n    var role2=await __swPrompt(\'Send opening report to manager or owner? Type: manager / owner\',\'manager\');\n    if(role2)waReport(\'opening\',/owner/i.test(role2)?\'owner\':\'manager\');\n  }\n},true);\n\nwindow.__sw49={version:\'49.0\',backend:showBackend,simpleRange:simpleRange,\n  waReport:waReport,waReceipt:waReceipt,saveWaNumbers:saveWaNumbers,\n  hardenForms:hardenForms,summaryHtml:summaryHtml};\nfunction tick(){\n  hardenForms();ensureBackendNav();hookPosTabs();\n  if(window.__sw49Backend){injectSummary();organizeAdvanced();injectWaSettings();}\n  var b=$(\'swVersionBadge\');\n  if(b&&b.textContent!==\'ServeWisely v49 · POS Backend\')\n    b.textContent=\'ServeWisely v49 · POS Backend\';\n}\ntick();setInterval(tick,1200);\ntry{new MutationObserver(function(){hardenForms();}).observe(document.body,\n  {childList:true,subtree:true});}catch(_){}\n})();\n</script>\n'
+V49_OVERLAY = '<style>\n/* ===== v49 POS Backend + understandable reports/advanced ===== */\n.sw49-tabs{display:flex;gap:8px;overflow-x:auto;padding:4px 0 12px;flex-wrap:nowrap;overscroll-behavior-x:contain}\n.sw49-tabs button{flex:none;border:1px solid var(--line,#24344f);background:#0f1a2e;color:var(--text,#e8eefc);border-radius:999px;padding:11px 18px;font-weight:800;min-height:46px;cursor:pointer;white-space:nowrap}\n.sw49-tabs button.active{background:#14d3a2;color:#04241a;border-color:#14d3a2}\n.sw49-sum{border:1px solid #1f4d3a;background:linear-gradient(135deg,rgba(20,211,162,.12),rgba(56,189,248,.06));border-radius:16px;padding:16px;margin:0 0 14px}\n.sw49-sum h3{margin:0 0 8px}.sw49-sum p{margin:5px 0;line-height:1.65;color:var(--text,#e8eefc)}\n.sw49-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(170px,100%),1fr));gap:10px;margin:12px 0}\n.sw49-card{border:1px solid var(--line,#24344f);background:#0f1a2e;border-radius:14px;padding:13px;min-width:0}\n.sw49-card small{display:block;color:var(--muted,#93a4c4);font-weight:700;margin-bottom:5px}\n.sw49-card b{font-size:20px;overflow-wrap:anywhere}\n.sw49-card span{display:block;color:var(--muted,#93a4c4);font-size:12.5px;margin-top:4px;line-height:1.45}\n.sw49-secnav{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 12px}\n.sw49-secnav button{border:1px solid var(--line,#24344f);background:#0b1424;color:#cfe3ff;border-radius:999px;padding:8px 13px;font-weight:700;cursor:pointer;min-height:40px}\n.sw49-explain{color:var(--muted,#93a4c4);line-height:1.55;margin:4px 0 12px;font-size:13.5px}\n.sw49-collapse{float:right}\n.sw49-wa{border:1px solid #14532d;background:rgba(37,211,102,.07);border-radius:14px;padding:13px;margin:12px 0}\n.sw49-wa .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:9px}\n.sw49-range-active{background:#14d3a2!important;color:#04241a!important;border-color:#14d3a2!important}\n@media(max-width:820px){.sw49-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}\n@media(max-width:420px){.sw49-cards{grid-template-columns:minmax(0,1fr)}}\n</style>\n<script>\n/* ===== ServeWisely v49: cash shortage popup, Chrome password-prompt fix,\n   WhatsApp report/receipt deep links, POS Backend page, clear reports ===== */\n(function(){\n"use strict";\nvar IS_ADMIN=!!document.querySelector(\'nav button[data-view]\');\nfunction $(id){return document.getElementById(id);}\nfunction E(s){return String(s==null?\'\':s).replace(/[&<>"]/g,function(c){\n  return {\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\'}[c];});}\nfunction money(f){return \'AED \'+(Number(f||0)/100).toFixed(2);}\nfunction toast49(m,err){if(window.toast)toast(m,err);else __swAlert(m);}\nvar BACKEND_TAB=\'reportcenter\';\n\n/* ---------- 2. Chrome "Update password?" fix ----------\n   Root cause: the hidden login username+password pair stayed filled in the\n   DOM while SPA actions changed many inputs, so Chrome\'s password manager\n   heuristically offered to update the saved password. Fix: clear login\n   password once inside the app, autocomplete=off everywhere except real\n   login/change-password, buttons type=button, no form submits. */\nvar PW_OK={pw:1,li_pass:1,cp_cur:1,cp_new:1,cp_new2:1};\nfunction hardenForms(root){\n  try{\n    (root||document).querySelectorAll(\'form\').forEach(function(f){\n      f.setAttribute(\'autocomplete\',\'off\');\n      if(!f.dataset.sw49){f.dataset.sw49=\'1\';\n        f.addEventListener(\'submit\',function(e){e.preventDefault();});}\n    });\n    (root||document).querySelectorAll(\'button:not([type])\').forEach(function(b){\n      b.type=\'button\';});\n    (root||document).querySelectorAll(\'input,select,textarea\').forEach(function(inp){\n      var id=inp.id||\'\';\n      if(inp.type===\'password\'&&PW_OK[id]){\n        inp.setAttribute(\'autocomplete\',id.indexOf(\'cp_new\')===0?\'new-password\':\'current-password\');\n        return;\n      }\n      if(inp.type===\'password\'){inp.type=\'text\';inp.setAttribute(\'autocomplete\',\'new-password\');return;}\n      if(id===\'cl_user\')inp.setAttribute(\'autocomplete\',\'username\');\n      else if(id===\'cl_pass\')inp.setAttribute(\'autocomplete\',\'new-password\');\n      else if(!inp.getAttribute(\'autocomplete\'))inp.setAttribute(\'autocomplete\',\'off\');\n      if(/user|login/i.test(id)&&id!==\'li_user\'&&id!==\'cl_user\')\n        inp.setAttribute(\'autocomplete\',\'off\');\n    });\n    /* inside the app: login password must not sit filled in hidden DOM */\n    var shell=$(\'shell\'),login=$(\'login\');\n    var inside=IS_ADMIN?!!document.querySelector(\'nav button[data-view]\')\n      :(shell&&!shell.classList.contains(\'hidden\'));\n    if(inside){[\'pw\',\'li_pass\'].forEach(function(id){\n      var e=$(id);if(e&&e.value)e.value=\'\';});}\n  }catch(_){}\n}\n\n/* ---------- fetch wrapper: cash variance popup + report capture ---------- */\nvar origFetch=window.fetch.bind(window);\nwindow.__sw49Reports={};\nasync function cashPopup(d){\n  var v=d.variance_fils||0,short=v<0;\n  var msg=(short?\'⚠️ Cash shortage \'+money(-v):\'⚠️ Cash excess \'+money(v))+\n    \'\\n\\nExpected cash: \'+money(d.expected_cash_fils)+\n    \'\\nCounted cash: \'+money(d.counted_cash_fils)+\n    \'\\nDifference: \'+(v<0?\'−\':\'+\')+money(Math.abs(v))+\n    \'\\n\\n\'+(short?\'The drawer has \'+money(-v)+\' LESS than expected.\':\n      \'The drawer has \'+money(v)+\' MORE than expected.\')+\n    \'\\nClose anyway? A comment will be asked next.\';\n  if(!await __swConfirm(msg))return null;\n  var comment=await __swPrompt(\'Comment for \'+(short?\'shortage\':\'excess\')+\' of \'+\n    money(Math.abs(v))+\' (required):\',\'\')||\'\';\n  if(!comment.trim()){toast49(\'Comment is required to close with a cash difference\',true);return null;}\n  return comment.trim();\n}\nif(origFetch)window.fetch=async function(input,opts){\n  opts=opts||{};\n  var url=typeof input===\'string\'?input:(input&&input.url)||\'\';\n  var res=await origFetch(input,opts);\n  try{\n    if(/\\/pos\\/(advanced-)?reports/.test(url)&&res.ok){\n      res.clone().json().then(function(j){\n        window.__sw49Reports[url.indexOf(\'advanced\')>=0?\'advanced\':\'simple\']=j;\n        setTimeout(injectSummary,60);\n      }).catch(function(){});\n    }\n    if(res.status===409&&/\\/pos\\/action/.test(url)&&opts.body){\n      var data={};try{data=JSON.parse(opts.body);}catch(_){}\n      if((data.action===\'day_close\'||data.action===\'shift_close\')&&\n         !data.cash_variance_confirmed){\n        var d=await res.clone().json().catch(function(){return{};});\n        if(d.code===\'cash_variance\'){\n          var comment=await cashPopup(d);\n          if(comment==null)return res; /* user cancelled: original 409 surfaces */\n          data.cash_variance_confirmed=true;\n          data.cash_variance_comment=comment;\n          data.notes=((data.notes||data.handover_note||\'\')+\n            \' Cash difference comment: \'+comment).trim();\n          if(data.action===\'shift_close\')data.handover_note=data.notes;\n          return origFetch(input,Object.assign({},opts,{body:JSON.stringify(data)}));\n        }\n      }\n    }\n  }catch(_){}\n  return res;\n};\n\n/* ---------- POS Backend page ---------- */\nfunction ensureBackendNav(){\n  if(IS_ADMIN)return;\n  try{if(window.TITLES)TITLES.posbackend=[\'POS Backend\',\n    \'Report Center and Advanced POS — organised and easy\'];}catch(_){}\n  var nav=$(\'nav\');\n  if(nav&&!nav.querySelector(\'[data-page="posbackend"]\')){\n    var b=document.createElement(\'button\');b.type=\'button\';\n    b.dataset.page=\'posbackend\';b.textContent=\'🗄 POS Backend\';\n    b.onclick=function(){showBackend(BACKEND_TAB);};\n    var pos=nav.querySelector(\'[data-page="pos"]\');\n    if(pos&&pos.nextSibling)nav.insertBefore(b,pos.nextSibling);\n    else if(pos)nav.appendChild(b);else nav.appendChild(b);\n  }\n  var sheet=$(\'swMoreSheet\');\n  if(sheet&&!sheet.querySelector(\'[data-more="posbackend"]\')){\n    var mb=document.createElement(\'button\');mb.type=\'button\';\n    mb.dataset.more=\'posbackend\';mb.textContent=\'🗄 POS Backend\';\n    mb.onclick=function(){if(window.__swV32)__swV32.closeMore();\n      showBackend(BACKEND_TAB);};\n    var posM=sheet.querySelector(\'[data-more="pos"]\');\n    if(posM&&posM.nextSibling)sheet.insertBefore(mb,posM.nextSibling);\n    else sheet.appendChild(mb);\n  }\n}\nfunction backendShell(){\n  return \'<div class="sw49-tabs" role="tablist">\'+\n    [[\'reportcenter\',\'📈 Report Center\'],[\'advanced\',\'⚙ Advanced POS\']].map(function(t){\n      return \'<button type="button" role="tab" data-backend-tab="\'+t[0]+\'" class="\'+\n        (BACKEND_TAB===t[0]?\'active\':\'\')+\'" onclick="__sw49.backend(\\\'\'+t[0]+\'\\\')">\'+\n        t[1]+\'</button>\';}).join(\'\')+\'</div>\'+\n    \'<div id="sw49BackendBody"><div class="card empty">Loading…</div></div>\';\n}\nvar BACKEND_SEQ=0,BACKEND_CACHE={};\nasync function showBackend(tab){\n  BACKEND_TAB=(tab===\'advanced\')?\'advanced\':\'reportcenter\';window.__sw54BackendTab=BACKEND_TAB;\n  window.__sw49Backend=true;window.__sw59Page=\'posbackend\';window.__sw53Page=\'posbackend\';\n  var mySeq=++BACKEND_SEQ;\n  document.querySelectorAll(\'#nav button\').forEach(function(b){\n    b.classList.toggle(\'active\',b.dataset.page===\'posbackend\');});\n  var t=$(\'pageTitle\'),sub=$(\'pageSub\'),page=$(\'page\');\n  if(t)t.textContent=\'POS Backend\';\n  if(sub)sub.textContent=\'Report Center and Advanced POS — organised and easy\';\n  try{localStorage.setItem(\'sw_portal_page\',\'posbackend\');}catch(_){}\n  var existing=$(\'sw49BackendBody\');\n  if(existing&&page&&page.querySelector(\'[data-backend-tab]\')){\n    page.querySelectorAll(\'[data-backend-tab]\').forEach(function(b){b.classList.toggle(\'active\',b.dataset.backendTab===BACKEND_TAB);});\n    if(BACKEND_CACHE[BACKEND_TAB])existing.innerHTML=BACKEND_CACHE[BACKEND_TAB];\n  }else if(page){delete page.dataset.htmlSig;page.innerHTML=backendShell();\n    if(BACKEND_CACHE[BACKEND_TAB])$(\'sw49BackendBody\').innerHTML=BACKEND_CACHE[BACKEND_TAB];}\n  if(BACKEND_TAB===\'reportcenter\'&&window.__sw42)await __sw42.reports();\n  else if(BACKEND_TAB===\'advanced\'&&window.__sw42)await __sw42.ops();\n  if(mySeq!==BACKEND_SEQ||!window.__sw49Backend)return;\n  var bb=$(\'sw49BackendBody\');if(bb&&bb.innerHTML&&bb.innerHTML.indexOf(\'Loading\')<0)BACKEND_CACHE[BACKEND_TAB]=bb.innerHTML;\n  /* v54: no Reports tab in Backend; Yesterday lives in Report Center */\n  setTimeout(function(){injectSummary();organizeAdvanced();injectWaSettings();},80);\n}\nfunction leaveBackend(){window.__sw49Backend=false;if(window.__sw59Page===\'posbackend\')window.__sw59Page=null;BACKEND_SEQ++;}\n/* leaving via any other nav clears backend mode */\ndocument.addEventListener(\'click\',async function(e){\n  var b=e.target.closest&&e.target.closest(\'#nav button[data-page],#swBottomNav button[data-mpage],[data-more]\');\n  if(b){var p=b.dataset.page||b.dataset.mpage||b.dataset.more;\n    if(p&&p!==\'posbackend\'&&p!==\'__more\')leaveBackend();}\n},true);\n/* deep links: old POS tabs redirect to Backend */\nfunction hookPosTabs(){\n  if(window.__sw44&&!__sw44.__sw49){\n    var orig=__sw44.tab;\n    __sw44.tab=function(t,ev){\n      if(t===\'reportcenter\'||t===\'advanced\'){showBackend(t);return;}\n      leaveBackend();return orig(t,ev);};\n    __sw44.__sw49=true;\n  }\n}\n\n/* ---------- understandable summary (plain English first) ---------- */\nfunction summaryHtml(rep,kind){\n  if(!rep)return \'\';\n  var t=rep.totals||{};\n  var pays={};(rep.by_payment||[]).forEach(function(r){pays[r.key]=r.sales_fils;});\n  var top=(rep.top_items||[])[0];\n  var sales=t.sales_fils||0,orders=t.orders_count||t.orders||0;\n  var avg=t.avg_ticket_fils||(orders?Math.round(sales/orders):0);\n  var cards=[\n    [\'💰 Sales\',money(sales),orders+\' completed order(s)\'],\n    [\'🧾 Orders\',orders,\'average bill \'+money(avg)],\n    [\'💵 Cash\',money(pays.cash||0),\'collected in cash\'],\n    [\'💳 Card\',money(pays.card||0),\'collected by card\'],\n    [\'🌐 Online\',money(pays.online||0),\'online / aggregator\'],\n    [\'🏷 Discount given\',money(t.discount_fils||0),\'including promotions\'],\n    [\'🧾 VAT\',money(t.tax_fils||0),\'tax included in prices\'],\n    [\'📤 Expenses\',money(t.expenses_fils||0),\'recorded expenses\'],\n    [\'📈 Profit (est.)\',money(t.net_profit_fils!=null?t.net_profit_fils:\n      (t.gross_profit_fils||0)),\'after food cost & expenses\'],\n    [\'⭐ Top item\',top?E(top.name):\'—\',top?(\'sold ×\'+top.qty):\'no sales yet\'],\n    [\'🕐 Peak hour\',t.peak_hour==null?\'—\':t.peak_hour+\':00\',\'busiest sales hour\']\n  ];\n  return \'<div class="sw49-sum" data-sw49-summary="\'+kind+\'">\'+\n    \'<h3>📌 Simple summary · \'+E(rep.from||\'\')+\' → \'+E(rep.to||\'\')+\'</h3>\'+\n    \'<p>You sold <b>\'+money(sales)+\'</b> in <b>\'+orders+\' order(s)</b>\'+\n    (orders?\', average bill <b>\'+money(avg)+\'</b>\':\'\')+\'. \'+\n    \'Cash \'+money(pays.cash||0)+\' · Card \'+money(pays.card||0)+\n    \' · Online \'+money(pays.online||0)+\'.\'+\n    (top?\' Best seller: <b>\'+E(top.name)+\'</b> (×\'+top.qty+\').\':\'\')+\'</p>\'+\n    \'<div class="sw49-cards">\'+cards.map(function(c){\n      return \'<div class="sw49-card"><small>\'+c[0]+\'</small><b>\'+c[1]+\n        \'</b><span>\'+c[2]+\'</span></div>\';}).join(\'\')+\'</div>\'+\n    \'<p style="color:var(--muted);font-size:13px">Profit is an estimate from item costs. \'+\n    \'VAT is already included in menu prices. Details are below.</p></div>\';\n}\nfunction injectSummary(){\n  try{\n    var adv=window.__sw49Reports.advanced,sim=window.__sw49Reports.simple;\n    var hostEl=$(\'sw49BackendBody\')||$(\'sw44Body\');\n    if(hostEl&&adv&&BACKEND_TAB===\'reportcenter\'&&window.__sw49Backend&&\n       !hostEl.querySelector(\'[data-sw49-summary="advanced"]\')){\n      var bar=hostEl.querySelector(\'.sw-pos-bar\');\n      var div=document.createElement(\'div\');div.innerHTML=summaryHtml(adv,\'advanced\');\n      if(bar&&bar.nextSibling)hostEl.insertBefore(div.firstChild,bar.nextSibling);\n      else hostEl.insertBefore(div.firstChild,hostEl.firstChild);\n    }\n    if(hostEl&&sim&&!hostEl.querySelector(\'[data-sw49-summary="simple"]\')&&\n       document.querySelector(\'[data-rep-range]\')){\n      var bar2=hostEl.querySelector(\'.sw-pos-bar\');\n      var d2=document.createElement(\'div\');d2.innerHTML=summaryHtml(sim,\'simple\');\n      if(bar2&&bar2.nextSibling)hostEl.insertBefore(d2.firstChild,bar2.nextSibling);\n    }\n    /* range buttons: clear active state */\n    document.querySelectorAll(\'button\').forEach(function(b){\n      var m=/__sw42\\.range\\(\'(\\w+)\'\\)/.exec(b.getAttribute(\'onclick\')||\'\');\n      if(m&&adv){\n        var span=(new Date(adv.to)-new Date(adv.from))/864e5+1;\n        var on=(m[1]===\'today\'&&span===1)||(m[1]===\'week\'&&span===7)||\n               (m[1]===\'month\'&&(span===30||span>=28));\n        b.classList.toggle(\'sw49-range-active\',!!on);\n        b.textContent={today:\'Today\',yesterday:\'Yesterday\',week:\'Week\',month:\'Month\'}[m[1]];\n      }\n    });\n  }catch(_){}\n}\nasync function renderSimpleReports(){\n  var body=$(\'sw49BackendBody\');if(!body)return;\n  body.innerHTML=\'<div class="card empty">Loading reports…</div>\';\n  try{\n    var to=new Date().toISOString().slice(0,10);\n    var rep=await api(\'/portal/api/pos/reports?from=\'+to+\'&to=\'+to);\n    window.__sw49Reports.simple=rep;\n    body.innerHTML=\'<div class="sw-pos-bar">\'+\n      [\'today\',\'yesterday\',\'week\',\'month\'].map(function(r){\n        return \'<button type="button" class="btn ghost sm" data-sw49-simple-range="\'+r+\n          \'" onclick="__sw49.simpleRange(\\\'\'+r+\'\\\')">\'+\n          {today:\'Today\',yesterday:\'Yesterday\',week:\'Week\',month:\'Month\'}[r]+\'</button>\';}).join(\'\')+\n      \'<button type="button" class="btn ghost sm" onclick="window.print()">🖨 Print</button></div>\'+\n      summaryHtml(rep,\'simple\')+\n      \'<div class="card"><h3>Daily sales</h3>\'+(rep.daily||[]).map(function(d){\n        return \'<div class="sw-pos-total"><span>\'+E(d.date)+\'</span><b>\'+E(d.sales_fmt)+\'</b></div>\';\n      }).join(\'\')+\'</div>\'+\n      \'<div class="cols"><div class="card"><h3>By payment</h3>\'+(rep.by_payment||[]).map(function(r){\n        return \'<div class="sw-pos-total"><span>\'+E(r.key)+\'</span><b>\'+E(r.sales_fmt)+\'</b></div>\';\n      }).join(\'\')+\'</div><div class="card"><h3>Top items</h3>\'+(rep.top_items||[]).map(function(r){\n        return \'<div class="sw-pos-total"><span>\'+E(r.name)+\' ×\'+r.qty+\'</span><b>\'+E(r.sales_fmt)+\'</b></div>\';\n      }).join(\'\')+\'</div></div>\';\n    markSimpleRange(\'today\');\n  }catch(e){body.innerHTML=\'<div class="card empty">Could not load reports: \'+E(e.message)+\'</div>\';}\n}\nfunction markSimpleRange(r){\n  document.querySelectorAll(\'[data-sw49-simple-range]\').forEach(function(b){\n    b.classList.toggle(\'sw49-range-active\',b.dataset.sw49SimpleRange===r);});\n}\nasync function simpleRange(r){\n  markSimpleRange(r);\n  var now=new Date(),to=now.toISOString().slice(0,10),from=to;\n  if(r===\'yesterday\'){to=new Date(now-864e5).toISOString().slice(0,10);from=to;}\n  if(r===\'week\')from=new Date(now-6*864e5).toISOString().slice(0,10);\n  if(r===\'month\')from=to.slice(0,8)+\'01\';\n  var rep=await api(\'/portal/api/pos/reports?from=\'+from+\'&to=\'+to);\n  window.__sw49Reports.simple=rep;\n  var body=$(\'sw49BackendBody\');\n  if(body){var old=body.querySelector(\'[data-sw49-summary="simple"]\');\n    if(old){var d=document.createElement(\'div\');d.innerHTML=summaryHtml(rep,\'simple\');\n      old.replaceWith(d.firstChild);}}\n}\n\n/* ---------- Advanced POS: organised sections ---------- */\nvar ADV_EXPLAIN=[\n  [/Promotion/,\'🎟 Promotions\',\'Coupons, happy hour and deals that discount bills automatically or by code.\'],\n  [/Loyalty/,\'⭐ Loyalty & Credit\',\'Customer points and khata (credit) balances.\'],\n  [/Inventory/,\'📦 Inventory\',\'Stock in, wastage, favorites, SKU and kitchen station per item.\'],\n  [/Shifts/,\'🕐 Shifts & Cash\',\'Cashier shifts, cash in/out and drawer closing with shortage popup.\'],\n  [/Reservations/,\'📅 Reservations\',\'Table bookings and scheduled future orders.\'],\n  [/WhatsApp reports/,\'📲 WhatsApp Reports & Printer\',\'Owner/manager report numbers, auto reports and print copies.\']];\nfunction organizeAdvanced(){\n  try{\n    var hostEl=$(\'sw49BackendBody\')||$(\'sw44Body\');\n    if(!hostEl||hostEl.querySelector(\'[data-sw49-secnav]\'))return;\n    var cards=Array.prototype.slice.call(hostEl.querySelectorAll(\'.card\'));\n    var found=[];\n    cards.forEach(function(card,i){\n      var h=card.querySelector(\'h3\');if(!h)return;\n      ADV_EXPLAIN.forEach(function(x){\n        if(x[0].test(h.textContent)&&!card.dataset.sw49Sec){\n          card.dataset.sw49Sec=\'1\';card.id=\'sw49Sec\'+i;\n          h.textContent=x[1];\n          var p=document.createElement(\'p\');p.className=\'sw49-explain\';\n          p.textContent=x[2];h.after(p);\n          var btn=document.createElement(\'button\');btn.type=\'button\';\n          btn.className=\'btn ghost sm sw49-collapse\';btn.textContent=\'Hide\';\n          btn.onclick=function(){\n            var hide=card.classList.toggle(\'sw49-collapsed\');\n            Array.prototype.forEach.call(card.children,function(ch){\n              if(ch!==h&&ch!==p&&ch!==btn)ch.style.display=hide?\'none\':\'\';});\n            btn.textContent=hide?\'Show\':\'Hide\';};\n          card.insertBefore(btn,card.firstChild);\n          found.push({id:card.id,label:x[1]});\n        }});\n    });\n    if(found.length>1){\n      var nav=document.createElement(\'div\');nav.className=\'sw49-secnav\';\n      nav.dataset.sw49Secnav=\'1\';\n      nav.innerHTML=found.map(function(f){\n        return \'<button type="button" onclick="document.getElementById(\\\'\'+f.id+\n          \'\\\').scrollIntoView({behavior:\\\'smooth\\\',block:\\\'start\\\'})">\'+f.label+\'</button>\';\n      }).join(\'\');\n      hostEl.insertBefore(nav,hostEl.firstChild);\n    }\n  }catch(_){}\n}\n\n/* ---------- WhatsApp numbers settings + deep links ---------- */\nfunction posApi(data){\n  return api(IS_ADMIN?\'/admin/api/pos/action\':\'/portal/api/pos/action\',\n    {method:\'POST\',body:JSON.stringify(data)});\n}\nasync function waSettings(){\n  var st=await api(\'/portal/api/pos/state\');\n  return ((st.advanced||{}).settings42)||{};\n}\nfunction injectWaSettings(){\n  try{\n    var hostEl=$(\'sw49BackendBody\')||$(\'sw44Body\');\n    if(!hostEl||hostEl.querySelector(\'[data-sw49-wa-settings]\'))return;\n    if(!hostEl.querySelector(\'#rpRecips\'))return;\n    var div=document.createElement(\'div\');div.className=\'sw49-wa\';\n    div.dataset.sw49WaSettings=\'1\';\n    div.innerHTML=\'<h4 style="margin:0">📲 WhatsApp report numbers</h4>\'+\n      \'<p class="sw49-explain">Closing/opening reports open in WhatsApp for the \'+\n      \'manager and owner. WhatsApp sends from the account logged in on this \'+\n      \'device/browser — log in with the business number below.</p>\'+\n      \'<div class="sw-pos-form"><div class="sw-pos-2">\'+\n      \'<div><label>Business WhatsApp (sender)</label><input id="wa49Sender" placeholder="+971563005790"></div>\'+\n      \'<div><label>Manager WhatsApp</label><input id="wa49Manager" placeholder="+9715…"></div></div>\'+\n      \'<div class="sw-pos-2"><div><label>Owner WhatsApp</label><input id="wa49Owner" placeholder="+9715…"></div>\'+\n      \'<div><label>&nbsp;</label><button type="button" class="btn" onclick="__sw49.saveWaNumbers()">Save WhatsApp numbers</button></div></div></div>\'+\n      \'<div class="row">\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'closing\\\',\\\'manager\\\')">📲 Closing report to Manager</button>\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'closing\\\',\\\'owner\\\')">📲 Closing report to Owner</button>\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'opening\\\',\\\'manager\\\')">📲 Opening report to Manager</button>\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'opening\\\',\\\'owner\\\')">📲 Opening report to Owner</button></div>\';\n    var card=hostEl.querySelector(\'#rpRecips\').closest(\'.card\');\n    if(card)card.insertBefore(div,card.firstChild.nextSibling);\n    waSettings().then(function(cfg){\n      if($(\'wa49Sender\'))$(\'wa49Sender\').value=cfg.whatsapp_sender_number?(\'+\'+cfg.whatsapp_sender_number):\'\';\n      if($(\'wa49Manager\'))$(\'wa49Manager\').value=cfg.manager_whatsapp?(\'+\'+cfg.manager_whatsapp):\'\';\n      if($(\'wa49Owner\'))$(\'wa49Owner\').value=cfg.owner_whatsapp?(\'+\'+cfg.owner_whatsapp):\'\';\n    }).catch(function(){});\n  }catch(_){}\n}\nasync function saveWaNumbers(){\n  var v=function(id){return ($(id)||{}).value||\'\';};\n  await posApi({action:\'adv_settings_save\',\n    whatsapp_sender_number:v(\'wa49Sender\'),manager_whatsapp:v(\'wa49Manager\'),\n    owner_whatsapp:v(\'wa49Owner\')});\n  toast49(\'WhatsApp numbers saved ✅\');\n}\nasync function ensureNumber(role,cfg){\n  var num=role===\'manager\'?cfg.manager_whatsapp:cfg.owner_whatsapp;\n  if(num)return num;\n  var entered=await __swPrompt(\'Add \'+role+\' WhatsApp number (with country code):\',\'+971\');\n  if(!entered)return null;\n  var data={action:\'adv_settings_save\'};\n  data[role===\'manager\'?\'manager_whatsapp\':\'owner_whatsapp\']=entered;\n  await posApi(data);\n  return entered.replace(/\\D/g,\'\');\n}\nasync function waReport(kind,role){\n  try{\n    var r=await posApi({action:\'wa_report_links\',kind:kind});\n    var res=r.result||r;\n    var target=(res.recipients||[]).filter(function(x){return x.role===role;})[0];\n    if(!target||!target.phone){\n      var cfg=res.settings||await waSettings();\n      var num=await ensureNumber(role,cfg);\n      if(!num)return;\n      r=await posApi({action:\'wa_report_links\',kind:kind});res=r.result||r;\n      target=(res.recipients||[]).filter(function(x){return x.role===role;})[0];\n    }\n    if(!target){toast49(\'No \'+role+\' number saved yet\',true);return;}\n    var full=await __swConfirm(\'Send FULL \'+kind+\' report to \'+role+\' (+\'+target.phone+\')?\\n\\n\'+\n      \'OK = full report\\nCancel = short summary\\n\\n\'+\n      \'WhatsApp will open — send from business number +\'+\n      (res.sender||\'971563005790\')+\' (account logged in on this device).\');\n    var link=full?target.wa_link:target.summary_link;\n    window.open(link,\'_blank\',\'noopener\');\n    posApi({action:\'wa_link_opened\',kind:kind,recipient:target.phone,\n      wa_link:link}).catch(function(){});\n    toast49(\'WhatsApp opened for \'+role+\' — press Send in WhatsApp 📲\');\n  }catch(e){toast49(e.message,true);}\n}\nasync function waReceipt(orderId,phoneHint){\n  try{\n    var phone=phoneHint||await __swPrompt(\'Customer WhatsApp number (with country code):\',\'+971\');\n    if(!phone)return;\n    var r=await posApi({action:\'wa_receipt_link\',order_id:orderId,phone:phone});\n    var res=r.result||r;\n    window.open(res.wa_link,\'_blank\',\'noopener\');\n    posApi({action:\'wa_link_opened\',kind:\'receipt\',recipient:res.phone,\n      wa_link:res.wa_link,order_id:orderId}).catch(function(){});\n    toast49(\'WhatsApp opened for customer — send from business number +\'+\n      (res.sender||\'971563005790\'));\n  }catch(e){toast49(e.message,true);}\n}\n/* intercept old WhatsApp buttons -> deep-link flow */\ndocument.addEventListener(\'click\',async function(e){\n  var b=e.target.closest&&e.target.closest(\'button\');\n  if(!b)return;\n  var oc=b.getAttribute(\'onclick\')||\'\';\n  var m=/waReceiptId\\((\\d+)\\)/.exec(oc);\n  if(m){e.preventDefault();e.stopPropagation();waReceipt(parseInt(m[1],10));return;}\n  if(/sendZ\\(\\)|sendReport\\(\'closing\'\\)/.test(oc)){\n    e.preventDefault();e.stopPropagation();\n    var role=await __swPrompt(\'Send closing report to manager or owner? Type: manager / owner\',\'manager\');\n    if(role)waReport(\'closing\',/owner/i.test(role)?\'owner\':\'manager\');\n    return;}\n  if(/sendOpening\\(\\)|sendReport\\(\'opening\'\\)/.test(oc)){\n    e.preventDefault();e.stopPropagation();\n    var role2=await __swPrompt(\'Send opening report to manager or owner? Type: manager / owner\',\'manager\');\n    if(role2)waReport(\'opening\',/owner/i.test(role2)?\'owner\':\'manager\');\n  }\n},true);\n\nwindow.__sw49={version:\'49.0\',backend:showBackend,simpleRange:simpleRange,\n  waReport:waReport,waReceipt:waReceipt,saveWaNumbers:saveWaNumbers,\n  hardenForms:hardenForms,summaryHtml:summaryHtml};\nfunction tick(){\n  hardenForms();ensureBackendNav();hookPosTabs();\n  if(window.__sw49Backend){injectSummary();organizeAdvanced();injectWaSettings();}\n  var b=$(\'swVersionBadge\');\n  if(b&&b.textContent!==\'ServeWisely v49 · POS Backend\')\n    b.textContent=\'ServeWisely v49 · POS Backend\';\n}\ntick();setInterval(tick,1200);\ntry{new MutationObserver(function(){hardenForms();}).observe(document.body,\n  {childList:true,subtree:true});}catch(_){}\n})();\n</script>\n'
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V49_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V49_OVERLAY + "</body>"
 
@@ -27562,10 +27616,10 @@ function hookRenderGuards(){
     }
     if(window.__sw44&&__sw44.tab&&!__sw44.__sw53Guard){
       var origTab=__sw44.tab;
-      __sw44.tab=function(t){
+      __sw44.tab=function(t,ev){
         if(t!=='reportcenter'&&t!=='advanced')
           window.__sw53Page='pos';
-        return origTab(t);
+        return origTab(t,ev);
       };
       __sw44.__sw53Guard=true;
     }
@@ -35456,9 +35510,12 @@ function banner(){
   var p=pending();
   var old=document.getElementById('sw74Reprint');
   if(!p||!p.id){if(old)old.remove();return false;}
-  /* only on the T/D/T board, where the saved order card lives */
+  /* v78: banner lives on Orders/Billing (where Save stays) and also on
+     the T/D/T board — whichever POS screen is showing */
   var subtabs=document.querySelector('.sw-pos-subtabs');
-  if(!subtabs){if(old)old.remove();return false;}
+  var strip=document.querySelector('.sw47-open-strip');
+  var layout=document.querySelector('.sw47-layout');
+  if(!subtabs&&!strip&&!layout){if(old)old.remove();return false;}
   if(old&&old.dataset.orderId===String(p.id))return true;
   if(old)old.remove();
   var div=document.createElement('div');
@@ -35478,7 +35535,12 @@ function banner(){
     try{sessionStorage.removeItem('sw74_reprint');}catch(_){}
     div.remove();};
   div.appendChild(span);div.appendChild(btn);div.appendChild(dismiss);
-  subtabs.parentNode.insertBefore(div,subtabs.nextSibling);
+  var anchor=strip||layout;
+  if(anchor&&anchor.parentNode)
+    anchor.parentNode.insertBefore(div,anchor);
+  else if(subtabs&&subtabs.parentNode)
+    subtabs.parentNode.insertBefore(div,subtabs.nextSibling);
+  else return false;
   return true;
 }
 async function reprint(id){
@@ -35963,8 +36025,187 @@ window.__sw76={version:'76.0',stats:stats,check:check,
 """
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V76_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V76_OVERLAY + "</body>"
-APP_VERSION = "76.0"
+APP_VERSION = "78.0"
 
+
+
+# ------------------------------------------------------------ v77 occupied open sequence
+# Video: occupied T2 (due AED 25) clicked -> Orders/Billing strip shows
+# T2 but cart is a fresh empty New order AED 0; table card text overlaps
+# duplicated. Root causes: (1) explicit-open intent was only set inside
+# openOrder AFTER the async detail fetch, while route guards/tab layers
+# could run _tabCore('orders') during that window and fresh-clear the
+# cart (any programmatic tab call counted as a "direct tab click");
+# (2) slim local rows opened nothing visible while fetching, so the
+# previous fresh cart stayed on screen; (3) cached body nodes restored
+# already-enhanced table cards, so v50 wrap/tools + v51 tag injected a
+# second layer over the same card text. Core fixes above: intent set
+# synchronously in tableTap/openOrderById before navigation, fresh-clear
+# only on a trusted pointer click on the tab itself, branded loading /
+# error+retry cart states. This layer: cart-state CSS, table-card
+# single-layer dedupe, and an intent watchdog safety net.
+V77_OVERLAY = r"""<style>
+/* v77 cart loading/error state */
+.sw77-cart-state{text-align:center;padding:34px 18px}
+.sw77-brand{font-weight:900;letter-spacing:.04em;color:var(--accent,#14d3a2);
+  font-size:13px;text-transform:uppercase;margin-bottom:14px}
+.sw77-cart-state h3{margin:8px 0 6px}
+.sw77-cart-state p{color:var(--muted,#93a4c4);line-height:1.55;margin:0 0 16px}
+.sw77-spin{width:38px;height:38px;margin:0 auto;border-radius:50%;
+  border:4px solid rgba(20,211,162,.22);border-top-color:#14d3a2;
+  animation:sw77spin .8s linear infinite}
+@keyframes sw77spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.sw77-spin{animation:none}}
+/* v77 table card: ONE text layer, tools/tag never overlap the words */
+.sw50-table-wrap{position:relative}
+.sw50-table-wrap .sw50-table-wrap{position:static}
+.sw-pos-table{position:relative;overflow:hidden}
+.sw-pos-table small{display:block;line-height:1.5}
+.sw50-table-tools{position:absolute;top:6px;right:6px;z-index:3;
+  display:flex;gap:4px}
+.sw50-table-wrap>.sw-pos-table{padding-right:66px}
+</style>
+<script>
+/* ===== ServeWisely v77: occupied order opens full, card single layer ===== */
+(function(){
+"use strict";
+var stats={cardDedupes:0,watchdogHeals:0,checks:0};
+var lastHeal={};
+function dedupeCards(){
+  var changed=0;
+  document.querySelectorAll('[data-table-card]').forEach(function(card){
+    /* nested wraps from cached-node restore: unwrap inner duplicates */
+    var wrap=card.parentElement;
+    while(wrap&&wrap.classList&&wrap.classList.contains('sw50-table-wrap')&&
+          wrap.parentElement&&wrap.parentElement.classList&&
+          wrap.parentElement.classList.contains('sw50-table-wrap')){
+      var outer=wrap.parentElement;
+      outer.parentNode.insertBefore(wrap,outer);
+      outer.querySelectorAll('.sw50-table-tools').forEach(function(t){
+        if(t.parentNode===outer)t.remove();});
+      outer.remove();changed++;
+    }
+    /* exactly one tools block, one kind tag, one kitchen tag per card */
+    var host=(card.parentElement&&card.parentElement.classList&&
+      card.parentElement.classList.contains('sw50-table-wrap'))
+      ?card.parentElement:card;
+    ['.sw50-table-tools'].forEach(function(sel){
+      var all=host.querySelectorAll(sel);
+      for(var i=1;i<all.length;i++){all[i].remove();changed++;}
+    });
+    ['.sw51-tag','.sw47-tag','.sw-pos-pill'].forEach(function(sel){
+      var all=card.querySelectorAll(sel);
+      for(var i=1;i<all.length;i++){all[i].remove();changed++;}
+    });
+    var smalls=card.querySelectorAll('small');
+    for(var j=1;j<smalls.length;j++){
+      if(smalls[j].textContent===smalls[0].textContent){
+        smalls[j].remove();changed++;}
+    }
+  });
+  if(changed)stats.cardDedupes+=changed;
+  return changed;
+}
+function watchdog(){
+  var P=window.__swPos;
+  if(!P||!P._cart||!P._intent||!P.openOrderById)return false;
+  stats.checks++;
+  var intent=P._intent(),cart=P._cart();
+  if(!intent)return false;
+  if(window.__sw77Opening&&window.__sw77Opening.id===intent)return false;
+  if(cart&&cart.id===intent&&((cart.items||[]).length||
+     cart._loading||cart._loadError))return false;
+  /* intent set but cart lost/empty: reload authoritative detail once
+     per intent+state, never a fake empty New order */
+  var key=intent+':'+(cart?cart.id:'none')+':'+
+    ((cart&&cart.items||[]).length);
+  if(lastHeal[key]&&Date.now()-lastHeal[key]<15000)return false;
+  lastHeal[key]=Date.now();stats.watchdogHeals++;
+  var r=P.openOrderById(intent);
+  if(r&&r.catch)r.catch(function(){});
+  return true;
+}
+var queued=false;
+function tick(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{dedupeCards();watchdog();}catch(_){}});
+}
+try{new MutationObserver(tick).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+tick();
+window.__sw77={version:'77.0',stats:stats,dedupeCards:dedupeCards,
+  watchdog:watchdog};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V77_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V77_OVERLAY + "</body>"
+APP_VERSION = "78.0"
+
+
+# ------------------------------------------------------------ v78 normal POS process
+# User process (like normal POS): T/D/T tap T1 -> Orders/Billing add items
+# -> Save only / Save & Print KOT -> save/print, NO redirect to T/D/T,
+# stay on Orders/Billing, cart clears fresh, order saved + occupied on
+# T/D/T. Open orders strip on Orders/Billing is clickable: tap loads the
+# order details/cart items to add an item (Save & Print New KOT) or
+# settle. Occupied/in-process order on T/D/T tap does the same. Core
+# fixes above: _saveOrderOnce stays on Orders/Billing with a fresh cart
+# (board highlight/redirect removed), doPay complete stays fresh on
+# Orders/Billing under the bill preview, the Open orders strip always
+# shows (table/token, kitchen status, items, total, due, age) with a
+# selected state for the order open in the cart and a New order button,
+# and the print-failed Reprint KOT banner now anchors on Orders/Billing.
+# Real-time strip updates ride the existing SSE pos_updated + poll sync.
+V78_OVERLAY = r"""<style>
+/* v78 open orders strip: selected order + head layout */
+.sw47-open-head{flex-wrap:wrap}
+.sw47-open-head .sw78-newbtn{margin-left:auto}
+.sw47-open-card.sw78-selected{border-color:#14d3a2;
+  box-shadow:0 0 0 2px rgba(20,211,162,.55),0 8px 22px rgba(0,0,0,.35)}
+.sw78-sel-lbl{color:#14d3a2;font-weight:800;font-size:12px}
+.sw78-open-empty{color:var(--muted,#93a4c4);margin:8px 2px 2px;line-height:1.55}
+</style>
+<script>
+/* ===== ServeWisely v78: normal POS process ===== */
+(function(){
+"use strict";
+var stats={checks:0,selectedSyncs:0};
+function syncSelected(){
+  var P=window.__swPos;
+  if(!P||!P._cart)return false;
+  stats.checks++;
+  var cart=P._cart(),cid=cart&&cart.id?String(cart.id):null,changed=0;
+  document.querySelectorAll('[data-open-order]').forEach(function(el){
+    var sel=!!(cid&&el.dataset.openOrder===cid);
+    if(el.classList.contains('sw78-selected')!==sel){
+      el.classList.toggle('sw78-selected',sel);
+      el.setAttribute('aria-pressed',sel?'true':'false');
+      changed++;
+    }
+  });
+  if(changed)stats.selectedSyncs++;
+  return changed>0;
+}
+var queued=false;
+function tick(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{syncSelected();
+      if(window.__sw74&&__sw74.banner)__sw74.banner();}catch(_){}});
+}
+try{new MutationObserver(tick).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+tick();
+window.__sw78={version:'78.0',stats:stats,syncSelected:syncSelected,
+  process:'save-stays-orders-cart-clear-open-strip-click-loads'};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V78_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V78_OVERLAY + "</body>"
+APP_VERSION = "78.0"
 
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
@@ -35974,7 +36215,7 @@ APP_VERSION = "76.0"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "76.0"
+APP_VERSION = "78.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
