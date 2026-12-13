@@ -17495,6 +17495,8 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
     if order["status"] in ("cancelled", "void") and action not in ("send_receipt_whatsapp",):
         return _pos_err("This order is cancelled/void.", 409)
     if action == "order_update":
+        if order["status"] == "completed":
+            return _pos_err("This bill is already settled. Start a new order.", 409)
         _od = dict(order)
         conn.execute(
             "UPDATE pos_orders SET guest_name=?,guest_phone=?,guest_count=?,waiter=?,"
@@ -18245,8 +18247,10 @@ async function act(data,keepCart){
       var r=await post('/portal/api/pos/action',payload);
       if(r.state){S=r.state;LOAD_AT=Date.now();STATE_VER++;BODY_CACHE={};
         if(window.__sw44)__sw44.onState(S);}
-      if(r.order&&r.order.id&&!keepCart&&TAB==='orders')openOrder(r.order);
-      else render(); /* v45: actions never jump tabs */
+      if(r.order&&r.order.id&&!keepCart&&TAB==='orders'&&
+         r.order.status!=='completed'&&r.order.status!=='cancelled'&&
+         r.order.status!=='void')openOrder(r.order);
+      else render(); /* v45: actions never jump tabs; v73: settled never reopens */
       return r;
     }catch(e){toast(e.message,true);throw e;}
     finally{delete ACT_INFLIGHT[key];}
@@ -18876,6 +18880,13 @@ async function loadReports(from,to){
   catch(e){if(seq===REP_SEQ2)toast(e.message,true);}
 }
 function openOrder(o){
+  if(o&&(o.status==='completed'||o.status==='cancelled'||o.status==='void')){
+    /* v73: settled bills live in history/receipt, never back in the cart */
+    if(window.__sw73)__sw73.settled(o.id);
+    if(CART&&CART.id===o.id)CART={order_type:'dine_in',items:[],guest_count:0};
+    if(window.__swPos&&__swPos.receipt)__swPos.receipt(o.id);
+    return;
+  }
   CART={id:o.id,order_no:o.order_no,order_type:o.order_type,table_id:o.table_id,
     table_name:o.table_name,guest_name:o.guest_name,guest_phone:o.guest_phone,
     guest_count:o.guest_count,waiter:o.waiter,status:o.status,
@@ -19205,6 +19216,8 @@ window.__swPos={
   },
   doCancelBill:async function(id){
     try{await act({action:'order_cancel',order_id:id,reason:val('cbReason')},true);
+      if(CART&&CART.id===id){if(window.__sw73)__sw73.settled(id);
+        CART={order_type:'dine_in',items:[],guest_count:0};}
       closeModal();render();toast('Bill cancelled');}catch(e){}
   },
   amendPay:async function(id){
@@ -19291,7 +19304,10 @@ window.__swPos={
     if(!item)return;
     if(!item.is_available){toast(item.name+' is unavailable',true);return;}
     if(!CART)CART={order_type:'takeaway',items:[]};
-    if(CART.status==='completed'){toast('Order completed — start a new order',true);return;}
+    if(CART.status==='completed'||CART.status==='cancelled'||CART.status==='void'){
+      /* v73: never add to a settled bill — fresh New order, item goes in */
+      CART={order_type:'dine_in',items:[],guest_count:0};
+      toast('Previous bill is settled — started a fresh new order');}
     var defMods=[];
     var imods=(S.modifiers||[]).filter(function(m){return m.item_id===id;});
     var fv=imods.filter(function(m){return m.group_name==='Variant';})[0];
@@ -19449,8 +19465,20 @@ window.__swPos={
       var change=(o.payments||[]).reduce(function(a,p){return a+(p.change_fils||0);},0);
       toast(o.status==='completed'?('✅ Bill settled'+(change?' · change '+money(change):'')):
         'Partial payment saved · balance '+o.balance_fmt);
-      if(o.status==='completed'){BOARD=o.board||BOARD;TAB='tables';render();}
-      if(o.status==='completed')this.receipt(o.id);
+      if(o.status==='completed'){
+        /* v73: settled order leaves the cart completely — fresh empty
+           New order, no table/customer/type carried over, so returning
+           to Orders/Billing never resurrects the paid bill. */
+        if(window.__sw73)__sw73.settled(o.id);
+        CART={order_type:'dine_in',items:[],guest_count:0};
+        BOARD=o.board||BOARD;TAB='tables';render();
+        this.receipt(o.id);
+      }else{
+        /* partial: keep the open cart, refresh paid/balance truth */
+        CART.paid_fils=o.paid_fils||CART.paid_fils||0;
+        CART.status=o.status;CART.token_code=o.token_code||CART.token_code;
+        render();
+      }
     }catch(e){}
   },
   kot:async function(){
@@ -34867,6 +34895,111 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V72_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V72_OVERLAY + "</body>"
 APP_VERSION = "72.0"
 
+# ------------------------------------------------------------ v73 settled cart lifecycle
+# Video bug: T2 order saved, settled AED 68, bill preview closed, then
+# Orders/Billing still showed the settled Order #4 cart (total due 0,
+# paid). Root causes: doPay never cleared CART, and act() reopened the
+# completed order into the cart after settle. Core fixes above; this
+# guard covers every other path (board cancel, due settle, another
+# screen settling the same bill, reload/tab return): a terminal order
+# can never sit in the active cart.
+V73_OVERLAY = r"""<script>
+/* ===== ServeWisely v73: settled bill leaves the cart for good ===== */
+(function(){
+"use strict";
+var KEY='sw73_settled_ids';
+function settledIds(){
+  try{return JSON.parse(sessionStorage.getItem(KEY)||'[]');}catch(_){return[];}
+}
+function purgeStorage(id){
+  [window.localStorage,window.sessionStorage].forEach(function(store){
+    if(!store)return;
+    try{
+      for(var i=store.length-1;i>=0;i--){
+        var k=store.key(i);if(!k||k===KEY)continue;
+        var v='';try{v=store.getItem(k)||'';}catch(_){}
+        if(/cart/i.test(k)||(id&&v.indexOf('"id":'+id)>=0&&/order|cart/i.test(k)))
+          store.removeItem(k);
+      }
+    }catch(_){}
+  });
+}
+function settled(id){
+  if(id){
+    var ids=settledIds();
+    if(ids.indexOf(id)<0){ids.push(id);ids=ids.slice(-50);
+      try{sessionStorage.setItem(KEY,JSON.stringify(ids));}catch(_){}}
+  }
+  purgeStorage(id);
+}
+function freshCart(){
+  return {order_type:'dine_in',items:[],guest_count:0};
+}
+var lastSig='';
+function check(){
+  var P=window.__swPos;
+  if(!P||!P._cart||!P._setCart)return false;
+  var cart=P._cart();
+  if(!cart||!cart.id)return false;
+  var terminal=(cart.status==='completed'||cart.status==='cancelled'||
+    cart.status==='void'||settledIds().indexOf(cart.id)>=0);
+  if(!terminal&&P._state){
+    var S=P._state();
+    if(S){
+      var open=(S.orders||[]).some(function(o){return o.id===cart.id;});
+      var hist=(S.history||[]).filter(function(o){return o.id===cart.id;})[0];
+      if(!open&&hist&&(hist.status==='completed'||
+         hist.status==='cancelled'||hist.status==='void'))
+        terminal=true;
+    }
+  }
+  if(!terminal)return false;
+  settled(cart.id);
+  P._setCart(freshCart());
+  lastSig='';
+  if(P._render&&document.getElementById('sw44Tabs'))P._render();
+  return true;
+}
+function wrap(){
+  var P=window.__swPos;
+  if(!P||P.__sw73)return;
+  P.__sw73=true;
+  ['tab','addItem','closeModal','openOrderById','settleOrder'].forEach(function(name){
+    var orig=P[name];
+    if(typeof orig!=='function')return;
+    P[name]=function(){
+      check();
+      var r=orig.apply(this,arguments);
+      if(r&&r.then)r.then(function(){check();},function(){check();});
+      else check();
+      return r;
+    };
+  });
+}
+/* catch state-sync renders from another screen settling this bill */
+var rafPending=false;
+try{
+  new MutationObserver(function(){
+    if(rafPending)return;rafPending=true;
+    requestAnimationFrame(function(){
+      rafPending=false;
+      var P=window.__swPos,cart=P&&P._cart?P._cart():null;
+      var sig=cart?(cart.id+':'+cart.status):'';
+      if(sig!==lastSig){lastSig=sig;wrap();check();}
+    });
+  }).observe(document.documentElement,{childList:true,subtree:true});
+}catch(_){}
+purgeStorage(null);
+wrap();check();
+window.__sw73={version:'73.0',settled:settled,check:check,
+  freshCart:freshCart,_ids:settledIds};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V73_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V73_OVERLAY + "</body>"
+APP_VERSION = "73.0"
+
 
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
@@ -34876,7 +35009,7 @@ APP_VERSION = "72.0"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "72.0"
+APP_VERSION = "73.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
