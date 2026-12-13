@@ -24588,7 +24588,326 @@ document.addEventListener('keydown',function(e){
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V42_OVERLAY + V43_OVERLAY + V44_OVERLAY + V45_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V42_OVERLAY + V43_OVERLAY + V44_OVERLAY + V45_OVERLAY + "</body>"
 
+# ------------------------------------------------------------ v46 performance
+# Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
+# re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
+# browser could never reuse it; POS state (~124KB raw with GrandPa menu)
+# duplicated open orders in boards + KDS and carried empty fields; 42
+# setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
+# ran on every state call. v46: split JS/CSS to immutable hashed static
+# assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
+APP_VERSION = "46.0"
+
+_V46_SCHEDULER = r"""<script>
+/* v46 scheduler: one wrapper for every legacy setInterval — pause work in
+   hidden tabs, throttle sub-second DOM injectors to 1s. */
+(function(){var _si=window.setInterval,_ci=window.clearInterval;
+window.setInterval=function(fn,delay){var d=+delay||0;
+  if(d>=500&&d<1000)d=1000;
+  if(d>=400){var orig=fn;fn=function(){if(document.hidden)return;return orig.apply(this,arguments);};}
+  return _si.call(window,fn,d);};
+window.clearInterval=function(id){return _ci.call(window,id);};
+window.__sw46={version:'46.0'};})();
+</script>"""
+
+def _v46_entry(data, ctype, cache):
+    if isinstance(data, str):
+        data = data.encode()
+    return {"raw": data, "gz": gzip.compress(data, compresslevel=9),
+            "etag": '"' + hashlib.sha256(data).hexdigest()[:20] + '"',
+            "ctype": ctype, "cache": cache}
+
+def _v46_split(html, name):
+    """Extract inline <style>/<script> blocks to hashed static assets.
+    Returns (shell_html, {path: entry}) or (None, {}) to fall back inline."""
+    scripts = re.findall(r"<script>(.*?)</script>", html, re.S)
+    styles = re.findall(r"<style>(.*?)</style>", html, re.S)
+    if len(scripts) < 5 or not styles:
+        return None, {}
+    js = "\n;\n".join(scripts)
+    css = "\n".join(styles)
+    jh = hashlib.sha256(js.encode()).hexdigest()[:12]
+    ch = hashlib.sha256(css.encode()).hexdigest()[:12]
+    js_path = f"/static/{name}-{jh}.js"
+    css_path = f"/static/{name}-{ch}.css"
+    shell = re.sub(r"<script>.*?</script>", "", html, flags=re.S)
+    shell = re.sub(r"<style>.*?</style>",
+                   f'<link rel="stylesheet" href="{css_path}">',
+                   shell, count=1, flags=re.S)
+    shell = re.sub(r"<style>.*?</style>", "", shell, flags=re.S)
+    shell = shell.replace("</body>",
+                          f'<script src="{js_path}"></script></body>', 1)
+    imm = "public, max-age=31536000, immutable"
+    return shell, {js_path: _v46_entry(js, "text/javascript; charset=utf-8", imm),
+                   css_path: _v46_entry(css, "text/css; charset=utf-8", imm)}
+
+_V46_STATIC = {}
+_V46_PAGES = {}
+for _name, _html in (("portal", PORTAL_HTML), ("admin", ADMIN_HTML)):
+    _html = _html.replace("ServeWisely v45 · Fast POS",
+                          "ServeWisely v46 · Fast")
+    _html = _html.replace("'/portal/api/pos/state?_='+Date.now()",
+                          "'/portal/api/pos/state'")
+    # scheduler must run before every other script: first script block
+    _html = _html.replace("<script>", _V46_SCHEDULER + "\n<script>", 1)
+    _shell, _assets = _v46_split(_html, _name)
+    _V46_STATIC.update(_assets)
+    _V46_PAGES[_name] = {
+        "shell": _v46_entry(_shell or _html, "text/html; charset=utf-8",
+                            "private, no-cache"),
+        "inline": _v46_entry(_html, "text/html; charset=utf-8",
+                             "private, no-cache"),
+    }
+del _name, _html, _shell, _assets
+
+def _v46_serve(self, entry):
+    inm = self.headers.get("If-None-Match", "")
+    if entry["etag"] in [t.strip().removeprefix("W/") for t in inm.split(",")]:
+        self.send_response(304)
+        self.send_header("ETag", entry["etag"])
+        self.send_header("Cache-Control", entry["cache"])
+        self.send_header("X-ServeWisely-Version", APP_VERSION)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return
+    gz = "gzip" in self.headers.get("Accept-Encoding", "")
+    data = entry["gz"] if gz else entry["raw"]
+    self.send_response(200)
+    self.send_header("Content-Type", entry["ctype"])
+    if gz:
+        self.send_header("Content-Encoding", "gzip")
+        self.send_header("Vary", "Accept-Encoding")
+    self.send_header("ETag", entry["etag"])
+    self.send_header("Cache-Control", entry["cache"])
+    self.send_header("X-ServeWisely-Version", APP_VERSION)
+    self.send_header("Content-Length", str(len(data)))
+    self.end_headers()
+    if self.command != "HEAD":
+        self.wfile.write(data)
+
+_v46_orig_get = Handler.do_GET
+def _v46_do_get(self):
+    parsed = urlparse(self.path)
+    path = parsed.path
+    if path in ("/portal", "/admin"):
+        q = parse_qs(parsed.query)
+        page = _V46_PAGES[path[1:]]
+        return _v46_serve(self, page["inline"] if q.get("inline") else page["shell"])
+    if path in _V46_STATIC:
+        return _v46_serve(self, _V46_STATIC[path])
+    return _v46_orig_get(self)
+Handler.do_GET = _v46_do_get
+
+def _v46_do_head(self):
+    path = urlparse(self.path).path
+    if path in ("/portal", "/admin"):
+        return _v46_serve(self, _V46_PAGES[path[1:]]["shell"])
+    if path in _V46_STATIC:
+        return _v46_serve(self, _V46_STATIC[path])
+    return self.send_bytes(200, "ServeWisely OK")
+Handler.do_HEAD = _v46_do_head
+
+# Dynamic responses: gzip level 1 (fast), compact UTF-8 JSON, ETag
+# revalidation for POS state polls (unchanged state = 304, no body).
+def _v46_send_bytes(self, code, data, ctype="text/plain; charset=utf-8"):
+    if isinstance(data, str):
+        data = data.encode()
+    path = urlparse(getattr(self, "path", "") or "").path
+    cacheable = (code == 200 and self.command == "GET"
+                 and ctype.startswith("application/json")
+                 and path.endswith("/pos/state"))
+    etag = None
+    if cacheable:
+        etag = '"' + hashlib.sha256(data).hexdigest()[:20] + '"'
+        inm = self.headers.get("If-None-Match", "")
+        if etag in [t.strip().removeprefix("W/") for t in inm.split(",")]:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "private, no-cache")
+            self.send_header("Vary", "Authorization, Accept-Encoding")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+    gz = (len(data) > 1024 and "gzip" in self.headers.get("Accept-Encoding", "")
+          and not ctype.startswith("text/event-stream"))
+    if gz:
+        data = gzip.compress(data, compresslevel=1)
+    self.send_response(code)
+    self.send_header("Content-Type", ctype)
+    if gz:
+        self.send_header("Content-Encoding", "gzip")
+        self.send_header("Vary", "Accept-Encoding")
+    if etag:
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "private, no-cache")
+        self.send_header("Vary", "Authorization, Accept-Encoding")
+    elif ctype.startswith("application/json"):
+        self.send_header("Cache-Control", "no-store")
+    self.send_header("Content-Length", str(len(data)))
+    self.end_headers()
+    if self.command != "HEAD":
+        self.wfile.write(data)
+Handler.send_bytes = _v46_send_bytes
+
+def _v46_send_json(self, code, obj):
+    self.send_bytes(code, json.dumps(obj, separators=(",", ":"),
+                                     ensure_ascii=False),
+                    "application/json")
+Handler.send_json = _v46_send_json
+
+_v46_orig_setup = Handler.setup
+def _v46_setup(self):
+    _v46_orig_setup(self)
+    try:
+        import socket as _sock
+        self.connection.setsockopt(_sock.IPPROTO_TCP, _sock.TCP_NODELAY, 1)
+    except Exception:
+        pass
+Handler.setup = _v46_setup
+
+class _V46Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 128
+
+# ---- once-per-process init/seed checks (DDL was re-run on every call) ----
+_V46_INIT_DONE = set()
+_V46_INIT_LOCK = threading.Lock()
+def _v46_once(name, fn):
+    def wrapped(conn, *a, **kw):
+        if name in _V46_INIT_DONE:
+            return None
+        with _V46_INIT_LOCK:
+            if name in _V46_INIT_DONE:
+                return None
+            out = fn(conn, *a, **kw)
+            _V46_INIT_DONE.add(name)
+            return out
+    return wrapped
+for _n in ("pos_init", "pos42_init", "pos43_init", "billing_init",
+           "notifications_init"):
+    if _n in globals():
+        globals()[_n] = _v46_once(_n, globals()[_n])
+del _n
+
+_V46_SEEDED = set()
+_v46_orig_seed = pos_seed
+def pos_seed(conn, bid):
+    if bid in _V46_SEEDED:
+        return
+    _v46_orig_seed(conn, bid)
+    _V46_SEEDED.add(bid)
+
+_V46_INDEXES = (
+    ("pos_orders", "CREATE INDEX IF NOT EXISTS idx_v46_orders_status "
+                   "ON pos_orders(business_id,status,id)"),
+    ("pos_order_items", "CREATE INDEX IF NOT EXISTS idx_v46_items_order "
+                        "ON pos_order_items(order_id)"),
+    ("pos_payments", "CREATE INDEX IF NOT EXISTS idx_v46_pay_order "
+                     "ON pos_payments(order_id)"),
+    ("pos_items", "CREATE INDEX IF NOT EXISTS idx_v46_menu "
+                  "ON pos_items(business_id,is_active,sort_order,id)"),
+    ("pos_modifiers", "CREATE INDEX IF NOT EXISTS idx_v46_mods "
+                      "ON pos_modifiers(business_id,item_id,id)"),
+)
+_v46_orig_init_db = init_db
+def init_db():
+    _v46_orig_init_db()
+    try:
+        with _db_lock, db() as conn:
+            tables = {r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            for tbl, ddl in _V46_INDEXES:
+                if tbl in tables:
+                    conn.execute(ddl)
+            conn.commit()
+    except Exception as exc:
+        print("v46 index warm-up skipped:", repr(exc), flush=True)
+
+# ---- slim POS state: drop empty/duplicate fields, cap history ----
+_V46_DROP_ALWAYS = {"business_id", "is_active", "created_at", "updated_at"}
+def _v46_slim_row(row):
+    if not isinstance(row, dict):
+        return row
+    return {k: v for k, v in row.items()
+            if k not in _V46_DROP_ALWAYS and v not in ("", None)}
+_v46_orig_state = pos_state
+def pos_state(bid, actor):
+    base = _v46_orig_state(bid, actor)
+    base["version"] = APP_VERSION
+    if not base.get("allowed"):
+        return base
+    for key in ("items", "modifiers", "categories", "tables", "days",
+                "expenses"):
+        if isinstance(base.get(key), list):
+            base[key] = [_v46_slim_row(r) for r in base[key]]
+    # boards duplicated every open order in JSON; UI reads S.orders
+    for board in (base.get("boards") or {}).values():
+        if isinstance(board, dict) and "orders" in board:
+            board["order_ids"] = [o.get("id") for o in board.pop("orders")]
+    # KDS duplicated full order views; keep only what the KDS renders
+    adv = base.get("advanced") or {}
+    if isinstance(adv.get("kds"), list):
+        adv["kds"] = [{
+            "id": o.get("id"), "token_code": o.get("token_code"),
+            "order_label": o.get("order_label"),
+            "order_type": o.get("order_type"),
+            "kitchen_status": o.get("kitchen_status"),
+            "age_minutes": o.get("age_minutes"),
+            "guest_name": o.get("guest_name"),
+            "stations": o.get("stations"),
+            "items": [{"qty": i.get("qty"), "name": i.get("name"),
+                       "notes": i.get("notes"), "station": i.get("station"),
+                       "modifiers": [{"name": m.get("name")}
+                                     for m in (i.get("modifiers") or [])]}
+                      for i in (o.get("items") or [])],
+        } for o in adv["kds"]]
+    hist = base.get("history") or []
+    base["history_total"] = len(hist)
+    base["history"] = [_v46_slim_row(o) for o in hist[:150]]
+    if isinstance(base.get("orders"), list):
+        base["orders"] = [_v46_slim_row(o) for o in base["orders"]]
+    return base
+
+
+
+# POS state cache: 3s TTL, invalidated by any POS action / publish event.
+# Polls and multi-screen syncs reuse it instead of rebuilding ~60KB state.
+import copy as _v46_copy
+_V46_STATE_CACHE = {}
+_V46_STATE_LOCK = threading.Lock()
+def _v46_state_clear(bid=None):
+    with _V46_STATE_LOCK:
+        if bid is None:
+            _V46_STATE_CACHE.clear()
+        else:
+            for k in [k for k in _V46_STATE_CACHE if k[0] == bid]:
+                del _V46_STATE_CACHE[k]
+_v46_slim_state = pos_state
+def pos_state(bid, actor):
+    key = (bid, (actor or {}).get("type"), (actor or {}).get("name"),
+           tuple(sorted((actor or {}).get("permissions") or [])))
+    now = time.time()
+    with _V46_STATE_LOCK:
+        hit = _V46_STATE_CACHE.get(key)
+        if hit and now - hit[0] < 3:
+            return _v46_copy.deepcopy(hit[1])
+    base = _v46_slim_state(bid, actor)
+    with _V46_STATE_LOCK:
+        _V46_STATE_CACHE[key] = (now, _v46_copy.deepcopy(base))
+    return base
+_v46_orig_publish = publish
+def publish(event_type, business_id, data=None, audience=None):
+    _v46_state_clear(business_id)
+    return _v46_orig_publish(event_type, business_id, data, audience)
+_v46_orig_pos_action = pos_action
+def pos_action(bid, actor, data):
+    _v46_state_clear(bid)  # state embedded in the response must be fresh
+    out = _v46_orig_pos_action(bid, actor, data)
+    _v46_state_clear(bid)
+    return out
+
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Fast POS) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    print(f"ServeWisely v{APP_VERSION} (Fast) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
