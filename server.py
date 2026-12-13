@@ -16204,6 +16204,10 @@ def pos_init(conn):
             ("pos_orders", "kot_no", "INTEGER DEFAULT 0"),
             ("pos_orders", "token_code", "TEXT DEFAULT ''"),
             ("pos_orders", "kot_prints", "INTEGER DEFAULT 0"),
+            ("pos_orders", "kot_snapshot", "TEXT DEFAULT ''"),
+            ("pos_orders", "kot_pending_snapshot", "TEXT DEFAULT ''"),
+            ("pos_orders", "kot_pending_token", "TEXT DEFAULT ''"),
+            ("pos_orders", "kot_snapshot_at", "TEXT DEFAULT ''"),
             ("pos_orders", "bill_prints", "INTEGER DEFAULT 0"),
             ("pos_order_items", "name_ar", "TEXT DEFAULT ''"),
             ("pos_orders", "channel", "TEXT DEFAULT ''"),
@@ -17519,6 +17523,9 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
              str(data.get("promised_at", _od.get("promised_at") or "") or "")[:40],
              str(data.get("pickup_at", _od.get("pickup_at") or "") or "")[:40],
              _pos_board_of(order["order_type"]), now_iso(), now_iso(), oid))
+        if data.get("items") is not None:
+            # v74: Save & Print KOT updates details + items in ONE action
+            _pos_set_items(conn, bid, oid, data.get("items") or [], st)
         row = pos_recalc_order(conn, bid, oid)
     elif action in ("order_items", "order_amend_items"):
         if order["status"] == "completed":
@@ -18440,7 +18447,7 @@ function viewTables(){
     var cards=(S.tables||[]).map(function(t){
       var o=tableOrder(t.id);
       var due=o?Math.max(0,(o.total_fils||0)-(o.paid_fils||0)):0;
-      return '<button class="sw-pos-table '+E(t.status)+'" onclick="__swPos.tableTap('+t.id+')">'+
+      return '<button class="sw-pos-table '+E(t.status)+'" data-table-card="'+t.id+'" onclick="__swPos.tableTap('+t.id+')">'+
         '<b>'+E(t.name)+'</b> <span class="sw-pos-pill '+E(t.status)+'">'+E(t.status)+'</span> '+
         (o?kitchenTag(o):'')+
         '<small>'+E(t.area)+' · '+t.seats+' seats'+
@@ -18725,11 +18732,14 @@ function cartHtml(){
     (CART.paid_fils?'<div class="sw-pos-total"><span>Paid</span><b>'+money(CART.paid_fils)+'</b></div>'+
       '<div class="sw-pos-total"><span>Balance</span><b>'+money(Math.max(0,t.total-CART.paid_fils))+'</b></div>':'')+
     '<div class="sw47-actions">'+
-    '<button class="btn sw47-save" id="sw45SaveBtn" '+(CART.items&&CART.items.length?'':'disabled ')+
-    'onclick="__swPos.saveOrder()">💾 Save bill</button>'+
+    '<button class="btn sw47-save sw74-saveprint" id="sw45SaveBtn" '+(CART.items&&CART.items.length?'':'disabled ')+
+    'onclick="__swPos.saveAndPrintKot()">'+
+    (CART.id&&CART.kot_prints>0?'💾🖨 Save &amp; Print New KOT':
+     '💾🖨 Save &amp; Print KOT')+'</button>'+
     '<button class="btn sw47-settle" '+(CART.items&&CART.items.length?'':'disabled ')+
     'onclick="__swPos.pay()">💳 Settle '+money(Math.max(0,t.total-(CART.paid_fils||0)))+'</button>'+
-    '<button class="btn ghost sw47-kot" onclick="__swPos.kot()">🍳 KOT</button>'+
+    '<button class="btn ghost sm sw74-saveonly" '+(CART.items&&CART.items.length?'':'disabled ')+
+    'onclick="__swPos.saveOrder()">💾 Save only</button>'+
     (CART.id?'<button class="btn ghost" onclick="__swPos.receipt('+CART.id+')">🧾 Receipt</button>':'')+
     '</div><div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">'+
     ['preparing','ready','served','billing','held'].map(function(s){
@@ -18895,9 +18905,11 @@ function openOrder(o){
     paid_fils:o.paid_fils||0,customer_address:o.customer_address||'',area:o.area||'',
     delivery_fee:(o.delivery_fee_fils||0)/100,rider:o.rider||'',
     promised_at:o.promised_at||'',pickup_at:o.pickup_at||'',token_code:o.token_code||'',
+    kot_prints:o.kot_prints||0,
     items:(o.items||[]).map(function(i){return {item_id:i.item_id,name:i.name,name_ar:i.name_ar||'',
       qty:i.qty,unit_price_fils:i.unit_price_fils,modifiers:i.modifiers||[],
       notes:i.notes||'',line_id:i.id};})};
+  CART._savedItems=JSON.parse(JSON.stringify(CART.items));
   TAB='orders';render();
 }
 function pDate(iso){
@@ -19373,10 +19385,32 @@ window.__swPos={
   saveDiscount:function(){CART.discount_pct=num('discPct');
     CART.discount_fils=CART.discount_pct?0:Math.round(num('discAmt')*100);
     closeModal();if(!patchCartOnly())render();},
-  saveOrder:async function(opts){
+  saveAndPrintKot:function(){return this.saveOrder({printKot:true});},
+  saveOrder:function(opts){
+    /* v74: one merged action. Duplicate clicks return the same promise,
+       so the order is saved/updated exactly once. */
+    if(this._savePromise)return this._savePromise;
+    var self=this;
+    this._savePromise=(async function(){
+      try{return await self._saveOrderOnce(opts||{});}
+      finally{self._savePromise=null;}
+    })();
+    return this._savePromise;
+  },
+  _saveOrderOnce:async function(opts){
     if(!CART||!CART.items.length){toast('Add at least one item',true);return;}
     var btn=document.getElementById('sw45SaveBtn');
-    if(btn){btn.disabled=true;btn.textContent='Saving…';}
+    if(btn){btn.disabled=true;
+      btn.textContent=opts.printKot?'Saving & printing KOT…':'Saving…';}
+    document.querySelectorAll('.sw74-saveonly,.sw47-settle').forEach(function(b){
+      b.disabled=true;});
+    var existingId=CART.id||null;
+    var prevItems=CART._savedItems||null;
+    if(existingId&&!prevItems&&S){
+      var prevOrder=(S.orders||[]).concat(S.history||[]).filter(function(o){
+        return o.id===existingId;})[0];
+      if(prevOrder&&prevOrder.items)prevItems=prevOrder.items;
+    }
     var payload={order_type:CART.order_type,table_id:CART.table_id||null,
       guest_name:val('posGuest')||CART.guest_name||'',
       guest_phone:val('posPhone')||CART.guest_phone||'',
@@ -19387,29 +19421,83 @@ window.__swPos={
       pickup_at:CART.pickup_at||'',
       discount_pct:CART.discount_pct||0,
       discount:CART.discount_pct?0:(CART.discount_fils||0)/100,
-      items:CART.items};
+      items:JSON.parse(JSON.stringify(CART.items))};
     var board=CART.order_type==='delivery'?'delivery':
       CART.order_type==='takeaway'?'takeaway':'table';
     var boardLbl={table:'🍽 Table',delivery:'🛵 Delivery',takeaway:'🛍 Takeaway'}[board];
+    var tableId=CART.table_id||null;
+    /* v74: delta is computed SERVER-side against the last KOT printed
+       snapshot stored on the order, so it is accurate across devices
+       and reloads. First save prints the full KOT; later saves print
+       only NEW / changed items (plus correction notes). */
     try{
       var r;
-      if(CART.id){
-        await act(Object.assign({action:'order_update',order_id:CART.id},payload),true);
-        r=await act({action:'order_items',order_id:CART.id,items:CART.items,
-          discount_pct:CART.discount_pct||0,
-          discount:CART.discount_pct?0:(CART.discount_fils||0)/100},true);
+      /* suppress the v72 auto-print-on-save hook: this action prints
+         the KOT itself, exactly once */
+      window.__sw74SuppressAutoKot=Date.now()+15000;
+      if(existingId){
+        r=await act(Object.assign({action:'order_update',
+          order_id:existingId},payload),true);
       }else{
         r=await act(Object.assign({action:'order_create'},payload),true);
-        if(r.order){CART.id=r.order.id;CART.order_no=r.order.order_no;
-          CART.token_code=r.order.token_code;CART.status=r.order.status;}
       }
       var o=r.order||{};
-      toast('✅ Order saved · '+(o.token_code||('#'+(o.order_no||'')))+
-        ' · '+(o.total_fmt||money(cartTotals().total))+' due · '+boardLbl+' board');
-      BOARD=board;
-      if(!(opts&&opts.stay)){TAB='tables';render();}
-      else render();
-      if(S.settings.print_on_save&&o.id&&!(opts&&opts.stay))this.receipt(o.id);
+      var oid=o.id||existingId;
+      if(opts.stay){
+        if(o.id){CART.id=o.id;CART.order_no=o.order_no;
+          CART.token_code=o.token_code;CART.status=o.status;
+          if(o.kot_prints!=null)CART.kot_prints=o.kot_prints;}
+        CART._savedItems=JSON.parse(JSON.stringify(CART.items));
+        render();
+        toast('✅ Order saved · '+(o.token_code||('#'+(o.order_no||'')))+
+          ' · '+(o.total_fmt||money(cartTotals().total))+' due');
+        return r;
+      }
+      /* v74: cart empties BEFORE the board paints — behind the T/D/T
+         redirect there is a fresh empty New order, never the saved cart */
+      CART={order_type:'dine_in',items:[],guest_count:0};
+      BOARD=['table','delivery','takeaway'].indexOf(o.board)>=0?o.board:board;
+      TAB='tables';render();
+      var highlight=function(){
+        var el=document.querySelector('[data-order-box="'+oid+'"]')||
+          (tableId?document.querySelector(
+            '[data-table-card="'+tableId+'"]'):null);
+        if(el){el.classList.add('sw74-highlight');
+          try{el.scrollIntoView({behavior:'smooth',block:'center'});}catch(_){}
+          setTimeout(function(){el.classList.remove('sw74-highlight');},4500);}
+      };
+      if(window.requestAnimationFrame)requestAnimationFrame(highlight);
+      else setTimeout(highlight,30);
+      if(opts.printKot&&oid){
+        try{
+          if(!window.__sw72||!__sw72.directPrint)
+            throw new Error('Direct print is not ready');
+          var printRes=await __sw72.directPrint('kot',oid,{quiet:true,
+            kotDelta:!!existingId});
+          try{sessionStorage.removeItem('sw74_reprint');}catch(_){}
+          var kotLbl=(printRes&&printRes.kot_title&&
+              printRes.kot_title.indexOf('Additional')>=0)
+            ?'NEW KOT printed (only new items)'
+            :(printRes&&printRes.kot_title&&
+              printRes.kot_title.indexOf('Correction')>=0)
+            ?'Correction KOT printed':'KOT printed';
+          toast('✅ Order saved · '+kotLbl+' · '+
+            (o.token_code||('#'+(o.order_no||'')))+' · '+boardLbl+' board');
+        }catch(printErr){
+          /* order is saved and cart is clear; only printing failed */
+          try{sessionStorage.setItem('sw74_reprint',JSON.stringify(
+            {id:oid,token:o.token_code||('#'+(o.order_no||'')),
+             board:BOARD}));}catch(_){}
+          if(window.__sw74)__sw74.banner();
+          toast('Order saved, but KOT print failed: '+
+            ((printErr&&printErr.message)||'printer error')+
+            ' — tap Reprint KOT on the board',true);
+        }
+      }else{
+        toast('✅ Order saved · '+(o.token_code||('#'+(o.order_no||'')))+
+          ' · '+(o.total_fmt||'')+' due · '+boardLbl+' board');
+        if(S.settings.print_on_save&&oid)this.receipt(oid);
+      }
       return r;
     }catch(e){render();} /* act() already toasted the error */
   },
@@ -33330,18 +33418,115 @@ class _V72Esc:
             self.buf += b"\x1dV\x42\x00"        # partial cut
         return bytes(self.buf)
 
-def _v72_esc_order(conn, bid, order_row, kind, duplicate=False):
+
+# ---- v74: last-KOT-printed snapshot + NEW/additional KOT delta ----
+def _v74_ensure_kot_cols(conn):
+    cols = {r[1] for r in conn.execute(
+        "PRAGMA table_info(pos_orders)").fetchall()}
+    for col, ddl in (("kot_snapshot", "TEXT DEFAULT ''"),
+                     ("kot_pending_snapshot", "TEXT DEFAULT ''"),
+                     ("kot_pending_token", "TEXT DEFAULT ''"),
+                     ("kot_snapshot_at", "TEXT DEFAULT ''")):
+        if cols and col not in cols:
+            conn.execute(f"ALTER TABLE pos_orders ADD COLUMN {col} {ddl}")
+
+def _v74_kot_norm(items):
+    out = []
+    for i in items or []:
+        if not isinstance(i, dict):
+            continue
+        qty = float(i.get("qty") or 0)
+        if qty <= 0 or not str(i.get("name") or "").strip():
+            continue
+        mods = []
+        for m in i.get("modifiers") or []:
+            if isinstance(m, dict) and str(m.get("name") or "").strip():
+                mods.append({"name": str(m["name"])[:80],
+                             "name_ar": str(m.get("name_ar") or "")[:80],
+                             "price_fils": int(m.get("price_fils") or 0),
+                             "group_name": str(m.get("group_name") or "")[:40]})
+        out.append({"item_id": i.get("item_id"),
+                    "name": str(i.get("name"))[:100],
+                    "name_ar": str(i.get("name_ar") or "")[:100],
+                    "qty": qty, "modifiers": mods,
+                    "notes": str(i.get("notes") or "")[:200],
+                    "unit_price_fils": int(i.get("unit_price_fils") or 0),
+                    "line_total_fils": int(i.get("line_total_fils") or 0)})
+    return out
+
+def _v74_kot_sig(i):
+    return "|".join([
+        str(i.get("item_id") or ""), str(i.get("name") or "").lower(),
+        ",".join(sorted(f"{m.get('group_name') or ''}:{m.get('name') or ''}"
+                        f"@{int(m.get('price_fils') or 0)}"
+                        for m in i.get("modifiers") or [])),
+        str(i.get("notes") or "").strip().lower()])
+
+def _v74_kot_describe(i):
+    bits = [m.get("name") for m in i.get("modifiers") or [] if m.get("name")]
+    if i.get("notes"):
+        bits.append("note: " + str(i["notes"]))
+    return f"{float(i.get('qty') or 0):g} x {i.get('name') or 'item'}" + (
+        " (" + "; ".join(bits) + ")" if bits else "")
+
+def _v74_kot_delta(snapshot, current):
+    """(delta_items, correction_lines) vs last printed snapshot.
+    New items, qty increases and modifier/note changes are delta;
+    qty reductions / removed items become correction lines."""
+    def aggregate(items):
+        agg = {}
+        for i in _v74_kot_norm(items):
+            k = _v74_kot_sig(i)
+            if k in agg:
+                agg[k]["qty"] += i["qty"]
+            else:
+                agg[k] = dict(i)
+        return agg
+    prev, cur = aggregate(snapshot), aggregate(current)
+    additions, removals = [], []
+    for k, line in cur.items():
+        diff = line["qty"] - (prev.get(k, {}).get("qty") or 0)
+        if diff > 0:
+            d = dict(line); d["qty"] = diff; additions.append(d)
+    for k, line in prev.items():
+        diff = line["qty"] - (cur.get(k, {}).get("qty") or 0)
+        if diff > 0:
+            d = dict(line); d["qty"] = diff; removals.append(d)
+    corrections = []
+    # pair same-item removal+addition = modifier/note change, not a cancel
+    for rem in list(removals):
+        pair = next((a for a in additions
+                     if (a.get("item_id") and rem.get("item_id")
+                         and a["item_id"] == rem["item_id"])
+                     or (not a.get("item_id") and not rem.get("item_id")
+                         and a.get("name") == rem.get("name"))), None)
+        if pair:
+            q = min(rem["qty"], pair["qty"])
+            changed = dict(rem); changed["qty"] = q
+            corrections.append("CHANGED FROM: " + _v74_kot_describe(changed))
+            rem["qty"] -= q
+            if rem["qty"] <= 0:
+                removals.remove(rem)
+    for rem in removals:
+        corrections.append("CANCELLED / REDUCED: " + _v74_kot_describe(rem))
+    return additions, corrections
+
+def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
+                   items_override=None, title_override=None, note_override=""):
     st = pos_settings(conn, bid)
     cfg = _v72_cfg(conn, bid)
     o = pos_order_view(conn, order_row)
+    if items_override is not None:
+        o["items"] = items_override
     width = 32 if cfg["printer_paper_width"] == 58 else 42
     esc = _V72Esc(width, arabic=cfg["printer_arabic"] and st.get("show_arabic", True))
     cur = st.get("currency") or "AED"
     if duplicate:
         esc.line("*** DUPLICATE ***", align=1, bold=True)
     if kind == "kot":
-        title = ("New Order" if o.get("status") in ("open", "new", "", None)
-                 else str(o.get("status")).title() + " Order")
+        title = title_override or (
+            "New Order" if o.get("status") in ("open", "new", "", None)
+            else str(o.get("status")).title() + " Order")
         esc.line(title, align=1)
         esc.line(f"KOT No: {o.get('kot_no') or o.get('order_no')}", align=1, bold=True, big=True)
         esc.line(str(o.get("token_code") or o.get("table_name") or ""), align=1, bold=True)
@@ -33350,6 +33535,8 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False):
         esc.line(str(o.get("created_at") or "")[:16].replace("T", " "), align=1)
         esc.line(f"Guests: {o.get('guest_count') or 1}   {o.get('cashier') or ''}", align=1)
         esc.line(st.get("kitchen_name") or "Food kitchen", align=1, bold=True)
+        if note_override:
+            esc.line(note_override, align=1, bold=True)
     else:
         if st.get("name_ar"):
             esc.line(st["name_ar"], align=1)
@@ -33825,6 +34012,7 @@ def pos_state(bid, actor):
     return base
 
 _V72_ACTIONS = {"printer_settings_save", "printer_payload",
+                "kot_print_confirm",
                 "printer_test_payload", "pdf_whatsapp_send",
                 "wa_report_links", "wa_receipt_link",
                 "send_receipt_whatsapp"}
@@ -33864,6 +34052,38 @@ def pos_action(bid, actor, data):
             return 200, {"ok": True, "result": {
                 "escpos_b64": _v72_b64.b64encode(raw).decode(),
                 "bytes": len(raw), "printer": cfg, "copies": 1}}
+        if action == "kot_print_confirm":
+            # v74: client confirms the KOT actually printed; only then
+            # does the last-printed snapshot advance. A failed print
+            # leaves the snapshot untouched, so Reprint KOT recomputes
+            # the same NEW-items delta instead of losing it.
+            _v74_ensure_kot_cols(conn)
+            oid = data.get("order_id") or data.get("id")
+            row = conn.execute(
+                "SELECT * FROM pos_orders WHERE id=? AND business_id=?",
+                (oid, bid)).fetchone()
+            if not row:
+                return _pos_err("Order not found", 404)
+            token = str(data.get("token") or "")
+            if not token or token != str(row["kot_pending_token"] or ""):
+                return _pos_err("KOT print confirmation expired. "
+                                "Reprint the KOT from the board.", 409)
+            conn.execute(
+                "UPDATE pos_orders SET kot_snapshot=kot_pending_snapshot,"
+                "kot_pending_snapshot='',kot_pending_token='',"
+                "kot_snapshot_at=?,kot_prints=COALESCE(kot_prints,0)+1,"
+                "updated_at=? WHERE id=?",
+                (now_iso(), now_iso(), row["id"]))
+            conn.commit()
+            _pos_audit(conn, bid, actor_name, "kot_print_confirmed",
+                       f"order {row['id']}")
+            conn.commit()
+            publish("pos_updated", bid,
+                    {"business_id": bid, "action": action})
+            row = conn.execute("SELECT * FROM pos_orders WHERE id=?",
+                               (row["id"],)).fetchone()
+            return 200, {"ok": True, "result": {
+                "confirmed": True, "order": pos_order_view(conn, row)}}
         if action == "printer_payload":
             kind = str(data.get("kind") or "bill")
             copies = cfg.get({"kot": "kot_copies", "cancel": "cancel_copies"}
@@ -33884,11 +34104,112 @@ def pos_action(bid, actor, data):
                     already = int(row[col] or 0)
                 except Exception:
                     already = 0
+                kot_items = None
+                kot_title = str(data.get("kot_title") or "")[:60] or None
+                kot_note = str(data.get("kot_note") or "")[:500]
+                kot_corrections = []
+                kot_confirm_token = None
+                current_items = []
+                if kind == "kot":
+                    _v74_ensure_kot_cols(conn)
+                    row = conn.execute(
+                        "SELECT * FROM pos_orders WHERE id=?",
+                        (row["id"],)).fetchone()
+                    current_items = _v74_kot_norm(
+                        pos_order_view(conn, row).get("items"))
+                    if data.get("kot_delta"):
+                        # v74 NEW KOT: delta vs last PRINTED snapshot,
+                        # stored server-side on the order (any device).
+                        snapshot = None
+                        try:
+                            parsed = json.loads(row["kot_snapshot"] or "null")
+                            if isinstance(parsed, list):
+                                snapshot = parsed
+                        except Exception:
+                            snapshot = None
+                        if snapshot is not None:
+                            delta, kot_corrections = _v74_kot_delta(
+                                snapshot, current_items)
+                            if delta:
+                                kot_items = delta
+                                kot_title = "NEW / Additional KOT"
+                                kot_note = " | ".join(kot_corrections)[:500]
+                            elif kot_corrections:
+                                kot_items = []
+                                kot_title = "Correction / Cancel KOT"
+                                kot_note = " | ".join(kot_corrections)[:500]
+                            else:
+                                kot_items = None  # no change: full reprint
+                                kot_title = None
+                                kot_note = ""
+                        elif already > 0:
+                            # printed before snapshot tracking existed:
+                            # full KOT is the safe kitchen ticket
+                            kot_items = None
+                            kot_title = "Full KOT"
+                            kot_note = "Full order KOT"
+                        # else first KOT ever: full, "New Order" title
+                    elif isinstance(data.get("kot_items"), list):
+                        kot_items = []
+                        for _e in data["kot_items"][:100]:
+                            if not isinstance(_e, dict):
+                                continue
+                            _qty = float(_e.get("qty") or 0)
+                            if _qty <= 0:
+                                continue
+                            _item = None
+                            if _e.get("item_id"):
+                                _item = conn.execute(
+                                    "SELECT * FROM pos_items WHERE id=? AND business_id=?",
+                                    (_e["item_id"], bid)).fetchone()
+                            _name = ((_item["name"] if _item else
+                                      str(_e.get("name") or "").strip())[:100])
+                            if not _name:
+                                continue
+                            _mods = []
+                            for _m in _e.get("modifiers") or []:
+                                if isinstance(_m, dict) and str(_m.get("name") or "").strip():
+                                    _mods.append({
+                                        "name": str(_m["name"])[:80],
+                                        "name_ar": str(_m.get("name_ar") or "")[:80],
+                                        "price_fils": int(_m.get("price_fils") or 0),
+                                        "group_name": str(_m.get("group_name") or "")[:40]})
+                            kot_items.append({
+                                "item_id": _item["id"] if _item else None,
+                                "name": _name,
+                                "name_ar": ((_item["name_ar"] if _item and
+                                             "name_ar" in _item.keys() else "")
+                                            or str(_e.get("name_ar") or ""))[:100],
+                                "qty": _qty, "modifiers": _mods,
+                                "notes": str(_e.get("notes") or "")[:200],
+                                "unit_price_fils": int(_item["price_fils"]) if _item else 0,
+                                "line_total_fils": 0})
+                        if not kot_items:
+                            kot_items = None
                 if data.get("mark_print", True):
-                    duplicate = already > 0
-                    conn.execute(
-                        f"UPDATE pos_orders SET {col}=COALESCE({col},0)+1,"
-                        "updated_at=? WHERE id=?", (now_iso(), row["id"]))
+                    if kind == "kot":
+                        # NEW/correction/full-tracked KOT is a new kitchen
+                        # ticket, never a DUPLICATE. Snapshot advances
+                        # only on client print confirmation (see
+                        # kot_print_confirm), so a failed print can be
+                        # reprinted with the same delta.
+                        duplicate = already > 0 and kot_items is None and not (
+                            kot_title and kot_title.startswith(
+                                ("NEW", "Correction", "Full",
+                                 "Additional", "Updated")))
+                        kot_confirm_token = hashlib.sha256((
+                            json.dumps(current_items, sort_keys=True)
+                            + now_iso() + str(row["id"])).encode()
+                        ).hexdigest()[:24]
+                        conn.execute(
+                            "UPDATE pos_orders SET kot_pending_snapshot=?,"
+                            "kot_pending_token=?,updated_at=? WHERE id=?",
+                            (json.dumps(current_items), kot_confirm_token,
+                             now_iso(), row["id"]))
+                    else:
+                        conn.execute(
+                            f"UPDATE pos_orders SET {col}=COALESCE({col},0)+1,"
+                            "updated_at=? WHERE id=?", (now_iso(), row["id"]))
                     conn.commit()
                     row = conn.execute("SELECT * FROM pos_orders WHERE id=?",
                                        (row["id"],)).fetchone()
@@ -33924,7 +34245,12 @@ def pos_action(bid, actor, data):
                     order_view = pos_order_view(conn, row)
                 else:
                     raw, order_view, st, cfg = _v72_esc_order(
-                        conn, bid, row, kind, duplicate=duplicate)
+                        conn, bid, row, kind, duplicate=duplicate,
+                        items_override=kot_items if kind == "kot" else None,
+                        title_override=kot_title if kind == "kot" else None,
+                        note_override=kot_note if kind == "kot" else "")
+                    if kind == "kot" and kot_items is not None:
+                        order_view["items"] = kot_items
                 _pos_audit(conn, bid, actor_name, f"direct_print_{kind}",
                            f"order {row['id']} duplicate={duplicate}")
                 conn.commit()
@@ -33932,6 +34258,12 @@ def pos_action(bid, actor, data):
                     "kind": kind, "duplicate": duplicate, "copies": copies,
                     "escpos_b64": _v72_b64.b64encode(raw).decode(),
                     "bytes": len(raw), "printer": cfg,
+                    "kot_title": kot_title if kind == "kot" else None,
+                    "kot_note": kot_note if kind == "kot" else "",
+                    "kot_corrections": kot_corrections if kind == "kot" else [],
+                    "kot_confirm_token": kot_confirm_token,
+                    "additional": bool(kot_items) or bool(
+                        kot_title and kot_title.startswith("NEW")),
                     "order": order_view, "settings": st}}
             # report direct print
             rkind = "opening" if kind == "report_opening" else "closing"
@@ -34333,6 +34665,8 @@ async function printPayload(kind,orderId,opts){
   opts=opts||{};
   var r=await posAct72({action:'printer_payload',kind:kind,
     order_id:orderId||undefined,duplicate:!!opts.duplicate,
+    kot_items:opts.kotItems||undefined,kot_delta:!!opts.kotDelta,
+    kot_title:opts.kotTitle||undefined,kot_note:opts.kotNote||undefined,
     mark_print:opts.markPrint!==false,copies:opts.copies||undefined});
   var res=r.result||r;
   if(res.printer)cacheCfg(res.printer);
@@ -34373,7 +34707,9 @@ function buildSlipHtml72(kind,res){
       '</tr>';}).join('');
   var head='';
   if(kind==='kot'){
-    head='<div class="c"><div>New Order</div><div class="big">KOT No: '+
+    head='<div class="c"><div>'+E(res.kot_title||'New Order')+'</div>'+
+      (res.kot_note?'<div class="b">'+E(res.kot_note)+'</div>':'')+
+      '<div class="big">KOT No: '+
       E(o.kot_no||o.order_no||'')+'</div><div class="b">'+
       E(o.token_code||o.table_name||'')+'</div><div class="b">'+
       E(o.order_type||'')+'</div><div class="b">'+
@@ -34412,6 +34748,12 @@ function buildSlipHtml72(kind,res){
       ?'<th class="r">Rate</th><th class="r">Total</th>':'')+
     '</tr></thead><tbody>'+rows+'</tbody></table>'+totals+'</div>';
 }
+async function confirmKotPrint(orderId,res){
+  if(!res||!res.kot_confirm_token||!orderId)return;
+  try{await posAct72({action:'kot_print_confirm',order_id:orderId,
+    token:res.kot_confirm_token});}
+  catch(e){console.warn('[ServeWisely v74 KOT confirm]',e);}
+}
 async function directPrint(kind,orderId,opts){
   opts=opts||{};
   var cfg=await loadCfg();
@@ -34422,8 +34764,9 @@ async function directPrint(kind,orderId,opts){
     cfg=res.printer||cfg;mode=cfg.printer_mode||mode;
     if(mode==='usb'){
       await usbSend(b64bytes(res.escpos_b64),res.copies||1);
-      toast72('🖨 Printed directly'+(res.duplicate?' (DUPLICATE)':'')+
-        ' — no printer page');
+      await confirmKotPrint(orderId,res);
+      if(!opts.quiet)toast72('🖨 Printed directly'+
+        (res.duplicate?' (DUPLICATE)':'')+' — no printer page');
       return res;
     }
     /* kiosk/browser: silent iframe attempt. In kiosk-printing Chrome this
@@ -34438,24 +34781,27 @@ async function directPrint(kind,orderId,opts){
     if(!html)html=buildSlipHtml72(kind,res);
     for(var c=0;c<(res.copies||1);c++)
       await iframePrint(kind,html,cfg.printer_paper_width);
+    await confirmKotPrint(orderId,res);
     if(mode==='browser')setupPromptOnce(mode);
-    toast72(mode==='kiosk'?'🖨 Sent to default printer (kiosk mode)'
+    if(!opts.quiet)toast72(mode==='kiosk'
+      ?'🖨 Sent to default printer (kiosk mode)'
       :'🖨 Print sent — Chrome dialog is the fallback until Direct USB '+
        'or kiosk setup is done');
     return res;
   }catch(e){
     if(mode==='usb'&&res&&res.escpos_b64){
-      toast72(e.message,true);
+      if(!opts.quiet)toast72(e.message,true);
       setupPromptOnce('usb');
       if(opts.html){
         await iframePrint(kind,opts.html,(CFG||{}).printer_paper_width);
+        await confirmKotPrint(orderId,res);
         toast72('Fallback print opened. Reconnect USB printer for '+
           'one-click direct printing.');
         return res;
       }
       throw e;
     }
-    toast72(e.message,true);
+    if(!opts.quiet)toast72(e.message,true);
     throw e;
   }
 }
@@ -34814,7 +35160,9 @@ window.fetch=async function(input,opts){
           }else if(act==='order_pay'||act==='order_settle'){
             if(cfg.bill_auto_print&&order.status==='completed')
               await directPrint('bill',oid,{}).catch(function(){});
-          }else if(cfg.kot_auto_print){
+          }else if(cfg.kot_auto_print&&
+              !(window.__sw74SuppressAutoKot&&
+                Date.now()<window.__sw74SuppressAutoKot)){
             await directPrint('kot',oid,{}).catch(function(){});
           }
         }).catch(function(){});
@@ -35001,6 +35349,101 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V73_OVERLAY + "</body>"
 APP_VERSION = "73.0"
 
 
+# ------------------------------------------------------------ v74 Save & Print KOT
+# User video: table order -> Save bill -> redirected to T/D/T but the cart
+# was still there behind it. Request: cart empty after redirect, and merge
+# Save bill + KOT into one action (save + print KOT + smooth redirect).
+# Core saveOrder now clears the cart before the board paints and prints via
+# the v72 direct route (additional-items KOT for existing orders); this
+# overlay adds the board highlight, the print-failed reprint banner, and
+# the merged-button layout.
+V74_OVERLAY = r"""<style>
+.sw47-actions{grid-template-columns:1.35fr 1.1fr auto}
+.sw74-saveprint{white-space:normal;line-height:1.25}
+.sw74-saveonly{align-self:center;white-space:nowrap}
+@keyframes sw74Pulse{0%{box-shadow:0 0 0 0 rgba(20,211,162,.85)}
+  70%{box-shadow:0 0 0 14px rgba(20,211,162,0)}
+  100%{box-shadow:0 0 0 0 rgba(20,211,162,0)}}
+.sw74-highlight{outline:3px solid #14d3a2!important;outline-offset:2px;
+  animation:sw74Pulse 1.1s ease-out 3;position:relative;z-index:2}
+.sw74-reprint{display:flex;gap:10px;align-items:center;flex-wrap:wrap;
+  border:1px solid #b45309;background:rgba(245,158,11,.14);
+  border-radius:14px;padding:12px 16px;margin:0 0 14px;font-weight:700}
+.sw74-reprint .btn{margin-left:auto}
+#sw44Body{animation:sw74Fade .22s ease-out}
+@keyframes sw74Fade{from{opacity:.35;transform:translateY(4px)}
+  to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){
+  .sw74-highlight{animation:none}#sw44Body{animation:none}}
+</style>
+<script>
+/* ===== ServeWisely v74: Save & Print KOT reprint recovery ===== */
+(function(){
+"use strict";
+function pending(){
+  try{return JSON.parse(sessionStorage.getItem('sw74_reprint')||'null');}
+  catch(_){return null;}
+}
+function banner(){
+  var p=pending();
+  var old=document.getElementById('sw74Reprint');
+  if(!p||!p.id){if(old)old.remove();return false;}
+  /* only on the T/D/T board, where the saved order card lives */
+  var subtabs=document.querySelector('.sw-pos-subtabs');
+  if(!subtabs){if(old)old.remove();return false;}
+  if(old&&old.dataset.orderId===String(p.id))return true;
+  if(old)old.remove();
+  var div=document.createElement('div');
+  div.className='sw74-reprint';div.id='sw74Reprint';
+  div.dataset.orderId=String(p.id);
+  var span=document.createElement('span');
+  span.textContent='⚠ Order '+(p.token||('#'+p.id))+
+    ' is saved, but its KOT did not print.';
+  var btn=document.createElement('button');
+  btn.type='button';btn.className='btn sm';
+  btn.textContent='🖨 Reprint KOT';
+  btn.onclick=function(){reprint(p.id);};
+  var dismiss=document.createElement('button');
+  dismiss.type='button';dismiss.className='btn ghost sm';
+  dismiss.textContent='Dismiss';
+  dismiss.onclick=function(){
+    try{sessionStorage.removeItem('sw74_reprint');}catch(_){}
+    div.remove();};
+  div.appendChild(span);div.appendChild(btn);div.appendChild(dismiss);
+  subtabs.parentNode.insertBefore(div,subtabs.nextSibling);
+  return true;
+}
+async function reprint(id){
+  try{
+    if(window.__sw72&&__sw72.directPrint)
+      await __sw72.directPrint('kot',id,{quiet:true,kotDelta:true});
+    else if(window.__swPos&&__swPos.kotById)
+      await __swPos.kotById(id);
+    try{sessionStorage.removeItem('sw74_reprint');}catch(_){}
+    banner();
+    if(window.toast)toast('✅ KOT reprinted');
+  }catch(e){
+    if(window.toast)toast('KOT print failed again: '+
+      ((e&&e.message)||'printer error'),true);
+    banner();
+  }
+}
+var queued=false;
+function tick(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;banner();});
+}
+try{new MutationObserver(tick).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+banner();
+window.__sw74={version:'74.0',banner:banner,reprint:reprint,_pending:pending};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V74_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V74_OVERLAY + "</body>"
+APP_VERSION = "74.0"
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -35009,7 +35452,7 @@ APP_VERSION = "73.0"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "73.0"
+APP_VERSION = "74.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
