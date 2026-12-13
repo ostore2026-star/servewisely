@@ -3182,7 +3182,7 @@ def retry_message(biz, msg):
                 "error_code": err.code, "error": str(err)}
 
 
-APP_VERSION = "44.0"
+APP_VERSION = "45.0"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -5141,7 +5141,7 @@ function rtConnect(){
   es.addEventListener('connected',()=>{RT.retry=1000;rtSetStatus(true);rtMarkSync();rtPollThread(true);});
   ['guest_message','ai_typing','ai_reply','ai_error','radar_alert','manual_reply',
    'pause_changed','alert_resolved','business_updated','guest_updated','risk_update','radar_analyzing',
-   'delivery_update','token_health','manager_alert_failed','assignment_changed','member_joined','chat_event'].forEach(t=>
+   'delivery_update','token_health','manager_alert_failed','assignment_changed','member_joined','chat_event','pos_updated'].forEach(t=>
     es.addEventListener(t,e=>{try{rtHandle(JSON.parse(e.data));}catch(err){console.error('[ServeWisely RT] event error',t,err);}}));
   es.onerror=()=>{rtSetStatus(false);es.close();rtStartPoll();rtCheckToken();
     setTimeout(()=>{if(window.rtAdapter.token())rtConnect();},RT.retry);
@@ -5583,6 +5583,7 @@ async function rtRetrySend(tempId){
   a.retrySend(m.text,tempId);
 }
 async function rtHandle(evt){
+  if(evt.type==='pos_updated'){if(window.__sw45PosEvent)__sw45PosEvent(evt);return;}
   const a=window.rtAdapter,d=evt.data||{},guest=d.guest;
   const bid=rtNormBid(evt.business_id);
   RT.lastEvent=new Date();
@@ -7154,7 +7155,7 @@ function rtConnect(){
   es.addEventListener('connected',()=>{RT.retry=1000;rtSetStatus(true);rtMarkSync();rtPollThread(true);});
   ['guest_message','ai_typing','ai_reply','ai_error','radar_alert','manual_reply',
    'pause_changed','alert_resolved','business_updated','guest_updated','risk_update','radar_analyzing',
-   'delivery_update','token_health','manager_alert_failed','assignment_changed','member_joined','chat_event'].forEach(t=>
+   'delivery_update','token_health','manager_alert_failed','assignment_changed','member_joined','chat_event','pos_updated'].forEach(t=>
     es.addEventListener(t,e=>{try{rtHandle(JSON.parse(e.data));}catch(err){console.error('[ServeWisely RT] event error',t,err);}}));
   es.onerror=()=>{rtSetStatus(false);es.close();rtStartPoll();rtCheckToken();
     setTimeout(()=>{if(window.rtAdapter.token())rtConnect();},RT.retry);
@@ -7596,6 +7597,7 @@ async function rtRetrySend(tempId){
   a.retrySend(m.text,tempId);
 }
 async function rtHandle(evt){
+  if(evt.type==='pos_updated'){if(window.__sw45PosEvent)__sw45PosEvent(evt);return;}
   const a=window.rtAdapter,d=evt.data||{},guest=d.guest;
   const bid=rtNormBid(evt.business_id);
   RT.lastEvent=new Date();
@@ -12216,7 +12218,7 @@ function paintDebug(resp){
 function ensureBadge(){
   if($('swVersionBadge'))return;
   var b=document.createElement('div');b.id='swVersionBadge';
-  b.textContent='ServeWisely v44 · Stable POS';
+  b.textContent='ServeWisely v45 · Fast POS';
   b.title='If you do not see v32, the old version is still deployed or cached.';
   document.body.appendChild(b);
 }
@@ -15059,7 +15061,7 @@ async function requestPlan(){
 
 /* ---------------- wiring ---------------- */
 function ensureNav(){ensureAdminNav();ensurePortalNav();
-  var b=$('swVersionBadge');if(b)b.textContent='ServeWisely v44 · Stable POS';}
+  var b=$('swVersionBadge');if(b)b.textContent='ServeWisely v45 · Fast POS';}
 try{
   var _show33=show;
   show=function(p){
@@ -15152,8 +15154,8 @@ function paint(){
   var sig=[IS_ADMIN?'admin':'portal',roleLine(),bizName,logo,
     prof?(prof.owner_name||''):''].join('|');
   var badge=$('swVersionBadge');
-  if(badge&&badge.textContent!=='ServeWisely v44 · Stable POS')
-    badge.textContent='ServeWisely v44 · Stable POS';
+  if(badge&&badge.textContent!=='ServeWisely v45 · Fast POS')
+    badge.textContent='ServeWisely v45 · Fast POS';
   if(sig===lastSig&&foot&&foot.querySelector('.sw-foot-role'))return;
   lastSig=sig;
   if(foot){
@@ -15274,8 +15276,8 @@ function tag(el,key){
 }
 function paint(){
   var badge=$('swVersionBadge');
-  if(badge&&badge.textContent!=='ServeWisely v44 · Stable POS')
-    badge.textContent='ServeWisely v44 · Stable POS';
+  if(badge&&badge.textContent!=='ServeWisely v45 · Fast POS')
+    badge.textContent='ServeWisely v45 · Fast POS';
   if(IS_ADMIN||!ENT)return;
   /* nav locks (sidebar + mobile bottom nav + More sheet) */
   document.querySelectorAll('#nav button[data-page]').forEach(function(b){
@@ -15692,8 +15694,8 @@ setInterval(function(){
   var badge=document.querySelector('nav button[data-view="billing"] .sw-req-badge');
   if(IS_ADMIN&&lastPending>0&&!badge)refreshAdminRequests();
   var b=document.querySelector('#swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v44 · Stable POS')
-    b.textContent='ServeWisely v44 · Stable POS';
+  if(b&&b.textContent!=='ServeWisely v45 · Fast POS')
+    b.textContent='ServeWisely v45 · Fast POS';
 },2000);
 window.__swV36={version:'36.0',finishBoot:finishBoot,paintCache:paintCache,
   captureCache:captureCache,clearCache:clearCache,
@@ -16038,8 +16040,8 @@ function attachSse(){
 setInterval(function(){
   ensureBells();attachSse();
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v44 · Stable POS')
-    b.textContent='ServeWisely v44 · Stable POS';
+  if(b&&b.textContent!=='ServeWisely v45 · Fast POS')
+    b.textContent='ServeWisely v45 · Fast POS';
 },900);
 setInterval(function(){if(!document.hidden)refresh(false);},15000);
 setTimeout(function(){ensureBells();refresh(false);},1200);
@@ -18145,8 +18147,8 @@ function can(p){return !S||(S.permissions||[]).indexOf(p)>=0;}
 function host(){return IS_ADMIN?$('posPage'):$('page');}
 function ensureNav(){
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v44 · Stable POS')
-    b.textContent='ServeWisely v44 · Stable POS';
+  if(b&&b.textContent!=='ServeWisely v45 · Fast POS')
+    b.textContent='ServeWisely v45 · Fast POS';
   var nav=$('nav');if(!nav)return;
   if(IS_ADMIN){
     if(!nav.querySelector('[data-view="pos"]')){
@@ -18220,8 +18222,8 @@ async function act(data,keepCart){
       var r=await post('/portal/api/pos/action',payload);
       if(r.state){S=r.state;LOAD_AT=Date.now();STATE_VER++;BODY_CACHE={};
         if(window.__sw44)__sw44.onState(S);}
-      if(r.order&&r.order.id&&!keepCart)openOrder(r.order);
-      else render();
+      if(r.order&&r.order.id&&!keepCart&&TAB==='orders')openOrder(r.order);
+      else render(); /* v45: actions never jump tabs */
       return r;
     }catch(e){toast(e.message,true);throw e;}
     finally{delete ACT_INFLIGHT[key];}
@@ -18262,6 +18264,7 @@ function render(){
     (day?'':'<button class="btn sm" onclick="__sw44.tab(\'day\')">Open day</button>')+
     '<span style="color:var(--muted)">'+E(S.settings.business_name)+' · '+E(S.plan_name||'')+' plan</span></div>';
   if(head!==HEAD_SIG){shell.querySelector('#sw44Head').innerHTML=head;HEAD_SIG=head;}
+  if(window.__sw44&&__sw44._syncTab)__sw44._syncTab(TAB); /* v45 single source of truth */
   var label=(POS_TABS.filter(function(t){return t[0]===TAB;})[0]||[])[1]||TAB;
   var crumb='POS Reception › '+label;
   var crumbEl=shell.querySelector('#sw44Crumb');
@@ -18572,26 +18575,63 @@ function cartHtml(){
     return '<option value="'+tb.id+'"'+(CART.table_id===tb.id?' selected':'')+'>'+
       E(tb.name)+' ('+E(tb.status)+')</option>';
   }).join('');
-  return '<h3>'+(CART.id?'Order #'+CART.order_no:'New order')+
-    (CART.status?' <span class="sw-pos-pill '+E(CART.status)+'">'+E(CART.status)+'</span>':'')+'</h3>'+
-    '<div class="sw-pos-form"><div class="sw-pos-2"><div><label>Type</label>'+
-    '<select id="posType" onchange="__swPos.cartField(\'order_type\',this.value)">'+types+'</select></div>'+
-    '<div><label>Table</label><select id="posTable" onchange="__swPos.cartTable(this.value)">'+tables+'</select></div></div>'+
-    '<div class="sw-pos-2"><div><label>Guest name</label><input id="posGuest" value="'+E(CART.guest_name||'')+'" onchange="__swPos.cartField(\'guest_name\',this.value)"></div>'+
-    '<div><label>Guest WhatsApp</label><input id="posPhone" value="'+E(CART.guest_phone||'')+'" onchange="__swPos.cartField(\'guest_phone\',this.value)" placeholder="9715…"></div></div>'+
-    '<button class="btn ghost sm" onclick="__swPos.lookupCustomer()">🔎 Find customer in CRM</button>'+
-    '<div class="sw-pos-2"><div><label>Guests</label><input type="number" min="0" value="'+(CART.guest_count||0)+'" onchange="__swPos.cartField(\'guest_count\',this.value)"></div>'+
-    '<div><label>Waiter</label><input value="'+E(CART.waiter||'')+'" onchange="__swPos.cartField(\'waiter\',this.value)"></div></div>'+
-    (CART.order_type==='delivery'?
+  /* v45 compact ordering: context chips + icon toolbar, fields only on tap.
+     Type/table/guests come prefilled from T/D/T; waiter = logged-in user. */
+  var typeLbl={dine_in:'🍽 Dine-in',takeaway:'🛍 Takeaway',delivery:'🛵 Delivery'}[CART.order_type]||CART.order_type;
+  var waiter=CART.waiter||S.actor_name||'';
+  function chip(icon,text){return text?'<span class="sw45-chip">'+icon+' '+E(text)+'</span>':'';}
+  var chips=chip('',typeLbl)+chip('🪑',CART.table_name)+
+    chip('👤',CART.guest_name)+chip('📱',CART.guest_phone)+
+    chip('👥',CART.guest_count?CART.guest_count+' guests':'')+
+    chip('🧑‍🍳',waiter);
+  function iconBtn(panel,icon,label,badge){
+    return '<button type="button" class="sw45-icon" data-sw45-icon="'+panel+'" '+
+      'onclick="__sw45.panel(\''+panel+'\')" title="'+label+'">'+icon+
+      '<small>'+label+'</small>'+(badge?'<i class="sw45-dot"></i>':'')+'</button>';
+  }
+  var toolbar='<div class="sw45-icons">'+
+    iconBtn('customer','👤','Customer',!!CART.guest_name)+
+    iconBtn('type','🏷','Type',true)+
+    iconBtn('table','🪑','Table',!!CART.table_id)+
+    iconBtn('whatsapp','📱','WhatsApp',!!CART.guest_phone)+
+    iconBtn('guests','👥','Guests',!!CART.guest_count)+
+    (CART.order_type==='delivery'?iconBtn('delivery','🛵','Delivery',!!CART.customer_address):'')+
+    '</div>';
+  function panel(name,inner){
+    return '<div class="sw45-panel" data-sw45-panel="'+name+'" style="display:none">'+inner+'</div>';
+  }
+  var panels=
+    panel('customer','<div class="sw-pos-form"><label>Guest name</label>'+
+      '<input id="posGuest" value="'+E(CART.guest_name||'')+'" placeholder="Type name — saved customers appear" '+
+      'onchange="__swPos.cartField(\'guest_name\',this.value);__sw45.chips()"></div>'+
+      '<div id="sw45CustSlot"></div>')+
+    panel('type','<div class="sw-pos-form"><label>Order type</label>'+
+      '<select id="posType" onchange="__swPos.cartField(\'order_type\',this.value);__swPos._render()">'+types+'</select>'+
+      (CART.order_type==='takeaway'?'<label>Pickup time</label><input value="'+E(CART.pickup_at||'')+
+        '" onchange="__swPos.cartField(\'pickup_at\',this.value)" placeholder="19:45">':'')+
+      '</div>')+
+    panel('table','<div class="sw-pos-form"><label>Table</label>'+
+      '<select id="posTable" onchange="__swPos.cartTable(this.value)">'+tables+'</select></div>')+
+    panel('whatsapp','<div class="sw-pos-form"><label>Guest WhatsApp</label>'+
+      '<input id="posPhone" inputmode="tel" value="'+E(CART.guest_phone||'')+'" '+
+      'placeholder="Type 5–6 digits — saved customers appear" '+
+      'onchange="__swPos.cartField(\'guest_phone\',this.value);__sw45.chips()">'+
+      '<button class="btn ghost sm" style="margin-top:8px" onclick="__swPos.lookupCustomer()">🔎 Find customer in CRM</button></div>')+
+    panel('guests','<div class="sw-pos-form"><label>Guests</label>'+
+      '<input type="number" min="0" value="'+(CART.guest_count||0)+'" '+
+      'onchange="__swPos.cartField(\'guest_count\',this.value);__sw45.chips()">'+
+      (waiter?'<p style="color:var(--muted);margin:8px 0 0">Waiter / cashier: <b>'+E(waiter)+'</b> (logged-in user)</p>':'')+
+      '</div>')+
+    (CART.order_type==='delivery'?panel('delivery','<div class="sw-pos-form">'+
       '<label>Delivery address</label><input value="'+E(CART.customer_address||'')+'" onchange="__swPos.cartField(\'customer_address\',this.value)" placeholder="Building, street, landmark">'+
       '<div class="sw-pos-2"><div><label>Area</label><input value="'+E(CART.area||'')+'" onchange="__swPos.cartField(\'area\',this.value)"></div>'+
       '<div><label>Rider</label><input list="posRiders" value="'+E(CART.rider||'')+'" onchange="__swPos.cartField(\'rider\',this.value)">'+
       '<datalist id="posRiders">'+(S.settings.riders||[]).map(function(r){return '<option value="'+E(r)+'">';}).join('')+'</datalist></div></div>'+
       '<div class="sw-pos-2"><div><label>Delivery fee (AED)</label><input type="number" step="0.01" value="'+(CART.delivery_fee||0)+'" onchange="__swPos.cartFee(this.value)"></div>'+
-      '<div><label>Promised time</label><input value="'+E(CART.promised_at||'')+'" onchange="__swPos.cartField(\'promised_at\',this.value)" placeholder="19:45"></div></div>'
-    :CART.order_type==='takeaway'?
-      '<label>Pickup time</label><input value="'+E(CART.pickup_at||'')+'" onchange="__swPos.cartField(\'pickup_at\',this.value)" placeholder="19:45">'
-    :'')+'</div>'+
+      '<div><label>Promised time</label><input value="'+E(CART.promised_at||'')+'" onchange="__swPos.cartField(\'promised_at\',this.value)" placeholder="19:45"></div></div></div>'):'');
+  return '<h3>'+(CART.id?('Order #'+CART.order_no+(CART.token_code?' · '+E(CART.token_code):'')):'New order')+
+    (CART.status?' <span class="sw-pos-pill '+E(CART.status)+'">'+E(CART.status)+'</span>':'')+'</h3>'+
+    '<div class="sw45-chips" id="sw45Chips">'+chips+'</div>'+toolbar+panels+
     lines+
     '<div class="sw-pos-total"><span>Subtotal</span><b>'+money(t.subtotal)+'</b></div>'+
     '<div class="sw-pos-total"><span>Discount</span><span>−'+money(t.discount)+
@@ -18603,7 +18643,7 @@ function cartHtml(){
     (CART.paid_fils?'<div class="sw-pos-total"><span>Paid</span><b>'+money(CART.paid_fils)+'</b></div>'+
       '<div class="sw-pos-total"><span>Balance</span><b>'+money(Math.max(0,t.total-CART.paid_fils))+'</b></div>':'')+
     '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px">'+
-    '<button class="btn" onclick="__swPos.saveOrder()">💾 Save bill</button>'+
+    '<button class="btn" id="sw45SaveBtn" onclick="__swPos.saveOrder()">💾 Save bill</button>'+
     '<button class="btn" onclick="__swPos.pay()">💳 Settle bill</button>'+
     '<button class="btn ghost" onclick="__swPos.kot()">🍳 KOT</button>'+
     (CART.id?'<button class="btn ghost" onclick="__swPos.receipt('+CART.id+')">🧾 Receipt</button>':'')+
@@ -18611,13 +18651,14 @@ function cartHtml(){
     ['preparing','ready','served','billing','held'].map(function(s){
       return '<button class="btn ghost sm" onclick="__swPos.status(\''+s+'\')">'+s+'</button>';
     }).join('')+'</div>'+
-    (CART.id?'<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">'+
+    (CART.id?'<details style="margin-top:8px"><summary style="cursor:pointer;color:var(--muted)">More actions</summary>'+
+      '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">'+
       '<button class="btn ghost sm" onclick="__swPos.transfer()">Transfer table</button>'+
       '<button class="btn ghost sm" onclick="__swPos.merge()">Merge bill</button>'+
       '<button class="btn ghost sm" onclick="__swPos.splitItems()">Split items</button>'+
       '<button class="btn ghost sm" onclick="__swPos.waReceipt()">WhatsApp receipt</button>'+
       (can('pos.refund')?'<button class="btn ghost sm" onclick="__swPos.voidRefund()">Void / Refund</button>':'')+
-      '</div>':'');
+      '</div></details>':'');
 }
 function viewMenu(){
   var budget=MENU_LIMIT; /* v44 total render budget across categories */
@@ -19169,12 +19210,14 @@ window.__swPos={
   saveDiscount:function(){CART.discount_pct=num('discPct');
     CART.discount_fils=CART.discount_pct?0:Math.round(num('discAmt')*100);
     closeModal();render();},
-  saveOrder:async function(){
+  saveOrder:async function(opts){
     if(!CART||!CART.items.length){toast('Add at least one item',true);return;}
+    var btn=document.getElementById('sw45SaveBtn');
+    if(btn){btn.disabled=true;btn.textContent='Saving…';}
     var payload={order_type:CART.order_type,table_id:CART.table_id||null,
       guest_name:val('posGuest')||CART.guest_name||'',
       guest_phone:val('posPhone')||CART.guest_phone||'',
-      guest_count:CART.guest_count||0,waiter:CART.waiter||'',
+      guest_count:CART.guest_count||0,waiter:CART.waiter||(S&&S.actor_name)||'',
       customer_address:CART.customer_address||'',area:CART.area||'',
       delivery_fee:CART.order_type==='delivery'?(CART.delivery_fee||0):0,
       rider:CART.rider||'',promised_at:CART.promised_at||'',
@@ -19182,44 +19225,69 @@ window.__swPos={
       discount_pct:CART.discount_pct||0,
       discount:CART.discount_pct?0:(CART.discount_fils||0)/100,
       items:CART.items};
+    var board=CART.order_type==='delivery'?'delivery':
+      CART.order_type==='takeaway'?'takeaway':'table';
+    var boardLbl={table:'🍽 Table',delivery:'🛵 Delivery',takeaway:'🛍 Takeaway'}[board];
     try{
+      var r;
       if(CART.id){
         await act(Object.assign({action:'order_update',order_id:CART.id},payload),true);
-        var r=await act({action:'order_items',order_id:CART.id,items:CART.items,
+        r=await act({action:'order_items',order_id:CART.id,items:CART.items,
           discount_pct:CART.discount_pct||0,
-          discount:CART.discount_pct?0:(CART.discount_fils||0)/100});
-        toast('Bill saved — unpaid box is on the T/D/T board');
-        BOARD=CART.order_type==='delivery'?'delivery':
-          CART.order_type==='takeaway'?'takeaway':'table';TAB='tables';render();
+          discount:CART.discount_pct?0:(CART.discount_fils||0)/100},true);
       }else{
-        var r2=await act(Object.assign({action:'order_create'},payload));
-        toast('Bill '+(r2.order?r2.order.token_code:'')+' saved unpaid');
-        BOARD=CART.order_type==='delivery'?'delivery':
-          CART.order_type==='takeaway'?'takeaway':'table';TAB='tables';render();
-        if(S.settings.print_on_save&&r2.order)this.receipt(r2.order.id);
+        r=await act(Object.assign({action:'order_create'},payload),true);
+        if(r.order){CART.id=r.order.id;CART.order_no=r.order.order_no;
+          CART.token_code=r.order.token_code;CART.status=r.order.status;}
       }
-    }catch(e){}
+      var o=r.order||{};
+      toast('✅ Order saved · '+(o.token_code||('#'+(o.order_no||'')))+
+        ' · '+(o.total_fmt||money(cartTotals().total))+' due · '+boardLbl+' board');
+      BOARD=board;
+      if(!(opts&&opts.stay)){TAB='tables';render();}
+      else render();
+      if(S.settings.print_on_save&&o.id&&!(opts&&opts.stay))this.receipt(o.id);
+      return r;
+    }catch(e){render();} /* act() already toasted the error */
   },
   status:async function(s){
-    if(!CART||!CART.id){await this.saveOrder();if(!CART||!CART.id)return;}
+    if(!CART||!CART.id){await this.saveOrder({stay:true});if(!CART||!CART.id)return;}
     try{await act({action:'order_status',order_id:CART.id,status:s,
       kitchen_status:s==='preparing'?'preparing':s==='ready'?'ready':
         s==='served'?'served':undefined});toast('Order '+s);}catch(e){}
   },
   pay:async function(){
     if(!CART||!CART.items.length){toast('Add items first',true);return;}
-    if(!CART.id||this._dirty){await this.saveOrder();}
+    if(!CART.id||this._dirty){await this.saveOrder({stay:true});if(!CART.id)return;}
     var t=cartTotals(),bal=Math.max(0,t.total-(CART.paid_fils||0));
-    modal('<h3>💳 Settle bill'+(CART.token_code?' — '+E(CART.token_code):'')+'</h3><p>Balance due <b>'+money(bal)+'</b></p>'+
-      '<div class="sw-pos-form"><div class="sw-pos-2"><div><label>Cash (AED)</label>'+
-      '<input type="number" step="0.01" id="payCash" value="'+(bal/100)+'"></div>'+
-      '<div><label>Cash tendered</label><input type="number" step="0.01" id="payTendered" placeholder="e.g. 100"></div></div>'+
-      '<div class="sw-pos-2"><div><label>Card (AED)</label><input type="number" step="0.01" id="payCard"></div>'+
-      '<div><label>Online paid (AED)</label><input type="number" step="0.01" id="payOnline"></div></div>'+
-      '<label>Reference</label><input id="payRef"></div>'+
-      '<p style="color:var(--muted)">Split payment: fill more than one method. Partial payment keeps the bill open.</p>'+
-      '<div class="row" style="gap:8px"><button class="btn" onclick="__swPos.doPay()">Confirm payment</button>'+
+    this._payBal=bal;
+    modal('<h3>💳 Settle bill'+(CART.token_code?' — '+E(CART.token_code):'')+'</h3>'+
+      '<div style="text-align:center;padding:6px 0 2px"><small style="color:var(--muted)">Total due</small>'+
+      '<div style="font-size:34px;font-weight:900">'+money(bal)+'</div></div>'+
+      '<div class="sw45-paygrid">'+
+      '<button class="btn sw45-paybtn" onclick="__swPos.payQuick(\'cash\')">💵 Cash</button>'+
+      '<button class="btn sw45-paybtn" onclick="__swPos.payQuick(\'card\')">💳 Card</button>'+
+      '<button class="btn sw45-paybtn" onclick="__swPos.payQuick(\'online\')">🌐 Online paid</button>'+
+      '<button class="btn ghost sw45-paybtn" onclick="__sw45.splitPay()">➗ Split</button></div>'+
+      '<div class="sw-pos-form" style="margin-top:10px"><label>Cash tendered (for change)</label>'+
+      '<input type="number" step="0.01" id="payTendered" placeholder="e.g. 100"></div>'+
+      '<details id="sw45PayMore" style="margin-top:10px"><summary style="cursor:pointer;color:var(--muted)">Split / partial / tip / other methods</summary>'+
+      '<div class="sw-pos-form" style="margin-top:8px"><div class="sw-pos-2"><div><label>Cash (AED)</label>'+
+      '<input type="number" step="0.01" id="payCash"></div>'+
+      '<div><label>Card (AED)</label><input type="number" step="0.01" id="payCard"></div></div>'+
+      '<div class="sw-pos-2"><div><label>Online paid (AED)</label><input type="number" step="0.01" id="payOnline"></div>'+
+      '<div><label>Reference</label><input id="payRef"></div></div>'+
+      '<p style="color:var(--muted);margin:6px 0 0">Fill more than one method for split. Partial payment keeps the bill open.</p></div></details>'+
+      '<div class="row" style="gap:8px;margin-top:14px"><button class="btn" onclick="__swPos.doPay()">Confirm payment</button>'+
       '<button class="btn ghost" onclick="__swPos.closeModal()">Cancel</button></div>');
+  },
+  payQuick:function(method){
+    var bal=(this._payBal||0)/100;
+    ['payCash','payCard','payOnline'].forEach(function(id){
+      var e=document.getElementById(id);if(e)e.value='';});
+    var target={cash:'payCash',card:'payCard',online:'payOnline'}[method];
+    var el=document.getElementById(target);if(el)el.value=bal;
+    this.doPay();
   },
   doPay:async function(){
     var pays=[];
@@ -19234,7 +19302,7 @@ window.__swPos={
       var change=(o.payments||[]).reduce(function(a,p){return a+(p.change_fils||0);},0);
       toast(o.status==='completed'?('✅ Bill settled'+(change?' · change '+money(change):'')):
         'Partial payment saved · balance '+o.balance_fmt);
-      if(o.status==='completed'){BOARD=o.board||BOARD;TAB='tables';}
+      if(o.status==='completed'){BOARD=o.board||BOARD;TAB='tables';render();}
       if(o.status==='completed')this.receipt(o.id);
     }catch(e){}
   },
@@ -19792,7 +19860,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V39_OVERLAY + "</body>"
 # Report center, WhatsApp opening/closing reports, promotions, loyalty/
 # credit, inventory, shifts, KDS, reservations, scheduled orders.
 import datetime as _dtmod
-APP_VERSION = "44.0"
+APP_VERSION = "45.0"
 POS42_PERMS = {
     "promo_save": "pos.promotions", "promo_delete": "pos.promotions",
     "promo_apply": "pos.order", "loyalty_redeem": "pos.order",
@@ -21132,7 +21200,7 @@ Handler.do_GET = _pos42_do_get
 # =====================================================================
 import difflib as _difflib
 import html as _htmlmod
-APP_VERSION = "44.0"
+APP_VERSION = "45.0"
 
 POS43_AGGREGATORS = [("talabat", "Talabat"), ("noon_food", "Noon Food"),
                      ("deliveroo", "Deliveroo"), ("eateasy", "Eateasy"),
@@ -22839,6 +22907,7 @@ _pos43_orig_state = pos_state
 def pos_state(bid, actor):
     base = _pos43_orig_state(bid, actor)
     base["version"] = APP_VERSION
+    base["actor_name"] = (actor or {}).get("name") or ""
     if base.get("allowed"):
         try:
             with _db_lock, db() as conn:
@@ -23272,6 +23341,7 @@ async function fetchReports(from,to){
   REP=r;renderReports();
 }
 function renderReports(){
+  if(!IS_ADMIN&&window.__sw44&&__sw44.current()!=='reportcenter')return; /* v45: never paint over another tab */
   var h=host();if(!h)return;
   if(!REP){h.innerHTML=tabs('reports')+'<div class="card empty">Loading report center…</div>';return;}
   var t=REP.totals||{},c=REP.comparison||{};
@@ -23363,6 +23433,7 @@ function renderReports(){
   h.innerHTML=head+body;
 }
 function renderKds(){
+  if(!IS_ADMIN&&window.__sw44&&__sw44.current()!=='kds')return; /* v45 */
   var h=host();if(!h||!ST)return;
   var adv=ST.advanced||{},orders=adv.kds||[];
   var stations=['all'];orders.forEach(function(o){(o.stations||[]).forEach(function(s){
@@ -23396,6 +23467,7 @@ function opts(rows,value,label){
     return '<option value="'+E(value(r))+'">'+E(label(r))+'</option>';}).join('');
 }
 function renderOps(){
+  if(!IS_ADMIN&&window.__sw44&&__sw44.current()!=='advanced')return; /* v45: Advanced never blinks over KDS */
   var h=host();if(!h||!ST)return;
   var adv=ST.advanced||{},cfg=adv.settings42||{};
   var unpaid=(ST.orders||[]);
@@ -23513,7 +23585,8 @@ function renderOps(){
       '<button class="btn ghost sm" onclick="__sw42.resend('+s.id+')">Resend</button></span></div>';}).join('')||
       '<div class="empty">No reports sent yet.</div>')+'</div></div>';
 }
-async function refreshOps(){await loadState();renderOps();}
+async function refreshOps(){await loadState();
+  if(IS_ADMIN||!window.__sw44||__sw44.current()==='advanced')renderOps();}
 async function doAct(data,msg){
   try{var r=await post(data);if(r.state)ST=r.state;
     toast(msg||'Saved');await refreshOps();return r;
@@ -23545,10 +23618,27 @@ window.__sw42={
     await loadState();if(seq!==SCREEN_SEQ)return;renderKds();},
   station:function(s){STATION=s;renderKds();},
   bump:async function(id,k){
+    /* v45: patch the KDS card in place — never refresh Advanced, never leave KDS */
+    var prev=null;
     document.querySelectorAll('[data-kitchen-pill="'+id+'"]').forEach(function(el){
-      el.textContent=k.replace(/_/g,' ');el.className='sw-pos-pill '+k;});
-    await doAct({action:'kds_bump',order_id:id,kitchen_status:k},'Status: '+k.replace(/_/g,' '));
-    await loadState(true);renderKds();},
+      prev=el.textContent;el.textContent=k.replace(/_/g,' ');
+      el.className='sw-pos-pill '+k;});
+    document.querySelectorAll('[data-kitchen-btn^="'+id+':"]').forEach(function(b){
+      b.classList.toggle('active',b.dataset.kitchenBtn===id+':'+k);b.disabled=true;});
+    try{
+      var r=await post({action:'kds_bump',order_id:id,kitchen_status:k});
+      if(r.state){ST=r.state;ST_AT=Date.now();
+        if(window.__swPos&&__swPos._setState&&ST.allowed)__swPos._setState(ST);}
+      toast('Status: '+k.replace(/_/g,' '));
+      if(window.__sw45)__sw45.syncSoon(600); /* reconcile counts/boards quietly */
+    }catch(e){
+      document.querySelectorAll('[data-kitchen-pill="'+id+'"]').forEach(function(el){
+        if(prev!==null)el.textContent=prev;});
+      toast(e.message,true);
+    }finally{
+      document.querySelectorAll('[data-kitchen-btn^="'+id+':"]').forEach(function(b){
+        b.disabled=false;});
+    }},
   ops:async function(){var seq=++SCREEN_SEQ;if(ST)renderOps();
     await loadState();if(seq!==SCREEN_SEQ)return;renderOps();},
   promoSave:function(){
@@ -23609,8 +23699,9 @@ window.__sw42={
 };
 function inject(){
   try{
+    if(document.hidden)return;
     var b=$('swVersionBadge');
-    if(b)b.textContent='ServeWisely v44 · Stable POS';
+    if(b)b.textContent='ServeWisely v45 · Fast POS';
     /* v44: tabs are rendered once in the fixed shell — never appended here */
     if(IS_ADMIN){
       var h=host();
@@ -23909,7 +24000,8 @@ function injectCart(){
    '<button class="btn ghost sm" onclick="__sw43.editCustomer()">✏ Edit</button>'+
    '<button class="btn ghost sm" onclick="__sw43.profile()">👤 Profile & history</button>'+
    '<button class="btn ghost sm" onclick="__sw43.clearCustomer()">Clear</button></div>';
-  anchor.parentNode.insertBefore(panel,anchor.nextSibling);
+  var slot=$('sw45CustSlot');
+  if(slot)slot.appendChild(panel);else anchor.parentNode.insertBefore(panel,anchor.nextSibling);
   ['sw43Channel','sw43Area','sw43Address','sw43Notes','sw43Charges','sw43ChargeLabel'].forEach(function(id){
     var e=$(id);if(!e)return;
     e.addEventListener('input',function(){
@@ -24234,9 +24326,11 @@ function injectSettings(){
 }
 function inject(){
   try{
+    if(document.hidden)return;
     var b=$('swVersionBadge');
-    if(b&&b.textContent!=='ServeWisely v44 · Stable POS')
-      b.textContent='ServeWisely v44 · Stable POS';
+    if(b&&b.textContent!=='ServeWisely v45 · Fast POS')
+      b.textContent='ServeWisely v45 · Fast POS';
+    if(!document.getElementById('sw44Tabs')&&!$('swPosModal'))return; /* v45: POS not open */
     injectCart();injectPay();injectExpense();injectDay();
     injectHistory();injectSettings();
   }catch(e){console.error('[ServeWisely v43]',e);}
@@ -24302,6 +24396,9 @@ function paintActive(){
 }
 window.__sw44={
   current:function(){return currentTab;},
+  _syncTab:function(t){ /* internal navigation (open order/save) keeps shell in sync */
+    if(ORDER.indexOf(t)>=0&&t!==currentTab){currentTab=t;paintActive();}
+  },
   net:net,
   onState:function(st){stateSig=sigOf(st);net(true);},
   retry:function(){net(true);if(window.__swPos)__swPos.load(true);},
@@ -24331,32 +24428,8 @@ window.__sw44={
     paintActive();
   }
 };
-/* real-time poll: patch body only, never tab bar / inputs / modals / scroll */
-setInterval(function(){
-  try{
-    if(IS_ADMIN||document.hidden||!$('sw44Tabs'))return;
-    if(document.querySelector('.sw-pos-modal,.sw43-modal'))return;
-    var ae=document.activeElement;
-    if(ae&&/INPUT|TEXTAREA|SELECT/.test(ae.tagName)&&$('sw44Body')&&
-       $('sw44Body').contains(ae))return;
-    var my=++pollSeq,tabAt=currentTab;
-    api('/portal/api/pos/state').then(function(st){
-      if(my!==pollSeq||tabAt!==currentTab)return;
-      net(true);
-      var sig=sigOf(st);
-      if(sig===stateSig)return; /* nothing changed: zero DOM mutation */
-      stateSig=sig;
-      if(window.__swPos&&__swPos._setState)__swPos._setState(st);
-      var y=window.scrollY;
-      if(ADV[currentTab]==='kds'&&window.__sw42){
-        __sw42._invalidate();__sw42.kds();
-      }else if(!ADV[currentTab]&&window.__swPos){
-        __swPos._render();
-      }
-      if(window.scrollY!==y)window.scrollTo(0,y);
-    }).catch(function(e){net(false,e&&e.message);});
-  }catch(_){}
-},6000);
+/* v45: real-time sync (SSE pos_updated + 5s poll) lives in the v45 overlay;
+   the old guarded poll skipped updates whenever a modal/input was active. */
 /* age timers tick as text only — no rerender */
 setInterval(function(){
   document.querySelectorAll('[data-age-min]').forEach(function(el){
@@ -24368,18 +24441,154 @@ setInterval(function(){
   });
   dedupeTabs();
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v44 · Stable POS')
-    b.textContent='ServeWisely v44 · Stable POS';
+  if(b&&b.textContent!=='ServeWisely v45 · Fast POS')
+    b.textContent='ServeWisely v45 · Fast POS';
 },2000);
 window.addEventListener('offline',function(){net(false,'offline');});
 window.addEventListener('online',function(){net(true);});
 })();
 </script>
 """
-ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V42_OVERLAY + V43_OVERLAY + V44_OVERLAY + "</body>"
-PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V42_OVERLAY + V43_OVERLAY + V44_OVERLAY + "</body>"
+# ------------------------------------------------------------ v45 fast POS sync + compact ordering
+V45_OVERLAY = r"""<style>
+.sw45-chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px}
+.sw45-chip{border:1px solid #2a3a56;background:#0b1424;color:#cfe3ff;border-radius:999px;padding:4px 10px;font-size:12.5px;font-weight:600}
+.sw45-icons{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 10px}
+.sw45-icon{position:relative;display:flex;flex-direction:column;align-items:center;gap:2px;min-width:62px;padding:9px 8px;border-radius:14px;border:1px solid #2a3a56;background:#0f1a2e;color:#e8eefc;font-size:20px;cursor:pointer}
+.sw45-icon small{font-size:11px;color:#94a3b8;font-weight:700}
+.sw45-icon.active{border-color:#14d3a2;background:rgba(20,211,162,.12)}
+.sw45-icon.active small{color:#14d3a2}
+.sw45-dot{position:absolute;top:7px;right:7px;width:8px;height:8px;border-radius:50%;background:#14d3a2}
+.sw45-panel{border:1px solid #24344f;border-radius:14px;padding:12px;margin:0 0 12px;background:rgba(15,26,46,.55)}
+.sw45-paygrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.sw45-paybtn{padding:16px 10px!important;font-size:16px!important;font-weight:800;border-radius:14px!important}
+@media(max-width:640px){.sw45-icon{min-width:54px;flex:1}.sw45-paygrid{grid-template-columns:1fr 1fr}}
+</style>
+<script>
+/* ===== ServeWisely v45: real-time POS sync (SSE + poll), compact ordering =====
+   Root causes fixed: (1) server always published pos_updated but no client
+   listened — open orders only refreshed on a guarded 6s poll that skipped
+   whenever a modal/input was active; (2) KDS bump refreshed Advanced POS. */
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+function $(id){return document.getElementById(id);}
+var sig='',syncSeq=0,timer=null,inflight=false,lastSync=0;
+function sigOf(st){
+  if(!st)return '';
+  var o=(st.orders||[]).map(function(x){
+    return x.id+':'+x.status+':'+(x.kitchen_status||'')+':'+x.due_fils+':'+
+      x.total_fils+':'+x.paid_fils;}).join(',');
+  var h=(st.history||[]).length+':'+((st.history||[])[0]||{}).id;
+  var b=Object.keys(st.boards||{}).map(function(k){
+    var v=st.boards[k]||{};return k+v.count+'/'+v.due_fils;}).join(',');
+  return o+'|'+h+'|'+b+'|'+JSON.stringify((st.overview||{}).unpaid||{})+'|'+
+    (st.day?st.day.id+st.day.status:'closed')+'|'+
+    ((st.advanced||{}).kds||[]).map(function(x){return x.id+x.kitchen_status;}).join(',');
+}
+function focusSnap(){
+  var ae=document.activeElement;
+  if(!ae||!/INPUT|TEXTAREA|SELECT/.test(ae.tagName))return null;
+  var body=$('sw44Body');if(!body||!body.contains(ae))return null;
+  return {id:ae.id,ph:ae.getAttribute('placeholder')||'',val:ae.value,
+    start:ae.selectionStart,end:ae.selectionEnd};
+}
+function focusRestore(snap){
+  if(!snap)return;
+  var el=snap.id?$(snap.id):null;
+  if(!el&&snap.ph)el=document.querySelector(
+    '#sw44Body [placeholder="'+snap.ph.replace(/"/g,'')+'"]');
+  if(!el)return;
+  if(el.value!==snap.val&&snap.val!=null)el.value=snap.val;
+  el.focus();
+  try{el.setSelectionRange(snap.start,snap.end);}catch(_){}
+}
+function patch(st){
+  var tab=window.__sw44?__sw44.current():'overview';
+  if(window.__swPos&&__swPos._setState)__swPos._setState(st);
+  var modalOpen=!!document.querySelector('.sw-pos-modal,.sw43-modal');
+  if(modalOpen)return; /* state is fresh; screen repaints on modal close/next action */
+  var snap=focusSnap(),y=window.scrollY;
+  if(tab==='kds'&&window.__sw42){__sw42._invalidate();__sw42.kds();}
+  else if(tab==='advanced'||tab==='reportcenter'){
+    /* keep typed fields: refresh state only, repaint on next tab entry */
+    if(!snap&&window.__sw42&&tab==='advanced'){__sw42._invalidate();__sw42.ops();}
+  }
+  else if(window.__swPos)__swPos._render();
+  if(window.scrollY!==y)window.scrollTo(0,y);
+  focusRestore(snap);
+}
+async function sync(force){
+  if(IS_ADMIN||document.hidden||!$('sw44Tabs'))return;
+  if(inflight&&!force)return;
+  var my=++syncSeq;inflight=true;
+  try{
+    var st=await api('/portal/api/pos/state?_='+Date.now());
+    if(my!==syncSeq)return;
+    lastSync=Date.now();
+    if(window.__sw44)__sw44.net(true);
+    var s2=sigOf(st);
+    if(s2===sig&&!force)return; /* unchanged: zero DOM mutation */
+    sig=s2;patch(st);
+  }catch(e){
+    if(window.__sw44)__sw44.net(false,e&&e.message);
+  }finally{inflight=false;}
+}
+function syncSoon(ms){
+  clearTimeout(timer);
+  timer=setTimeout(function(){sync(false);},ms==null?180:ms);
+}
+window.__sw45PosEvent=function(){syncSoon(120);}; /* SSE pos_updated */
+window.__sw45={
+  sync:sync,syncSoon:syncSoon,
+  lastSync:function(){return lastSync;},
+  panel:function(name){
+    var open=null;
+    document.querySelectorAll('[data-sw45-panel]').forEach(function(p){
+      var show=p.dataset.sw45Panel===name&&p.style.display==='none';
+      p.style.display=show?'block':'none';
+      if(show)open=p;
+    });
+    document.querySelectorAll('[data-sw45-icon]').forEach(function(b){
+      b.classList.toggle('active',!!open&&b.dataset.sw45Icon===name);});
+    if(open){var inp=open.querySelector('input,select');
+      if(inp&&inp.type!=='hidden')setTimeout(function(){inp.focus();},30);}
+  },
+  chips:function(){
+    /* light chip refresh without rerendering the cart */
+    if(window.__swPos&&__swPos._render&&!document.querySelector('.sw-pos-modal')){
+      var ae=document.activeElement;
+      __swPos._render();
+      if(ae&&ae.id&&$(ae.id))$(ae.id).focus();
+    }
+  },
+  splitPay:function(){
+    var d=$('sw45PayMore');if(d){d.open=true;
+      var c=$('payCash');if(c)c.focus();}
+  }
+};
+/* poll fallback (single interval): <=5s even if SSE drops */
+setInterval(function(){
+  if(IS_ADMIN||document.hidden||!$('sw44Tabs'))return;
+  sync(false);
+},5000);
+document.addEventListener('visibilitychange',function(){
+  if(!document.hidden)syncSoon(50);});
+window.addEventListener('online',function(){syncSoon(50);});
+document.addEventListener('keydown',function(e){
+  if((e.ctrlKey||e.metaKey)&&e.key&&e.key.toLowerCase()==='s'){
+    var btn=$('sw45SaveBtn');
+    if(btn&&!btn.disabled){e.preventDefault();btn.click();}
+  }
+});
+})();
+</script>
+"""
+
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V42_OVERLAY + V43_OVERLAY + V44_OVERLAY + V45_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V42_OVERLAY + V43_OVERLAY + V44_OVERLAY + V45_OVERLAY + "</body>"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Stable POS) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Fast POS) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
