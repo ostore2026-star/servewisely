@@ -3179,7 +3179,7 @@ def retry_message(biz, msg):
                 "error_code": err.code, "error": str(err)}
 
 
-APP_VERSION = "39.0"
+APP_VERSION = "40.0"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -12213,7 +12213,7 @@ function paintDebug(resp){
 function ensureBadge(){
   if($('swVersionBadge'))return;
   var b=document.createElement('div');b.id='swVersionBadge';
-  b.textContent='ServeWisely v39 · KOT & Bill';
+  b.textContent='ServeWisely v40 · GrandPa menu';
   b.title='If you do not see v32, the old version is still deployed or cached.';
   document.body.appendChild(b);
 }
@@ -15055,7 +15055,7 @@ async function requestPlan(){
 
 /* ---------------- wiring ---------------- */
 function ensureNav(){ensureAdminNav();ensurePortalNav();
-  var b=$('swVersionBadge');if(b)b.textContent='ServeWisely v39 · KOT & Bill';}
+  var b=$('swVersionBadge');if(b)b.textContent='ServeWisely v40 · GrandPa menu';}
 try{
   var _show33=show;
   show=function(p){
@@ -15148,8 +15148,8 @@ function paint(){
   var sig=[IS_ADMIN?'admin':'portal',roleLine(),bizName,logo,
     prof?(prof.owner_name||''):''].join('|');
   var badge=$('swVersionBadge');
-  if(badge&&badge.textContent!=='ServeWisely v39 · KOT & Bill')
-    badge.textContent='ServeWisely v39 · KOT & Bill';
+  if(badge&&badge.textContent!=='ServeWisely v40 · GrandPa menu')
+    badge.textContent='ServeWisely v40 · GrandPa menu';
   if(sig===lastSig&&foot&&foot.querySelector('.sw-foot-role'))return;
   lastSig=sig;
   if(foot){
@@ -15270,8 +15270,8 @@ function tag(el,key){
 }
 function paint(){
   var badge=$('swVersionBadge');
-  if(badge&&badge.textContent!=='ServeWisely v39 · KOT & Bill')
-    badge.textContent='ServeWisely v39 · KOT & Bill';
+  if(badge&&badge.textContent!=='ServeWisely v40 · GrandPa menu')
+    badge.textContent='ServeWisely v40 · GrandPa menu';
   if(IS_ADMIN||!ENT)return;
   /* nav locks (sidebar + mobile bottom nav + More sheet) */
   document.querySelectorAll('#nav button[data-page]').forEach(function(b){
@@ -15688,8 +15688,8 @@ setInterval(function(){
   var badge=document.querySelector('nav button[data-view="billing"] .sw-req-badge');
   if(IS_ADMIN&&lastPending>0&&!badge)refreshAdminRequests();
   var b=document.querySelector('#swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v39 · KOT & Bill')
-    b.textContent='ServeWisely v39 · KOT & Bill';
+  if(b&&b.textContent!=='ServeWisely v40 · GrandPa menu')
+    b.textContent='ServeWisely v40 · GrandPa menu';
 },2000);
 window.__swV36={version:'36.0',finishBoot:finishBoot,paintCache:paintCache,
   captureCache:captureCache,clearCache:clearCache,
@@ -16034,8 +16034,8 @@ function attachSse(){
 setInterval(function(){
   ensureBells();attachSse();
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v39 · KOT & Bill')
-    b.textContent='ServeWisely v39 · KOT & Bill';
+  if(b&&b.textContent!=='ServeWisely v40 · GrandPa menu')
+    b.textContent='ServeWisely v40 · GrandPa menu';
 },900);
 setInterval(function(){if(!document.hidden)refresh(false);},15000);
 setTimeout(function(){ensureBells();refresh(false);},1200);
@@ -16087,7 +16087,9 @@ def pos_init(conn):
                  ("paper_width", "INTEGER DEFAULT 80"),
                  ("show_logo", "INTEGER DEFAULT 1"),
                  ("show_trn", "INTEGER DEFAULT 1"),
-                 ("show_arabic", "INTEGER DEFAULT 1")):
+                 ("show_arabic", "INTEGER DEFAULT 1"),
+                 ("pos_menu_template", "TEXT DEFAULT ''"),
+                 ("pos_grandpa_seeded", "INTEGER DEFAULT 0")):
         if c not in bcols:
             conn.execute(f"ALTER TABLE businesses ADD COLUMN {c} {t}")
     conn.executescript("""
@@ -16218,6 +16220,8 @@ def pos_settings(conn, bid):
         "show_logo": bool(d.get("show_logo", 1)),
         "show_trn": bool(d.get("show_trn", 1)),
         "show_arabic": bool(d.get("show_arabic", 1)),
+        "menu_template": d.get("pos_menu_template") or "",
+        "grandpa_seeded": bool(d.get("pos_grandpa_seeded")),
     }
 
 PRINT_FIELDS = ("legal_name", "name_ar", "address", "city", "contact_phone",
@@ -16279,12 +16283,14 @@ def _pos_fmt(fils, currency="AED"):
     return f"{currency} {int(fils or 0)/100:,.2f}"
 
 
-# Full GrandPa Chef menu seed (supplied separately; structure ready).
-# Format: [{"name": category, "name_ar": "", "items": [
-#   {"name": "", "name_ar": "", "price": 0, "description": "",
-#    "image": "https://...", "variants": [{"name": "Small",
-#    "name_ar": "صغير", "price": 0}]}]}]
-GRANDPA_MENU_SEED = []
+# Full GrandPa Chef menu seed, extracted 2026-12-13 from
+# https://order.grandpachef.ae/shop/ : 133 items, 9 categories, EN+AR
+# names, AED prices. Only VERIFIED variants are included (57 items on
+# the site are customizable with unverified variant prices - those are
+# NOT invented; staff can add variants in Menu management). Spice
+# (Normal عادي / Spicy حار, free) and the 12-item Extra add-on group are
+# applied only where the extraction verified them.
+GRANDPA_MENU_SEED = [{'name': 'Sandwiches', 'name_ar': 'سندويشات', 'items': [{'name': 'Lebanese Falafel Sandwich', 'name_ar': 'ساندويتش فلافل لبناني', 'price': 5, 'modifiers': [{'name': 'Normal', 'name_ar': 'عادي', 'group_name': 'Spice', 'price': 0}, {'name': 'Spicy', 'name_ar': 'حار', 'group_name': 'Spice', 'price': 0}]}, {'name': 'Falafel Saj Sandwich', 'name_ar': 'ساندويتش فلافل صاج', 'price': 7}, {'name': 'Arabic Falafel Box', 'name_ar': 'بوكس فلافل عربي', 'price': 16}, {'name': '3 Saj Falafel Deal', 'name_ar': 'عرض 3 فلافل صاج', 'price': 19}, {'name': '3 Lebanese Falafel Deal', 'name_ar': 'عرض 3 فلافل لبناني', 'price': 13}, {'name': 'Lebanese Shawarma Sandwich (Chicken/Beef)', 'name_ar': 'ساندويتش شاورما لبناني (دجاج/لحم)', 'price': 5, 'variants': [{'name': 'Chicken', 'name_ar': 'دجاج', 'price': 5}, {'name': 'Beef', 'name_ar': 'لحم', 'price': 7}], 'modifiers': [{'name': 'Normal', 'name_ar': 'عادي', 'group_name': 'Spice', 'price': 0}, {'name': 'Spicy', 'name_ar': 'حار', 'group_name': 'Spice', 'price': 0}, {'name': 'Potato Cutlets Regular', 'name_ar': 'كبة بطاطس', 'group_name': 'Extra', 'price': 12}, {'name': 'French Fries Plate Regular', 'name_ar': 'صحن بطاطس مقلية', 'group_name': 'Extra', 'price': 8}, {'name': 'Small Tahina', 'name_ar': 'طحينة صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Small Garlic Sauce', 'name_ar': 'صوص ثوم صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Small Spicy Sauce', 'name_ar': 'صوص حار صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Coke', 'name_ar': 'كوكاكولا', 'group_name': 'Extra', 'price': 3}, {'name': 'Coke Zero', 'name_ar': 'كوكاكولا زيرو', 'group_name': 'Extra', 'price': 3}, {'name': 'Sprite', 'name_ar': 'سبرايت', 'group_name': 'Extra', 'price': 3}, {'name': 'Small Water', 'name_ar': 'ماء صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Coke 1L', 'name_ar': 'كوكاكولا 1 لتر', 'group_name': 'Extra', 'price': 7}, {'name': 'Large Water', 'name_ar': 'ماء كبير', 'group_name': 'Extra', 'price': 2}, {'name': 'Hummus', 'name_ar': 'حمص', 'group_name': 'Extra', 'price': 3}]}, {'name': 'Chicken Saj Shawarma Sandwich', 'name_ar': 'ساندويتش شاورما صاج دجاج', 'price': 8}, {'name': 'Beef Saj Shawarma Sandwich', 'name_ar': 'ساندويتش شاورما صاج لحم', 'price': 10}, {'name': 'Combo Shawarma Sandwich (Chicken/Beef)', 'name_ar': 'كومبو شاورما (دجاج/لحم)', 'price': 14}, {'name': '3 Chicken Shawarma Sandwich Deal', 'name_ar': 'عرض 3 شاورما دجاج', 'price': 13}, {'name': '5 Lebanese Shawarma Deal', 'name_ar': 'عرض 5 شاورما لبناني', 'price': 20}, {'name': 'Egyptian Chicken Shawarma Sandwich', 'name_ar': 'شاورما دجاج مصري', 'price': 10}, {'name': 'Egyptian Beef Shawarma Sandwich', 'name_ar': 'شاورما لحم مصري', 'price': 12}, {'name': '3 Egyptian Shawarma Deal', 'name_ar': 'عرض 3 شاورما مصري', 'price': 30}, {'name': 'Matador Sandwich', 'name_ar': 'ساندويتش ماتادور', 'price': 15}, {'name': 'Matador Combo', 'name_ar': 'كومبو ماتادور', 'price': 20}, {'name': 'Zinger Wrap', 'name_ar': 'راب زنجر', 'price': 12}, {'name': 'Zinger Combo', 'name_ar': 'كومبو زنجر', 'price': 17}, {'name': 'Chicken Shawarma Sandwich', 'name_ar': 'ساندويتش شاورما دجاج', 'price': 5}, {'name': 'Beef Shawarma Sandwich', 'name_ar': 'ساندويتش شاورما لحم', 'price': 7}]}, {'name': 'Arabic', 'name_ar': 'عربي', 'items': [{'name': 'Single Arabic Box', 'name_ar': 'بوكس عربي سنجل', 'price': 16, 'variants': [{'name': 'Chicken', 'name_ar': 'دجاج', 'price': 16}, {'name': 'Beef', 'name_ar': 'لحم', 'price': 18}], 'modifiers': [{'name': 'Normal', 'name_ar': 'عادي', 'group_name': 'Spice', 'price': 0}, {'name': 'Spicy', 'name_ar': 'حار', 'group_name': 'Spice', 'price': 0}]}, {'name': 'Arabic + Broast Combo', 'name_ar': 'كومبو عربي + بروست', 'price': 20}, {'name': 'Double Arabic Box', 'name_ar': 'بوكس عربي دبل', 'price': 22, 'variants': [{'name': 'Chicken', 'name_ar': 'دجاج', 'price': 22}, {'name': 'Beef', 'name_ar': 'لحم', 'price': 24}], 'modifiers': [{'name': 'Normal', 'name_ar': 'عادي', 'group_name': 'Spice', 'price': 0}, {'name': 'Spicy', 'name_ar': 'حار', 'group_name': 'Spice', 'price': 0}]}, {'name': 'Triple Arabic Box', 'name_ar': 'بوكس عربي تريبل', 'price': 28}, {'name': 'Arabic Mix Box', 'name_ar': 'بوكس عربي مكس', 'price': 24}, {'name': 'Special Arabic Box', 'name_ar': 'بوكس عربي سبيشل', 'price': 24}, {'name': '2 Arabic Box Deal', 'name_ar': 'عرض 2 بوكس عربي', 'price': 45}, {'name': 'Chicken Shawarma Plate', 'name_ar': 'صحن شاورما دجاج', 'price': 25, 'variants': [{'name': '250g', 'name_ar': '', 'price': 25}, {'name': '500g', 'name_ar': '', 'price': 40}], 'modifiers': [{'name': 'Normal', 'name_ar': 'عادي', 'group_name': 'Spice', 'price': 0}, {'name': 'Spicy', 'name_ar': 'حار', 'group_name': 'Spice', 'price': 0}, {'name': 'Potato Cutlets Regular', 'name_ar': 'كبة بطاطس', 'group_name': 'Extra', 'price': 12}, {'name': 'French Fries Plate Regular', 'name_ar': 'صحن بطاطس مقلية', 'group_name': 'Extra', 'price': 8}, {'name': 'Small Tahina', 'name_ar': 'طحينة صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Small Garlic Sauce', 'name_ar': 'صوص ثوم صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Small Spicy Sauce', 'name_ar': 'صوص حار صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Coke', 'name_ar': 'كوكاكولا', 'group_name': 'Extra', 'price': 3}, {'name': 'Coke Zero', 'name_ar': 'كوكاكولا زيرو', 'group_name': 'Extra', 'price': 3}, {'name': 'Sprite', 'name_ar': 'سبرايت', 'group_name': 'Extra', 'price': 3}, {'name': 'Small Water', 'name_ar': 'ماء صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Coke 1L', 'name_ar': 'كوكاكولا 1 لتر', 'group_name': 'Extra', 'price': 7}, {'name': 'Large Water', 'name_ar': 'ماء كبير', 'group_name': 'Extra', 'price': 2}, {'name': 'Hummus', 'name_ar': 'حمص', 'group_name': 'Extra', 'price': 3}]}, {'name': 'Beef Shawarma Plate', 'name_ar': 'صحن شاورما لحم', 'price': 28, 'variants': [{'name': '250g', 'name_ar': '', 'price': 28}, {'name': '500g', 'name_ar': '', 'price': 46}], 'modifiers': [{'name': 'Normal', 'name_ar': 'عادي', 'group_name': 'Spice', 'price': 0}, {'name': 'Spicy', 'name_ar': 'حار', 'group_name': 'Spice', 'price': 0}, {'name': 'Potato Cutlets Regular', 'name_ar': 'كبة بطاطس', 'group_name': 'Extra', 'price': 12}, {'name': 'French Fries Plate Regular', 'name_ar': 'صحن بطاطس مقلية', 'group_name': 'Extra', 'price': 8}, {'name': 'Small Tahina', 'name_ar': 'طحينة صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Small Garlic Sauce', 'name_ar': 'صوص ثوم صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Small Spicy Sauce', 'name_ar': 'صوص حار صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Coke', 'name_ar': 'كوكاكولا', 'group_name': 'Extra', 'price': 3}, {'name': 'Coke Zero', 'name_ar': 'كوكاكولا زيرو', 'group_name': 'Extra', 'price': 3}, {'name': 'Sprite', 'name_ar': 'سبرايت', 'group_name': 'Extra', 'price': 3}, {'name': 'Small Water', 'name_ar': 'ماء صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Coke 1L', 'name_ar': 'كوكاكولا 1 لتر', 'group_name': 'Extra', 'price': 7}, {'name': 'Large Water', 'name_ar': 'ماء كبير', 'group_name': 'Extra', 'price': 2}, {'name': 'Hummus', 'name_ar': 'حمص', 'group_name': 'Extra', 'price': 3}]}, {'name': 'Mix Shawarma Plate', 'name_ar': 'صحن شاورما مكس', 'price': 30, 'variants': [{'name': '250g', 'name_ar': '', 'price': 30}, {'name': '500g', 'name_ar': '', 'price': 50}], 'modifiers': [{'name': 'Normal', 'name_ar': 'عادي', 'group_name': 'Spice', 'price': 0}, {'name': 'Spicy', 'name_ar': 'حار', 'group_name': 'Spice', 'price': 0}, {'name': 'Potato Cutlets Regular', 'name_ar': 'كبة بطاطس', 'group_name': 'Extra', 'price': 12}, {'name': 'French Fries Plate Regular', 'name_ar': 'صحن بطاطس مقلية', 'group_name': 'Extra', 'price': 8}, {'name': 'Small Tahina', 'name_ar': 'طحينة صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Small Garlic Sauce', 'name_ar': 'صوص ثوم صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Small Spicy Sauce', 'name_ar': 'صوص حار صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Coke', 'name_ar': 'كوكاكولا', 'group_name': 'Extra', 'price': 3}, {'name': 'Coke Zero', 'name_ar': 'كوكاكولا زيرو', 'group_name': 'Extra', 'price': 3}, {'name': 'Sprite', 'name_ar': 'سبرايت', 'group_name': 'Extra', 'price': 3}, {'name': 'Small Water', 'name_ar': 'ماء صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Coke 1L', 'name_ar': 'كوكاكولا 1 لتر', 'group_name': 'Extra', 'price': 7}, {'name': 'Large Water', 'name_ar': 'ماء كبير', 'group_name': 'Extra', 'price': 2}, {'name': 'Hummus', 'name_ar': 'حمص', 'group_name': 'Extra', 'price': 3}]}, {'name': 'Chicken Shawarma with Hummus', 'name_ar': 'شاورما دجاج مع حمص', 'price': 32}, {'name': 'Beef Shawarma with Hummus', 'name_ar': 'شاورما لحم مع حمص', 'price': 35}]}, {'name': 'Broasted', 'name_ar': 'بروستد', 'items': [{'name': 'Snack Meal Broast', 'name_ar': 'وجبة بروست سناك', 'price': 14, 'modifiers': [{'name': 'Normal', 'name_ar': 'عادي', 'group_name': 'Spice', 'price': 0}, {'name': 'Spicy', 'name_ar': 'حار', 'group_name': 'Spice', 'price': 0}]}, {'name': 'Dinner Meal Broast', 'name_ar': 'وجبة بروست دينر', 'price': 19}, {'name': '3 Pcs Broasted Chicken', 'name_ar': '3 قطع دجاج بروستد', 'price': 15}, {'name': '6 Pcs Broasted Chicken', 'name_ar': '6 قطع دجاج بروستد', 'price': 29}, {'name': '9 Pcs Broasted Chicken', 'name_ar': '9 قطع دجاج بروستد', 'price': 42}, {'name': '12 Pcs Broasted Chicken', 'name_ar': '12 قطعة دجاج بروستد', 'price': 55}, {'name': '15 Pcs Broasted Chicken', 'name_ar': '15 قطعة دجاج بروستد', 'price': 68}, {'name': '21 Pcs Broasted Chicken', 'name_ar': '21 قطعة دجاج بروستد', 'price': 95}, {'name': 'Family Bucket Broast', 'name_ar': 'باكت بروست عائلي', 'price': 59}, {'name': 'Half Grilled Chicken', 'name_ar': 'نصف دجاج مشوي', 'price': 18}, {'name': 'Full Grilled Chicken', 'name_ar': 'دجاج مشوي كامل', 'price': 34}, {'name': 'Broasted Chicken Strips', 'name_ar': 'ستربس دجاج بروستد', 'price': 16}]}, {'name': 'Burgers', 'name_ar': 'برجر', 'items': [{'name': 'Fresh Burger with French Fries', 'name_ar': 'برجر طازج مع بطاطس مقلية', 'price': 10, 'variants': [{'name': 'Chicken', 'name_ar': 'دجاج', 'price': 10}, {'name': 'Beef', 'name_ar': 'لحم', 'price': 13}], 'modifiers': [{'name': 'Normal', 'name_ar': 'عادي', 'group_name': 'Spice', 'price': 0}, {'name': 'Spicy', 'name_ar': 'حار', 'group_name': 'Spice', 'price': 0}, {'name': 'Potato Cutlets Regular', 'name_ar': 'كبة بطاطس', 'group_name': 'Extra', 'price': 12}, {'name': 'French Fries Plate Regular', 'name_ar': 'صحن بطاطس مقلية', 'group_name': 'Extra', 'price': 8}, {'name': 'Small Tahina', 'name_ar': 'طحينة صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Small Garlic Sauce', 'name_ar': 'صوص ثوم صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Small Spicy Sauce', 'name_ar': 'صوص حار صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Coke', 'name_ar': 'كوكاكولا', 'group_name': 'Extra', 'price': 3}, {'name': 'Coke Zero', 'name_ar': 'كوكاكولا زيرو', 'group_name': 'Extra', 'price': 3}, {'name': 'Sprite', 'name_ar': 'سبرايت', 'group_name': 'Extra', 'price': 3}, {'name': 'Small Water', 'name_ar': 'ماء صغير', 'group_name': 'Extra', 'price': 1}, {'name': 'Coke 1L', 'name_ar': 'كوكاكولا 1 لتر', 'group_name': 'Extra', 'price': 7}, {'name': 'Large Water', 'name_ar': 'ماء كبير', 'group_name': 'Extra', 'price': 2}, {'name': 'Hummus', 'name_ar': 'حمص', 'group_name': 'Extra', 'price': 3}]}, {'name': 'Fresh Burger with Sliced Potato', 'name_ar': 'برجر طازج مع بطاطس شرائح', 'price': 16}, {'name': '3 Chicken Burger Deal', 'name_ar': 'عرض 3 برجر دجاج', 'price': 30}, {'name': '5 Chicken Burger Deal', 'name_ar': 'عرض 5 برجر دجاج', 'price': 59}, {'name': 'Zinger Burger', 'name_ar': 'برجر زنجر', 'price': 12}]}, {'name': 'Waffles', 'name_ar': 'وافل', 'items': [{'name': 'Crepe Bowl', 'name_ar': 'كريب بول', 'price': 15}, {'name': 'Waffle Bowl', 'name_ar': 'وافل بول', 'price': 15}, {'name': 'Any Breakfast + Tea/Coffee', 'name_ar': 'أي فطور + شاي/قهوة', 'price': 22}, {'name': 'Sweet Cupcakes', 'name_ar': 'كب كيك حلو', 'price': 7, 'variants': [{'name': 'Lotus', 'name_ar': 'لوتس', 'price': 7}, {'name': 'Oreo', 'name_ar': 'أوريو', 'price': 7}, {'name': 'Nutella', 'name_ar': 'نوتيلا', 'price': 7}]}, {'name': 'Waffle Lotus', 'name_ar': 'وافل لوتس', 'price': 13}, {'name': 'Waffle Kinder', 'name_ar': 'وافل كيندر', 'price': 13}, {'name': 'Waffle Oreo', 'name_ar': 'وافل أوريو', 'price': 13}, {'name': 'Waffle Pistachio', 'name_ar': 'وافل فستق', 'price': 15}, {'name': 'Waffle Nutella', 'name_ar': 'وافل نوتيلا', 'price': 13}, {'name': 'Mini Pancakes', 'name_ar': 'ميني بان كيك', 'price': 12}, {'name': 'Pancakes Lotus', 'name_ar': 'بان كيك لوتس', 'price': 14}, {'name': 'Pancakes Kinder', 'name_ar': 'بان كيك كيندر', 'price': 14}, {'name': 'Pancakes Oreo', 'name_ar': 'بان كيك أوريو', 'price': 14}, {'name': 'Pancakes Nutella', 'name_ar': 'بان كيك نوتيلا', 'price': 14}, {'name': 'Crepe Nutella', 'name_ar': 'كريب نوتيلا', 'price': 14}, {'name': 'Fattuccine', 'name_ar': 'فتوتشيني', 'price': 16}, {'name': 'Crepe Mix', 'name_ar': 'كريب مكس', 'price': 16}, {'name': 'Crepe Fruits', 'name_ar': 'كريب فواكه', 'price': 16}, {'name': 'Crepe Kinder', 'name_ar': 'كريب كيندر', 'price': 15}, {'name': 'Crepe Oreo', 'name_ar': 'كريب أوريو', 'price': 15}, {'name': 'Crepe Lotus', 'name_ar': 'كريب لوتس', 'price': 15}]}, {'name': 'Shakes', 'name_ar': 'شيك', 'items': [{'name': '3 Juices Deal', 'name_ar': 'عرض 3 عصائر', 'price': 25}, {'name': 'Pomegranate Juice', 'name_ar': 'عصير رمان', 'price': 15, 'variants': [{'name': 'Small', 'name_ar': 'صغير', 'price': 15}, {'name': 'Regular', 'name_ar': 'عادي', 'price': 20}]}, {'name': 'Orange Juice', 'name_ar': 'عصير برتقال', 'price': 8, 'variants': [{'name': 'Small', 'name_ar': 'صغير', 'price': 8}, {'name': 'Regular', 'name_ar': 'عادي', 'price': 10}]}, {'name': 'Kiwi Juice', 'name_ar': 'عصير كيوي', 'price': 8, 'variants': [{'name': 'Small', 'name_ar': 'صغير', 'price': 8}, {'name': 'Regular', 'name_ar': 'عادي', 'price': 10}]}, {'name': 'Strawberry Juice', 'name_ar': 'عصير فراولة', 'price': 8}, {'name': 'Mango Juice', 'name_ar': 'عصير مانجو', 'price': 8}, {'name': 'Guava Juice', 'name_ar': 'عصير جوافة', 'price': 8}, {'name': 'Lemon Mint Juice', 'name_ar': 'عصير ليمون نعناع', 'price': 6}, {'name': 'Grapes Juice', 'name_ar': 'عصير عنب', 'price': 8}, {'name': 'Pineapple Juice', 'name_ar': 'عصير أناناس', 'price': 8}, {'name': 'Three Layers Juice', 'name_ar': 'عصير ثلاث طبقات', 'price': 12}, {'name': 'Dates Milkshake', 'name_ar': 'ميلك شيك تمر', 'price': 12}, {'name': 'Strawberry Milkshake', 'name_ar': 'ميلك شيك فراولة', 'price': 10}, {'name': 'Mango Milkshake', 'name_ar': 'ميلك شيك مانجو', 'price': 10}, {'name': 'Kinder Milkshake', 'name_ar': 'ميلك شيك كيندر', 'price': 13}, {'name': 'Pistachio Milkshake', 'name_ar': 'ميلك شيك فستق', 'price': 13}, {'name': 'Oreo Milkshake', 'name_ar': 'ميلك شيك أوريو', 'price': 12}, {'name': 'Vanilla Milkshake', 'name_ar': 'ميلك شيك فانيليا', 'price': 10, 'variants': [{'name': 'Small', 'name_ar': 'صغير', 'price': 10}, {'name': 'Regular', 'name_ar': 'عادي', 'price': 13}]}, {'name': 'Nutella Milkshake', 'name_ar': 'ميلك شيك نوتيلا', 'price': 13}, {'name': 'Lotus Milkshake', 'name_ar': 'ميلك شيك لوتس', 'price': 13}, {'name': 'Chocolate Milkshake', 'name_ar': 'ميلك شيك شوكولاتة', 'price': 12}, {'name': 'Strawberry Mojito', 'name_ar': 'موهيتو فراولة', 'price': 10, 'variants': [{'name': 'With Sprite', 'name_ar': 'مع سبرايت', 'price': 10}, {'name': 'With RedBull', 'name_ar': 'مع ريد بول', 'price': 15}]}, {'name': 'Blueberry Mojito', 'name_ar': 'موهيتو توت أزرق', 'price': 10}, {'name': 'Lemon Mint Mojito', 'name_ar': 'موهيتو ليمون نعناع', 'price': 10}, {'name': 'Avocado Juice', 'name_ar': '', 'price': 12}, {'name': 'Banana Juice', 'name_ar': 'عصير موز', 'price': 8}, {'name': 'Fruit Cocktail', 'name_ar': 'كوكتيل فواكه', 'price': 12}, {'name': 'Abood Juice', 'name_ar': 'عصير عبود', 'price': 12}, {'name': 'Oreo Frappe', 'name_ar': 'فرابيه أوريو', 'price': 12}, {'name': 'Oreo Shake', 'name_ar': 'شيك أوريو', 'price': 12}, {'name': 'Grandpa Chef Special Shake', 'name_ar': 'شيك الشيف الجد الخاص', 'price': 15}, {'name': 'Coffee Shake', 'name_ar': '', 'price': 12}, {'name': 'Banana Milkshake', 'name_ar': 'ميلك شيك موز', 'price': 10}, {'name': 'Kids Juice', 'name_ar': '', 'price': 5}, {'name': 'Extra Cheese Shake', 'name_ar': '', 'price': 3}]}, {'name': 'Hot', 'name_ar': 'ساخن', 'items': [{'name': 'Turkish Coffee', 'name_ar': 'قهوة تركية', 'price': 8}, {'name': 'Latte', 'name_ar': 'لاتيه', 'price': 10}, {'name': 'French Coffee', 'name_ar': 'قهوة فرنسية', 'price': 10}, {'name': 'Greek Coffee', 'name_ar': 'قهوة يونانية', 'price': 8}, {'name': 'Espresso', 'name_ar': 'إسبريسو', 'price': 7}, {'name': 'Americano', 'name_ar': 'أمريكانو', 'price': 9}, {'name': 'Cappuccino', 'name_ar': 'كابتشينو', 'price': 10}, {'name': 'Coffee Mocha', 'name_ar': 'موكا', 'price': 11}, {'name': 'Frappe Chocolate', 'name_ar': 'فرابيه شوكولاتة', 'price': 12}, {'name': 'Frappe Caramel', 'name_ar': 'فرابيه كراميل', 'price': 12}, {'name': 'Tea', 'name_ar': 'شاي', 'price': 5}, {'name': 'Hot Chocolate', 'name_ar': 'شوكولاتة ساخنة', 'price': 10}]}, {'name': 'Ice Cream', 'name_ar': 'آيس كريم', 'items': [{'name': 'Tawa Rolled Ice Cream', 'name_ar': 'آيس كريم تاوا', 'price': 6, 'variants': [{'name': 'Small', 'name_ar': 'صغير', 'price': 6}, {'name': 'Regular', 'name_ar': 'عادي', 'price': 10}]}, {'name': 'After Meal Deal', 'name_ar': 'عرض بعد الوجبة', 'price': 18}, {'name': 'Vanilla Ice Cream', 'name_ar': 'آيس كريم فانيليا', 'price': 6}, {'name': 'Chocolate Ice Cream', 'name_ar': 'آيس كريم شوكولاتة', 'price': 6}, {'name': 'Strawberry Ice Cream', 'name_ar': 'آيس كريم فراولة', 'price': 6}, {'name': 'Mango Ice Cream', 'name_ar': 'آيس كريم مانجو', 'price': 6}, {'name': 'Pistachio Ice Cream', 'name_ar': 'آيس كريم فستق', 'price': 7}, {'name': '2 Scoop Ice Cream', 'name_ar': '', 'price': 10}]}, {'name': 'Addons', 'name_ar': 'إضافات', 'items': [{'name': 'French Fries Plate', 'name_ar': 'صحن بطاطس مقلية', 'price': 5, 'variants': [{'name': 'Small', 'name_ar': 'صغير', 'price': 5}, {'name': 'Regular', 'name_ar': 'عادي', 'price': 8}]}, {'name': 'Potato Cutlets', 'name_ar': 'كبة بطاطس', 'price': 8}, {'name': 'Lebanese Bread', 'name_ar': '', 'price': 2}, {'name': 'Garlic Sauce', 'name_ar': 'صوص ثوم', 'price': 1}, {'name': 'Tahina Sauce', 'name_ar': 'صوص طحينة', 'price': 1}, {'name': 'Spicy Sauce', 'name_ar': 'صوص حار', 'price': 1}, {'name': 'Hummus', 'name_ar': 'حمص', 'price': 3}, {'name': 'Family Combo Addon', 'name_ar': '', 'price': 25}]}]
 
 def _menu_norm_name(v):
     return " ".join(str(v or "").strip().lower().split())
@@ -16482,6 +16488,31 @@ def _pos_upsert_modifier(conn, bid, item_id, group, name, name_ar, price_fils):
             "price_fils,created_at) VALUES (?,?,?,?,?,?,?)",
             (bid, item_id, group, name, name_ar or "", int(price_fils), now_iso()))
 
+def _pos_is_grandpa(conn, bid):
+    """Demo/GrandPa business: name contains GrandPa, or owner login is
+    the demo-restaurant username."""
+    b = conn.execute("SELECT name FROM businesses WHERE id=?",
+                     (bid,)).fetchone()
+    nm = re.sub(r"[^a-z]", "", ((b["name"] if b else "") or "").lower())
+    if "grandpa" in nm:
+        return True
+    try:
+        u = conn.execute(
+            "SELECT 1 FROM business_users WHERE business_id=? "
+            "AND lower(username)='demo-restaurant'", (bid,)).fetchone()
+    except Exception:
+        u = None
+    return bool(u)
+
+def pos_load_grandpa_menu(conn, bid):
+    """Import/refresh the full GrandPa menu (dedupe by category+name,
+    updates prices/Arabic, never deletes customized items or orders)."""
+    result = pos_import_menu(conn, bid, GRANDPA_MENU_SEED, mode="import",
+                             replace_example=True)
+    conn.execute("UPDATE businesses SET pos_grandpa_seeded=1,"
+                 "pos_menu_template='grandpa' WHERE id=?", (bid,))
+    return result
+
 def pos_seed(conn, bid):
     """Example tables/menu only when empty; fully editable/deletable."""
     if conn.execute("SELECT COUNT(*) c FROM pos_tables WHERE business_id=?",
@@ -16492,16 +16523,20 @@ def pos_seed(conn, bid):
                          (bid, f"T{i}", 4 if i <= 6 else 6,
                           "Main" if i <= 6 else "Family", i, now_iso(), now_iso()))
     if GRANDPA_MENU_SEED:
-        _bn = conn.execute("SELECT name FROM businesses WHERE id=?",
-                           (bid,)).fetchone()
-        _nm = (_bn["name"] if _bn else "").lower()
-        if "grandpa" in _nm or "demo" in _nm:
-            try:
-                pos_import_menu(conn, bid, GRANDPA_MENU_SEED,
-                                mode="import", replace_example=True)
+        # Seed once: GrandPa/demo business or admin-chosen GrandPa
+        # template. After seeding, menu edits are never overwritten by
+        # auto-seeding (explicit Load button refreshes prices).
+        try:
+            _bn = conn.execute(
+                "SELECT pos_menu_template,pos_grandpa_seeded FROM businesses "
+                "WHERE id=?", (bid,)).fetchone()
+            if _bn and not _bn["pos_grandpa_seeded"] and (
+                    (_bn["pos_menu_template"] or "") == "grandpa"
+                    or _pos_is_grandpa(conn, bid)):
+                pos_load_grandpa_menu(conn, bid)
                 return
-            except Exception as exc:
-                print("GRANDPA MENU SEED ERROR:", repr(exc), flush=True)
+        except Exception as exc:
+            print("GRANDPA MENU SEED ERROR:", repr(exc), flush=True)
     if conn.execute("SELECT COUNT(*) c FROM pos_categories WHERE business_id=?",
                     (bid,)).fetchone()["c"] == 0:
         menu = [("Starters", [("Chicken Wings", 28, "Crispy wings, house sauce", "spicy"),
@@ -16848,6 +16883,7 @@ POS_ACTION_PERM = {
     "order_refund": "pos.refund", "settings_save": "pos.manage_menu",
     "send_receipt_whatsapp": "pos.order", "print_mark": "pos.order",
     "menu_import": "pos.manage_menu",
+    "load_grandpa_menu": "pos.manage_menu",
 }
 
 def _pos_err(msg, code=400):
@@ -17072,17 +17108,20 @@ def pos_action(bid, actor, data):
                 return _pos_err("Only owner/manager can reopen a closed day.", 403)
             conn.execute("UPDATE pos_days SET status='open',closed_by='',closed_at=NULL WHERE id=?",
                          (row["id"],))
-        elif action == "menu_import":
+        elif action in ("menu_import", "load_grandpa_menu"):
             try:
-                result = pos_import_menu(
-                    conn, bid, data.get("data") if data.get("data") is not None
-                    else data.get("text") or "",
-                    mode="preview" if data.get("mode") == "preview" else "import",
-                    replace_example=bool(data.get("replace_example")))
+                if action == "load_grandpa_menu":
+                    result = pos_load_grandpa_menu(conn, bid)
+                else:
+                    result = pos_import_menu(
+                        conn, bid, data.get("data") if data.get("data") is not None
+                        else data.get("text") or "",
+                        mode="preview" if data.get("mode") == "preview" else "import",
+                        replace_example=bool(data.get("replace_example")))
             except ValueError as exc:
                 return _pos_err(str(exc))
             conn.commit()
-            _pos_audit(conn, bid, actor_name, "menu_import",
+            _pos_audit(conn, bid, actor_name, action,
                        f"{result.get('items')} items mode={data.get('mode')}")
             conn.commit()
             publish("pos_updated", bid, {"business_id": bid, "action": action})
@@ -17536,6 +17575,16 @@ def pos_admin_action(data):
                 conn.execute(f"UPDATE businesses SET {','.join(_sets)} WHERE id=?",
                              (*_vals, bid))
             pos_save_print_fields(conn, bid, data)
+            if "menu_template" in data:
+                _tpl = str(data.get("menu_template") or "")
+                if _tpl not in ("", "example", "grandpa"):
+                    _tpl = ""
+                conn.execute("UPDATE businesses SET pos_menu_template=? "
+                             "WHERE id=?", (_tpl, bid))
+                if _tpl == "grandpa":
+                    # Choosing the template loads it now (dedupe/update);
+                    # seeded flag then protects later menu edits.
+                    pos_load_grandpa_menu(conn, bid)
             # quick table setup
             count = int(data.get("table_count") or 0)
             if count:
@@ -17548,17 +17597,20 @@ def pos_admin_action(data):
                                  (bid, f"T{i}", 4, "Main", i, now_iso(), now_iso()))
             conn.commit()
             publish("pos_updated", bid, {"business_id": bid, "action": "settings"})
-        elif action == "menu_import":
+        elif action in ("menu_import", "load_grandpa_menu"):
             try:
-                result = pos_import_menu(
-                    conn, bid, data.get("data") if data.get("data") is not None
-                    else data.get("text") or "",
-                    mode="preview" if data.get("mode") == "preview" else "import",
-                    replace_example=bool(data.get("replace_example")))
+                if action == "load_grandpa_menu":
+                    result = pos_load_grandpa_menu(conn, bid)
+                else:
+                    result = pos_import_menu(
+                        conn, bid, data.get("data") if data.get("data") is not None
+                        else data.get("text") or "",
+                        mode="preview" if data.get("mode") == "preview" else "import",
+                        replace_example=bool(data.get("replace_example")))
             except ValueError as exc:
                 return _pos_err(str(exc))
             conn.commit()
-            _pos_audit(conn, bid, "admin", "menu_import",
+            _pos_audit(conn, bid, "admin", action,
                        f"{result.get('items')} items")
             conn.commit()
             publish("pos_updated", bid, {"business_id": bid, "action": action})
@@ -17713,6 +17765,7 @@ V38_OVERLAY = r"""<style>
 .sw-pos-menu{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:10px}
 .sw-pos-item{border:1px solid var(--line,#24344f);background:#0f1a2e;color:var(--text,#e8eefc);border-radius:14px;padding:10px;text-align:left;cursor:pointer;min-height:104px}
 .sw-pos-item img{width:100%;height:64px;object-fit:cover;border-radius:9px;margin-bottom:7px}
+.sw-pos-thumb{height:64px;border-radius:9px;margin-bottom:7px;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:900;letter-spacing:1px;color:#14d3a2;background:linear-gradient(135deg,#123527,#0f1a2e)}
 .sw-pos-item.unavail{opacity:.42}.sw-pos-item b{display:block;line-height:1.3}
 .sw-pos-item .pr{color:#14d3a2;font-weight:800;margin-top:4px}
 .sw-pos-cart{position:sticky;top:10px}
@@ -17774,8 +17827,8 @@ function can(p){return !S||(S.permissions||[]).indexOf(p)>=0;}
 function host(){return IS_ADMIN?$('posPage'):$('page');}
 function ensureNav(){
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v39 · KOT & Bill')
-    b.textContent='ServeWisely v39 · KOT & Bill';
+  if(b&&b.textContent!=='ServeWisely v40 · GrandPa menu')
+    b.textContent='ServeWisely v40 · GrandPa menu';
   var nav=$('nav');if(!nav)return;
   if(IS_ADMIN){
     if(!nav.querySelector('[data-view="pos"]')){
@@ -17919,7 +17972,7 @@ function viewTables(){
 function menuItems(){
   return (S.items||[]).filter(function(i){
     if(CAT!=='all'&&String(i.category_id)!==String(CAT))return false;
-    if(SEARCH&&(i.name+' '+(i.description||'')+' '+(i.tags||'')).toLowerCase()
+    if(SEARCH&&(i.name+' '+(i.name_ar||'')+' '+(i.description||'')+' '+(i.tags||'')).toLowerCase()
         .indexOf(SEARCH)<0)return false;
     return true;
   });
@@ -17956,12 +18009,14 @@ function viewOrders(){
   var cats='<button class="'+(CAT==='all'?'active':'')+'" onclick="__swPos.cat(\'all\')">All</button>'+
     (S.categories||[]).map(function(c){
       return '<button class="'+(String(CAT)===String(c.id)?'active':'')+
-        '" onclick="__swPos.cat(\''+c.id+'\')">'+E(c.name)+'</button>';
+        '" onclick="__swPos.cat(\''+c.id+'\')">'+E(c.name)+(c.name_ar?' '+E(c.name_ar):'')+'</button>';
     }).join('');
   var items=menuItems().map(function(i){
     return '<button class="sw-pos-item'+(i.is_available?'':' unavail')+'" onclick="__swPos.addItem('+i.id+')">'+
-      (i.image?'<img src="'+E(i.image)+'" alt="">':'')+
-      '<b>'+E(i.name)+'</b><span class="pr">'+E(i.price_fmt)+'</span>'+
+      (i.image?'<img src="'+E(i.image)+'" alt="">':
+        '<div class="sw-pos-thumb">'+E(i.name.split(/\s+/).slice(0,2).map(function(w){return w[0]||'';}).join('').toUpperCase())+'</div>')+
+      '<b>'+E(i.name)+'</b>'+(i.name_ar?'<div><small dir="rtl" lang="ar">'+E(i.name_ar)+'</small></div>':'')+
+      '<span class="pr">'+E(i.price_fmt)+'</span>'+
       (i.tags?'<div><small>'+E(i.tags)+'</small></div>':'')+
       (i.is_available?'':'<div><small>Unavailable</small></div>')+
       (i.stock_qty!=null?'<div><small>Stock: '+i.stock_qty+'</small></div>':'')+'</button>';
@@ -18077,7 +18132,8 @@ function viewMenu(){
   return '<div class="sw-pos-bar"><button class="btn" onclick="__swPos.itemEdit()">+ Add item</button>'+
     '<button class="btn ghost" onclick="__swPos.catEdit()">+ Category</button>'+
     '<button class="btn ghost" onclick="__swPos.modEdit()">+ Modifier / add-on</button>'+
-    '<button class="btn ghost" onclick="__swPos.settingsEdit()">⚙ POS settings</button>'+'<button class="btn ghost" onclick="__swPos.importMenu()">⬆ Import menu</button></div>'+
+    '<button class="btn ghost" onclick="__swPos.settingsEdit()">⚙ POS settings</button>'+'<button class="btn ghost" onclick="__swPos.importMenu()">⬆ Import menu</button>'+
+    '<button class="btn ghost" onclick="__swPos.loadGrandpa()">🍽 Load GrandPa menu</button></div>'+
     cats+(uncat.length?'<div class="card"><h3>Uncategorised</h3>'+
       uncat.map(function(i){return '<div class="sw-pos-total"><span>'+E(i.name)+'</span><b>'+E(i.price_fmt)+'</b></div>';}).join('')+'</div>':'')+
     '<div class="card"><h3>Modifiers & add-ons</h3>'+(mods||'<div class="empty">No modifiers yet. Example: Extra cheese +AED 5.</div>')+'</div>';
@@ -18350,6 +18406,7 @@ function renderAdmin(){
       '<button class="btn ghost sm" onclick="__swPos.adminSettings('+b.business_id+')">⚙ Settings</button>'+
       '<button class="btn ghost sm" onclick="__swPos.adminReport('+b.business_id+')">📊 Report</button>'+
       '<button class="btn ghost sm" onclick="__swPos.importMenu('+b.business_id+')">⬆ Import menu</button>'+
+      '<button class="btn ghost sm" onclick="__swPos.loadGrandpa('+b.business_id+')">🍽 Load GrandPa menu</button>'+
       (b.day?'<button class="btn ghost sm" onclick="__swPos.adminForceClose('+b.business_id+')">Force close day</button>':'')+
       '</span></div></div>';
     }).join('');
@@ -18385,10 +18442,17 @@ window.__swPos={
     if(!item.is_available){toast(item.name+' is unavailable',true);return;}
     if(!CART)CART={order_type:'takeaway',items:[]};
     if(CART.status==='completed'){toast('Order completed — start a new order',true);return;}
-    var line=CART.items.filter(function(l){return l.item_id===id&&
-      !(l.modifiers||[]).length&&!l.notes;})[0];
+    var defMods=[];
+    var imods=(S.modifiers||[]).filter(function(m){return m.item_id===id;});
+    var fv=imods.filter(function(m){return m.group_name==='Variant';})[0];
+    if(fv)defMods.push({name:fv.name,name_ar:fv.name_ar||'',price_fils:fv.price_fils,group_name:'Variant'});
+    var ns=imods.filter(function(m){return m.group_name==='Spice'&&m.name==='Normal';})[0];
+    if(ns)defMods.push({name:ns.name,name_ar:ns.name_ar||'',price_fils:ns.price_fils,group_name:'Spice'});
+    var sig=defMods.map(function(m){return m.name;}).join('|');
+    var line=CART.items.filter(function(l){return l.item_id===id&&!l.notes&&
+      (l.modifiers||[]).map(function(m){return m.name;}).join('|')===sig;})[0];
     if(line)line.qty+=1;
-    else CART.items.push({item_id:id,name:item.name,name_ar:item.name_ar||'',qty:1,modifiers:[],notes:''});
+    else CART.items.push({item_id:id,name:item.name,name_ar:item.name_ar||'',qty:1,modifiers:defMods,notes:''});
     TAB='orders';render();
   },
   qty:function(idx,d){var l=CART.items[idx];if(!l)return;
@@ -18404,11 +18468,15 @@ window.__swPos={
     var l=CART.items[idx];
     var mods=(S.modifiers||[]).filter(function(m){return !m.item_id||m.item_id===l.item_id;});
     if(!mods.length){toast('No modifiers defined. Add them in Menu tab.',true);return;}
-    modal('<h3>Add-ons</h3>'+mods.map(function(m){
-      var on=(l.modifiers||[]).some(function(x){return x.name===m.name;});
+    modal('<h3>Options & add-ons</h3>'+mods.map(function(m){
+      var on=(l.modifiers||[]).some(function(x){return x.name===m.name&&
+        (!x.group_name||x.group_name===m.group_name);});
+      var single=(m.group_name==='Variant'||m.group_name==='Spice');
       return '<label style="display:flex;gap:10px;align-items:center;padding:10px 0">'+
-        '<input type="checkbox" data-mod="'+m.id+'" '+(on?'checked':'')+'> '+
-        E(m.group_name)+' · '+E(m.name)+' <b>+'+money(m.price_fils)+'</b></label>';
+        '<input type="'+(single?'radio':'checkbox')+'" '+(single?'name="mod-'+E(m.group_name)+'" ':'')+
+        'data-mod="'+m.id+'" '+(on?'checked':'')+'> '+
+        E(m.group_name)+' · '+E(m.name)+(m.name_ar?' <span dir="rtl" lang="ar">'+E(m.name_ar)+'</span>':'')+
+        ' <b>'+(m.price_fils?'+'+money(m.price_fils):'Free')+'</b></label>';
     }).join('')+'<div class="row" style="gap:8px;margin-top:12px">'+
       '<button class="btn" onclick="__swPos.saveMods('+idx+')">Save</button>'+
       '<button class="btn ghost" onclick="__swPos.closeModal()">Cancel</button></div>');
@@ -18417,7 +18485,7 @@ window.__swPos={
     var chosen=[];
     document.querySelectorAll('[data-mod]:checked').forEach(function(cb){
       var m=(S.modifiers||[]).filter(function(x){return String(x.id)===cb.dataset.mod;})[0];
-      if(m)chosen.push({name:m.name,name_ar:m.name_ar||'',price_fils:m.price_fils});
+      if(m)chosen.push({name:m.name,name_ar:m.name_ar||'',price_fils:m.price_fils,group_name:m.group_name});
     });
     CART.items[idx].modifiers=chosen;closeModal();render();
   },
@@ -18828,6 +18896,19 @@ window.__swPos={
       toast('🍽 Menu imported: '+p.created+' new, '+p.updated+' updated');
     }catch(e){}
   },
+  loadGrandpa:async function(bid){
+    if(!confirm('Load the full GrandPa Chef menu (133 items, 9 categories)? '+
+      'Items with the same category + name will be updated with site prices/Arabic names. '+
+      'Your customized items and orders are kept.'))return;
+    try{
+      var r;
+      if(bid){r=await post('/admin/api/pos/action',{business_id:bid,action:'load_grandpa_menu'});
+        if(r.pos)ADMIN=r.pos;renderAdmin();}
+      else{r=await act({action:'load_grandpa_menu'},true);render();}
+      var p=r.result||{};
+      toast('🍽 GrandPa menu loaded: '+p.created+' new, '+p.updated+' updated ('+p.items+' items)');
+    }catch(e){toast(e.message,true);}
+  },
   closeModal:closeModal,
   /* admin */
   adminToggle:async function(bid,on){
@@ -18843,6 +18924,10 @@ window.__swPos={
       '<div><label>VAT %</label><input type="number" step="0.1" id="asVat" value="'+st.vat_pct+'"></div></div>'+
       '<div class="sw-pos-2"><div><label>Service charge %</label><input type="number" step="0.1" id="asSvc" value="'+st.service_pct+'"></div>'+
       '<div><label>Quick setup: total tables</label><input type="number" id="asTables" placeholder="e.g. 12"></div></div>'+
+      '<label>Menu template</label><select id="asTemplate">'+
+      '<option value=""'+(!st.menu_template?' selected':'')+'>Default / example menu</option>'+
+      '<option value="grandpa"'+(st.menu_template==='grandpa'?' selected':'')+'>GrandPa Chef menu (133 items)</option>'+
+      '</select>'+
       '<label>Receipt header</label><input id="asHead" value="'+E(st.receipt_header)+'">'+
       '<label>Receipt footer</label><input id="asFoot" value="'+E(st.receipt_footer)+'">'+
       printFieldsHtml('as',st)+'</div>'+
@@ -18851,7 +18936,7 @@ window.__swPos={
   },
   adminSaveSettings:async function(){
     try{var r=await post('/admin/api/pos/action',Object.assign({business_id:this._adminBid,
-      action:'settings',currency:val('asCur'),vat_pct:num('asVat'),
+      action:'settings',menu_template:val('asTemplate'),currency:val('asCur'),vat_pct:num('asVat'),
       service_pct:num('asSvc'),tax_inclusive:true,receipt_header:val('asHead'),
       receipt_footer:val('asFoot'),table_count:num('asTables'),
       order_types:['dine_in','takeaway','delivery']},collectPrint('as')));
@@ -19019,5 +19104,5 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V39_OVERLAY + "</body>"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v39 (KOT & Bill) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (GrandPa menu) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
