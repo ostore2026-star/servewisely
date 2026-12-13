@@ -32993,6 +32993,150 @@ window.__sw70={version:'70.0',stats:stats,
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V70_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V70_OVERLAY + "</body>"
 
+
+# ------------------------------------------------------------ v71 natural cart
+# User clarification: v69 cart was correct; only request was different
+# items adding -> cart expands down naturally, all items visible in one
+# view instead of internal scroll/hiding. v70 went too far: sticky cart
+# head + sticky totals footer overlapped item lines, ghost duplicates,
+# items hidden under totals. Older layers also made the whole cart card
+# sticky (top desktop, bottom mobile). v71 reverts ALL cart stickiness:
+# cart is natural height in normal page flow, head at top, every item
+# line visible, totals/Save/Settle after the last item, no internal
+# scroll, no sticky/absolute/max-height on any cart part, grid
+# align-items:start, menu column normal flow. v70 route authority and
+# synchronous-widget fixes are kept untouched. Duplicate head/body/
+# foot/totals/grand/actions are deduped and DOM order enforced
+# head -> lines -> totals.
+APP_VERSION = "71.0"
+V71_OVERLAY = r"""<style>
+/* ===== v71: cart natural height, expands down, nothing overlaps ===== */
+.sw47-layout,.sw-pos-layout{align-items:start!important}
+.sw47-menucol{position:static!important;align-self:start!important;
+  max-height:none!important;overflow:visible!important}
+#swPosCart,.sw-pos-cart,.sw47-cart{position:static!important;
+  top:auto!important;bottom:auto!important;left:auto!important;
+  right:auto!important;display:block!important;height:auto!important;
+  max-height:none!important;min-height:0!important;
+  overflow:visible!important;contain:none!important;
+  align-self:start!important;box-shadow:none!important}
+#swPosCart .sw50-cart-head,#swPosCart .sw50-cart-body,
+#swPosCart .sw50-cart-foot{position:static!important;
+  top:auto!important;bottom:auto!important;z-index:auto!important;
+  display:block!important;height:auto!important;max-height:none!important;
+  min-height:0!important;overflow:visible!important;flex:none!important;
+  box-shadow:none!important;background:transparent!important}
+#swPosCart #swCartLines,#swPosCart #swCartTotals{position:static!important;
+  top:auto!important;bottom:auto!important;height:auto!important;
+  max-height:none!important;min-height:0!important;
+  overflow:visible!important}
+#swPosCart .sw67-line,#swPosCart .sw-pos-line{
+  content-visibility:visible!important;contain-intrinsic-size:none!important}
+@media(max-width:980px){
+  #swPosCart,.sw-pos-cart,.sw47-cart{position:static!important;
+    bottom:auto!important;max-height:none!important;
+    overflow:visible!important;box-shadow:none!important}
+  #swPosCart .sw50-cart-head,#swPosCart .sw50-cart-body,
+  #swPosCart .sw50-cart-foot{position:static!important;
+    max-height:none!important;overflow:visible!important}}
+</style>
+<script>
+/* ===== ServeWisely v71: one cart, natural order head->lines->totals ===
+   No sticky/absolute cart parts (CSS above). This guard only removes
+   duplicate ghost head/body/foot/totals and enforces DOM order so
+   totals/Save/Settle always sit after the last item line. It mutates
+   only when something is actually wrong, so it cannot loop or blink. */
+(function(){
+"use strict";
+var stats={duplicatesRemoved:0,reordered:0,fixes:0};
+window.__sw71stats=stats;
+function first(cart,sel){return cart.querySelector(sel);}
+function dedupeParts(cart,sel,keep){
+  var all=cart.querySelectorAll(sel),removed=false;
+  for(var i=0;i<all.length;i++){
+    if(all[i]===keep)continue;
+    /* rescue unique lines/totals trapped in a duplicate part */
+    ['#swCartLines','#swCartTotals'].forEach(function(id){
+      var el=all[i].querySelector(id);
+      var home=id==='#swCartLines'
+        ?first(cart,'.sw50-cart-body'):first(cart,'.sw50-cart-foot');
+      if(el&&home&&!home.querySelector(id))home.appendChild(el);
+    });
+    all[i].remove();stats.duplicatesRemoved++;removed=true;
+  }
+  return removed;
+}
+function fixCart(){
+  var cart=document.getElementById('swPosCart');if(!cart)return false;
+  var changed=false;
+  var head=first(cart,'.sw50-cart-head');
+  var body=first(cart,'.sw50-cart-body');
+  var foot=first(cart,'.sw50-cart-foot');
+  if(dedupeParts(cart,'.sw50-cart-head',head))changed=true;
+  if(dedupeParts(cart,'.sw50-cart-body',body))changed=true;
+  if(dedupeParts(cart,'.sw50-cart-foot',foot))changed=true;
+  head=first(cart,'.sw50-cart-head');
+  body=first(cart,'.sw50-cart-body');
+  foot=first(cart,'.sw50-cart-foot');
+  /* missing body/foot wrappers: create in flow, never overlay */
+  var lines=first(cart,'#swCartLines');
+  if(lines&&!body){body=document.createElement('div');
+    body.className='sw50-cart-body';cart.appendChild(body);changed=true;}
+  var totals=first(cart,'#swCartTotals');
+  if(totals&&!foot){foot=document.createElement('div');
+    foot.className='sw50-cart-foot';cart.appendChild(foot);changed=true;}
+  /* exactly one lines / one totals */
+  ['#swCartLines','#swCartTotals'].forEach(function(sel){
+    var all=cart.querySelectorAll(sel);
+    for(var i=1;i<all.length;i++){all[i].remove();
+      stats.duplicatesRemoved++;changed=true;}
+  });
+  lines=first(cart,'#swCartLines');totals=first(cart,'#swCartTotals');
+  if(lines&&body&&lines.parentNode!==body){body.appendChild(lines);
+    changed=true;}
+  if(totals&&foot&&totals.parentNode!==foot){foot.appendChild(totals);
+    changed=true;}
+  /* ghost grand/actions/status copies outside the one totals block */
+  if(totals){
+    cart.querySelectorAll('.sw47-grand,.sw47-actions').forEach(function(el){
+      if(!totals.contains(el)){el.remove();
+        stats.duplicatesRemoved++;changed=true;}
+    });
+    cart.querySelectorAll('.row').forEach(function(r){
+      if(totals.contains(r))return;
+      var t=r.textContent||'';
+      if(/preparing/.test(t)&&/ready/.test(t)&&/served/.test(t)&&
+         totals.querySelector('.row')){
+        r.remove();stats.duplicatesRemoved++;changed=true;}
+    });
+  }
+  /* DOM order: head, then body (all item lines), then foot (totals) */
+  var parts=[head,body,foot].filter(Boolean);
+  var ordered=parts.every(function(p,i){
+    return i===0||!!(parts[i-1].compareDocumentPosition(p)&
+      Node.DOCUMENT_POSITION_FOLLOWING);});
+  if(!ordered){
+    parts.forEach(function(p){cart.appendChild(p);});
+    stats.reordered++;changed=true;
+  }
+  if(changed)stats.fixes++;
+  return changed;
+}
+var queued=false;
+function tick(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{fixCart();}catch(_){}});}
+try{new MutationObserver(tick).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+/* also run synchronously once at load, before first cart paint settles */
+try{fixCart();}catch(_){}
+tick();
+window.__sw71={version:'71.0',stats:stats,fixCart:fixCart};
+})();
+</script>"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V71_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V71_OVERLAY + "</body>"
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -33001,7 +33145,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V70_OVERLAY + "</body>"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "70.0"
+APP_VERSION = "71.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
