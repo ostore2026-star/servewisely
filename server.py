@@ -15694,8 +15694,8 @@ setInterval(function(){
   var badge=document.querySelector('nav button[data-view="billing"] .sw-req-badge');
   if(IS_ADMIN&&lastPending>0&&!badge)refreshAdminRequests();
   var b=document.querySelector('#swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v45 · Fast POS')
-    b.textContent='ServeWisely v45 · Fast POS';
+  if(b&&b.textContent!=='ServeWisely v47 · Status Sync')
+    b.textContent='ServeWisely v47 · Status Sync';
 },2000);
 window.__swV36={version:'36.0',finishBoot:finishBoot,paintCache:paintCache,
   captureCache:captureCache,clearCache:clearCache,
@@ -16040,8 +16040,8 @@ function attachSse(){
 setInterval(function(){
   ensureBells();attachSse();
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v45 · Fast POS')
-    b.textContent='ServeWisely v45 · Fast POS';
+  if(b&&b.textContent!=='ServeWisely v47 · Status Sync')
+    b.textContent='ServeWisely v47 · Status Sync';
 },900);
 setInterval(function(){if(!document.hidden)refresh(false);},15000);
 setTimeout(function(){ensureBells();refresh(false);},1200);
@@ -16065,7 +16065,7 @@ PORTAL_HTML = PORTAL_HTML.replace("</body>", V37_OVERLAY + "</body>")
 # tax-inclusive by default (UAE menu practice); tax portion is extracted
 # for reporting. Service charge is added on the discounted subtotal.
 POS_ORDER_TYPES = ("dine_in", "takeaway", "delivery")
-POS_ORDER_STATUSES = ("open", "held", "preparing", "ready", "served",
+POS_ORDER_STATUSES = ("open", "held", "preparing", "ready", "served", "out_for_delivery", "delivered",
                       "billing", "completed", "cancelled", "void", "refunded")
 POS_TABLE_STATUSES = ("available", "occupied", "reserved", "billing", "cleaning")
 POS_PAY_METHODS = ("cash", "card", "online", "other", "credit")
@@ -16746,7 +16746,7 @@ def pos_sync_table(conn, bid, table_id):
     open_orders = conn.execute(
         "SELECT COUNT(*) c, MAX(status='billing') b FROM pos_orders "
         "WHERE business_id=? AND table_id=? AND status IN "
-        "('open','held','preparing','ready','served','billing')",
+        "('open','held','preparing','ready','served','billing','out_for_delivery','delivered')",
         (bid, table_id)).fetchone()
     t = conn.execute("SELECT * FROM pos_tables WHERE id=? AND business_id=?",
                      (table_id, bid)).fetchone()
@@ -16821,7 +16821,7 @@ def _pos_board_of(order_type):
 def _pos_unpaid_summary(conn, bid):
     rows = conn.execute(
         "SELECT * FROM pos_orders WHERE business_id=? AND status IN "
-        "('open','held','preparing','ready','served','billing') ORDER BY id",
+        "('open','held','preparing','ready','served','billing','out_for_delivery','delivered') ORDER BY id",
         (bid,)).fetchall()
     boards = {}
     for board in ("table", "delivery", "takeaway"):
@@ -16865,7 +16865,7 @@ def pos_state(bid, actor):
         day = pos_open_day(conn, bid)
         orders = [pos_order_view(conn, r) for r in conn.execute(
             "SELECT * FROM pos_orders WHERE business_id=? AND status IN "
-            "('open','held','preparing','ready','served','billing') "
+            "('open','held','preparing','ready','served','billing','out_for_delivery','delivered') "
             "ORDER BY id DESC LIMIT 100", (bid,)).fetchall()]
         if day:
             history = [pos_order_view(conn, r, with_items=False) for r in conn.execute(
@@ -17204,7 +17204,7 @@ def pos_action(bid, actor, data):
                 return _pos_err("No open POS day to close.", 409)
             open_orders = conn.execute(
                 "SELECT COUNT(*) c FROM pos_orders WHERE business_id=? AND day_id=? "
-                "AND status IN ('open','held','preparing','ready','served','billing')",
+                "AND status IN ('open','held','preparing','ready','served','billing','out_for_delivery','delivered')",
                 (bid, day["id"])).fetchone()["c"]
             if open_orders and not data.get("force"):
                 _unpaid = _pos_unpaid_summary(conn, bid)
@@ -17212,7 +17212,7 @@ def pos_action(bid, actor, data):
                     f"{r['token_code'] or r['order_no']} {_pos_fmt(max(0,int(r['total_fils'] or 0)-int(r['paid_fils'] or 0)))}"
                     for r in conn.execute(
                         "SELECT * FROM pos_orders WHERE business_id=? AND day_id=? AND status IN "
-                        "('open','held','preparing','ready','served','billing') ORDER BY id LIMIT 12",
+                        "('open','held','preparing','ready','served','billing','out_for_delivery','delivered') ORDER BY id LIMIT 12",
                         (bid, day["id"])).fetchall())
                 return _pos_err(f"{open_orders} unpaid/open bill(s) totalling "
                                 f"{_unpaid['due_fmt']} are still on the T/D/T boards "
@@ -17524,10 +17524,13 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
             return _pos_err("Invalid order status")
         if status == "completed" and int(order["paid_fils"] or 0) < int(order["total_fils"] or 0):
             return _pos_err("Order is not fully paid yet. Take payment first.", 409)
+        _ks = kitchen or (status if status in
+                          ("preparing", "ready", "served",
+                           "out_for_delivery", "delivered")
+                          else order["kitchen_status"])
         conn.execute("UPDATE pos_orders SET status=?,kitchen_status=?,updated_at=?,"
                      "completed_at=? WHERE id=?",
-                     (status or order["status"],
-                      kitchen or order["kitchen_status"], now_iso(),
+                     (status or order["status"], _ks, now_iso(),
                       now_iso() if status == "completed" else order["completed_at"], oid))
         row = pos_recalc_order(conn, bid, oid)
         pos_sync_table(conn, bid, order["table_id"])
@@ -18147,8 +18150,8 @@ function can(p){return !S||(S.permissions||[]).indexOf(p)>=0;}
 function host(){return IS_ADMIN?$('posPage'):$('page');}
 function ensureNav(){
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v45 · Fast POS')
-    b.textContent='ServeWisely v45 · Fast POS';
+  if(b&&b.textContent!=='ServeWisely v47 · Status Sync')
+    b.textContent='ServeWisely v47 · Status Sync';
   var nav=$('nav');if(!nav)return;
   if(IS_ADMIN){
     if(!nav.querySelector('[data-view="pos"]')){
@@ -18321,8 +18324,8 @@ function viewOverview(){
   }).join('')||'<div class="empty">No payments yet.</div>';
   var recent=(o.recent_orders||[]).map(function(r){
     return '<div class="sw-pos-total"><span>'+E(r.order_label)+' · '+E(r.order_type.replace('_',' '))+
-      (r.table_name?' · '+E(r.table_name):'')+'</span><span class="sw-pos-pill '+E(r.status)+'">'+E(r.status)+
-      '</span><b>'+E(r.total_fmt)+'</b></div>';
+      (r.table_name?' · '+E(r.table_name):'')+'</span>'+kitchenTag(r)+
+      '<b>'+E(r.total_fmt)+'</b></div>';
   }).join('')||'<div class="empty">No orders yet.</div>';
   var low=(o.low_stock||[]).map(function(i){
     return '<div class="sw-pos-total"><span>⚠ '+E(i.name)+'</span><b>'+i.stock_qty+' left</b></div>';
@@ -18341,6 +18344,14 @@ function viewOverview(){
 }
 function tableOrder(tid){
   return (S.orders||[]).filter(function(o){return o.table_id===tid;})[0];
+}
+var KTAG={new:['🆕','New'],preparing:['👨‍🍳','Preparing'],ready:['✅','Ready'],
+  served:['🍽','Served'],out_for_delivery:['🛵','Out for delivery'],
+  delivered:['📦','Delivered']};
+function kitchenTag(o){
+  var k=(o&&o.kitchen_status)||'new';var t=KTAG[k]||KTAG.new;
+  return '<span class="sw47-tag sw47-'+k+'" data-kitchen-pill="'+o.id+'" '+
+    'data-kitchen-status="'+k+'">'+t[0]+' '+t[1]+'</span>';
 }
 function ageLabel(o){var m=o.age_minutes||0;
   return m<60?m+'m':Math.floor(m/60)+'h '+(m%60)+'m';}
@@ -18370,9 +18381,7 @@ function orderBox(o){
     '" style="text-align:left;cursor:pointer" '+
     'onclick="__swPos.openOrderById('+o.id+')">'+
     '<b style="font-size:18px">'+E(o.token_code||('#'+o.order_no))+'</b> '+
-    '<span class="sw-pos-pill '+E(o.status)+'">'+E(o.status)+'</span> '+
-    '<span class="sw-pos-pill '+E(o.kitchen_status||'new')+'" data-kitchen-pill="'+o.id+'">'+
-    E((o.kitchen_status||'new').replace(/_/g,' '))+'</span>'+
+    kitchenTag(o)+' '+
     '<small>'+(o.guest_name?'👤 '+E(o.guest_name)+' · ':'')+
     (o.guest_phone?'📱 '+E(o.guest_phone)+' · ':'')+
     (o.customer_address?'📍 '+E(o.customer_address)+(o.area?' ('+E(o.area)+')':'')+'<br>':'')+
@@ -18402,7 +18411,8 @@ function viewTables(){
       var o=tableOrder(t.id);
       var due=o?Math.max(0,(o.total_fils||0)-(o.paid_fils||0)):0;
       return '<button class="sw-pos-table '+E(t.status)+'" onclick="__swPos.tableTap('+t.id+')">'+
-        '<b>'+E(t.name)+'</b> <span class="sw-pos-pill '+E(t.status)+'">'+E(t.status)+'</span>'+
+        '<b>'+E(t.name)+'</b> <span class="sw-pos-pill '+E(t.status)+'">'+E(t.status)+'</span> '+
+        (o?kitchenTag(o):'')+
         '<small>'+E(t.area)+' · '+t.seats+' seats'+
         (t.guest_count?' · '+t.guest_count+' guests':'')+
         (t.waiter?' · 👤 '+E(t.waiter):'')+
@@ -18429,7 +18439,10 @@ function viewTables(){
       '<div class="card empty">No unpaid '+(isDel?'delivery':'takeaway')+' bills.</div>')+'</div>';
 }
 function menuItems(){
-  return (S.items||[]).filter(function(i){
+  return (S.items||[]).slice().sort(function(a,b){
+    return ((b.is_favorite?1:0)-(a.is_favorite?1:0))||
+      ((b.is_available?1:0)-(a.is_available?1:0));
+  }).filter(function(i){
     if(CAT!=='all'&&String(i.category_id)!==String(CAT))return false;
     if(SEARCH&&(i.name+' '+(i.name_ar||'')+' '+(i.description||'')+' '+(i.tags||'')).toLowerCase()
         .indexOf(SEARCH)<0)return false;
@@ -18462,10 +18475,17 @@ function cartTotals(){
 }
 function viewOrders(){
   var open=(S.orders||[]).map(function(o){
-    return '<button class="btn ghost sm" onclick="__swPos.openOrderById('+o.id+')">'+
-      E(o.order_label)+' '+(o.table_name?E(o.table_name):E(o.order_type.replace('_',' ')))+
-      ' · '+E(o.total_fmt)+' <span class="sw-pos-pill '+E(o.status)+'">'+E(o.status)+'</span></button>';
-  }).join(' ');
+    var due=o.due_fils!=null?o.due_fils:Math.max(0,(o.total_fils||0)-(o.paid_fils||0));
+    var typeIcon={dine_in:'🍽',takeaway:'🛍',delivery:'🛵'}[o.order_type]||'🧾';
+    return '<button type="button" class="sw47-open-card" data-open-order="'+o.id+'" '+
+      'onclick="__swPos.openOrderById('+o.id+')">'+
+      '<span class="sw47-open-top"><b>'+typeIcon+' '+E(o.token_code||o.order_label)+'</b>'+
+      kitchenTag(o)+'</span>'+
+      '<span class="sw47-open-sub">'+E(o.table_name||o.guest_name||
+        o.order_type.replace('_',' '))+' · ⏱ '+ageLabel(o)+'</span>'+
+      '<span class="sw47-open-due">Due <b>'+money(due)+'</b>'+
+      '<small> / '+E(o.total_fmt)+'</small></span></button>';
+  }).join('');
   var cats='<button class="'+(CAT==='all'?'active':'')+'" onclick="__swPos.cat(\'all\')">All</button>'+
     (S.categories||[]).map(function(c){
       return '<button class="'+(String(CAT)===String(c.id)?'active':'')+
@@ -18473,7 +18493,10 @@ function viewOrders(){
     }).join('');
   var _allItems=menuItems();
   var items=_allItems.slice(0,MENU_LIMIT).map(function(i){
-    return '<button class="sw-pos-item'+(i.is_available?'':' unavail')+'" onclick="__swPos.addItem('+i.id+')">'+
+    return '<button type="button" class="sw-pos-item sw47-item'+(i.is_available?'':' unavail')+
+      '" '+(i.is_available?'':'disabled aria-disabled="true" ')+
+      'onclick="__swPos.addItem('+i.id+')">'+
+      (i.is_favorite?'<span class="sw47-fav">⭐</span>':'')+
       (i.image?'<img src="'+E(i.image)+'" alt="">':
         '<div class="sw-pos-thumb">'+E(i.name.split(/\s+/).slice(0,2).map(function(w){return w[0]||'';}).join('').toUpperCase())+'</div>')+
       '<b>'+E(i.name)+'</b>'+(i.name_ar?'<div><small dir="rtl" lang="ar">'+E(i.name_ar)+'</small></div>':'')+
@@ -18482,14 +18505,20 @@ function viewOrders(){
       (i.is_available?'':'<div><small>Unavailable</small></div>')+
       (i.stock_qty!=null?'<div><small>Stock: '+i.stock_qty+'</small></div>':'')+'</button>';
   }).join('');
-  return (open?'<div class="card" style="margin-bottom:12px"><h3>Open orders</h3><div class="row" style="gap:8px;flex-wrap:wrap">'+open+'</div></div>':'')+
-    '<div class="sw-pos-layout"><div><div class="sw-pos-bar">'+
+  var dayWarn=S.day?'':'<div class="sw47-daywarn">🌙 <b>Day is closed.</b> '+
+    'Open the day before taking orders. <button class="btn sm" '+
+    'onclick="__sw44.tab(\'day\')">Open day</button></div>';
+  return dayWarn+
+    (open?'<div class="sw47-open-strip"><div class="sw47-open-head">'+
+      '<h3>🔴 Open orders</h3><span>'+(S.orders||[]).length+' live · tap to load</span></div>'+
+      '<div class="sw47-open-row">'+open+'</div></div>':'')+
+    '<div class="sw-pos-layout sw47-layout"><div class="sw47-menucol"><div class="sw-pos-bar sw47-searchbar">'+
     '<input placeholder="🔍 Search menu…" value="'+E(SEARCH)+'" oninput="__swPos.search(this.value)" style="flex:1;min-width:180px">'+
-    '<button class="btn" onclick="__swPos.newOrder()">+ New order</button></div>'+
-    '<div class="sw-pos-cats">'+cats+'</div>'+
-    '<div class="sw-pos-menu">'+(items||'<div class="card empty">No menu items match.</div>')+'</div>'+
+    '<button class="btn sw47-newbtn" onclick="__swPos.newOrder()">+ New order</button></div>'+
+    '<div class="sw-pos-cats sw47-cats">'+cats+'</div>'+
+    '<div class="sw-pos-menu sw47-menu">'+(items||'<div class="card empty">No menu items match.</div>')+'</div>'+
     (_allItems.length>MENU_LIMIT?'<button class="btn ghost" style="margin-top:10px" onclick="__swPos.moreMenu()">Show more items ('+(_allItems.length-MENU_LIMIT)+' more)</button>':'')+'</div>'+
-    '<div class="card sw-pos-cart" id="swPosCart">'+cartHtml()+'</div></div>'+
+    '<div class="card sw-pos-cart sw47-cart" id="swPosCart">'+cartHtml()+'</div></div>'+
     '<div class="card" style="margin-top:14px"><h3>🧾 Today order history</h3>'+historyHtml()+'</div>';
 }
 function historyRows(){
@@ -18506,13 +18535,13 @@ function historyHtml(){
   var _allRows=historyRows();
   var rows=_allRows.slice(0,HIST_LIMIT).map(function(o){
     var due=o.due_fils!=null?o.due_fils:Math.max(0,(o.total_fils||0)-(o.paid_fils||0));
-    var unpaid=['open','held','preparing','ready','served','billing'].indexOf(o.status)>=0;
+    var unpaid=['open','held','preparing','ready','served','billing','out_for_delivery','delivered'].indexOf(o.status)>=0;
     return '<div class="sw-pos-total" style="flex-wrap:wrap;gap:8px"><span><b>'+
       E(o.token_code||o.order_label)+'</b> · '+E(String(o.created_at||'').slice(11,16))+
       ' · '+E(o.order_type.replace('_',' '))+(o.table_name?' · '+E(o.table_name):'')+
       (o.guest_name?' · '+E(o.guest_name):'')+(o.guest_phone?' · '+E(o.guest_phone):'')+
       ' · '+(o.items_count||0)+' item(s)</span>'+
-      '<span class="sw-pos-pill '+E(o.status)+'">'+E(o.status)+'</span>'+
+      kitchenTag(o)+
       (o.amended?'<span class="sw-pos-pill billing">AMENDED</span>':'')+
       '<span>Total <b>'+E(o.total_fmt)+'</b>'+(due?' · Due <b>'+money(due)+'</b>':'')+
       ' · '+E(o.method_label||'unpaid')+'</span>'+
@@ -18629,8 +18658,8 @@ function cartHtml(){
       '<datalist id="posRiders">'+(S.settings.riders||[]).map(function(r){return '<option value="'+E(r)+'">';}).join('')+'</datalist></div></div>'+
       '<div class="sw-pos-2"><div><label>Delivery fee (AED)</label><input type="number" step="0.01" value="'+(CART.delivery_fee||0)+'" onchange="__swPos.cartFee(this.value)"></div>'+
       '<div><label>Promised time</label><input value="'+E(CART.promised_at||'')+'" onchange="__swPos.cartField(\'promised_at\',this.value)" placeholder="19:45"></div></div></div>'):'');
-  return '<h3>'+(CART.id?('Order #'+CART.order_no+(CART.token_code?' · '+E(CART.token_code):'')):'New order')+
-    (CART.status?' <span class="sw-pos-pill '+E(CART.status)+'">'+E(CART.status)+'</span>':'')+'</h3>'+
+  return '<h3 class="sw47-cart-title">'+(CART.id?('Order #'+CART.order_no+(CART.token_code?' · '+E(CART.token_code):'')):'🆕 New order')+
+    (CART.id?kitchenTag({id:CART.id,kitchen_status:CART.kitchen_status||CART.status}):'')+'</h3>'+
     '<div class="sw45-chips" id="sw45Chips">'+chips+'</div>'+toolbar+panels+
     lines+
     '<div class="sw-pos-total"><span>Subtotal</span><b>'+money(t.subtotal)+'</b></div>'+
@@ -18639,13 +18668,15 @@ function cartHtml(){
     (t.service?'<div class="sw-pos-total"><span>Service '+S.settings.service_pct+'%</span><b>'+money(t.service)+'</b></div>':'')+
     (t.delivery_fee?'<div class="sw-pos-total"><span>Delivery fee</span><b>'+money(t.delivery_fee)+'</b></div>':'')+
     '<div class="sw-pos-total"><span>VAT '+S.settings.vat_pct+'%'+(S.settings.tax_inclusive?' (included)':'')+'</span><b>'+money(t.tax)+'</b></div>'+
-    '<div class="sw-pos-total grand"><span>Total</span><span>'+money(t.total)+'</span></div>'+
+    '<div class="sw-pos-total grand sw47-grand"><span>Total due</span><span>'+money(Math.max(0,t.total-(CART.paid_fils||0)))+'</span></div>'+
     (CART.paid_fils?'<div class="sw-pos-total"><span>Paid</span><b>'+money(CART.paid_fils)+'</b></div>'+
       '<div class="sw-pos-total"><span>Balance</span><b>'+money(Math.max(0,t.total-CART.paid_fils))+'</b></div>':'')+
-    '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px">'+
-    '<button class="btn" id="sw45SaveBtn" onclick="__swPos.saveOrder()">💾 Save bill</button>'+
-    '<button class="btn" onclick="__swPos.pay()">💳 Settle bill</button>'+
-    '<button class="btn ghost" onclick="__swPos.kot()">🍳 KOT</button>'+
+    '<div class="sw47-actions">'+
+    '<button class="btn sw47-save" id="sw45SaveBtn" '+(CART.items&&CART.items.length?'':'disabled ')+
+    'onclick="__swPos.saveOrder()">💾 Save bill</button>'+
+    '<button class="btn sw47-settle" '+(CART.items&&CART.items.length?'':'disabled ')+
+    'onclick="__swPos.pay()">💳 Settle '+money(Math.max(0,t.total-(CART.paid_fils||0)))+'</button>'+
+    '<button class="btn ghost sw47-kot" onclick="__swPos.kot()">🍳 KOT</button>'+
     (CART.id?'<button class="btn ghost" onclick="__swPos.receipt('+CART.id+')">🧾 Receipt</button>':'')+
     '</div><div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">'+
     ['preparing','ready','served','billing','held'].map(function(s){
@@ -18769,7 +18800,8 @@ async function loadReports(from,to){
 function openOrder(o){
   CART={id:o.id,order_no:o.order_no,order_type:o.order_type,table_id:o.table_id,
     table_name:o.table_name,guest_name:o.guest_name,guest_phone:o.guest_phone,
-    guest_count:o.guest_count,waiter:o.waiter,status:o.status,notes:o.notes,
+    guest_count:o.guest_count,waiter:o.waiter,status:o.status,
+    kitchen_status:o.kitchen_status||'new',notes:o.notes,
     discount_pct:o.discount_pct||0,discount_fils:o.discount_fils||0,
     paid_fils:o.paid_fils||0,customer_address:o.customer_address||'',area:o.area||'',
     delivery_fee:(o.delivery_fee_fils||0)/100,rider:o.rider||'',
@@ -19019,7 +19051,8 @@ window.__swPos={
         ((S.boards[b]||{}).orders||[]).forEach(function(o){
           if(o.id===id&&local.indexOf(o)<0)local.push(o);});});}
     var prevK=local.length?local[0].kitchen_status:null;
-    local.forEach(function(o){o.kitchen_status=k;});
+    local.forEach(function(o){o.kitchen_status=k;o.status=k;});
+    if(window.__sw47)__sw47.set(id,k);
     document.querySelectorAll('[data-kitchen-pill="'+id+'"]').forEach(function(el){
       prev=el.textContent;el.textContent=k.replace(/_/g,' ');
       el.className='sw-pos-pill '+k;});
@@ -19029,7 +19062,8 @@ window.__swPos={
       await act({action:'kds_bump',order_id:id,kitchen_status:k},true);
       toast('Status: '+k.replace(/_/g,' '));
     }catch(e){
-      local.forEach(function(o){o.kitchen_status=prevK;});
+      local.forEach(function(o){o.kitchen_status=prevK;o.status=prevK;});
+      if(window.__sw47)__sw47.set(id,prevK);
       document.querySelectorAll('[data-kitchen-pill="'+id+'"]').forEach(function(el){
         if(prev!==null)el.textContent=prev;});
       BODY_SIG='';BODY_CACHE={};render();
@@ -20612,7 +20646,7 @@ def pos42_state_extra(conn, bid):
     kds = []
     for r in conn.execute(
             "SELECT * FROM pos_orders WHERE business_id=? AND status IN "
-            "('open','held','preparing','ready','served','billing') ORDER BY id",
+            "('open','held','preparing','ready','served','billing','out_for_delivery','delivered') ORDER BY id",
             (bid,)).fetchall():
         o = pos_order_view(conn, r)
         o["stations"] = sorted({item_station.get(i.get("item_id"), "Food kitchen")
@@ -20949,11 +20983,21 @@ def pos42_action(bid, actor, data):
                                  (data.get("order_id"), bid)).fetchone()
             if not order:
                 return _pos_err("Order not found", 404)
+            # v47: kitchen_status is the single source of truth; the order
+            # status mirrors it for every live order (previously mirroring
+            # stopped after 'preparing', so KDS=Ready while billing showed
+            # Preparing). Completed/cancelled orders keep their status.
+            _now = now_iso()
             conn.execute("UPDATE pos_orders SET kitchen_status=?,status=CASE WHEN status IN "
-                         "('open','held') AND ? IN ('preparing','ready','served') THEN ? ELSE status END,"
+                         "('open','held','new','preparing','ready','served','billing','out_for_delivery','delivered') "
+                         "AND ? IN ('preparing','ready','served','out_for_delivery','delivered') "
+                         "THEN ? ELSE status END,"
                          "updated_at=? WHERE id=?",
-                         (status, status, status, now_iso(), order["id"]))
-            result = {"order_id": order["id"], "kitchen_status": status}
+                         (status, status, status, _now, order["id"]))
+            _row = conn.execute("SELECT status,kitchen_status,updated_at FROM pos_orders "
+                                "WHERE id=?", (order["id"],)).fetchone()
+            result = {"order_id": order["id"], "kitchen_status": _row["kitchen_status"],
+                      "status": _row["status"], "updated_at": _row["updated_at"]}
         elif action == "item_flags":
             item = conn.execute("SELECT * FROM pos_items WHERE id=? AND business_id=?",
                                 (data.get("item_id"), bid)).fetchone()
@@ -23450,8 +23494,10 @@ function renderKds(){
           (i.notes?' <small>📝 '+E(i.notes)+'</small>':'')+'</span><span>'+E(i.station||'')+'</span></div>';}).join('');
       return '<div class="card '+(o.kitchen_status==='ready'?'ready':'')+'"><h3>'+E(o.token_code||o.order_label)+
         ' · '+E(o.order_type.replace('_',' '))+'</h3><p style="color:var(--muted)">⏱ '+(o.age_minutes||0)+' min · '+
-        '<span class="sw-pos-pill '+E(o.kitchen_status||'new')+'" data-kitchen-pill="'+o.id+'">'+
-        E((o.kitchen_status||'new').replace(/_/g,' '))+'</span>'+
+        '<span class="sw47-tag sw47-'+E(o.kitchen_status||'new')+'" data-kitchen-pill="'+o.id+'" '+
+        'data-kitchen-status="'+E(o.kitchen_status||'new')+'">'+
+        E({new:'🆕 New',preparing:'👨‍🍳 Preparing',ready:'✅ Ready',served:'🍽 Served',
+           out_for_delivery:'🛵 Out for delivery',delivered:'📦 Delivered'}[o.kitchen_status||'new'])+'</span>'+
         (o.guest_name?' · '+E(o.guest_name):'')+'</p>'+items+
         '<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:10px">'+
         ((o.order_type==='delivery')?['preparing','ready','out_for_delivery','delivered']:
@@ -23621,8 +23667,8 @@ window.__sw42={
     /* v45: patch the KDS card in place — never refresh Advanced, never leave KDS */
     var prev=null;
     document.querySelectorAll('[data-kitchen-pill="'+id+'"]').forEach(function(el){
-      prev=el.textContent;el.textContent=k.replace(/_/g,' ');
-      el.className='sw-pos-pill '+k;});
+      prev=el.dataset.kitchenStatus||null;});
+    if(window.__sw47)__sw47.set(id,k);
     document.querySelectorAll('[data-kitchen-btn^="'+id+':"]').forEach(function(b){
       b.classList.toggle('active',b.dataset.kitchenBtn===id+':'+k);b.disabled=true;});
     try{
@@ -23632,8 +23678,7 @@ window.__sw42={
       toast('Status: '+k.replace(/_/g,' '));
       if(window.__sw45)__sw45.syncSoon(600); /* reconcile counts/boards quietly */
     }catch(e){
-      document.querySelectorAll('[data-kitchen-pill="'+id+'"]').forEach(function(el){
-        if(prev!==null)el.textContent=prev;});
+      if(window.__sw47&&prev)__sw47.set(id,prev);
       toast(e.message,true);
     }finally{
       document.querySelectorAll('[data-kitchen-btn^="'+id+':"]').forEach(function(b){
@@ -24441,8 +24486,8 @@ setInterval(function(){
   });
   dedupeTabs();
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v45 · Fast POS')
-    b.textContent='ServeWisely v45 · Fast POS';
+  if(b&&b.textContent!=='ServeWisely v47 · Status Sync')
+    b.textContent='ServeWisely v47 · Status Sync';
 },2000);
 window.addEventListener('offline',function(){net(false,'offline');});
 window.addEventListener('online',function(){net(true);});
@@ -24588,6 +24633,142 @@ document.addEventListener('keydown',function(e){
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V42_OVERLAY + V43_OVERLAY + V44_OVERLAY + V45_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V42_OVERLAY + V43_OVERLAY + V44_OVERLAY + V45_OVERLAY + "</body>"
 
+
+# ------------------------------------------------------------ v47 status sync + Orders/Billing redesign
+# Screenshot bug: same T1 order showed Ready on KDS, Preparing in
+# Orders/Billing, and no tag on the T/D/T table box. Root causes: (1) KDS
+# writes kitchen_status but Open orders rendered the separate status field,
+# and server mirroring stopped after 'preparing'; (2) table cards never
+# rendered a kitchen tag; (3) per-tab cached panes kept stale copies.
+# v47: kitchen_status is authoritative everywhere, one client order store
+# keyed by id (newer updated_at wins), every surface paints from the store,
+# cached panes are repainted on switch, and Orders/Billing is redesigned.
+V47_OVERLAY = r"""<style>
+.sw47-tag{display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border-radius:999px;font-size:11.5px;font-weight:800;white-space:nowrap;vertical-align:middle}
+.sw47-new{background:#26324a;color:#cbd5e1}.sw47-preparing{background:#3a2d10;color:#fbbf24}
+.sw47-ready{background:#0d3b2e;color:#34d399}.sw47-served{background:#123a5c;color:#60a5fa}
+.sw47-out_for_delivery{background:#3b2a10;color:#fb923c}.sw47-delivered{background:#123528;color:#4ade80}
+.sw47-open-strip{margin-bottom:14px}.sw47-open-head{display:flex;align-items:baseline;gap:10px}
+.sw47-open-head h3{margin:0}.sw47-open-head span{color:var(--muted);font-size:12.5px}
+.sw47-open-row{display:flex;gap:10px;overflow-x:auto;padding:10px 2px 6px;scrollbar-width:thin}
+.sw47-open-card{flex:0 0 auto;min-width:168px;text-align:left;display:flex;flex-direction:column;gap:5px;padding:12px 14px;border-radius:16px;border:1px solid #2a3a56;background:linear-gradient(160deg,#12203a,#0b1424);color:#e8eefc;cursor:pointer;transition:transform .08s,border-color .08s}
+.sw47-open-card:hover{border-color:#14d3a2;transform:translateY(-1px)}
+.sw47-open-top{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:16px}
+.sw47-open-sub{color:#94a3b8;font-size:12.5px;text-transform:capitalize}
+.sw47-open-due{font-size:14px}.sw47-open-due b{color:#ffb020;font-size:17px}
+.sw47-open-due small{color:#94a3b8}
+.sw47-layout{grid-template-columns:1fr 400px}
+.sw47-searchbar{position:sticky;top:0;z-index:5;background:var(--bg,#0a1120);padding:8px 0}
+.sw47-searchbar input{font-size:16px;padding:13px 16px;border-radius:14px}
+.sw47-newbtn{padding:13px 18px;font-size:15px;font-weight:800;border-radius:14px}
+.sw47-cats{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 10px;scrollbar-width:thin}
+.sw47-cats button{flex:0 0 auto;padding:10px 16px;border-radius:999px;font-weight:700;font-size:14px}
+.sw47-menu{grid-template-columns:repeat(auto-fill,minmax(148px,1fr))}
+.sw47-item{position:relative;padding:14px 12px;border-radius:16px;min-height:118px}
+.sw47-item .pr{font-size:17px;font-weight:900;color:#14d3a2}
+.sw47-item.unavail{opacity:.45;cursor:not-allowed}
+.sw47-fav{position:absolute;top:8px;right:10px;font-size:14px}
+.sw47-cart{border-radius:18px;padding:18px}
+.sw47-cart-title{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:0}
+.sw47-grand{font-size:22px;font-weight:900;border-top:2px solid #2a3a56;padding-top:10px;margin-top:8px}
+.sw47-grand span:last-child{color:#14d3a2}
+.sw47-actions{display:grid;grid-template-columns:1fr 1.2fr auto;gap:10px;margin-top:14px}
+.sw47-actions .btn{padding:16px 10px;font-size:16px;font-weight:800;border-radius:14px}
+.sw47-save{background:#1d4ed8}.sw47-settle{background:#059669}
+.sw47-actions .btn:disabled{opacity:.4;cursor:not-allowed}
+.sw47-daywarn{display:flex;gap:10px;align-items:center;flex-wrap:wrap;border:1px solid #7c2d12;background:rgba(249,115,22,.12);border-radius:14px;padding:12px 16px;margin-bottom:14px}
+@media(max-width:980px){.sw47-layout{grid-template-columns:1fr}
+ .sw47-cart{position:sticky;bottom:0;z-index:6;box-shadow:0 -8px 30px rgba(0,0,0,.45)}
+ .sw47-actions{grid-template-columns:1fr 1fr}.sw47-kot{grid-column:1/-1}}
+</style>
+<script>
+/* ===== ServeWisely v47: one order store, status painted everywhere ===== */
+(function(){
+"use strict";
+var LABEL={new:'🆕 New',preparing:'👨‍🍳 Preparing',ready:'✅ Ready',
+  served:'🍽 Served',out_for_delivery:'🛵 Out for delivery',
+  delivered:'📦 Delivered'};
+var store={}; /* id -> {k, at} ; newer updated_at wins */
+function newer(a,b){return String(a||'')>String(b||'');}
+function put(id,k,at,force){
+  if(!id||!LABEL[k])return false;
+  var cur=store[id];
+  if(cur&&!force){
+    if(at&&cur.at&&!newer(at,cur.at))return false;
+    if(!at&&cur.at&&Date.now()-cur.localAt<3000&&cur.k!==k)return false;
+  }
+  store[id]={k:k,at:at||(cur&&cur.at)||'',localAt:Date.now()};
+  return true;
+}
+function paint(){
+  document.querySelectorAll('[data-kitchen-pill]').forEach(function(el){
+    var rec=store[el.dataset.kitchenPill];if(!rec)return;
+    var txt=LABEL[rec.k];
+    if(el.textContent!==txt)el.textContent=txt;
+    var cls='sw47-tag sw47-'+rec.k;
+    if(el.className!==cls)el.className=cls;
+    if(el.dataset.kitchenStatus!==rec.k)el.dataset.kitchenStatus=rec.k;
+  });
+  document.querySelectorAll('[data-kitchen-btn]').forEach(function(b){
+    var parts=String(b.dataset.kitchenBtn).split(':');
+    var rec=store[parts[0]];if(!rec)return;
+    b.classList.toggle('active',rec.k===parts[1]);
+  });
+}
+function ingest(st){
+  if(!st)return;
+  var lists=[st.orders,st.history,(st.advanced||{}).kds,
+             (st.overview||{}).recent_orders];
+  var changed=false;
+  lists.forEach(function(list){(list||[]).forEach(function(o){
+    if(o&&o.id&&put(o.id,o.kitchen_status||o.status,o.updated_at))changed=true;
+  });});
+  paint();
+  return changed;
+}
+function setLocal(id,k){
+  put(id,k,null,true);
+  try{var st=window.__swPos&&__swPos._state&&__swPos._state();
+    if(st)[st.orders,st.history,(st.advanced||{}).kds].forEach(function(l){
+      (l||[]).forEach(function(o){if(o.id===id){o.kitchen_status=k;o.status=k;}});});
+  }catch(_){}
+  paint();
+}
+window.__sw47={store:store,ingest:ingest,set:setLocal,paint:paint,
+  get:function(id){return store[id]&&store[id].k;}};
+/* hook state ingestion + tab switches once the POS modules exist */
+var hooked=false;
+function hook(){
+  if(hooked||!window.__swPos||!__swPos._setState)return;
+  hooked=true;
+  var origSet=__swPos._setState;
+  __swPos._setState=function(st){origSet(st);ingest(st);};
+  if(__swPos._state)ingest(__swPos._state());
+  if(window.__sw44&&__sw44.tab&&!__sw44._sw47){
+    var origTab=__sw44.tab;
+    __sw44.tab=function(t){var r=origTab(t);
+      if(__swPos._state)ingest(__swPos._state());paint();return r;};
+    __sw44._sw47=true;
+  }
+}
+hook();
+var hookTimer=setInterval(function(){hook();if(hooked)clearInterval(hookTimer);},400);
+setTimeout(function(){clearInterval(hookTimer);},20000);
+/* cached panes / async renders: repaint tags whenever DOM changes */
+var paintQueued=false;
+try{
+  new MutationObserver(function(){
+    if(paintQueued)return;paintQueued=true;
+    requestAnimationFrame(function(){paintQueued=false;paint();});
+  }).observe(document.documentElement,{childList:true,subtree:true});
+}catch(_){}
+document.addEventListener('click',function(){setTimeout(paint,60);},true);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V47_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V47_OVERLAY + "</body>"
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -24596,7 +24777,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V42_OVERLAY + V43_OVERLAY +
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "46.0"
+APP_VERSION = "47.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v46 scheduler: one wrapper for every legacy setInterval — pause work in
@@ -24645,7 +24826,9 @@ _V46_STATIC = {}
 _V46_PAGES = {}
 for _name, _html in (("portal", PORTAL_HTML), ("admin", ADMIN_HTML)):
     _html = _html.replace("ServeWisely v45 · Fast POS",
-                          "ServeWisely v46 · Fast")
+                          "ServeWisely v47 · Status Sync")
+    _html = _html.replace("ServeWisely v46 · Fast",
+                          "ServeWisely v47 · Status Sync")
     _html = _html.replace("'/portal/api/pos/state?_='+Date.now()",
                           "'/portal/api/pos/state'")
     # scheduler must run before every other script: first script block
@@ -24824,7 +25007,7 @@ def init_db():
         print("v46 index warm-up skipped:", repr(exc), flush=True)
 
 # ---- slim POS state: drop empty/duplicate fields, cap history ----
-_V46_DROP_ALWAYS = {"business_id", "is_active", "created_at", "updated_at"}
+_V46_DROP_ALWAYS = {"business_id", "is_active", "created_at"}  # v47: keep updated_at (status conflict rule)
 def _v46_slim_row(row):
     if not isinstance(row, dict):
         return row
@@ -24852,6 +25035,7 @@ def pos_state(bid, actor):
             "order_label": o.get("order_label"),
             "order_type": o.get("order_type"),
             "kitchen_status": o.get("kitchen_status"),
+            "status": o.get("status"), "updated_at": o.get("updated_at"),
             "age_minutes": o.get("age_minutes"),
             "guest_name": o.get("guest_name"),
             "stations": o.get("stations"),
@@ -24909,5 +25093,5 @@ def pos_action(bid, actor, data):
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Fast) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Status Sync) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
