@@ -18633,7 +18633,8 @@ function cartHtml(){
       (l.notes?'<div class="sw67-note">📝 '+E(l.notes)+'</div>':'')+
       '<div class="sw67-line-meta"><span class="sw67-unit">'+money(unit+mods)+' each</span>'+
       '<button type="button" class="btn ghost sm" onclick="__swPos.lineNote('+idx+')">📝 Note</button>'+
-      '<button type="button" class="btn ghost sm" onclick="__swPos.lineMods('+idx+')">➕ Add-ons</button></div></div>'+
+      '<button type="button" class="btn ghost sm" onclick="__swPos.lineMods('+idx+')">➕ Add-ons</button>'+
+      '<button type="button" class="sw50-remove" title="Remove item" aria-label="Remove item" onclick="__swPos.qty('+idx+',-9999)">✕</button></div></div>'+
       '<div class="sw67-line-side"><div class="sw-pos-qty">'+
       '<button type="button" aria-label="Decrease" onclick="__swPos.qty('+idx+',-1)">−</button><b>'+l.qty+
       '</b><button type="button" aria-label="Increase" onclick="__swPos.qty('+idx+',1)">+</button></div>'+
@@ -18701,10 +18702,15 @@ function cartHtml(){
       '<datalist id="posRiders">'+(S.settings.riders||[]).map(function(r){return '<option value="'+E(r)+'">';}).join('')+'</datalist></div></div>'+
       '<div class="sw-pos-2"><div><label>Delivery fee (AED)</label><input type="number" step="0.01" value="'+(CART.delivery_fee||0)+'" onchange="__swPos.cartFee(this.value)"></div>'+
       '<div><label>Promised time</label><input value="'+E(CART.promised_at||'')+'" onchange="__swPos.cartField(\'promised_at\',this.value)" placeholder="19:45"></div></div></div>'):'');
-  return '<h3 class="sw47-cart-title">'+(CART.id?('Order #'+CART.order_no+(CART.token_code?' · '+E(CART.token_code):'')):'🆕 New order')+
+  var _linesN=(CART.items||[]).length;
+  var _pct=!_linesN?8:(CART.id?72:42);
+  return '<div class="sw50-cart-head"><h3 class="sw47-cart-title">'+(CART.id?('Order #'+CART.order_no+(CART.token_code?' · '+E(CART.token_code):'')):'🆕 New order')+
     (CART.id?kitchenTag({id:CART.id,kitchen_status:CART.kitchen_status||CART.status}):'')+'</h3>'+
-    '<div class="sw45-chips" id="sw45Chips">'+chips+'</div>'+toolbar+panels+
-    '<div id="swCartLines">'+lines+'</div><div id="swCartTotals">'+
+    '<div class="sw45-chips" id="sw45Chips">'+chips+'</div>'+toolbar+'</div>'+
+    '<div class="sw50-cart-body">'+panels+
+    '<div id="swCartLines">'+lines+'</div></div>'+
+    '<div class="sw50-cart-foot"><div id="swCartTotals">'+
+    '<div class="sw50-progress" title="'+(CART.id?'Bill saved — settle when paid':'Add items, then Save bill')+'"><i style="width:'+_pct+'%"></i></div>'+
     '<div class="sw-pos-total"><span>Subtotal</span><b>'+money(t.subtotal)+'</b></div>'+
     '<div class="sw-pos-total"><span>Discount</span><span>−'+money(t.discount)+
     ' <button class="btn ghost sm" onclick="__swPos.discount()">Set</button></span></div>'+
@@ -18732,7 +18738,9 @@ function cartHtml(){
       '<button class="btn ghost sm" onclick="__swPos.splitItems()">Split items</button>'+
       '<button class="btn ghost sm" onclick="__swPos.waReceipt()">WhatsApp receipt</button>'+
       (can('pos.refund')?'<button class="btn ghost sm" onclick="__swPos.voidRefund()">Void / Refund</button>':'')+
-      '</div></details>':'')+'</div>';
+      '</div></details>':'')+
+    (_linesN?'<button type="button" class="btn ghost sm sw50-clear" onclick="__swPos.clearCart()">🗑 Clear cart ('+_linesN+' item'+(_linesN>1?'s':'')+')</button>':'')+
+    '</div></div>';
 }
 function patchCartOnly(){
   /* v67: add/qty/note/modifier changes patch ONLY cart lines+totals.
@@ -18746,8 +18754,12 @@ function patchCartOnly(){
   var tmp=document.createElement('div');tmp.innerHTML=cartHtml();
   var nl=tmp.querySelector('#swCartLines'),nt=tmp.querySelector('#swCartTotals');
   if(!nl||!nt)return false;
-  if(linesEl.innerHTML!==nl.innerHTML)linesEl.innerHTML=nl.innerHTML;
-  if(totalsEl.innerHTML!==nt.innerHTML)totalsEl.innerHTML=nt.innerHTML;
+  try{
+    if(linesEl.innerHTML!==nl.innerHTML)linesEl.innerHTML=nl.innerHTML;
+    if(totalsEl.innerHTML!==nt.innerHTML)totalsEl.innerHTML=nt.innerHTML;
+  }catch(e){console.warn('[ServeWisely v69] cart patch recovered',e);
+    try{linesEl.innerHTML=nl.innerHTML;totalsEl.innerHTML=nt.innerHTML;}
+    catch(_){return false;}}
   BODY_SIG='';BODY_CACHE={};BODY_NODES={};
   if(bodyEl&&scroll)bodyEl.scrollTop=scroll;
   if(window.__sw66&&__sw66.restructureCartNow)__sw66.restructureCartNow();
@@ -19298,6 +19310,11 @@ window.__swPos={
     l.qty=Math.max(0,(l.qty||1)+d);
     if(l.qty===0)CART.items.splice(idx,1);
     if(!patchCartOnly())render();},
+  clearCart:async function(){
+    if(!CART||!CART.items.length)return;
+    if(!await __swConfirm('Clear all items from this order?'))return;
+    CART.items=[];if(!patchCartOnly())render();
+    if(window.toast)toast('Cart cleared');},
   cartField:function(k,v){if(CART)CART[k]=k==='guest_count'?parseInt(v,10)||0:v;},
   cartTable:function(v){if(!CART)return;CART.table_id=v?parseInt(v,10):null;
     var t=(S.tables||[]).filter(function(x){return x.id===CART.table_id;})[0];
@@ -24597,6 +24614,11 @@ function sigOf(st){
 function net(ok,msg){
   var el=$('sw44Net');if(!el)return;
   if(ok){el.style.display='none';el.innerHTML='';return;}
+  if(msg&&/insertBefore|appendChild|replaceChild|removeChild|not a child|Node/.test(String(msg))){
+    console.warn('[ServeWisely v69] DOM move recovered:',msg);
+    el.style.display='none';el.innerHTML='';
+    if(window.__sw69&&__sw69.recoverCart)__sw69.recoverCart();
+    return;}
   el.style.display='block';
   el.innerHTML='⚠ Connection problem'+(msg?': '+String(msg).replace(/[<>&"]/g,''):'')+
     ' — your screen is kept as-is. <button class="btn sm" onclick="__sw44.retry()">Retry</button>';
@@ -32340,7 +32362,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V67_OVERLAY + "</body>"
 # cart card fills its column, name column minmax(180px,1fr) with normal
 # word wrap, Note/Add-ons inline nowrap, totals container moved whole
 # into the sticky footer as the single instance (duplicates removed).
-APP_VERSION = "68.0"
+APP_VERSION = "69.0"
 V68_OVERLAY = r"""
 <style>
 /* ===== v68: cart expands from the left, fills to the right edge ===== */
@@ -32459,6 +32481,104 @@ window.__sw68={version:'68.0',stats:stats,fixCart:fixCart};
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V68_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V68_OVERLAY + "</body>"
 
+
+# ------------------------------------------------------------ v69 cart recovery
+# Error: "Connection problem: Failed to execute 'insertBefore'... not a
+# child", cart blank, adding item blinked/disappeared. Causes: cart DOM
+# structure was built by post-render moves (v50/v66 restructure moving
+# children into head/body/foot, v68 moving totals into footer, v67 patch
+# replacing totals) racing each other; a stale reference node throws
+# mid-move leaving children in detached containers (blank cart), and the
+# sync catch labelled the DOM error a connection problem.
+# v69: cartHtml() now renders head/body/foot/totals in place (no moves),
+# every insertBefore/appendChild is guarded (reference must be a child,
+# else append fallback, never throw), and a watchdog recovers a missing/
+# blank cart by re-rendering the cart only. DOM errors never show as
+# connection problems.
+APP_VERSION = "69.0"
+V69_OVERLAY = r"""
+<script>
+/* ===== ServeWisely v69: safe DOM moves + cart watchdog recovery ===== */
+(function(){
+"use strict";
+var stats={guardedInsert:0,guardedAppend:0,recoveries:0,deduped:0};
+window.__sw69stats=stats;
+/* ---- safe insertBefore/appendChild: stale reference -> append ---- */
+try{
+  var _ib=Node.prototype.insertBefore;
+  Node.prototype.insertBefore=function(node,ref){
+    try{
+      if(ref&&ref.parentNode!==this){stats.guardedInsert++;ref=null;}
+      return _ib.call(this,node,ref||null);
+    }catch(e){
+      stats.guardedInsert++;
+      try{return Node.prototype.appendChild.call(this,node);}
+      catch(_){return node;}
+    }
+  };
+  var _ac=Node.prototype.appendChild;
+  Node.prototype.appendChild=function(node){
+    try{return _ac.call(this,node);}
+    catch(e){stats.guardedAppend++;return node;}
+  };
+}catch(_){}
+/* ---- cart watchdog: never blank, exactly one totals ---- */
+var lastRecover=0;
+function cartBroken(cart){
+  if(!cart)return false;
+  var lines=cart.querySelectorAll('#swCartLines');
+  var totals=cart.querySelectorAll('#swCartTotals');
+  if(!lines.length||!totals.length)return true;
+  if(!cart.querySelector('.sw47-cart-title'))return true;
+  if(!cart.querySelector('.sw47-actions'))return true;
+  return false;
+}
+function dedupe(cart){
+  ['#swCartLines','#swCartTotals'].forEach(function(sel){
+    var all=cart.querySelectorAll(sel);
+    for(var i=1;i<all.length;i++){all[i].remove();stats.deduped++;}
+  });
+  var totals=cart.querySelector('#swCartTotals');
+  if(totals)cart.querySelectorAll('.sw47-grand,.sw47-actions')
+    .forEach(function(el){
+      if(!totals.contains(el)){el.remove();stats.deduped++;}
+    });
+}
+function recoverCart(){
+  var cart=document.getElementById('swPosCart');
+  if(!cart)return false;
+  dedupe(cart);
+  if(!cartBroken(cart))return false;
+  var now=Date.now();
+  if(now-lastRecover<800)return false; /* throttle: no render loop */
+  lastRecover=now;stats.recoveries++;
+  try{
+    if(window.__swPos&&__swPos._patchCart&&__swPos._patchCart()){
+      dedupe(document.getElementById('swPosCart')||cart);
+      if(!cartBroken(document.getElementById('swPosCart')))return true;
+    }
+  }catch(e){console.warn('[ServeWisely v69] patch recovery',e);}
+  try{
+    if(window.__swPos&&__swPos._render)__swPos._render();
+  }catch(e){console.warn('[ServeWisely v69] render recovery',e);}
+  var c2=document.getElementById('swPosCart');
+  if(c2)dedupe(c2);
+  return true;
+}
+var queued=false;
+function tick(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{recoverCart();}catch(_){}});}
+try{new MutationObserver(tick).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+tick();
+window.__sw69={version:'69.0',stats:stats,recoverCart:recoverCart};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V69_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V69_OVERLAY + "</body>"
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -32467,7 +32587,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V68_OVERLAY + "</body>"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "68.0"
+APP_VERSION = "69.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
