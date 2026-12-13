@@ -17431,7 +17431,8 @@ def pos_day_summary(conn, bid, day):
     cash_refund = pays.get("cash", {}).get("refund", 0)
     expenses = conn.execute(
         "SELECT COALESCE(SUM(amount_fils),0) s FROM pos_expenses "
-        "WHERE business_id=? AND day_id=? AND method='cash'", (bid, did)).fetchone()["s"]
+        "WHERE business_id=? AND day_id=? AND method='cash' "
+        "AND COALESCE(status,'active')!='cancelled'", (bid, did)).fetchone()["s"]
     expected = int(day["opening_float_fils"] or 0) + cash_in - cash_refund - int(expenses)
     return {"business_date": day["business_date"], "orders": len(orders),
             "sales_fils": sum(int(o["total_fils"] or 0) for o in orders),
@@ -21171,7 +21172,8 @@ def pos42_reports(bid, date_from, date_to, compare="previous"):
             "ORDER BY business_date", (bid, dfrom.isoformat(), dto.isoformat())).fetchall()]
         expenses = int(conn.execute(
             "SELECT COALESCE(SUM(amount_fils),0) s FROM pos_expenses WHERE business_id=? "
-            "AND substr(created_at,1,10) BETWEEN ? AND ?",
+            "AND COALESCE(status,'active')!='cancelled' "
+            "AND COALESCE(NULLIF(expense_date,''),substr(created_at,1,10)) BETWEEN ? AND ?",
             (bid, dfrom.isoformat(), dto.isoformat())).fetchone()["s"])
         stock = [dict(r) for r in conn.execute(
             "SELECT kind,COUNT(*) c,COALESCE(SUM(qty),0) qty,"
@@ -22316,6 +22318,54 @@ def _p43_pay_label(key):
         str(key or ""), str(key or "").replace("_", " ").title())
 
 
+def _v87_bill_type(o):
+    """v87: readable Bill Summary order type for one order row.
+
+    Returns (key, label, detail, display, channel_label) where label is
+    exactly Dine-in / Delivery / Takeaway and detail carries the useful
+    table / token / aggregator channel (e.g. T1, P 3, Talabat)."""
+    o = o or {}
+    ot = str(o.get("order_type") or "").strip().lower()
+    ch = str(o.get("sales_channel") or "").strip().lower()
+    board = str(o.get("channel") or "").strip().lower()
+    token = str(o.get("token_code") or "").strip()
+    table = str(o.get("table_name") or "").strip()
+    aggregators = dict(POS43_AGGREGATORS)
+    channel_label = ""
+    if ch in aggregators:
+        key, label = "delivery", "Delivery"
+        channel_label = aggregators[ch]
+        detail = channel_label + (f" · {token}" if token else "")
+    elif ot == "delivery" or ch == "delivery" or board == "delivery":
+        key, label = "delivery", "Delivery"
+        if ch and ch not in ("delivery", "counter"):
+            channel_label = _p43_channel_label(ch)
+        detail = " · ".join(x for x in (channel_label, token) if x)
+    elif ot == "dine_in" or ch == "dine_in" or board == "table":
+        key, label = "dine_in", "Dine-in"
+        if ch and ch not in ("dine_in", "counter"):
+            channel_label = _p43_channel_label(ch)
+        detail = table or token
+        if channel_label and channel_label.lower() not in detail.lower():
+            detail = " · ".join(x for x in (detail, channel_label) if x)
+    elif (ot in ("takeaway", "pickup") or ch in ("pickup", "takeaway",
+                                                 "counter")
+          or board == "takeaway"):
+        key, label = "takeaway", "Takeaway"
+        if ch and ch not in ("pickup", "takeaway", "counter"):
+            channel_label = _p43_channel_label(ch)
+        detail = " · ".join(x for x in (channel_label, token) if x)
+    else:
+        key, label = "dine_in", "Dine-in"
+        if ch and ch not in ("dine_in", "counter"):
+            channel_label = _p43_channel_label(ch)
+        detail = table or token
+        if channel_label and channel_label.lower() not in detail.lower():
+            detail = " · ".join(x for x in (detail, channel_label) if x)
+    display = label + (f" · {detail}" if detail else "")
+    return key, label, detail, display, channel_label
+
+
 def _p43_ledger(conn, bid, kind, amount, method="cash", phone="",
                 order_id=None, day_id=None, note="", actor=""):
     if not amount:
@@ -22796,6 +22846,7 @@ def pos43_day_report(conn, bid, day=None, printed_by=""):
             "ORDER BY id", (bid, day["id"])).fetchall()]
         expenses = [dict(r) for r in conn.execute(
             "SELECT * FROM pos_expenses WHERE business_id=? AND day_id=? "
+            "AND COALESCE(status,'active')!='cancelled' "
             "ORDER BY id", (bid, day["id"])).fetchall()]
         moves = [dict(r) for r in conn.execute(
             "SELECT * FROM pos_cash_movements WHERE business_id=? AND "
@@ -23008,8 +23059,16 @@ def pos43_day_report(conn, bid, day=None, printed_by=""):
                         else "Unpaid")
         qty = sum(float(i.get("qty") or 0)
                   for i in items_by_order.get(o["id"], []))
+        _tkey, _tlabel, _tdetail, _tdisplay, _tchannel = _v87_bill_type(o)
         bill_summary.append({
             "bill": o.get("order_no") or o["id"], "order_id": o["id"],
+            "order_type": _tkey, "order_type_label": _tlabel,
+            "type": _tlabel, "type_detail": _tdetail,
+            "type_display": _tdisplay,
+            "channel": str(o.get("sales_channel") or ""),
+            "channel_label": _tchannel,
+            "table_name": o.get("table_name") or "",
+            "token_code": o.get("token_code") or "",
             "qty": qty, "tax_fils": int(o.get("tax_fils") or 0),
             "discount_fils": int(o.get("discount_fils") or 0),
             "amount_fils": int(o.get("comp_amount_fils")
@@ -23220,12 +23279,33 @@ def pos43_report_html(conn, bid, report, duplicate=False):
         or [["-", "-", "0.00", "-"]])
     html += _p43_kv([("Total Expenses", m(sm["total_expenses_fils"]))])
     html += _p43_section("Bill Summary")
-    html += _p43_table(
-        ["Bill", "Qty", "Tax", "Disc", "Amt", "Status", "Pay Mode"],
-        [[r["bill"], _p43_qty(r["qty"]), m(r["tax_fils"]),
-          m(r["discount_fils"]), m(r["amount_fils"]), r["status"],
-          r["pay_mode"]] for r in report["bill_summary"]]
-        or [["-", "-", "-", "-", "-", "-", "-"]])
+    # v87: Type column (Dine-in/Delivery/Takeaway + table/token/channel),
+    # compact font + fixed column shares so 8 columns fit 80mm (58mm wraps).
+    _bs_rows = []
+    for r in report["bill_summary"]:
+        _detail = (f'<div style="font-size:10px">{_p43_esc(r["type_detail"])}</div>'
+                   if r.get("type_detail") else "")
+        _bs_rows.append(
+            '<tr>'
+            f'<td>{_p43_esc(r["bill"])}</td>'
+            f'<td><b>{_p43_esc(r.get("type") or r.get("order_type_label") or "-")}</b>{_detail}</td>'
+            f'<td class="r">{_p43_esc(_p43_qty(r["qty"]))}</td>'
+            f'<td class="r">{_p43_esc(m(r["tax_fils"]))}</td>'
+            f'<td class="r">{_p43_esc(m(r["discount_fils"]))}</td>'
+            f'<td class="r">{_p43_esc(m(r["amount_fils"]))}</td>'
+            f'<td>{_p43_esc(r["status"])}</td>'
+            f'<td>{_p43_esc(r["pay_mode"])}</td></tr>')
+    if not _bs_rows:
+        _bs_rows = ['<tr>' + '<td>-</td>' * 8 + '</tr>']
+    html += ('<table style="font-size:11px;line-height:1.35">'
+             '<colgroup><col style="width:9%"><col style="width:24%">'
+             '<col style="width:8%"><col style="width:11%">'
+             '<col style="width:11%"><col style="width:13%">'
+             '<col style="width:14%"><col style="width:10%"></colgroup>'
+             '<tr><th>Bill</th><th>Type</th><th class="r">Qty</th>'
+             '<th class="r">Tax</th><th class="r">Disc</th>'
+             '<th class="r">Amt</th><th>Status</th><th>Pay</th></tr>'
+             + "".join(_bs_rows) + '</table>')
     html += _p43_section("Kitchen Department Summary")
     html += _p43_table(
         ["Kitchen Dept", "Sold Items", "Amount"],
@@ -23327,9 +23407,11 @@ def pos43_report_text(report):
         L.append(f"{r['category']} | {r['subcategory']} | "
                  f"{m(r['amount_fils'])} | {r['pay_mode']}")
     L.append(f"Total Expenses: {m(sm['total_expenses_fils'])}")
-    L += ["", "*Bill Summary*", "Bill | Qty | Tax | Disc | Amt | Status | Pay Mode"]
+    L += ["", "*Bill Summary*",
+          "Bill | Type | Qty | Tax | Disc | Amt | Status | Pay"]
     for r in report["bill_summary"]:
-        L.append(f"{r['bill']} | {_p43_qty(r['qty'])} | {m(r['tax_fils'])} | "
+        L.append(f"{r['bill']} | {r.get('type_display') or r.get('type') or '-'} | "
+                 f"{_p43_qty(r['qty'])} | {m(r['tax_fils'])} | "
                  f"{m(r['discount_fils'])} | {m(r['amount_fils'])} | "
                  f"{r['status']} | {r['pay_mode']}")
     L += ["", "*Kitchen Department Summary*", "Kitchen Dept | Sold Items | Amount"]
@@ -37982,6 +38064,2200 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V86_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V86_OVERLAY + "</body>"
 APP_VERSION = "86.0"
 
+# ------------------------------------------------------------ v87 bill type
+# Closed-day / Z report Bill Summary shows each bill's order type:
+# Bill | Type (Dine-in/Delivery/Takeaway + table/token/aggregator channel)
+# | Qty | Tax | Disc | Amt | Status | Pay — in report data, thermal HTML
+# preview/print, text report, PDF + WhatsApp PDF and ESC/POS direct print
+# (all generated from pos43_day_report / pos43_report_html / _text).
+APP_VERSION = "87.0"
+
+V87_OVERLAY = r"""<script>
+/* ===== ServeWisely v87: Bill Summary order type ===== */
+window.__sw87={version:'87.0',
+  rule:'bill-summary-type-dinein-delivery-takeaway'};
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V87_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V87_OVERLAY + "</body>"
+APP_VERSION = "87.0"
+
+
+# ------------------------------------------------------------ v88 day module
+# Professional Open/Close Day: clear status banner, denomination counter,
+# live dashboard with plain expected-cash formula, 4-step close checklist
+# (open bills -> expenses -> count cash -> Z report + WhatsApp PDF),
+# server guards (no double open/close, variance reason, manager reopen
+# with reason + audit, already-closed business date guidance).
+# Expected cash uses the v43 Z-report cash-audit formula everywhere, so
+# dashboard, close check and printed Z report always agree.
+APP_VERSION = "88.0"
+
+_V88_DENOMS = (100000, 50000, 20000, 10000, 5000, 2000, 1000, 500, 100, 50, 25)
+_V88_OPEN_STATUSES = ("open", "held", "preparing", "ready", "served",
+                      "billing", "out_for_delivery", "delivered")
+
+def v88_init(conn):
+    for col, ddl in (("opening_denoms_json", "TEXT DEFAULT ''"),
+                     ("closing_denoms_json", "TEXT DEFAULT ''"),
+                     ("variance_reason", "TEXT DEFAULT ''"),
+                     ("reopen_reason", "TEXT DEFAULT ''"),
+                     ("reopened_by", "TEXT DEFAULT ''"),
+                     ("reopened_at", "TEXT")):
+        cols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(pos_days)").fetchall()}
+        if cols and col not in cols:
+            conn.execute(f"ALTER TABLE pos_days ADD COLUMN {col} {ddl}")
+
+def _v88_denoms(raw):
+    """Validate {denomination_aed: count} -> (clean dict, total_fils)."""
+    clean, total = {}, 0
+    if not isinstance(raw, dict):
+        return clean, 0
+    for k, v in raw.items():
+        try:
+            fils = int(round(float(str(k).replace(",", "")) * 100))
+            count = int(float(v or 0))
+        except Exception:
+            continue
+        if fils in _V88_DENOMS and 0 < count <= 10000:
+            clean[str(fils // 100) if fils % 100 == 0
+                  else f"{fils / 100:.2f}"] = count
+            total += fils * count
+    return clean, total
+
+def _v88_cash(conn, bid, day):
+    """Cash-audit components, identical formula to pos43 Z report."""
+    did = day["id"]
+    def q(sql, args=(bid, did)):
+        try:
+            return int(conn.execute(sql, args).fetchone()["s"] or 0)
+        except Exception:
+            return 0
+    cash_pay = q("SELECT COALESCE(SUM(amount_fils),0) s FROM pos_payments "
+                 "WHERE business_id=? AND day_id=? AND kind='payment' "
+                 "AND method='cash'")
+    cash_ref = q("SELECT COALESCE(SUM(amount_fils),0) s FROM pos_payments "
+                 "WHERE business_id=? AND day_id=? AND kind='refund' "
+                 "AND method='cash'")
+    cash_tip = q("SELECT COALESCE(SUM(amount_fils),0) s FROM pos_payments "
+                 "WHERE business_id=? AND day_id=? AND kind='tip' "
+                 "AND method='cash'")
+    cash_in = q("SELECT COALESCE(SUM(amount_fils),0) s FROM "
+                "pos_cash_movements WHERE business_id=? AND day_id=? "
+                "AND kind='in'")
+    cash_out = q("SELECT COALESCE(SUM(amount_fils),0) s FROM "
+                 "pos_cash_movements WHERE business_id=? AND day_id=? "
+                 "AND kind='out'")
+    due_cash = q("SELECT COALESCE(SUM(amount_fils),0) s FROM pos43_ledger "
+                 "WHERE business_id=? AND day_id=? AND kind='due_received' "
+                 "AND method='cash'")
+    wallet_cash = q("SELECT COALESCE(SUM(amount_fils),0) s FROM "
+                    "pos43_ledger WHERE business_id=? AND day_id=? "
+                    "AND kind='wallet_credit' AND method='cash'")
+    cash_exp = q("SELECT COALESCE(SUM(amount_fils),0) s FROM pos_expenses "
+                 "WHERE business_id=? AND day_id=? AND "
+                 "COALESCE(status,'active')!='cancelled' AND "
+                 "COALESCE(NULLIF(pay_mode,''),method,'cash')='cash'")
+    opening = int(day["opening_float_fils"] or 0)
+    cash_sales = cash_pay - cash_ref + cash_tip
+    expected = (opening + cash_sales + cash_in + due_cash + wallet_cash
+                - cash_out - cash_exp)
+    return {"opening_float_fils": opening, "cash_sales_fils": cash_sales,
+            "cash_payments_fils": cash_pay, "cash_refunds_fils": cash_ref,
+            "cash_tips_fils": cash_tip, "cash_in_fils": cash_in,
+            "cash_out_fils": cash_out, "due_received_cash_fils": due_cash,
+            "wallet_credit_cash_fils": wallet_cash,
+            "cash_expenses_fils": cash_exp, "expected_cash_fils": expected}
+
+def _v88_type_display(o):
+    ch = str(o.get("sales_channel") or "")
+    agg = {"talabat": "Talabat", "noon_food": "Noon Food",
+           "deliveroo": "Deliveroo", "eateasy": "Eateasy",
+           "keeta": "Keeta"}
+    if ch in agg:
+        base, detail = "Delivery", agg[ch]
+    elif o.get("order_type") == "delivery":
+        base, detail = "Delivery", o.get("token_code") or ""
+    elif o.get("order_type") == "takeaway":
+        base, detail = "Takeaway", o.get("token_code") or ""
+    else:
+        base, detail = "Dine-in", o.get("table_name") or ""
+    return base + (" · " + detail if detail else "")
+
+def v88_day_info(conn, bid):
+    v88_init(conn)
+    try:
+        pos43_init(conn); v55_init(conn)
+    except Exception:
+        pass
+    info = v55_period_info(conn, bid)
+    day = pos_open_day(conn, bid)
+    last = conn.execute(
+        "SELECT * FROM pos_days WHERE business_id=? ORDER BY id DESC "
+        "LIMIT 1", (bid,)).fetchone()
+    out = {"status": "open" if day else "closed",
+           "business_date": (day["business_date"] if day
+                             else info["business_date"]),
+           "period_label": info.get("period_label"),
+           "period_start": info.get("period_start"),
+           "period_end": info.get("period_end"),
+           "effective_end": info.get("effective_end"),
+           "minutes_to_close": info.get("minutes_to_close"),
+           "closing_state": info.get("closing_state"),
+           "extension_minutes": info.get("extension_minutes") or 0,
+           "timings": info.get("timings"),
+           "denominations": [d / 100 for d in _V88_DENOMS]}
+    try:
+        cfg = pos42_settings(conn, bid)
+        out["whatsapp"] = {
+            "manager": bool(cfg.get("manager_whatsapp")),
+            "owner": bool(cfg.get("owner_whatsapp")),
+            "sender": cfg.get("whatsapp_sender_number") or ""}
+    except Exception:
+        out["whatsapp"] = {"manager": False, "owner": False, "sender": ""}
+    def day_row(r):
+        if not r:
+            return None
+        d = dict(r)
+        keep = ("id", "business_date", "status", "opening_float_fils",
+                "counted_cash_fils", "expected_cash_fils", "variance_fils",
+                "opened_by", "closed_by", "opened_at", "closed_at",
+                "start_comment", "close_comment", "variance_reason",
+                "reopen_reason", "reopened_by", "reopened_at",
+                "extension_minutes")
+        return {k: d.get(k) for k in keep}
+    out["day"] = day_row(day)
+    out["last_day"] = day_row(last)
+    out["history"] = [day_row(r) for r in conn.execute(
+        "SELECT * FROM pos_days WHERE business_id=? ORDER BY id DESC "
+        "LIMIT 14", (bid,)).fetchall()]
+    # already-closed guidance for the suggested business date
+    closed_same = conn.execute(
+        "SELECT * FROM pos_days WHERE business_id=? AND business_date=? "
+        "AND status='closed' ORDER BY id DESC LIMIT 1",
+        (bid, out["business_date"])).fetchone()
+    if closed_same and not day:
+        try:
+            nxt = (_dtmod.date.fromisoformat(out["business_date"])
+                   + timedelta(days=1)).isoformat()
+        except Exception:
+            nxt = out["business_date"]
+        out["closed_same_date"] = {"day_id": closed_same["id"],
+                                   "next_business_date": nxt}
+    # dashboard + checklist data for the open day
+    dash = {"sales_fils": 0, "completed_orders": 0,
+            "collection": {"cash": 0, "card": 0, "online": 0, "other": 0},
+            "refunds_fils": 0, "open_orders": [], "open_due_fils": 0,
+            "expenses": [], "expenses_total_fils": 0,
+            "cash": None, "bills": []}
+    if day:
+        did = day["id"]
+        comp = conn.execute(
+            "SELECT COALESCE(SUM(total_fils),0) s, COUNT(*) c FROM "
+            "pos_orders WHERE business_id=? AND day_id=? "
+            "AND status='completed'", (bid, did)).fetchone()
+        dash["sales_fils"] = int(comp["s"] or 0)
+        dash["completed_orders"] = int(comp["c"] or 0)
+        for p in conn.execute(
+                "SELECT method,kind,COALESCE(SUM(amount_fils),0) s FROM "
+                "pos_payments WHERE business_id=? AND day_id=? "
+                "GROUP BY method,kind", (bid, did)).fetchall():
+            amt = int(p["s"] or 0)
+            if p["kind"] == "refund":
+                dash["refunds_fils"] += amt
+            elif p["kind"] == "payment" and p["method"] != "credit":
+                key = p["method"] if p["method"] in dash["collection"] \
+                    else "other"
+                dash["collection"][key] += amt
+        ph = ",".join("?" * len(_V88_OPEN_STATUSES))
+        for o in conn.execute(
+                f"SELECT * FROM pos_orders WHERE business_id=? AND day_id=? "
+                f"AND status IN ({ph}) ORDER BY id",
+                (bid, did, *_V88_OPEN_STATUSES)).fetchall():
+            o = dict(o)
+            due = max(0, int(o["total_fils"] or 0)
+                      - int(o["paid_fils"] or 0)
+                      + int(o.get("refunded_fils") or 0))
+            dash["open_orders"].append({
+                "id": o["id"], "order_no": o.get("order_no"),
+                "token_code": o.get("token_code") or "",
+                "type_display": _v88_type_display(o),
+                "guest_name": o.get("guest_name") or "",
+                "status": o.get("status"),
+                "kitchen_status": o.get("kitchen_status"),
+                "total_fils": int(o["total_fils"] or 0),
+                "paid_fils": int(o["paid_fils"] or 0),
+                "due_fils": due})
+            dash["open_due_fils"] += due
+        for e in conn.execute(
+                "SELECT * FROM pos_expenses WHERE business_id=? AND day_id=? "
+                "ORDER BY id DESC", (bid, did)).fetchall():
+            e = dict(e)
+            dash["expenses"].append({
+                "id": e["id"], "label": e.get("label") or "",
+                "category": e.get("category") or "",
+                "subcategory": e.get("subcategory") or "",
+                "vendor": e.get("vendor") or "",
+                "status": e.get("status") or "active",
+                "edited": bool(e.get("edited_at")),
+                "cancel_reason": e.get("cancel_reason") or "",
+                "method": e.get("pay_mode") or e.get("method") or "cash",
+                "amount_fils": int(e["amount_fils"] or 0),
+                "created_by": e.get("created_by") or ""})
+            if (e.get("status") or "active") != "cancelled":
+                dash["expenses_total_fils"] += int(e["amount_fils"] or 0)
+        dash["cash"] = _v88_cash(conn, bid, day)
+        # Bill Summary (with Type) for the Z preview, same shape as v87
+        pay_modes = {}
+        for p in conn.execute(
+                "SELECT order_id,method FROM pos_payments WHERE "
+                "business_id=? AND day_id=? AND kind='payment' "
+                "AND method!='credit'", (bid, did)).fetchall():
+            pay_modes.setdefault(p["order_id"], set()).add(p["method"])
+        for o in conn.execute(
+                "SELECT o.*, COALESCE((SELECT SUM(qty) FROM "
+                "pos_order_items i WHERE i.order_id=o.id),0) qty FROM "
+                "pos_orders o WHERE o.business_id=? AND o.day_id=? "
+                "ORDER BY o.order_no,o.id", (bid, did)).fetchall():
+            o = dict(o)
+            methods = pay_modes.get(o["id"]) or set()
+            status = ("Cancelled" if o["status"] in ("cancelled", "void")
+                      else "Completed" if o["status"] == "completed"
+                      else "Open")
+            dash["bills"].append({
+                "bill": o.get("order_no") or o["id"], "order_id": o["id"],
+                "type_display": _v88_type_display(o),
+                "qty": o.get("qty") or 0,
+                "tax_fils": int(o.get("tax_fils") or 0),
+                "discount_fils": int(o.get("discount_fils") or 0),
+                "amount_fils": int(o.get("total_fils") or 0),
+                "status": status,
+                "pay_mode": ("Split" if len(methods) > 1 else
+                             next(iter(methods)).title()
+                             if methods else "-")})
+    out["dashboard"] = dash
+    return out
+
+def _v88_is_manager(actor):
+    return bool(actor and (actor.get("role") in ("owner", "admin", "manager")
+                           or actor.get("type") in ("owner", "admin")
+                           or has_perm(actor, "pos.refund")))
+
+_v88_orig_state = pos_state
+def pos_state(bid, actor):
+    base = _v88_orig_state(bid, actor)
+    if isinstance(base, dict) and base.get("allowed"):
+        try:
+            with _db_lock, db() as conn:
+                base["v88"] = v88_day_info(conn, bid)
+                conn.commit()
+        except Exception as exc:
+            base["v88"] = {"error": str(exc)[:200]}
+        base["version"] = APP_VERSION
+    return base
+
+_v88_orig_action = pos_action
+def pos_action(bid, actor, data):
+    data = dict(data or {})
+    action = str(data.get("action") or "")
+    actor_name = (actor or {}).get("name") or "staff"
+    if action not in ("day_open", "day_close", "day_reopen", "expense_add"):
+        return _v88_orig_action(bid, actor, data)
+    allowed, reason, _st, _ent = pos_access(bid)
+    if not allowed:
+        return 403, {"error": reason, "code": "pos_locked"}
+    if not has_perm(actor, "pos.day_close") and not _v88_is_manager(actor):
+        return 403, {"error": "You need the 'Open / close POS day' "
+                              "permission. Ask the owner or manager.",
+                     "code": "permission_denied"}
+    stamp = {}
+    with _db_lock, db() as conn:
+        v88_init(conn)
+        try:
+            pos43_init(conn); v55_init(conn)
+        except Exception:
+            pass
+        day = pos_open_day(conn, bid)
+        if action == "day_open":
+            if day:
+                return 409, {"error": f"Day is already open "
+                                      f"({day['business_date']}, opened by "
+                                      f"{day['opened_by'] or 'staff'}). "
+                                      "Close it before opening another day.",
+                             "code": "day_already_open"}
+            denoms, denom_total = _v88_denoms(data.get("denominations"))
+            float_fils = denom_total if denoms else _pos_money(
+                data.get("opening_float"))
+            if float_fils < 0:
+                return 400, {"error": "Opening cash cannot be negative."}
+            info = v55_period_info(conn, bid)
+            bdate = str(data.get("business_date")
+                        or info["business_date"])[:10]
+            try:
+                _dtmod.date.fromisoformat(bdate)
+            except Exception:
+                return 400, {"error": "Business date is not valid."}
+            closed_same = conn.execute(
+                "SELECT id FROM pos_days WHERE business_id=? AND "
+                "business_date=? AND status='closed' ORDER BY id DESC "
+                "LIMIT 1", (bid, bdate)).fetchone()
+            if closed_same and not data.get("allow_same_date"):
+                nxt = (_dtmod.date.fromisoformat(bdate)
+                       + timedelta(days=1)).isoformat()
+                return 409, {
+                    "error": f"Business date {bdate} is already closed. "
+                             "Reopen that day with a reason if it was "
+                             f"closed by mistake, or open the next "
+                             f"business date ({nxt}).",
+                    "code": "day_already_closed",
+                    "closed_day_id": closed_same["id"],
+                    "next_business_date": nxt}
+            data["business_date"] = bdate
+            data["opening_float"] = float_fils / 100
+            data["start_comment"] = str(
+                data.get("start_comment") or data.get("notes") or "")[:500]
+            stamp = {"opening_denoms_json": json.dumps(denoms),
+                     "_float_fils": float_fils, "_bdate": bdate}
+        elif action == "day_close":
+            if not day:
+                return 409, {"error": "Day is already closed — there is "
+                                      "no open day to close.",
+                             "code": "day_already_closed"}
+            denoms, denom_total = _v88_denoms(data.get("denominations"))
+            counted = denom_total if denoms else _pos_money(
+                data.get("counted_cash"))
+            if counted < 0:
+                return 400, {"error": "Counted cash cannot be negative."}
+            cash = _v88_cash(conn, bid, day)
+            expected = cash["expected_cash_fils"]
+            variance = counted - expected
+            reason_txt = str(data.get("variance_reason")
+                             or data.get("cash_variance_comment")
+                             or "").strip()
+            if variance != 0 and not reason_txt:
+                short = variance < 0
+                return 409, {
+                    "error": (f"Cash {'shortage' if short else 'excess'} "
+                              f"{_pos_fmt(abs(variance))} — expected "
+                              f"{_pos_fmt(expected)}, counted "
+                              f"{_pos_fmt(counted)}. Write the reason "
+                              "for the difference, then close the day."),
+                    "code": "cash_variance", "kind": "day",
+                    "expected_cash_fils": expected,
+                    "counted_cash_fils": counted,
+                    "variance_fils": variance,
+                    "shortage_fils": -variance if short else 0,
+                    "excess_fils": variance if not short else 0}
+            data["counted_cash"] = counted / 100
+            # v88 already checked variance with the Z-report formula;
+            # stop the older v49 check (different formula) re-asking.
+            data["cash_variance_confirmed"] = True
+            data["cash_variance_comment"] = reason_txt
+            data["close_comment"] = str(
+                data.get("close_comment") or data.get("notes") or "")[:500]
+            stamp = {"closing_denoms_json": json.dumps(denoms),
+                     "variance_reason": reason_txt[:500],
+                     "_expected": expected, "_counted": counted,
+                     "_variance": variance, "_day_id": day["id"]}
+        elif action == "day_reopen":
+            if day:
+                return 409, {"error": f"Day {day['business_date']} is "
+                                      "already open. Close it before "
+                                      "reopening another day.",
+                             "code": "day_already_open"}
+            reason_txt = str(data.get("reason")
+                             or data.get("reopen_reason") or "").strip()
+            if not reason_txt:
+                return 400, {"error": "Write the reason for reopening "
+                                      "this day (for example: closed by "
+                                      "mistake, missed bill).",
+                             "code": "reopen_reason_required"}
+            if not _v88_is_manager(actor):
+                return 403, {"error": "Only the owner or a manager can "
+                                      "reopen a closed day.",
+                             "code": "permission_denied"}
+            row = conn.execute(
+                "SELECT * FROM pos_days WHERE id=? AND business_id=?",
+                (data.get("id"), bid)).fetchone()
+            if not row:
+                return 404, {"error": "Day not found."}
+            if row["status"] != "closed":
+                return 409, {"error": "Only a closed day can be reopened.",
+                             "code": "day_not_closed"}
+            stamp = {"reopen_reason": reason_txt[:500],
+                     "_day_id": row["id"], "_bdate": row["business_date"]}
+        elif action == "expense_add":
+            if not day:
+                return 409, {"error": "Open your day first — expenses "
+                                      "belong to the open day.",
+                             "code": "day_closed", "day_closed": True}
+            if not str(data.get("label") or "").strip():
+                return 400, {"error": "Write what the expense was for "
+                                      "(for example: Vegetables)."}
+            if _pos_money(data.get("amount")) <= 0:
+                return 400, {"error": "Expense amount must be more "
+                                      "than AED 0."}
+        conn.commit()
+    code, obj = _v88_orig_action(bid, actor, data)
+    if code == 200 and isinstance(obj, dict):
+        try:
+            with _db_lock, db() as conn:
+                v88_init(conn)
+                if action == "day_open":
+                    d = pos_open_day(conn, bid)
+                    if d:
+                        conn.execute(
+                            "UPDATE pos_days SET opening_denoms_json=? "
+                            "WHERE id=?",
+                            (stamp.get("opening_denoms_json", ""), d["id"]))
+                        _pos_audit(conn, bid, actor_name, "day_open",
+                                   f"{stamp.get('_bdate')} float "
+                                   f"{_pos_fmt(stamp.get('_float_fils'))}")
+                elif action == "day_close":
+                    conn.execute(
+                        "UPDATE pos_days SET closing_denoms_json=?,"
+                        "variance_reason=?,expected_cash_fils=?,"
+                        "counted_cash_fils=?,variance_fils=? WHERE id=?",
+                        (stamp.get("closing_denoms_json", ""),
+                         stamp.get("variance_reason", ""),
+                         stamp.get("_expected"), stamp.get("_counted"),
+                         stamp.get("_variance"), stamp.get("_day_id")))
+                    _pos_audit(conn, bid, actor_name, "day_close",
+                               f"expected {_pos_fmt(stamp.get('_expected'))} "
+                               f"counted {_pos_fmt(stamp.get('_counted'))} "
+                               f"variance {_pos_fmt(stamp.get('_variance'))}"
+                               + (f" reason: {stamp['variance_reason']}"
+                                  if stamp.get("variance_reason") else ""))
+                elif action == "day_reopen":
+                    conn.execute(
+                        "UPDATE pos_days SET reopen_reason=?,reopened_by=?,"
+                        "reopened_at=?,counted_cash_fils=NULL,"
+                        "expected_cash_fils=NULL,variance_fils=NULL "
+                        "WHERE id=?",
+                        (stamp.get("reopen_reason", ""), actor_name,
+                         now_iso(), stamp.get("_day_id")))
+                    _pos_audit(conn, bid, actor_name, "day_reopen",
+                               f"{stamp.get('_bdate')} reason: "
+                               f"{stamp.get('reopen_reason', '')}")
+                conn.commit()
+                obj.setdefault("result", {})["day_info"] = \
+                    v88_day_info(conn, bid)
+                conn.commit()
+            if obj.get("state"):
+                obj["state"] = pos_state(bid, actor)
+        except Exception as exc:
+            obj["v88_warning"] = str(exc)[:300]
+    return code, obj
+
+V88_OVERLAY = r"""<style>
+.sw88-banner{border-radius:16px;padding:16px 18px;margin:0 0 14px;border:1px solid var(--line,#24344f)}
+.sw88-banner.open{background:linear-gradient(135deg,rgba(20,211,162,.16),rgba(56,189,248,.07))}
+.sw88-banner.closed{background:linear-gradient(135deg,rgba(245,158,11,.14),rgba(244,63,94,.06))}
+.sw88-banner h3{margin:0 0 6px;font-size:21px}
+.sw88-banner p{margin:3px 0;color:var(--muted,#93a4c4);line-height:1.55}
+.sw88-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(165px,100%),1fr));gap:10px;margin:12px 0}
+.sw88-card{border:1px solid var(--line,#24344f);border-radius:14px;padding:13px;min-width:0}
+.sw88-card small{display:block;color:var(--muted,#93a4c4);font-weight:700;margin-bottom:5px}
+.sw88-card b{font-size:20px;overflow-wrap:anywhere}
+.sw88-card span{display:block;color:var(--muted,#93a4c4);font-size:12.5px;margin-top:4px;line-height:1.45}
+.sw88-step{border:1px solid var(--line,#24344f);border-radius:16px;padding:16px;margin:0 0 14px}
+.sw88-step h3{margin:0 0 4px}
+.sw88-help{color:var(--muted,#93a4c4);line-height:1.55;margin:4px 0 12px;font-size:13.5px}
+.sw88-num{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;background:#14d3a2;color:#04241a;font-weight:900;margin-right:8px;vertical-align:middle}
+.sw88-num.done{background:#22c55e}.sw88-num.warn{background:#f59e0b;color:#231300}
+.sw88-row{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px dashed var(--line,#24344f);flex-wrap:wrap}
+.sw88-row:last-child{border-bottom:none}
+.sw88-formula{background:rgba(20,211,162,.07);border:1px solid var(--line,#24344f);border-radius:12px;padding:12px 14px;line-height:1.7}
+.sw88-denoms{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),1fr));gap:9px;margin:10px 0}
+.sw88-denoms label{display:block;font-size:12.5px;color:var(--muted,#93a4c4);font-weight:700;margin-bottom:4px}
+.sw88-denoms input{width:100%;box-sizing:border-box}
+.sw88-diff{font-weight:900}.sw88-short{color:#f43f5e}.sw88-excess{color:#f59e0b}.sw88-match{color:#22c55e}
+.sw88-actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:14px}
+.sw88-actions .btn{min-height:46px}
+.sw88-table{width:100%;border-collapse:collapse;font-size:13px}
+.sw88-table th,.sw88-table td{padding:7px 6px;border-bottom:1px solid var(--line,#24344f);text-align:left;vertical-align:top}
+.sw88-scroll{overflow-x:auto}
+@media(max-width:640px){.sw88-cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+.sw88-actions .btn{flex:1 1 100%}.sw88-banner h3{font-size:18px}}
+</style>
+<script>
+/* ===== ServeWisely v88: professional Open/Close Day ===== */
+(function(){
+"use strict";
+if(document.querySelector('nav button[data-view]'))return; /* portal only */
+function $(id){return document.getElementById(id);}
+function E(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function money(f){return 'AED '+(Number(f||0)/100).toLocaleString('en-US',
+  {minimumFractionDigits:2,maximumFractionDigits:2});}
+function toast88(m,err){if(window.toast)toast(m,err);else alert(m);}
+function state(){return (window.__swPos&&__swPos._state&&__swPos._state())||null;}
+function info(){var s=state();return (s&&s.v88)||null;}
+var DENOMS=[1000,500,200,100,50,20,10,5,1,0.5,0.25];
+var F={float:'200',note:'',openDenoms:{},useOpenDenoms:false,
+  expLabel:'',expAmt:'',expMethod:'cash',expCat:'',
+  counted:'',closeDenoms:{},useCloseDenoms:false,
+  varianceReason:'',closeNote:'',busy:false};
+var lastSig='';
+function denomTotal(map){var t=0;DENOMS.forEach(function(d){
+  t+=d*(parseInt(map[d]||0,10)||0);});return Math.round(t*100)/100;}
+function denomGrid(kind){
+  var map=kind==='open'?F.openDenoms:F.closeDenoms;
+  return '<div class="sw88-denoms">'+DENOMS.map(function(d){
+    return '<div><label>AED '+d+' notes/coins</label>'+
+      '<input type="number" min="0" step="1" inputmode="numeric" '+
+      'data-sw88-denom="'+kind+':'+d+'" value="'+E(map[d]||'')+
+      '" placeholder="0"></div>';}).join('')+'</div>'+
+    '<div class="sw88-row"><span>Counted total</span><b id="sw88'+kind+
+    'Total">'+money(denomTotal(map)*100)+'</b></div>';
+}
+function banner(v){
+  var open=v.status==='open',d=v.day||{};
+  var closeLine='';
+  if(open&&v.effective_end){
+    closeLine='Closing time: <b>'+E(String(v.effective_end).slice(11,16))+
+      '</b>'+(v.extension_minutes?' (extended +'+v.extension_minutes+
+      ' min)':'')+(v.minutes_to_close!=null
+      ?(v.minutes_to_close<0?' · <b>'+Math.abs(v.minutes_to_close)+
+        ' min past closing</b>':' · '+v.minutes_to_close+' min left'):'');
+  }
+  return '<div class="sw88-banner '+(open?'open':'closed')+'">'+
+    '<h3>'+(open?'☀ Day is OPEN':'🌙 Day is CLOSED')+' · '+
+    E(v.business_date)+'</h3>'+
+    '<p>Business period: '+E(v.period_label||v.business_date)+'</p>'+
+    (open?'<p>Opened by <b>'+E(d.opened_by||'staff')+'</b>'+
+      (d.opened_at?' at '+E(String(d.opened_at).slice(11,16)):'')+
+      ' · Opening cash float <b>'+money(d.opening_float_fils)+'</b></p>'+
+      (closeLine?'<p>'+closeLine+'</p>':'')
+    :'<p>Orders cannot be taken while the day is closed. '+
+      'Count the cash in the drawer, then open the day below.</p>')+
+    '</div>';
+}
+function historyHtml(v){
+  var rows=(v.history||[]).map(function(x){
+    return '<div class="sw88-row"><span><b>'+E(x.business_date)+'</b> · '+
+      E(x.status)+(x.opened_by?' · opened by '+E(x.opened_by):'')+
+      (x.closed_by?' · closed by '+E(x.closed_by):'')+
+      (x.variance_fils!=null?' · cash difference '+
+        money(x.variance_fils):'')+
+      (x.variance_reason?' · reason: '+E(x.variance_reason):'')+
+      (x.reopen_reason?' · reopened: '+E(x.reopen_reason):'')+
+      '</span>'+(x.status==='closed'
+      ?'<button type="button" class="btn ghost sm" '+
+       'onclick="__sw88.reopen('+x.id+',\''+E(x.business_date)+
+       '\')">Reopen with reason</button>':'')+'</div>';}).join('');
+  return '<div class="sw88-step"><h3>🗂 Day history</h3>'+
+    '<p class="sw88-help">Past days stay locked. Reopening needs a '+
+    'manager and a reason, and is recorded.</p>'+
+    (rows||'<div class="empty">No days yet.</div>')+'</div>';
+}
+function closedHtml(v){
+  var same=v.closed_same_date;
+  var floatVal=F.useOpenDenoms?denomTotal(F.openDenoms)
+    :(parseFloat(F.float)||0);
+  return banner(v)+
+  '<div class="sw88-step"><h3><span class="sw88-num">1</span>'+
+  'Count the cash in the drawer</h3>'+
+  '<p class="sw88-help">This starting cash is called the '+
+  '<b>opening float</b>. It is used for giving change, and at night '+
+  'the system checks the drawer against it.</p>'+
+  '<label>Opening cash float (AED)</label>'+
+  '<input type="number" min="0" step="0.01" inputmode="decimal" '+
+  'id="sw88Float" value="'+E(F.float)+'" '+(F.useOpenDenoms?'disabled':'')+'>'+
+  '<div style="margin-top:10px"><button type="button" class="btn ghost sm" '+
+  'onclick="__sw88.toggleDenoms(\'open\')">'+
+  (F.useOpenDenoms?'Hide denomination counter':'🧮 Count by denomination (optional)')+
+  '</button></div>'+(F.useOpenDenoms?denomGrid('open'):'')+'</div>'+
+  '<div class="sw88-step"><h3><span class="sw88-num">2</span>'+
+  'Check and open the day</h3>'+
+  '<div class="sw88-formula">Business date: <b>'+E(v.business_date)+
+  '</b><br>Period: '+E(v.period_label||'')+
+  '<br>Opening cash float: <b>'+money(floatVal*100)+'</b></div>'+
+  (same?'<p class="sw88-help" style="color:#f59e0b">⚠️ This business '+
+    'date was already closed. If it was closed by mistake, reopen it '+
+    'from Day history below. Otherwise open the next business date: '+
+    '<b>'+E(same.next_business_date)+'</b>.</p>':'')+
+  '<label>Opening note (optional)</label>'+
+  '<input id="sw88Note" value="'+E(F.note)+
+  '" placeholder="Example: Float checked, all good">'+
+  '<div class="sw88-actions">'+
+  (same?'<button type="button" class="btn" '+(F.busy?'disabled':'')+
+    ' onclick="__sw88.openDay(\''+E(same.next_business_date)+
+    '\')">☀ Open next day '+E(same.next_business_date)+'</button>'
+  :'<button type="button" class="btn" '+(F.busy?'disabled':'')+
+    ' onclick="__sw88.openDay()">☀ Open day</button>')+
+  '</div></div>'+historyHtml(v);
+}
+function dashboardHtml(v){
+  var d=v.dashboard||{},c=d.collection||{},cash=d.cash||{};
+  function card(label,val,sub){return '<div class="sw88-card"><small>'+
+    label+'</small><b>'+val+'</b><span>'+sub+'</span></div>';}
+  return '<div class="sw88-cards">'+
+    card('💰 Sales today',money(d.sales_fils),
+      (d.completed_orders||0)+' completed bill(s)')+
+    card('💵 Cash collected',money(c.cash),'in the drawer')+
+    card('💳 Card collected',money(c.card),'by card machine')+
+    card('🌐 Online collected',money(c.online),
+      'online / aggregator')+
+    card('🧾 Open bills',(d.open_orders||[]).length,
+      money(d.open_due_fils)+' still to collect')+
+    card('📤 Expenses',money(d.expenses_total_fils),
+      (d.expenses||[]).length+' expense(s) recorded')+
+    card('🏦 Expected cash in drawer',money(cash.expected_cash_fils),
+      'formula below')+'</div>'+
+    '<div class="sw88-formula"><b>Expected cash =</b> opening float '+
+    money(cash.opening_float_fils)+' + cash sales '+
+    money(cash.cash_sales_fils)+
+    (cash.cash_in_fils?' + cash in '+money(cash.cash_in_fils):'')+
+    (cash.due_received_cash_fils?' + due received '+
+      money(cash.due_received_cash_fils):'')+
+    (cash.wallet_credit_cash_fils?' + wallet top-up '+
+      money(cash.wallet_credit_cash_fils):'')+
+    (cash.cash_out_fils?' − cash out '+money(cash.cash_out_fils):'')+
+    ' − cash expenses '+money(cash.cash_expenses_fils)+
+    ' = <b>'+money(cash.expected_cash_fils)+'</b></div>';
+}
+function openHtml(v){
+  var d=v.dashboard||{},cash=d.cash||{};
+  var openOrders=d.open_orders||[];
+  var counted=F.useCloseDenoms?denomTotal(F.closeDenoms)
+    :(F.counted===''?null:parseFloat(F.counted)||0);
+  var diff=counted==null?null:Math.round(counted*100)-
+    (cash.expected_cash_fils||0);
+  var step1=openOrders.length
+    ?openOrders.map(function(o){
+      return '<div class="sw88-row"><span><b>'+
+        E(o.token_code||('#'+o.order_no))+'</b> · '+E(o.type_display)+
+        (o.guest_name?' · '+E(o.guest_name):'')+' · '+E(o.status)+
+        '<br>Total '+money(o.total_fils)+' · Paid '+money(o.paid_fils)+
+        ' · <b>Due '+money(o.due_fils)+'</b></span>'+
+        '<button type="button" class="btn sm" '+
+        'onclick="__sw88.openBill('+o.id+')">Open bill</button></div>';
+      }).join('')+
+      '<p class="sw88-help">Settle each bill, or cancel it with a '+
+      'reason from the bill. The day cannot close cleanly while bills '+
+      'are open.</p>'
+    :'<p class="sw88-help">✅ No open bills. Every bill is settled or '+
+      'cancelled.</p>';
+  var expRows=(d.expenses||[]).map(function(e){
+    return '<div class="sw88-row"><span>'+E(e.label)+
+      (e.category?' · '+E(e.category):'')+' · paid by '+E(e.method)+
+      (e.created_by?' · '+E(e.created_by):'')+'</span><b>−'+
+      money(e.amount_fils)+'</b></div>';}).join('');
+  var bills=(d.bills||[]).map(function(b){
+    return '<tr><td>'+E(b.bill)+'</td><td>'+E(b.type_display)+'</td><td>'+
+      E(b.qty)+'</td><td>'+money(b.tax_fils)+'</td><td>'+
+      money(b.discount_fils)+'</td><td>'+money(b.amount_fils)+'</td><td>'+
+      E(b.status)+'</td><td>'+E(b.pay_mode)+'</td></tr>';}).join('');
+  var wa=v.whatsapp||{};
+  return banner(v)+dashboardHtml(v)+
+  '<div class="sw88-step"><h3><span class="sw88-num '+
+  (openOrders.length?'warn':'done')+'">1</span>'+
+  'Finish open bills ('+openOrders.length+')</h3>'+step1+'</div>'+
+  '<div class="sw88-step"><h3><span class="sw88-num done">2</span>'+
+  'Expenses / payouts</h3>'+
+  '<p class="sw88-help">Money taken from the drawer for vegetables, '+
+  'delivery payout, small purchases. Cash expenses reduce expected '+
+  'cash automatically.</p>'+(expRows||'<div class="empty">No expenses '+
+  'recorded today.</div>')+
+  '<div class="sw-pos-form" style="margin-top:12px"><div class="sw-pos-2">'+
+  '<div><label>What was it for?</label><input id="sw88ExpLabel" value="'+
+  E(F.expLabel)+'" placeholder="Vegetables, delivery payout…"></div>'+
+  '<div><label>Amount (AED)</label><input type="number" min="0" '+
+  'step="0.01" inputmode="decimal" id="sw88ExpAmt" value="'+
+  E(F.expAmt)+'"></div></div><div class="sw-pos-2">'+
+  '<div><label>Paid from</label><select id="sw88ExpMethod">'+
+  ['cash','card','online'].map(function(m){
+    return '<option value="'+m+'"'+(F.expMethod===m?' selected':'')+'>'+
+      m.charAt(0).toUpperCase()+m.slice(1)+'</option>';}).join('')+
+  '</select></div><div><label>Category (optional)</label>'+
+  '<input id="sw88ExpCat" value="'+E(F.expCat)+
+  '" placeholder="Kitchen, Delivery, Other…"></div></div></div>'+
+  '<div class="sw88-actions"><button type="button" class="btn ghost" '+
+  (F.busy?'disabled':'')+' onclick="__sw88.addExpense()">'+
+  '+ Add expense</button></div></div>'+
+  '<div class="sw88-step"><h3><span class="sw88-num">3</span>'+
+  'Count the cash in the drawer</h3>'+
+  '<p class="sw88-help">Count all cash now. Expected cash is '+
+  '<b>'+money(cash.expected_cash_fils)+'</b> (formula above).</p>'+
+  '<label>Counted cash (AED)</label>'+
+  '<input type="number" min="0" step="0.01" inputmode="decimal" '+
+  'id="sw88Counted" value="'+E(F.counted)+'" '+
+  (F.useCloseDenoms?'disabled':'')+' placeholder="Example: 1250.50">'+
+  '<div style="margin-top:10px"><button type="button" '+
+  'class="btn ghost sm" onclick="__sw88.toggleDenoms(\'close\')">'+
+  (F.useCloseDenoms?'Hide denomination counter':
+   '🧮 Count by denomination (optional)')+'</button></div>'+
+  (F.useCloseDenoms?denomGrid('close'):'')+
+  '<div id="sw88Diff" style="margin-top:12px">'+diffHtml(diff)+'</div>'+
+  '<div id="sw88ReasonWrap" style="'+
+  (diff?'':'display:none')+'"><label>Reason for cash '+
+  (diff!=null&&diff<0?'shortage':'difference')+' (required)</label>'+
+  '<input id="sw88VarianceReason" value="'+E(F.varianceReason)+
+  '" placeholder="Example: AED 5 change given extra, checked twice"></div>'+
+  '</div>'+
+  '<div class="sw88-step"><h3><span class="sw88-num">4</span>'+
+  'Check the Z report, then close</h3>'+
+  '<p class="sw88-help">This is today\'s final report. After closing, '+
+  'bills of this day are locked. Send the PDF to manager/owner on '+
+  'WhatsApp.</p>'+
+  '<div class="sw88-row"><span>Sales</span><b>'+money(d.sales_fils)+
+  '</b></div><div class="sw88-row"><span>Cash / Card / Online '+
+  'collected</span><b>'+money((d.collection||{}).cash)+' / '+
+  money((d.collection||{}).card)+' / '+money((d.collection||{}).online)+
+  '</b></div><div class="sw88-row"><span>Expenses</span><b>−'+
+  money(d.expenses_total_fils)+'</b></div>'+
+  '<div class="sw88-row"><span>Expected cash</span><b>'+
+  money(cash.expected_cash_fils)+'</b></div>'+
+  '<div class="sw88-row"><span>Counted cash</span><b>'+
+  (counted==null?'Not counted yet':money(counted*100))+'</b></div>'+
+  '<h4 style="margin:16px 0 6px">Bill Summary</h4>'+
+  '<div class="sw88-scroll"><table class="sw88-table"><thead><tr>'+
+  '<th>Bill</th><th>Type</th><th>Qty</th><th>Tax</th><th>Disc</th>'+
+  '<th>Amt</th><th>Status</th><th>Pay</th></tr></thead><tbody>'+
+  (bills||'<tr><td colspan="8">No bills today.</td></tr>')+
+  '</tbody></table></div>'+
+  '<label style="display:block;margin-top:14px">Closing note '+
+  '(optional)</label><input id="sw88CloseNote" value="'+E(F.closeNote)+
+  '" placeholder="Example: All checked, drawer handed over">'+
+  '<div class="sw88-actions">'+
+  '<button type="button" class="btn ghost" '+
+  'onclick="__sw88.waPdf(\'manager\')">📲 Z report PDF to Manager'+
+  (wa.manager?'':' (add number)')+'</button>'+
+  '<button type="button" class="btn ghost" '+
+  'onclick="__sw88.waPdf(\'owner\')">📲 Z report PDF to Owner'+
+  (wa.owner?'':' (add number)')+'</button>'+
+  '<button type="button" class="btn" '+(F.busy?'disabled':'')+
+  ' onclick="__sw88.closeDay()">🌙 Close day</button></div>'+
+  (openOrders.length?'<p class="sw88-help" style="color:#f59e0b">'+
+    '⚠️ '+openOrders.length+' open bill(s) above must be settled or '+
+    'cancelled first.</p>':'')+
+  '</div>'+historyHtml(v);
+}
+function diffHtml(diff){
+  if(diff==null)return '<span class="sw88-help">Enter counted cash '+
+    'to see if the drawer matches.</span>';
+  if(diff===0)return '<span class="sw88-diff sw88-match">'+
+    '✅ Cash matches exactly.</span>';
+  if(diff<0)return '<span class="sw88-diff sw88-short">'+
+    '⚠️ Cash shortage '+money(-diff)+
+    ' — drawer has less than expected.</span>';
+  return '<span class="sw88-diff sw88-excess">'+
+    '⚠️ Cash excess '+money(diff)+
+    ' — drawer has more than expected.</span>';
+}
+function render88(force){
+  var v=info();if(!v||v.error)return;
+  var tab=document.querySelector('[data-pos-tab="day"].active');
+  var body=$('sw44Body');if(!tab||!body)return;
+  var pane=body.querySelector('.sw44-tabpane')||body;
+  var sig=JSON.stringify(v);
+  var ae=document.activeElement;
+  if(!force&&pane.querySelector('#sw88Day')&&ae&&
+     pane.contains(ae)&&/INPUT|TEXTAREA|SELECT/.test(ae.tagName))
+    return; /* never steal typing */
+  if(!force&&sig===lastSig&&pane.querySelector('#sw88Day'))return;
+  lastSig=sig;
+  pane.innerHTML='<div id="sw88Day">'+
+    (v.status==='open'?openHtml(v):closedHtml(v))+'</div>';
+  bindInputs();
+}
+function bindInputs(){
+  var map={sw88Float:'float',sw88Note:'note',sw88ExpLabel:'expLabel',
+    sw88ExpAmt:'expAmt',sw88ExpMethod:'expMethod',sw88ExpCat:'expCat',
+    sw88Counted:'counted',sw88VarianceReason:'varianceReason',
+    sw88CloseNote:'closeNote'};
+  Object.keys(map).forEach(function(id){
+    var el=$(id);if(!el)return;
+    el.addEventListener('input',function(){
+      F[map[id]]=el.value;
+      if(id==='sw88Counted')updateDiff();
+    });
+    el.addEventListener('change',function(){F[map[id]]=el.value;});
+  });
+  document.querySelectorAll('[data-sw88-denom]').forEach(function(el){
+    el.addEventListener('input',function(){
+      var parts=el.dataset.sw88Denom.split(':');
+      var store=parts[0]==='open'?F.openDenoms:F.closeDenoms;
+      store[parts[1]]=el.value;
+      var t=$('sw88'+parts[0]+'Total');
+      if(t)t.textContent=money(denomTotal(store)*100);
+      if(parts[0]==='close')updateDiff();
+    });
+  });
+}
+function updateDiff(){
+  var v=info();if(!v)return;
+  var cash=(v.dashboard||{}).cash||{};
+  var counted=F.useCloseDenoms?denomTotal(F.closeDenoms)
+    :(F.counted===''?null:parseFloat(F.counted)||0);
+  var diff=counted==null?null:Math.round(counted*100)-
+    (cash.expected_cash_fils||0);
+  var el=$('sw88Diff');if(el)el.innerHTML=diffHtml(diff);
+  var wrap=$('sw88ReasonWrap');
+  if(wrap)wrap.style.display=diff?'':'none';
+}
+async function refresh(){
+  try{
+    var st=await api('/portal/api/pos/state');
+    if(window.__swPos&&__swPos._setState)__swPos._setState(st);
+    if(window.__swPos&&__swPos._render)__swPos._render();
+  }catch(_){}
+  lastSig='';render88(true);
+}
+async function act88(data){
+  var r=await api('/portal/api/pos/action',
+    {method:'POST',body:JSON.stringify(data)});
+  if(r&&r.state&&window.__swPos&&__swPos._setState)
+    __swPos._setState(r.state);
+  return r;
+}
+window.__sw88={version:'88.0',render:function(){render88(true);},
+  toggleDenoms:function(kind){
+    if(kind==='open')F.useOpenDenoms=!F.useOpenDenoms;
+    else F.useCloseDenoms=!F.useCloseDenoms;
+    lastSig='';render88(true);},
+  openDay:async function(nextDate){
+    if(F.busy)return;
+    var floatVal=F.useOpenDenoms?denomTotal(F.openDenoms)
+      :(parseFloat(F.float)||0);
+    var msg='Open the day?\n\nBusiness date: '+
+      (nextDate||(info()||{}).business_date)+
+      '\nOpening cash float: '+money(floatVal*100)+
+      '\n\nOrders can be taken after opening.';
+    if(window.__swConfirm&&!await __swConfirm(msg))return;
+    F.busy=true;render88(true);
+    try{
+      var data={action:'day_open',opening_float:floatVal,
+        notes:F.note,start_comment:F.note};
+      if(nextDate)data.business_date=nextDate;
+      if(F.useOpenDenoms)data.denominations=F.openDenoms;
+      await act88(data);
+      F.note='';F.openDenoms={};F.useOpenDenoms=false;
+      toast88('☀ Day opened. You can take orders now.');
+    }catch(e){toast88(e.message,true);}
+    F.busy=false;await refresh();
+  },
+  addExpense:async function(){
+    if(F.busy)return;
+    if(!F.expLabel.trim()){toast88('Write what the expense was for.',true);return;}
+    if(!(parseFloat(F.expAmt)>0)){toast88('Expense amount must be more than AED 0.',true);return;}
+    F.busy=true;
+    try{
+      await act88({action:'expense_add',label:F.expLabel.trim(),
+        amount:parseFloat(F.expAmt),method:F.expMethod,
+        pay_mode:F.expMethod,category:F.expCat.trim()});
+      F.expLabel='';F.expAmt='';F.expCat='';
+      toast88('Expense added ✅');
+    }catch(e){toast88(e.message,true);}
+    F.busy=false;await refresh();
+  },
+  openBill:function(id){
+    if(window.__swPos&&__swPos.openOrderById)__swPos.openOrderById(id);
+    else if(window.__swPos)__swPos.tab('orders');
+  },
+  waPdf:function(role){
+    if(window.__sw72&&__sw72.waReportPdf)
+      return __sw72.waReportPdf('closing',role);
+    toast88('WhatsApp PDF is not ready yet. Refresh and try again.',true);
+  },
+  closeDay:async function(){
+    if(F.busy)return;
+    var v=info()||{},d=v.dashboard||{},cash=d.cash||{};
+    if((d.open_orders||[]).length){
+      toast88('Finish Step 1 first: '+(d.open_orders.length)+
+        ' open bill(s) must be settled or cancelled.',true);
+      window.scrollTo({top:0,behavior:'smooth'});return;
+    }
+    var counted=F.useCloseDenoms?denomTotal(F.closeDenoms)
+      :(F.counted===''?null:parseFloat(F.counted)||0);
+    if(counted==null){
+      toast88('Step 3: count the cash in the drawer first.',true);return;}
+    var diff=Math.round(counted*100)-(cash.expected_cash_fils||0);
+    if(diff!==0&&!F.varianceReason.trim()){
+      toast88('Cash '+(diff<0?'shortage ':'excess ')+money(Math.abs(diff))+
+        '. Write the reason in Step 3, then close.',true);
+      var r=$('sw88VarianceReason');if(r)r.focus();return;
+    }
+    var msg='Close the day?\n\nSales: '+money(d.sales_fils)+
+      '\nExpected cash: '+money(cash.expected_cash_fils)+
+      '\nCounted cash: '+money(counted*100)+
+      '\nDifference: '+(diff===0?'None — cash matches ✅':
+        (diff<0?'Shortage ':'Excess ')+money(Math.abs(diff)))+
+      '\n\nAfter closing, today\'s bills are locked and orders stop '+
+      'until the next day is opened.';
+    if(window.__swConfirm&&!await __swConfirm(msg))return;
+    F.busy=true;render88(true);
+    try{
+      var data={action:'day_close',counted_cash:counted,
+        notes:F.closeNote,close_comment:F.closeNote,
+        variance_reason:F.varianceReason.trim(),
+        cash_variance_confirmed:true,
+        cash_variance_comment:F.varianceReason.trim()};
+      if(F.useCloseDenoms)data.denominations=F.closeDenoms;
+      await act88(data);
+      F.counted='';F.closeDenoms={};F.useCloseDenoms=false;
+      F.varianceReason='';F.closeNote='';
+      toast88('🌙 Day closed. Z report saved in Day history.');
+    }catch(e){toast88(e.message,true);}
+    F.busy=false;await refresh();
+  },
+  reopen:async function(id,bdate){
+    var reason=window.__swPrompt
+      ?await __swPrompt('Reopen day '+bdate+'?\n\nWrite the reason '+
+        '(manager only, recorded):','')
+      :prompt('Reason for reopening day '+bdate+':','');
+    if(reason==null)return;
+    if(!String(reason).trim()){
+      toast88('Reason is required to reopen a closed day.',true);return;}
+    F.busy=true;
+    try{
+      await act88({action:'day_reopen',id:id,reason:String(reason).trim()});
+      toast88('Day '+bdate+' reopened ✅');
+    }catch(e){toast88(e.message,true);}
+    F.busy=false;await refresh();
+  }};
+var queued=false;
+function queue(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{render88(false);}catch(_){}});}
+try{new MutationObserver(queue).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+queue();setInterval(queue,2000);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V88_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V88_OVERLAY + "</body>"
+APP_VERSION = "88.0"
+
+
+
+
+# ------------------------------------------------------------ v89 expenses
+# Professional Expenses/Payouts: rich fields (date/category/subcategory/
+# vendor/description/amount/method incl. bank/reference/receipt note+photo),
+# edit (reason + manager for amount/method), cancel/void + restore with
+# reason + manager permission, audit history, recurring templates,
+# cancelled excluded from totals/expected cash/reports/Z, edited/cancelled
+# tags, closed-day lock with manager adjustment entry in the open day.
+APP_VERSION = "89.0"
+
+_V89_METHODS = ("cash", "card", "online", "bank", "other")
+_V89_ACTIONS = ("expense_add", "expense_edit", "expense_cancel",
+                "expense_restore", "expense_list", "expense_history",
+                "expense_adjustment", "expense_template_save",
+                "expense_template_delete", "expense_template_use")
+
+def v89_init(conn):
+    try:
+        pos43_init(conn)
+    except Exception:
+        pass
+    cols = {r[1] for r in conn.execute(
+        "PRAGMA table_info(pos_expenses)").fetchall()}
+    if not cols:
+        return
+    for col, ddl in (
+            ("vendor", "TEXT DEFAULT ''"),
+            ("description", "TEXT DEFAULT ''"),
+            ("expense_date", "TEXT DEFAULT ''"),
+            ("reference", "TEXT DEFAULT ''"),
+            ("receipt_note", "TEXT DEFAULT ''"),
+            ("receipt_photo", "TEXT DEFAULT ''"),
+            ("status", "TEXT DEFAULT 'active'"),
+            ("edited_by", "TEXT DEFAULT ''"),
+            ("edited_at", "TEXT"),
+            ("edit_reason", "TEXT DEFAULT ''"),
+            ("cancelled_by", "TEXT DEFAULT ''"),
+            ("cancelled_at", "TEXT"),
+            ("cancel_reason", "TEXT DEFAULT ''"),
+            ("restored_by", "TEXT DEFAULT ''"),
+            ("restored_at", "TEXT"),
+            ("is_adjustment", "INTEGER DEFAULT 0"),
+            ("adjustment_of", "INTEGER"),
+            ("template_id", "INTEGER")):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE pos_expenses ADD COLUMN {col} {ddl}")
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS pos_expense_templates (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            business_id INTEGER NOT NULL, name TEXT NOT NULL,
+            label TEXT DEFAULT '', category TEXT DEFAULT '',
+            subcategory TEXT DEFAULT '', vendor TEXT DEFAULT '',
+            description TEXT DEFAULT '', amount_fils INTEGER DEFAULT 0,
+            method TEXT DEFAULT 'cash', frequency TEXT DEFAULT 'manual',
+            is_active INTEGER DEFAULT 1, created_by TEXT DEFAULT '',
+            created_at TEXT);
+        CREATE TABLE IF NOT EXISTS pos_expense_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            business_id INTEGER NOT NULL, expense_id INTEGER,
+            action TEXT NOT NULL, actor TEXT DEFAULT '',
+            reason TEXT DEFAULT '', before_json TEXT DEFAULT '',
+            after_json TEXT DEFAULT '', created_at TEXT);
+        CREATE INDEX IF NOT EXISTS idx_pos_expenses89
+            ON pos_expenses(business_id, expense_date, status);
+        CREATE INDEX IF NOT EXISTS idx_pos_expense_audit
+            ON pos_expense_audit(business_id, expense_id, id);
+    """)
+    conn.execute("UPDATE pos_expenses SET status='active' "
+                 "WHERE status IS NULL OR status=''")
+    conn.execute(
+        "UPDATE pos_expenses SET expense_date=COALESCE("
+        "(SELECT business_date FROM pos_days WHERE pos_days.id="
+        "pos_expenses.day_id), substr(created_at,1,10)) "
+        "WHERE expense_date IS NULL OR expense_date=''")
+    conn.execute("UPDATE pos_expenses SET pay_mode=method "
+                 "WHERE (pay_mode IS NULL OR pay_mode='') "
+                 "AND method IS NOT NULL AND method!=''")
+    conn.execute("UPDATE pos_expenses SET method=pay_mode "
+                 "WHERE (method IS NULL OR method='') "
+                 "AND pay_mode IS NOT NULL AND pay_mode!=''")
+
+_v89_orig_pos_init = pos_init
+def pos_init(conn):
+    _v89_orig_pos_init(conn)
+    try:
+        v89_init(conn)
+    except Exception:
+        pass
+
+_v89_orig_init_db = init_db
+def init_db():
+    _v89_orig_init_db()
+    try:
+        with _db_lock, db() as conn:
+            pos_init(conn)
+            v89_init(conn)
+            conn.commit()
+    except Exception:
+        pass
+
+def _v89_method(v):
+    m = str(v or "cash").strip().lower()
+    return m if m in _V89_METHODS else "cash"
+
+def _v89_view(e):
+    e = dict(e)
+    photo = e.pop("receipt_photo", "") or ""
+    e["has_photo"] = bool(photo)
+    e["method"] = _v89_method(e.get("pay_mode") or e.get("method"))
+    e["pay_mode"] = e["method"]
+    e["status"] = e.get("status") or "active"
+    e["amount_fils"] = int(e.get("amount_fils") or 0)
+    e["edited"] = bool(e.get("edited_at"))
+    e["cancelled"] = e["status"] == "cancelled"
+    return e
+
+def _v89_audit(conn, bid, expense_id, action, actor, reason="",
+               before=None, after=None):
+    def clean(x):
+        if not x:
+            return ""
+        d = {k: v for k, v in dict(x).items() if k != "receipt_photo"}
+        return json.dumps(d, default=str)[:4000]
+    conn.execute(
+        "INSERT INTO pos_expense_audit (business_id,expense_id,action,"
+        "actor,reason,before_json,after_json,created_at) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (bid, expense_id, action, str(actor or "")[:80],
+         str(reason or "")[:500], clean(before), clean(after), now_iso()))
+    _pos_audit(conn, bid, actor, "expense_" + action,
+               f"#{expense_id} " + (str(reason or "")[:200]))
+
+def _v89_summary(conn, bid, day):
+    """Today/open-day expense summary; cancelled excluded from totals."""
+    if day:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM pos_expenses WHERE business_id=? AND day_id=?",
+            (bid, day["id"])).fetchall()]
+        label = day["business_date"]
+    else:
+        label = billing_today().isoformat()
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM pos_expenses WHERE business_id=? AND "
+            "COALESCE(NULLIF(expense_date,''),substr(created_at,1,10))=?",
+            (bid, label)).fetchall()]
+    by_method = {m: 0 for m in _V89_METHODS}
+    by_cat = {}
+    total = cancelled_total = 0
+    active = cancelled = 0
+    for e in rows:
+        amt = int(e.get("amount_fils") or 0)
+        if (e.get("status") or "active") == "cancelled":
+            cancelled += 1
+            cancelled_total += amt
+            continue
+        active += 1
+        total += amt
+        by_method[_v89_method(e.get("pay_mode") or e.get("method"))] += amt
+        cat = (e.get("category") or "").strip() or "Other"
+        by_cat[cat] = by_cat.get(cat, 0) + amt
+    return {"date": label, "day_open": bool(day),
+            "total_fils": total, "by_method": by_method,
+            "by_category": [{"category": k, "amount_fils": v}
+                            for k, v in sorted(by_cat.items(),
+                                               key=lambda x: -x[1])],
+            "active_count": active, "cancelled_count": cancelled,
+            "cancelled_total_fils": cancelled_total}
+
+def _v89_templates(conn, bid):
+    return [dict(r) for r in conn.execute(
+        "SELECT * FROM pos_expense_templates WHERE business_id=? AND "
+        "is_active=1 ORDER BY name", (bid,)).fetchall()]
+
+def _v89_list(conn, bid, actor, data):
+    day = pos_open_day(conn, bid)
+    q = str(data.get("search") or "").strip().lower()
+    cat = str(data.get("category") or "").strip()
+    method = str(data.get("method") or "").strip().lower()
+    status = str(data.get("status") or "").strip().lower()
+    dfrom = str(data.get("from") or "")[:10]
+    dto = str(data.get("to") or "")[:10]
+    rows = []
+    for r in conn.execute(
+            "SELECT e.*, d.business_date AS day_business_date, "
+            "d.status AS day_status FROM pos_expenses e "
+            "LEFT JOIN pos_days d ON d.id=e.day_id "
+            "WHERE e.business_id=? ORDER BY "
+            "COALESCE(NULLIF(e.expense_date,''),substr(e.created_at,1,10)) "
+            "DESC, e.id DESC LIMIT 500", (bid,)).fetchall():
+        e = _v89_view(r)
+        edate = e.get("expense_date") or str(e.get("created_at") or "")[:10]
+        if dfrom and edate < dfrom:
+            continue
+        if dto and edate > dto:
+            continue
+        if cat and (e.get("category") or "") != cat:
+            continue
+        if method and e["method"] != method:
+            continue
+        if status and e["status"] != status:
+            continue
+        if q and q not in " ".join(str(e.get(k) or "") for k in (
+                "label", "category", "subcategory", "vendor",
+                "description", "reference", "receipt_note",
+                "created_by", "cancel_reason")).lower():
+            continue
+        e["day_locked"] = bool(e.get("day_id")) and \
+            e.get("day_status") == "closed"
+        rows.append(e)
+        if len(rows) >= 200:
+            break
+    active_rows = [e for e in rows if e["status"] != "cancelled"]
+    return {"expenses": rows,
+            "filtered_total_fils": sum(e["amount_fils"]
+                                       for e in active_rows),
+            "filtered_count": len(rows),
+            "summary": _v89_summary(conn, bid, day),
+            "templates": _v89_templates(conn, bid),
+            "categories": _p43_expense_categories(conn, bid),
+            "methods": list(_V89_METHODS),
+            "day_open": bool(day),
+            "business_date": (day["business_date"] if day
+                              else billing_today().isoformat()),
+            "can_add": bool(has_perm(actor, "pos.day_close")
+                            or _v88_is_manager(actor)),
+            "can_manage": _v88_is_manager(actor)}
+
+def _v89_fields(data, base=None):
+    base = dict(base or {})
+    def txt(key, limit, default=""):
+        if key in data and data.get(key) is not None:
+            return str(data.get(key) or "").strip()[:limit]
+        return str(base.get(key) or default)[:limit]
+    label = txt("label", 120)
+    if not label:
+        label = txt("description", 120)
+    amount = (_pos_money(data.get("amount")) if "amount" in data
+              else int(base.get("amount_fils") or 0))
+    method = _v89_method(data.get("method") or data.get("pay_mode")
+                         or base.get("pay_mode") or base.get("method"))
+    edate = txt("expense_date", 10) or txt("date", 10)
+    try:
+        if edate:
+            _dtmod.date.fromisoformat(edate)
+    except Exception:
+        edate = ""
+    photo = data.get("receipt_photo")
+    if photo is None:
+        photo = base.get("receipt_photo") or ""
+    photo = str(photo or "")
+    if photo and (not photo.startswith(
+            ("data:image/jpeg;base64,", "data:image/png;base64,",
+             "data:image/webp;base64,")) or len(photo) > 900000):
+        return None, ("Receipt photo must be a JPG/PNG/WebP image "
+                      "under about 650KB. Take a smaller photo.")
+    return {"label": label, "amount_fils": amount, "method": method,
+            "pay_mode": method, "category": txt("category", 80) or "Other",
+            "subcategory": txt("subcategory", 80),
+            "vendor": txt("vendor", 120),
+            "description": txt("description", 500),
+            "expense_date": edate, "reference": txt("reference", 120),
+            "receipt_note": txt("receipt_note", 500),
+            "receipt_photo": photo}, None
+
+def _v89_insert(conn, bid, day, f, actor_name, extra=None):
+    extra = extra or {}
+    cur = conn.execute(
+        "INSERT INTO pos_expenses (business_id,day_id,label,amount_fils,"
+        "method,pay_mode,category,subcategory,vendor,description,"
+        "expense_date,reference,receipt_note,receipt_photo,status,"
+        "is_adjustment,adjustment_of,template_id,created_by,created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active',?,?,?,?,?)",
+        (bid, day["id"], f["label"], f["amount_fils"], f["method"],
+         f["pay_mode"], f["category"], f["subcategory"], f["vendor"],
+         f["description"], f["expense_date"] or day["business_date"],
+         f["reference"], f["receipt_note"], f["receipt_photo"],
+         1 if extra.get("is_adjustment") else 0,
+         extra.get("adjustment_of"), extra.get("template_id"),
+         actor_name, now_iso()))
+    eid = cur.lastrowid
+    if f["category"]:
+        conn.execute(
+            "INSERT OR IGNORE INTO pos_expense_categories "
+            "(business_id,category,subcategory,is_active,created_at) "
+            "VALUES (?,?,?,1,?)",
+            (bid, f["category"], f["subcategory"], now_iso()))
+    row = conn.execute("SELECT * FROM pos_expenses WHERE id=?",
+                       (eid,)).fetchone()
+    return dict(row)
+
+_v89_orig_state = pos_state
+def pos_state(bid, actor):
+    base = _v89_orig_state(bid, actor)
+    if isinstance(base, dict) and base.get("allowed"):
+        try:
+            with _db_lock, db() as conn:
+                v89_init(conn)
+                day = pos_open_day(conn, bid)
+                base["v89"] = {
+                    "summary": _v89_summary(conn, bid, day),
+                    "can_manage": _v88_is_manager(actor),
+                    "methods": list(_V89_METHODS)}
+                conn.commit()
+        except Exception as exc:
+            base["v89"] = {"error": str(exc)[:200]}
+        base["version"] = APP_VERSION
+    return base
+
+_v89_orig_action = pos_action
+def pos_action(bid, actor, data):
+    data = dict(data or {})
+    action = str(data.get("action") or "")
+    if action not in _V89_ACTIONS:
+        return _v89_orig_action(bid, actor, data)
+    allowed, reason, _st, _ent = pos_access(bid)
+    if not allowed:
+        return 403, {"error": reason, "code": "pos_locked"}
+    actor_name = (actor or {}).get("name") or "staff"
+    manager = _v88_is_manager(actor)
+    can_add = bool(has_perm(actor, "pos.day_close") or manager)
+    if action in ("expense_add", "expense_template_use",
+                  "expense_template_save") and not can_add:
+        return 403, {"error": "You need the 'Open / close POS day' "
+                              "permission to record expenses. "
+                              "Ask the owner or manager.",
+                     "code": "permission_denied"}
+    if action in ("expense_cancel", "expense_restore",
+                  "expense_adjustment", "expense_template_delete") \
+            and not manager:
+        return 403, {"error": "Only the owner or a manager can do this "
+                              "to an expense.", "code": "permission_denied"}
+    result = {}
+    with _db_lock, db() as conn:
+        v89_init(conn)
+        try:
+            pos43_init(conn)
+        except Exception:
+            pass
+        day = pos_open_day(conn, bid)
+        def need_open_day():
+            return None if day else (409, {
+                "error": "Open your day first — expenses belong to the "
+                         "open day.", "code": "day_closed",
+                "day_closed": True})
+        def get_expense(eid):
+            row = conn.execute(
+                "SELECT e.*, d.status AS day_status, "
+                "d.business_date AS day_business_date FROM pos_expenses e "
+                "LEFT JOIN pos_days d ON d.id=e.day_id "
+                "WHERE e.id=? AND e.business_id=?",
+                (eid, bid)).fetchone()
+            return dict(row) if row else None
+        def locked(e):
+            return bool(e.get("day_id")) and \
+                e.get("day_status") == "closed"
+        def locked_err(e):
+            return 409, {
+                "error": "This expense belongs to a closed day "
+                         f"({e.get('day_business_date') or ''}) and is "
+                         "locked. A manager can reopen that day with a "
+                         "reason, or add an adjustment entry in today's "
+                         "open day.", "code": "expense_day_locked"}
+        if action == "expense_list":
+            result = _v89_list(conn, bid, actor, data)
+        elif action == "expense_history":
+            e = get_expense(data.get("id"))
+            if not e:
+                return 404, {"error": "Expense not found."}
+            hist = []
+            for r in conn.execute(
+                    "SELECT * FROM pos_expense_audit WHERE business_id=? "
+                    "AND expense_id=? ORDER BY id DESC",
+                    (bid, e["id"])).fetchall():
+                h = dict(r)
+                for k in ("before_json", "after_json"):
+                    try:
+                        h[k.replace("_json", "")] = json.loads(
+                            h.pop(k) or "{}")
+                    except Exception:
+                        h[k.replace("_json", "")] = {}
+                hist.append(h)
+            result = {"expense": _v89_view(e), "history": hist,
+                      "receipt_photo": e.get("receipt_photo") or ""}
+        elif action == "expense_add":
+            err = need_open_day()
+            if err:
+                return err
+            f, ferr = _v89_fields(data)
+            if ferr:
+                return 400, {"error": ferr}
+            if not f["label"]:
+                return 400, {"error": "Write what the expense was for "
+                                      "(for example: Vegetables)."}
+            if f["amount_fils"] <= 0:
+                return 400, {"error": "Expense amount must be more "
+                                      "than AED 0."}
+            row = _v89_insert(conn, bid, day, f, actor_name)
+            _v89_audit(conn, bid, row["id"], "add", actor_name,
+                       "", None, row)
+            if data.get("save_as_template"):
+                tname = str(data.get("template_name")
+                            or f["label"]).strip()[:80]
+                conn.execute(
+                    "INSERT INTO pos_expense_templates (business_id,name,"
+                    "label,category,subcategory,vendor,description,"
+                    "amount_fils,method,frequency,created_by,created_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (bid, tname, f["label"], f["category"],
+                     f["subcategory"], f["vendor"], f["description"],
+                     f["amount_fils"], f["method"],
+                     str(data.get("frequency") or "manual")[:20],
+                     actor_name, now_iso()))
+            result = {"expense": _v89_view(row),
+                      "message": "Expense added ✅"}
+        elif action == "expense_edit":
+            e = get_expense(data.get("id"))
+            if not e:
+                return 404, {"error": "Expense not found."}
+            if (e.get("status") or "active") == "cancelled":
+                return 409, {"error": "This expense is cancelled. "
+                                      "Restore it first if it should "
+                                      "count again.",
+                             "code": "expense_cancelled"}
+            if locked(e):
+                return locked_err(e)
+            f, ferr = _v89_fields(data, e)
+            if ferr:
+                return 400, {"error": ferr}
+            if not f["label"]:
+                return 400, {"error": "Write what the expense was for."}
+            if f["amount_fils"] <= 0 and not e.get("is_adjustment"):
+                return 400, {"error": "Expense amount must be more "
+                                      "than AED 0."}
+            money_change = (f["amount_fils"] != int(e["amount_fils"] or 0)
+                            or f["method"] != _v89_method(
+                                e.get("pay_mode") or e.get("method")))
+            reason_txt = str(data.get("reason")
+                             or data.get("edit_reason") or "").strip()
+            if money_change and not manager:
+                return 403, {"error": "Only the owner or a manager can "
+                                      "change an expense amount or "
+                                      "payment method.",
+                             "code": "permission_denied"}
+            if money_change and not reason_txt:
+                return 400, {"error": "Write the reason for changing "
+                                      "the amount / payment method.",
+                             "code": "edit_reason_required"}
+            if not can_add and not manager:
+                return 403, {"error": "You need the 'Open / close POS "
+                                      "day' permission to edit expenses.",
+                             "code": "permission_denied"}
+            conn.execute(
+                "UPDATE pos_expenses SET label=?,amount_fils=?,method=?,"
+                "pay_mode=?,category=?,subcategory=?,vendor=?,"
+                "description=?,expense_date=?,reference=?,receipt_note=?,"
+                "receipt_photo=?,edited_by=?,edited_at=?,edit_reason=? "
+                "WHERE id=? AND business_id=?",
+                (f["label"], f["amount_fils"], f["method"], f["pay_mode"],
+                 f["category"], f["subcategory"], f["vendor"],
+                 f["description"],
+                 f["expense_date"] or e.get("expense_date") or "",
+                 f["reference"], f["receipt_note"], f["receipt_photo"],
+                 actor_name, now_iso(), reason_txt[:500],
+                 e["id"], bid))
+            if f["category"]:
+                conn.execute(
+                    "INSERT OR IGNORE INTO pos_expense_categories "
+                    "(business_id,category,subcategory,is_active,"
+                    "created_at) VALUES (?,?,?,1,?)",
+                    (bid, f["category"], f["subcategory"], now_iso()))
+            row = get_expense(e["id"])
+            _v89_audit(conn, bid, e["id"], "edit", actor_name,
+                       reason_txt, e, row)
+            result = {"expense": _v89_view(row),
+                      "message": "Expense updated ✅"}
+        elif action in ("expense_cancel", "expense_restore"):
+            e = get_expense(data.get("id"))
+            if not e:
+                return 404, {"error": "Expense not found."}
+            reason_txt = str(data.get("reason") or "").strip()
+            if not reason_txt:
+                return 400, {"error": "Write the reason to "
+                                      + ("cancel" if action ==
+                                         "expense_cancel" else "restore")
+                                      + " this expense.",
+                             "code": "reason_required"}
+            if locked(e):
+                return locked_err(e)
+            if action == "expense_cancel":
+                if (e.get("status") or "active") == "cancelled":
+                    return 409, {"error": "This expense is already "
+                                          "cancelled."}
+                conn.execute(
+                    "UPDATE pos_expenses SET status='cancelled',"
+                    "cancelled_by=?,cancelled_at=?,cancel_reason=? "
+                    "WHERE id=? AND business_id=?",
+                    (actor_name, now_iso(), reason_txt[:500],
+                     e["id"], bid))
+                msg = "Expense cancelled — excluded from totals ✅"
+            else:
+                if (e.get("status") or "active") != "cancelled":
+                    return 409, {"error": "This expense is not "
+                                          "cancelled."}
+                conn.execute(
+                    "UPDATE pos_expenses SET status='active',"
+                    "restored_by=?,restored_at=? "
+                    "WHERE id=? AND business_id=?",
+                    (actor_name, now_iso(), e["id"], bid))
+                msg = "Expense restored — counts in totals again ✅"
+            row = get_expense(e["id"])
+            _v89_audit(conn, bid, e["id"],
+                       "cancel" if action == "expense_cancel"
+                       else "restore", actor_name, reason_txt, e, row)
+            result = {"expense": _v89_view(row), "message": msg}
+        elif action == "expense_adjustment":
+            err = need_open_day()
+            if err:
+                return err
+            orig = get_expense(data.get("id")
+                               or data.get("adjustment_of"))
+            if not orig:
+                return 404, {"error": "Original expense not found."}
+            reason_txt = str(data.get("reason") or "").strip()
+            if not reason_txt:
+                return 400, {"error": "Write the reason for this "
+                                      "adjustment entry.",
+                             "code": "reason_required"}
+            amt = _pos_money(data.get("amount"))
+            if amt == 0:
+                return 400, {"error": "Adjustment amount cannot be "
+                                      "AED 0. Use a negative amount to "
+                                      "reduce a past expense."}
+            f, ferr = _v89_fields(
+                {"label": data.get("label")
+                 or ("Adjustment: " + (orig.get("label") or "expense")),
+                 "amount": amt / 100,
+                 "method": data.get("method")
+                 or orig.get("pay_mode") or orig.get("method"),
+                 "category": data.get("category")
+                 or orig.get("category") or "Other",
+                 "subcategory": orig.get("subcategory") or "",
+                 "vendor": orig.get("vendor") or "",
+                 "description": reason_txt}, orig)
+            if ferr:
+                return 400, {"error": ferr}
+            f["amount_fils"] = amt
+            row = _v89_insert(conn, bid, day, f, actor_name,
+                              {"is_adjustment": 1,
+                               "adjustment_of": orig["id"]})
+            _v89_audit(conn, bid, row["id"], "adjustment", actor_name,
+                       reason_txt, orig, row)
+            _v89_audit(conn, bid, orig["id"], "adjustment_created",
+                       actor_name, reason_txt, orig, row)
+            result = {"expense": _v89_view(row),
+                      "message": "Adjustment entry added to today ✅"}
+        elif action == "expense_template_save":
+            f, ferr = _v89_fields(data)
+            if ferr:
+                return 400, {"error": ferr}
+            name = str(data.get("name") or f["label"]).strip()[:80]
+            if not name or not f["label"]:
+                return 400, {"error": "Template name and expense "
+                                      "label are required."}
+            if f["amount_fils"] < 0:
+                return 400, {"error": "Template amount cannot be "
+                                      "negative."}
+            tid = data.get("id")
+            vals = (name, f["label"], f["category"], f["subcategory"],
+                    f["vendor"], f["description"], f["amount_fils"],
+                    f["method"],
+                    str(data.get("frequency") or "manual")[:20])
+            if tid:
+                conn.execute(
+                    "UPDATE pos_expense_templates SET name=?,label=?,"
+                    "category=?,subcategory=?,vendor=?,description=?,"
+                    "amount_fils=?,method=?,frequency=? "
+                    "WHERE id=? AND business_id=? AND is_active=1",
+                    vals + (tid, bid))
+            else:
+                cur = conn.execute(
+                    "INSERT INTO pos_expense_templates (business_id,name,"
+                    "label,category,subcategory,vendor,description,"
+                    "amount_fils,method,frequency,created_by,created_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (bid,) + vals + (actor_name, now_iso()))
+                tid = cur.lastrowid
+            _pos_audit(conn, bid, actor_name, "expense_template_save",
+                       name)
+            result = {"template_id": tid,
+                      "templates": _v89_templates(conn, bid),
+                      "message": "Expense template saved ✅"}
+        elif action == "expense_template_delete":
+            conn.execute(
+                "UPDATE pos_expense_templates SET is_active=0 "
+                "WHERE id=? AND business_id=?", (data.get("id"), bid))
+            _pos_audit(conn, bid, actor_name, "expense_template_delete",
+                       str(data.get("id")))
+            result = {"templates": _v89_templates(conn, bid),
+                      "message": "Template removed ✅"}
+        elif action == "expense_template_use":
+            err = need_open_day()
+            if err:
+                return err
+            t = conn.execute(
+                "SELECT * FROM pos_expense_templates WHERE id=? AND "
+                "business_id=? AND is_active=1",
+                (data.get("id") or data.get("template_id"), bid)).fetchone()
+            if not t:
+                return 404, {"error": "Expense template not found."}
+            t = dict(t)
+            amt = (_pos_money(data.get("amount"))
+                   if data.get("amount") not in (None, "")
+                   else int(t.get("amount_fils") or 0))
+            if amt <= 0:
+                return 400, {"error": "Enter the amount for this "
+                                      "expense (template amount is "
+                                      "AED 0)."}
+            f, ferr = _v89_fields(
+                {"label": t.get("label") or t.get("name"),
+                 "amount": amt / 100, "method": t.get("method"),
+                 "category": t.get("category"),
+                 "subcategory": t.get("subcategory"),
+                 "vendor": t.get("vendor"),
+                 "description": t.get("description")}, t)
+            if ferr:
+                return 400, {"error": ferr}
+            row = _v89_insert(conn, bid, day, f, actor_name,
+                              {"template_id": t["id"]})
+            _v89_audit(conn, bid, row["id"], "add_from_template",
+                       actor_name, t.get("name") or "", None, row)
+            result = {"expense": _v89_view(row),
+                      "message": "Expense added from template ✅"}
+        conn.commit()
+        result["expenses_module"] = _v89_list(conn, bid, actor, {})
+        conn.commit()
+    if action != "expense_list":
+        try:
+            publish("pos_updated", bid,
+                    {"business_id": bid, "action": action})
+        except Exception:
+            pass
+    out = {"ok": True, "result": result}
+    if action != "expense_list":
+        try:
+            out["state"] = pos_state(bid, actor)
+        except Exception:
+            pass
+    return 200, out
+
+V89_OVERLAY = r"""<style>
+.sw89-sum{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(140px,100%),1fr));gap:9px;margin:10px 0}
+.sw89-sum div{border:1px solid var(--line,#24344f);border-radius:12px;padding:10px;min-width:0}
+.sw89-sum small{display:block;color:var(--muted,#93a4c4);font-weight:700;font-size:12px}
+.sw89-sum b{font-size:17px;overflow-wrap:anywhere}
+.sw89-filters{display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr 1fr;gap:8px;margin:10px 0}
+.sw89-filters input,.sw89-filters select{width:100%;box-sizing:border-box}
+.sw89-row{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px dashed var(--line,#24344f);flex-wrap:wrap;align-items:flex-start}
+.sw89-row.cancelled{opacity:.72}.sw89-row.cancelled .sw89-amt{text-decoration:line-through}
+.sw89-main{flex:1 1 260px;min-width:0}.sw89-sub{color:var(--muted,#93a4c4);font-size:12.5px;line-height:1.55;margin-top:2px;overflow-wrap:anywhere}
+.sw89-amt{font-weight:900;white-space:nowrap}.sw89-btns{display:flex;gap:6px;flex-wrap:wrap}
+.sw89-tag{display:inline-block;border-radius:999px;padding:1px 8px;font-size:11px;font-weight:800;margin-left:5px;vertical-align:middle}
+.sw89-tag.cancel{background:rgba(244,63,94,.16);color:#fb7185}.sw89-tag.edit{background:rgba(245,158,11,.16);color:#fbbf24}
+.sw89-tag.adj{background:rgba(56,189,248,.16);color:#38bdf8}.sw89-tag.lock{background:rgba(148,163,184,.18);color:#cbd5e1}
+.sw89-cats{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}.sw89-cats span{border:1px solid var(--line,#24344f);border-radius:999px;padding:3px 10px;font-size:12.5px}
+.sw89-modal{position:fixed;inset:0;background:rgba(2,6,16,.72);z-index:9999;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:18px 10px}
+.sw89-box{background:var(--card,#0f1a2e);color:var(--text,#e8eefc);border:1px solid var(--line,#24344f);border-radius:18px;padding:18px;width:min(680px,100%);box-sizing:border-box}
+.sw89-box h3{margin:0 0 4px}.sw89-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.sw89-grid label{display:block;font-size:12.5px;color:var(--muted,#93a4c4);font-weight:700;margin-bottom:4px}
+.sw89-grid input,.sw89-grid select,.sw89-grid textarea{width:100%;box-sizing:border-box}
+.sw89-full{grid-column:1/-1}.sw89-photo{max-width:180px;border-radius:10px;margin-top:6px}
+
+/* v89 Day Open/Close professional layout */
+#sw88Day{max-width:1280px;margin:0 auto}
+.sw89-hero .sw88-banner{border-radius:20px;padding:22px 24px;margin:0 0 14px;box-shadow:0 10px 30px rgba(0,0,0,.18)}
+.sw89-hero .sw88-banner h3{font-size:26px;letter-spacing:-.3px}
+.sw89-hero .sw88-banner p{font-size:14.5px}
+.sw89-kpis .sw88-cards{grid-template-columns:repeat(auto-fill,minmax(min(175px,100%),1fr));gap:12px;margin:0 0 12px}
+.sw89-kpis .sw88-card{border-radius:16px;padding:15px;background:linear-gradient(160deg,rgba(20,211,162,.07),transparent 55%);box-shadow:0 4px 16px rgba(0,0,0,.10)}
+.sw89-kpis .sw88-card b{font-size:22px}
+.sw89-kpis .sw88-formula{border-radius:14px;margin:0 0 14px;font-size:14px}
+.sw89-layout{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:14px;align-items:start}
+.sw89-main,.sw89-side{display:flex;flex-direction:column;gap:14px;min-width:0}
+.sw89-side .sw89-filters{grid-template-columns:1fr 1fr}
+.sw89-side .sw89-sum{grid-template-columns:1fr 1fr}
+.sw89-layout .sw88-step{margin:0;border-radius:18px;padding:18px;box-shadow:0 4px 18px rgba(0,0,0,.10)}
+.sw89-layout .sw88-step h3{font-size:18px}
+.sw89-check{border:1px solid var(--line,#24344f);border-radius:18px;padding:16px 18px;box-shadow:0 4px 18px rgba(0,0,0,.10)}
+.sw89-check h3{margin:0 0 10px;font-size:17px}
+.sw89-check .item{display:flex;gap:10px;align-items:flex-start;padding:7px 0;border-bottom:1px dashed var(--line,#24344f);line-height:1.45}
+.sw89-check .item:last-child{border-bottom:none}
+.sw89-check .ic{flex:none;width:26px;height:26px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-weight:900;font-size:13px;background:rgba(148,163,184,.18)}
+.sw89-check .done .ic{background:#22c55e;color:#04150a}
+.sw89-check .warn .ic{background:#f59e0b;color:#231300}
+.sw89-check small{display:block;color:var(--muted,#93a4c4)}
+@media(max-width:980px){.sw89-layout{grid-template-columns:minmax(0,1fr)}.sw89-side{position:static;order:2}.sw89-main{order:1}}
+@media(max-width:640px){.sw89-hero .sw88-banner h3{font-size:21px}.sw89-kpis .sw88-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:820px){.sw89-filters{grid-template-columns:1fr 1fr}.sw89-grid{grid-template-columns:1fr}}
+</style>
+<script>
+/* ===== ServeWisely v89: Expenses/Payouts in Day Open/Close (in place) ===== */
+(function(){
+"use strict";
+if(document.querySelector('nav button[data-view]'))return; /* portal only */
+function $(id){return document.getElementById(id);}
+function E(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function money(f){return 'AED '+(Number(f||0)/100).toLocaleString('en-US',
+  {minimumFractionDigits:2,maximumFractionDigits:2});}
+function toast89(m,err){if(window.toast)toast(m,err);else alert(m);}
+var METHODS=['cash','card','online','bank','other'];
+var F={search:'',from:'',to:'',category:'',method:'',status:''};
+var DATA=null,LOADING=false,PHOTO='';
+function cap(s){return s.charAt(0).toUpperCase()+s.slice(1);}
+async function act89(data){
+  var r=await api('/portal/api/pos/action',
+    {method:'POST',body:JSON.stringify(data)});
+  if(r&&r.state&&window.__swPos&&__swPos._setState)
+    __swPos._setState(r.state);
+  return (r&&r.result)||r||{};
+}
+function shellHtml(){
+  return '<h3><span class="sw88-num done">2</span>Expenses / payouts</h3>'+
+  '<p class="sw88-help">Money paid out for vegetables, delivery payout, '+
+  'rent, small purchases. <b>Cash</b> expenses reduce expected cash '+
+  'automatically. Added expenses can be <b>edited</b> or '+
+  '<b>cancelled with a reason</b> — cancelled expenses never count in '+
+  'totals, expected cash or the Z report.</p>'+
+  '<div id="sw89Body"><div class="empty">Loading expenses…</div></div>';
+}
+function summaryHtml(d){
+  var s=d.summary||{},bm=s.by_method||{};
+  function card(l,v,sub){return '<div><small>'+l+'</small><b>'+v+
+    '</b><div class="sw89-sub">'+sub+'</div></div>';}
+  var cats=(s.by_category||[]).map(function(c){
+    return '<span>'+E(c.category)+': <b>'+money(c.amount_fils)+
+      '</b></span>';}).join('');
+  return '<div class="sw89-sum">'+
+    card('📤 Total today',money(s.total_fils),
+      (s.active_count||0)+' active expense(s)')+
+    card('💵 Cash',money(bm.cash),'from drawer')+
+    card('💳 Card',money(bm.card),'by card')+
+    card('🌐 Online',money(bm.online),'online payment')+
+    card('🏦 Bank',money(bm.bank),'bank transfer')+
+    card('✕ Cancelled',money(s.cancelled_total_fils),
+      (s.cancelled_count||0)+' cancelled — excluded')+'</div>'+
+    (cats?'<div class="sw89-cats">'+cats+'</div>':'');
+}
+function filtersHtml(d){
+  var cats={};(d.categories||[]).forEach(function(c){cats[c.category]=1;});
+  (d.expenses||[]).forEach(function(e){if(e.category)cats[e.category]=1;});
+  function opts(vals,cur,all){return '<option value="">'+all+'</option>'+
+    vals.map(function(v){return '<option value="'+E(v)+'"'+
+      (cur===v?' selected':'')+'>'+E(cap(v))+'</option>';}).join('');}
+  return '<div class="sw89-filters">'+
+    '<input id="sw89Search" placeholder="🔎 Search label, vendor, reference…" value="'+E(F.search)+'">'+
+    '<input type="date" id="sw89From" value="'+E(F.from)+'" title="From date">'+
+    '<input type="date" id="sw89To" value="'+E(F.to)+'" title="To date">'+
+    '<select id="sw89Cat">'+opts(Object.keys(cats).sort(),F.category,'All categories')+'</select>'+
+    '<select id="sw89Method">'+opts(METHODS,F.method,'All methods')+'</select>'+
+    '<select id="sw89Status">'+opts(['active','cancelled'],F.status,'All status')+'</select></div>';
+}
+function rowHtml(e,d){
+  var cancelled=e.status==='cancelled';
+  var tags=(cancelled?'<span class="sw89-tag cancel">✕ Cancelled</span>':'')+
+    (e.edited?'<span class="sw89-tag edit">✏️ Edited</span>':'')+
+    (e.is_adjustment?'<span class="sw89-tag adj">Adjustment</span>':'')+
+    (e.day_locked?'<span class="sw89-tag lock">🔒 Closed day</span>':'');
+  var sub=[e.expense_date,e.category+(e.subcategory?' / '+e.subcategory:''),
+    e.vendor?'Vendor: '+e.vendor:'','paid by '+cap(e.method),
+    e.reference?'Ref: '+e.reference:'',
+    e.created_by?'by '+e.created_by:''].filter(Boolean).join(' · ');
+  var extra='';
+  if(e.description)extra+='<div class="sw89-sub">'+E(e.description)+'</div>';
+  if(cancelled)extra+='<div class="sw89-sub" style="color:#fb7185">'+
+    'Cancelled'+(e.cancelled_by?' by '+E(e.cancelled_by):'')+
+    (e.cancel_reason?' · Reason: '+E(e.cancel_reason):'')+'</div>';
+  if(e.edited&&e.edit_reason)extra+='<div class="sw89-sub">Edit reason: '+
+    E(e.edit_reason)+'</div>';
+  var btns='<button type="button" class="btn ghost sm" data-sw89="history" data-id="'+e.id+'">History</button>';
+  if(e.day_locked){
+    if(d.can_manage)btns+='<button type="button" class="btn ghost sm" data-sw89="adjust" data-id="'+e.id+'">Adjustment entry</button>';
+  }else if(cancelled){
+    if(d.can_manage)btns+='<button type="button" class="btn ghost sm" data-sw89="restore" data-id="'+e.id+'">Restore</button>';
+  }else{
+    btns+='<button type="button" class="btn ghost sm" data-sw89="edit" data-id="'+e.id+'">✏️ Edit</button>';
+    if(d.can_manage)btns+='<button type="button" class="btn ghost sm" data-sw89="cancel" data-id="'+e.id+'">✕ Cancel</button>';
+  }
+  return '<div class="sw89-row'+(cancelled?' cancelled':'')+'">'+
+    '<div class="sw89-main"><b>'+E(e.label)+'</b>'+tags+
+    '<div class="sw89-sub">'+E(sub)+'</div>'+extra+'</div>'+
+    '<div><div class="sw89-amt">−'+money(e.amount_fils)+'</div>'+
+    '<div class="sw89-btns" style="margin-top:6px">'+btns+'</div></div></div>';
+}
+function templatesHtml(d){
+  var t=d.templates||[];
+  if(!t.length)return '';
+  return '<h4 style="margin:14px 0 6px">⭐ Recurring templates</h4>'+
+    t.map(function(x){
+      return '<div class="sw89-row"><div class="sw89-main"><b>'+
+        E(x.name)+'</b><div class="sw89-sub">'+E(x.category||'')+
+        ' · '+cap(x.method||'cash')+' · '+E(x.frequency||'manual')+
+        '</div></div><div class="sw89-amt">'+money(x.amount_fils)+
+        '</div><div class="sw89-btns">'+
+        '<button type="button" class="btn sm" data-sw89="useTpl" data-id="'+x.id+'">Use today</button>'+
+        (d.can_manage?'<button type="button" class="btn ghost sm" data-sw89="delTpl" data-id="'+x.id+'">Delete</button>':'')+
+        '</div></div>';}).join('');
+}
+function bodyHtml(d){
+  var rows=(d.expenses||[]).map(function(e){return rowHtml(e,d);}).join('');
+  return summaryHtml(d)+filtersHtml(d)+
+    '<div class="sw88-actions" style="margin:4px 0 8px">'+
+    '<button type="button" class="btn" data-sw89="add" '+
+    (d.day_open?'':'disabled title="Open the day first"')+
+    '>+ Add expense</button>'+
+    '<button type="button" class="btn ghost" data-sw89="refresh">↻ Refresh</button>'+
+    '<span class="sw89-sub">Showing '+(d.filtered_count||0)+
+    ' · active total '+money(d.filtered_total_fils)+'</span></div>'+
+    (d.day_open?'':'<p class="sw88-help">🌙 Day is closed — expenses '+
+      'are locked. Open the day to add expenses; past expenses below '+
+      'are view-only (manager adjustment entries go in the open day).</p>')+
+    (rows||'<div class="empty">No expenses match. Add the first '+
+      'expense with + Add expense.</div>')+templatesHtml(d);
+}
+function bindFilters(){
+  var map={sw89Search:'search',sw89From:'from',sw89To:'to',
+    sw89Cat:'category',sw89Method:'method',sw89Status:'status'};
+  Object.keys(map).forEach(function(id){
+    var el=$(id);if(!el)return;
+    el.addEventListener('change',function(){
+      F[map[id]]=el.value;load();});
+    if(id==='sw89Search'){
+      var t=null;
+      el.addEventListener('input',function(){
+        F.search=el.value;clearTimeout(t);
+        t=setTimeout(function(){load(true);},450);});
+    }
+  });
+}
+async function load(keepFocus){
+  if(LOADING)return;LOADING=true;
+  try{
+    var r=await act89(Object.assign({action:'expense_list'},F));
+    DATA=r;
+    var body=$('sw89Body');
+    if(body){
+      var ae=document.activeElement;
+      var focusId=keepFocus&&ae?ae.id:null;
+      var sel=keepFocus&&ae&&ae.selectionStart;
+      body.innerHTML=bodyHtml(DATA);
+      bindFilters();
+      if(focusId&&$(focusId)){$(focusId).focus();
+        try{$(focusId).setSelectionRange(sel,sel);}catch(_){}}
+    }
+  }catch(e){
+    var b=$('sw89Body');
+    if(b)b.innerHTML='<div class="empty">Could not load expenses: '+
+      E(e.message)+' <button type="button" class="btn ghost sm" '+
+      'data-sw89="refresh">Retry</button></div>';
+  }
+  LOADING=false;
+}
+function findExp(id){
+  return ((DATA&&DATA.expenses)||[]).filter(function(e){
+    return String(e.id)===String(id);})[0]||null;
+}
+function closeModal(){var m=$('sw89Modal');if(m)m.remove();PHOTO='';}
+function openModal(html){
+  closeModal();
+  var m=document.createElement('div');
+  m.id='sw89Modal';m.className='sw89-modal';
+  m.innerHTML='<div class="sw89-box">'+html+'</div>';
+  m.addEventListener('click',function(ev){
+    if(ev.target===m)closeModal();});
+  document.body.appendChild(m);
+  var first=m.querySelector('input,select,textarea');
+  if(first)first.focus();
+}
+function field(id,label,inner,full){
+  return '<div'+(full?' class="sw89-full"':'')+'><label>'+label+
+    '</label>'+inner+'</div>';
+}
+function inp(id,val,ph,type){
+  return '<input id="'+id+'" type="'+(type||'text')+'" value="'+
+    E(val==null?'':val)+'" placeholder="'+E(ph||'')+'">';
+}
+function expenseForm(e){
+  e=e||{};
+  var cats={};((DATA&&DATA.categories)||[]).forEach(function(c){
+    cats[c.category]=1;});
+  var catOpts=Object.keys(cats).sort().map(function(c){
+    return '<option value="'+E(c)+'">';}).join('');
+  var isEdit=!!e.id;
+  return '<h3>'+(isEdit?'✏️ Edit expense':'📤 Add expense')+'</h3>'+
+  '<p class="sw88-help">'+(isEdit
+    ?'Changing the <b>amount</b> or <b>payment method</b> needs a '+
+     'manager and a reason. Everything is recorded in History.'
+    :'This expense belongs to today\'s open day. Cash expenses '+
+     'reduce expected cash automatically.')+'</p>'+
+  '<div class="sw89-grid">'+
+  field('sw89fLabel','What was it for? *',
+    inp('sw89fLabel',e.label,'Vegetables, delivery payout, rent…'),true)+
+  field('sw89fAmt','Amount (AED) *',
+    inp('sw89fAmt',e.id?(e.amount_fils/100):'','0.00','number'))+
+  field('sw89fMethod','Paid from',
+    '<select id="sw89fMethod">'+METHODS.map(function(m){
+      return '<option value="'+m+'"'+
+        ((e.method||'cash')===m?' selected':'')+'>'+cap(m)+
+        '</option>';}).join('')+'</select>')+
+  field('sw89fCat','Category',
+    '<input id="sw89fCat" list="sw89Cats" value="'+E(e.category||'')+
+    '" placeholder="Kitchen, Delivery, Utilities…">'+
+    '<datalist id="sw89Cats">'+catOpts+'</datalist>')+
+  field('sw89fSub','Sub-category',
+    inp('sw89fSub',e.subcategory,'Vegetables, Water…'))+
+  field('sw89fVendor','Vendor / paid to',
+    inp('sw89fVendor',e.vendor,'Shop or person name'))+
+  field('sw89fDate','Expense date',
+    inp('sw89fDate',e.expense_date||
+      ((DATA&&DATA.business_date)||''),'','date'))+
+  field('sw89fRef','Reference (bill no. / transfer id)',
+    inp('sw89fRef',e.reference,'Optional'))+
+  field('sw89fDesc','Description',
+    '<textarea id="sw89fDesc" rows="2" placeholder="Optional details">'+
+    E(e.description||'')+'</textarea>',true)+
+  field('sw89fReceiptNote','Receipt note',
+    inp('sw89fReceiptNote',e.receipt_note,'Example: Bill kept in drawer'))+
+  field('sw89fPhoto','Receipt photo (optional)',
+    '<input id="sw89fPhoto" type="file" accept="image/*">'+
+    '<div id="sw89PhotoPrev">'+(e.has_photo
+      ?'<span class="sw89-sub">📷 Receipt photo saved — choose a '+
+       'new one to replace it.</span>':'')+'</div>')+
+  (isEdit?field('sw89fReason','Reason (required if amount/method changes)',
+    inp('sw89fReason','','Example: Amount typed wrong'),true)
+  :field('sw89fTpl','Recurring template',
+    '<label style="font-weight:400"><input type="checkbox" '+
+    'id="sw89fSaveTpl" style="width:auto"> Save as template for '+
+    'next time</label><select id="sw89fFreq">'+
+    ['manual','daily','weekly','monthly'].map(function(x){
+      return '<option value="'+x+'">'+cap(x)+'</option>';}).join('')+
+    '</select>'))+
+  '</div><div class="sw88-actions">'+
+  '<button type="button" class="btn" data-sw89="'+
+  (isEdit?'saveEdit':'saveAdd')+'" data-id="'+(e.id||'')+'">'+
+  (isEdit?'Save changes':'Add expense')+'</button>'+
+  '<button type="button" class="btn ghost" data-sw89="closeModal">'+
+  'Cancel</button></div>';
+}
+function val(id){var el=$(id);return el?el.value.trim():'';}
+function formData(){
+  return {label:val('sw89fLabel'),
+    amount:parseFloat(val('sw89fAmt'))||0,
+    method:val('sw89fMethod'),pay_mode:val('sw89fMethod'),
+    category:val('sw89fCat'),subcategory:val('sw89fSub'),
+    vendor:val('sw89fVendor'),expense_date:val('sw89fDate'),
+    reference:val('sw89fRef'),description:val('sw89fDesc'),
+    receipt_note:val('sw89fReceiptNote')};
+}
+async function refreshAll(){
+  try{
+    var st=await api('/portal/api/pos/state');
+    if(window.__swPos&&__swPos._setState)__swPos._setState(st);
+    if(window.__swPos&&__swPos._render)__swPos._render();
+  }catch(_){}
+  /* v88 re-renders Day; observer re-injects this module, then load */
+  setTimeout(function(){inject(true);},120);
+}
+async function saveExpense(isEdit,id){
+  var d=formData();
+  if(!d.label){toast89('Write what the expense was for.',true);return;}
+  if(!(d.amount>0)){toast89('Expense amount must be more than AED 0.',true);return;}
+  if(PHOTO)d.receipt_photo=PHOTO;
+  try{
+    if(isEdit){
+      d.action='expense_edit';d.id=Number(id);
+      d.reason=val('sw89fReason');
+    }else{
+      d.action='expense_add';
+      var tpl=$('sw89fSaveTpl');
+      if(tpl&&tpl.checked){d.save_as_template=true;
+        d.frequency=val('sw89fFreq');d.template_name=d.label;}
+    }
+    var r=await act89(d);
+    toast89(r.message||'Expense saved ✅');
+    closeModal();await refreshAll();
+  }catch(e){toast89(e.message,true);}
+}
+async function reasonAction(kind,id){
+  var e=findExp(id)||{};
+  var titles={cancel:'✕ Cancel expense',restore:'↩ Restore expense',
+    adjust:'🧾 Adjustment entry'};
+  var helps={
+    cancel:'Cancelled expenses are excluded from totals, expected '+
+      'cash and the Z report. History keeps the record.',
+    restore:'This expense will count in totals and expected cash again.',
+    adjust:'The original expense is on a closed day and stays locked. '+
+      'This adds a correction entry in today\'s open day. Use a '+
+      'negative amount to reduce a past expense (example: -20).'};
+  openModal('<h3>'+titles[kind]+'</h3><p class="sw88-help"><b>'+
+    E(e.label||'')+'</b> · '+money(e.amount_fils)+' · '+
+    cap(e.method||'cash')+'<br>'+helps[kind]+'</p>'+
+    '<div class="sw89-grid">'+
+    (kind==='adjust'?field('sw89AdjAmt','Adjustment amount (AED) *',
+      inp('sw89AdjAmt','','Example: -20 or 15','number'),true):'')+
+    field('sw89Reason','Reason *',
+      inp('sw89Reason','','Example: Duplicate entry / typed wrong'),
+      true)+'</div><div class="sw88-actions">'+
+    '<button type="button" class="btn" data-sw89="doReason" '+
+    'data-kind="'+kind+'" data-id="'+id+'">Confirm</button>'+
+    '<button type="button" class="btn ghost" data-sw89="closeModal">'+
+    'Back</button></div>');
+}
+async function doReason(kind,id){
+  var reason=val('sw89Reason');
+  if(!reason){toast89('Write the reason first.',true);return;}
+  var d={id:Number(id),reason:reason};
+  if(kind==='cancel')d.action='expense_cancel';
+  else if(kind==='restore')d.action='expense_restore';
+  else{d.action='expense_adjustment';
+    d.amount=parseFloat(val('sw89AdjAmt'))||0;
+    if(!d.amount){toast89('Enter the adjustment amount.',true);return;}}
+  try{
+    var r=await act89(d);
+    toast89(r.message||'Done ✅');
+    closeModal();await refreshAll();
+  }catch(e){toast89(e.message,true);}
+}
+async function history(id){
+  try{
+    var r=await act89({action:'expense_history',id:Number(id)});
+    var e=r.expense||{};
+    var rows=(r.history||[]).map(function(h){
+      var b=h.before||{},a=h.after||{};
+      var change='';
+      if(b.amount_fils!=null&&a.amount_fils!=null&&
+         b.amount_fils!==a.amount_fils)
+        change=' · '+money(b.amount_fils)+' → '+money(a.amount_fils);
+      if(b.method&&a.method&&b.method!==a.method)
+        change+=' · '+cap(b.method)+' → '+cap(a.method);
+      return '<div class="sw89-row"><div class="sw89-main"><b>'+
+        E(cap(h.action.replace(/_/g,' ')))+'</b>'+E(change)+
+        '<div class="sw89-sub">'+E(String(h.created_at||'')
+          .slice(0,16).replace('T',' '))+' · by '+E(h.actor||'')+
+        (h.reason?' · Reason: '+E(h.reason):'')+'</div></div></div>';
+      }).join('');
+    openModal('<h3>🗂 Expense history</h3><p class="sw88-help"><b>'+
+      E(e.label||'')+'</b> · '+money(e.amount_fils)+' · '+
+      cap(e.method||'cash')+' · '+E(e.status||'active')+'</p>'+
+      (r.receipt_photo?'<img class="sw89-photo" src="'+
+        E(r.receipt_photo)+'" alt="Receipt photo">':'')+
+      (rows||'<div class="empty">No history yet.</div>')+
+      '<div class="sw88-actions"><button type="button" class="btn ghost" '+
+      'data-sw89="closeModal">Close</button></div>');
+  }catch(err){toast89(err.message,true);}
+}
+document.addEventListener('click',async function(ev){
+  var b=ev.target.closest&&ev.target.closest('[data-sw89]');
+  if(!b)return;
+  var act=b.dataset.sw89,id=b.dataset.id;
+  try{
+    if(act==='add'){PHOTO='';openModal(expenseForm(null));bindPhoto();}
+    else if(act==='edit'){PHOTO='';
+      openModal(expenseForm(findExp(id)));bindPhoto();}
+    else if(act==='saveAdd')await saveExpense(false);
+    else if(act==='saveEdit')await saveExpense(true,id);
+    else if(act==='cancel')reasonAction('cancel',id);
+    else if(act==='restore')reasonAction('restore',id);
+    else if(act==='adjust')reasonAction('adjust',id);
+    else if(act==='doReason')await doReason(b.dataset.kind,id);
+    else if(act==='history')await history(id);
+    else if(act==='refresh')await load();
+    else if(act==='closeModal')closeModal();
+    else if(act==='useTpl'){
+      var t=((DATA&&DATA.templates)||[]).filter(function(x){
+        return String(x.id)===String(id);})[0]||{};
+      var amt=t.amount_fils;
+      if(!amt){
+        var entered=window.__swPrompt
+          ?await __swPrompt('Amount for "'+(t.name||'expense')+
+            '" (AED):','')
+          :prompt('Amount (AED):','');
+        if(entered==null)return;
+        amt=Math.round((parseFloat(entered)||0)*100);
+      }
+      var r=await act89({action:'expense_template_use',
+        id:Number(id),amount:amt/100});
+      toast89(r.message||'Expense added ✅');await refreshAll();
+    }
+    else if(act==='delTpl'){
+      if(window.__swConfirm&&!await __swConfirm(
+        'Delete this recurring template? Past expenses stay.'))return;
+      var r2=await act89({action:'expense_template_delete',
+        id:Number(id)});
+      toast89(r2.message||'Template removed ✅');await load();
+    }
+  }catch(e){toast89(e.message,true);}
+});
+function bindPhoto(){
+  var inpEl=$('sw89fPhoto');if(!inpEl)return;
+  inpEl.addEventListener('change',function(){
+    var file=inpEl.files&&inpEl.files[0];if(!file)return;
+    var img=new Image();
+    img.onload=function(){
+      var scale=Math.min(1,1200/Math.max(img.width,img.height));
+      var cv=document.createElement('canvas');
+      cv.width=Math.round(img.width*scale);
+      cv.height=Math.round(img.height*scale);
+      cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);
+      PHOTO=cv.toDataURL('image/jpeg',0.82);
+      var prev=$('sw89PhotoPrev');
+      if(prev)prev.innerHTML='<img class="sw89-photo" src="'+PHOTO+
+        '" alt="Receipt photo preview">';
+      URL.revokeObjectURL(img.src);
+    };
+    img.onerror=function(){
+      toast89('Could not read that photo. Try another image.',true);};
+    img.src=URL.createObjectURL(file);
+  });
+}
+
+function dayState(){
+  try{return (window.__swPos&&__swPos._state&&__swPos._state())||null;}
+  catch(_){return null;}
+}
+function checklistHtml(){
+  var st=dayState(),v=(st&&st.v88)||{},d=v.dashboard||{};
+  var open=v.status==='open';
+  var openBills=(d.open_orders||[]).length;
+  var expCount=(d.expenses||[]).filter(function(e){
+    return e.status!=='cancelled';}).length;
+  function item(state,icon,title,sub){
+    return '<div class="item '+state+'"><span class="ic">'+icon+
+      '</span><div><b>'+title+'</b><small>'+sub+'</small></div></div>';
+  }
+  var items;
+  if(!open){
+    items=item('warn','1','Count drawer cash','Opening float for change')+
+      item('','2','Open the day','Then orders can be taken')+
+      item('','3','Expenses','Record payouts during the day')+
+      item('','4','Count & close','Z report at night');
+  }else{
+    items=item('done','✓','Day opened',
+        'Business date '+E(v.business_date||''))+
+      item(openBills?'warn':'done',openBills?'!':'✓',
+        'Finish open bills',
+        openBills?openBills+' bill(s) still open · due '+
+          money(d.open_due_fils):'All bills settled or cancelled')+
+      item(expCount?'done':'','✓','Expenses recorded',
+        expCount?expCount+' active · '+money(d.expenses_total_fils)
+          :'Add payouts in the Expenses card')+
+      item('','3','Count the cash','Match drawer with expected cash')+
+      item('','4','Z report & close day',
+        'Send PDF to manager / owner');
+  }
+  return '<div class="sw89-check" id="sw89Checklist">'+
+    '<h3>✅ Day progress checklist</h3>'+items+'</div>';
+}
+function layoutDay(){
+  var day=$('sw88Day');if(!day||day.dataset.sw89Layout)return;
+  var banner=day.querySelector(':scope > .sw88-banner');
+  var cards=day.querySelector(':scope > .sw88-cards');
+  var formula=day.querySelector(':scope > .sw88-formula');
+  var steps=Array.prototype.slice.call(
+    day.querySelectorAll(':scope > .sw88-step'));
+  if(!banner||!steps.length)return;
+  day.dataset.sw89Layout='1';
+  var hero=document.createElement('div');hero.className='sw89-hero';
+  day.insertBefore(hero,banner);hero.appendChild(banner);
+  if(cards||formula){
+    var kpis=document.createElement('div');kpis.className='sw89-kpis';
+    hero.after(kpis);
+    if(cards)kpis.appendChild(cards);
+    if(formula)kpis.appendChild(formula);
+  }
+  var layout=document.createElement('div');layout.className='sw89-layout';
+  var main=document.createElement('div');main.className='sw89-main';
+  var side=document.createElement('div');side.className='sw89-side';
+  layout.appendChild(main);layout.appendChild(side);
+  day.appendChild(layout);
+  var check=document.createElement('div');
+  check.innerHTML=checklistHtml();
+  if(check.firstChild)side.appendChild(check.firstChild);
+  steps.forEach(function(step){
+    var h=step.querySelector('h3');
+    var t=h?h.textContent:'';
+    if(/Expenses \/ payouts|Day history/.test(t))side.appendChild(step);
+    else main.appendChild(step);
+  });
+}
+function inject(force){
+  var day=$('sw88Day');if(!day)return;
+  layoutDay();
+  var steps=day.querySelectorAll('.sw88-step');
+  for(var i=0;i<steps.length;i++){
+    var h=steps[i].querySelector('h3');
+    if(h&&/Expenses \/ payouts/.test(h.textContent)){
+      if(steps[i].dataset.sw89&&!force)return;
+      if(steps[i].dataset.sw89&&force&&$('sw89Body')){load();return;}
+      steps[i].dataset.sw89='1';
+      steps[i].innerHTML=shellHtml();
+      load();
+      return;
+    }
+  }
+}
+window.__sw89={version:'89.0',render:function(){inject(true);},
+  load:load};
+var queued=false;
+function queue(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{inject(false);}catch(_){}});}
+try{new MutationObserver(queue).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+/* v88 typing guard: our module lives inside its step 2; when the
+   manager edits/cancels we refresh state, v88 re-renders the Day page
+   and this observer re-injects the module in place. */
+queue();setInterval(queue,2000);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V89_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V89_OVERLAY + "</body>"
+APP_VERSION = "89.0"
+
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -37990,7 +40266,7 @@ APP_VERSION = "86.0"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "86.0"
+APP_VERSION = "89.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
