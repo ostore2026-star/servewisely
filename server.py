@@ -33137,6 +33137,1737 @@ window.__sw71={version:'71.0',stats:stats,fixCart:fixCart};
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V71_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V71_OVERLAY + "</body>"
 
+
+# ------------------------------------------------------------ v72 direct print + PDF WhatsApp
+# User: KOT/bill/reprint one click, no printer-selection page after one-time
+# setup; WhatsApp bill/report as PDF, not text.
+# Honest browser reality: a normal web page cannot silently print to an
+# arbitrary printer. Real routes implemented:
+#  1) Direct USB thermal (WebUSB ESC/POS, Chrome/Edge desktop): select the
+#     printer once, permission is remembered by Chrome for this site, then
+#     KOT/bill/reprint bytes go straight to the printer with no dialog.
+#  2) Chrome silent kiosk printing (--kiosk-printing): iframe print goes to
+#     the Windows/macOS default printer with no dialog.
+#  3) Browser dialog fallback: hidden iframe print; Chrome shows its dialog
+#     (default printer preselected) -- setup prompt shown once.
+# WhatsApp: PDF generated server-side (no new deps). Production WhatsApp API
+# sends it as a document; otherwise Web Share file where supported, else
+# download PDF + wa.me chat with a short attach note. Never text-only.
+import base64 as _v72_b64
+import textwrap as _v72_wrap
+APP_VERSION = "72.0"
+
+_V72_DEFAULTS = {
+    "printer_mode": "browser",          # browser | usb | kiosk
+    "printer_name": "", "printer_vendor_id": 0, "printer_product_id": 0,
+    "printer_paper_width": 80, "printer_arabic": True,
+    "printer_cut": True, "printer_setup_done": False,
+    "cancel_auto_print": True,
+}
+_V72_KEYS = tuple(_V72_DEFAULTS) + ("kot_copies", "bill_copies",
+                                    "cancel_copies", "kot_auto_print",
+                                    "bill_auto_print")
+
+def _v72_cfg(conn, bid):
+    pos43_init(conn)
+    try:
+        v55_init(conn)
+    except Exception:
+        pass
+    cfg = pos42_settings(conn, bid)
+    out = dict(_V72_DEFAULTS)
+    for k in _V72_KEYS:
+        if k in cfg:
+            out[k] = cfg[k]
+    try:
+        c43 = pos43_settings(conn, bid)
+        out["cancel_auto_print"] = bool(c43.get("cancel_auto_print", True))
+        out["cancel_copies"] = int(c43.get("cancel_copies") or 1)
+    except Exception:
+        pass
+    if out["printer_mode"] not in ("browser", "usb", "kiosk"):
+        out["printer_mode"] = "browser"
+    out["printer_paper_width"] = 58 if str(out["printer_paper_width"]) == "58" else 80
+    for k in ("kot_copies", "bill_copies", "cancel_copies"):
+        try:
+            out[k] = max(1, min(5, int(out.get(k) or 1)))
+        except Exception:
+            out[k] = 1
+    for k in ("kot_auto_print", "bill_auto_print", "cancel_auto_print",
+              "printer_arabic", "printer_cut", "printer_setup_done"):
+        out[k] = bool(out.get(k))
+    out["printer_name"] = str(out.get("printer_name") or "")[:120]
+    for k in ("printer_vendor_id", "printer_product_id"):
+        try:
+            out[k] = int(out.get(k) or 0)
+        except Exception:
+            out[k] = 0
+    # full settings context for the setup card
+    out["manager_whatsapp"] = cfg.get("manager_whatsapp") or ""
+    out["owner_whatsapp"] = cfg.get("owner_whatsapp") or ""
+    out["whatsapp_sender_number"] = cfg.get("whatsapp_sender_number") or ""
+    return out
+
+def _v72_save_cfg(conn, bid, data):
+    cur = pos42_settings(conn, bid)
+    clean = {}
+    for k in _V72_KEYS:
+        if k not in (data or {}):
+            continue
+        v = data[k]
+        if k == "printer_mode":
+            v = v if v in ("browser", "usb", "kiosk") else "browser"
+        elif k in ("kot_copies", "bill_copies", "cancel_copies"):
+            v = max(1, min(5, int(v or 1)))
+        elif k == "printer_paper_width":
+            v = 58 if str(v) == "58" else 80
+        elif k in ("printer_vendor_id", "printer_product_id"):
+            v = int(v or 0)
+        elif k == "printer_name":
+            v = str(v or "")[:120]
+        else:
+            v = bool(v)
+        clean[k] = v
+        cur[k] = v
+    conn.execute("UPDATE businesses SET pos42_settings=? WHERE id=?",
+                 (json.dumps(cur), bid))
+    if "printer_paper_width" in clean:
+        pos_save_print_fields(conn, bid,
+                              {"paper_width": clean["printer_paper_width"]})
+    if "cancel_auto_print" in clean or "cancel_copies" in clean:
+        pos43_save_settings(conn, bid, {
+            k: clean[k] for k in ("cancel_auto_print", "cancel_copies")
+            if k in clean})
+    return _v72_cfg(conn, bid)
+
+# ---------------- ESC/POS ----------------
+def _v72_money(fils, cur="AED"):
+    return f"{cur} {int(fils or 0) / 100:.2f}"
+
+def _v72_mod_groups(item):
+    groups, order = {}, []
+    for m in item.get("modifiers") or []:
+        if not isinstance(m, dict):
+            m = {"name": str(m)}
+        g = str(m.get("group_name") or m.get("group") or "Add-ons")
+        if g not in groups:
+            groups[g] = []
+            order.append(g)
+        groups[g].append(m)
+    rank = lambda g: 0 if "variant" in g.lower() else 1 if "spice" in g.lower() else 2
+    return [(g, groups[g]) for g in sorted(order, key=rank)]
+
+def _v72_mod_label(g):
+    gl = g.lower()
+    return "Variant" if "variant" in gl else "Spice" if "spice" in gl else "Add-ons"
+
+class _V72Esc:
+    def __init__(self, width=42, arabic=True):
+        self.width = width
+        self.arabic = arabic
+        self.buf = bytearray(b"\x1b@")          # init
+    def _enc(self, text):
+        text = str(text or "")
+        if not self.arabic:
+            text = "".join(c for c in text if ord(c) < 0x600 or ord(c) > 0x6FF)
+        return text.encode("utf-8", "replace")
+    def line(self, text="", align=0, bold=False, big=False, wrap=True):
+        self.buf += b"\x1ba" + bytes([align])
+        self.buf += b"\x1bE" + (b"\x01" if bold else b"\x00")
+        self.buf += b"\x1d!" + (b"\x11" if big else b"\x00")
+        w = max(10, self.width // (2 if big else 1))
+        lines = []
+        for part in str(text or "").split("\n"):
+            if wrap and len(part) > w:
+                lines += _v72_wrap.wrap(part, w) or [""]
+            else:
+                lines.append(part)
+        for ln in lines:
+            self.buf += self._enc(ln) + b"\n"
+        self.buf += b"\x1d!\x00\x1bE\x00"
+        return self
+    def rule(self, ch="-"):
+        return self.line(ch * self.width, wrap=False)
+    def pair(self, left, right, bold=False):
+        left, right = str(left or ""), str(right or "")
+        room = self.width - len(right) - 1
+        if len(left) > room:
+            self.line(left, bold=bold)
+            return self.line(right.rjust(self.width), bold=bold, wrap=False)
+        return self.line(left + " " * (self.width - len(left) - len(right)) + right,
+                         bold=bold, wrap=False)
+    def finish(self, cut=True):
+        self.buf += b"\n\n\n"
+        if cut:
+            self.buf += b"\x1dV\x42\x00"        # partial cut
+        return bytes(self.buf)
+
+def _v72_esc_order(conn, bid, order_row, kind, duplicate=False):
+    st = pos_settings(conn, bid)
+    cfg = _v72_cfg(conn, bid)
+    o = pos_order_view(conn, order_row)
+    width = 32 if cfg["printer_paper_width"] == 58 else 42
+    esc = _V72Esc(width, arabic=cfg["printer_arabic"] and st.get("show_arabic", True))
+    cur = st.get("currency") or "AED"
+    if duplicate:
+        esc.line("*** DUPLICATE ***", align=1, bold=True)
+    if kind == "kot":
+        title = ("New Order" if o.get("status") in ("open", "new", "", None)
+                 else str(o.get("status")).title() + " Order")
+        esc.line(title, align=1)
+        esc.line(f"KOT No: {o.get('kot_no') or o.get('order_no')}", align=1, bold=True, big=True)
+        esc.line(str(o.get("token_code") or o.get("table_name") or ""), align=1, bold=True)
+        esc.line({"takeaway": "Pickup", "delivery": "Delivery"}.get(
+            o.get("order_type"), "Dine-in") + " |", align=1, bold=True)
+        esc.line(str(o.get("created_at") or "")[:16].replace("T", " "), align=1)
+        esc.line(f"Guests: {o.get('guest_count') or 1}   {o.get('cashier') or ''}", align=1)
+        esc.line(st.get("kitchen_name") or "Food kitchen", align=1, bold=True)
+    else:
+        if st.get("name_ar"):
+            esc.line(st["name_ar"], align=1)
+        esc.line(st.get("legal_name") or st.get("business_name") or "",
+                 align=1, bold=True, big=True)
+        addr = " ".join(x for x in [st.get("address"), st.get("city")] if x)
+        if addr:
+            esc.line(addr, align=1)
+        if st.get("contact_phone"):
+            esc.line("Contact No: " + st["contact_phone"], align=1)
+        if st.get("show_trn") and st.get("trn"):
+            esc.line("TRN No: " + st["trn"], align=1)
+        if st.get("receipt_header"):
+            esc.line(st["receipt_header"], align=1)
+        esc.line(str(o.get("created_at") or "")[:16].replace("T", " "), align=1)
+        esc.line("Customer Copy", align=1, bold=True)
+        esc.line({"takeaway": "Pickup", "delivery": "Delivery"}.get(
+            o.get("order_type"), "Dine-in"), align=1, bold=True)
+        esc.line(f"KOT No: {o.get('kot_no') or o.get('order_no')}", align=1, bold=True)
+        if o.get("guest_name") or o.get("guest_phone"):
+            esc.line(" · ".join(x for x in [o.get("guest_name"),
+                                            o.get("guest_phone")] if x))
+        if o.get("customer_address"):
+            esc.line(o["customer_address"] +
+                     (f" ({o['area']})" if o.get("area") else ""))
+        esc.pair(str(o.get("token_code") or o.get("table_name") or ""),
+                 "User: " + str(o.get("cashier") or ""), bold=True)
+    esc.rule("=")
+    total_qty = 0.0
+    for i in o.get("items") or []:
+        qty = float(i.get("qty") or 0)
+        total_qty += qty
+        qtxt = f"{qty:g}"
+        if kind == "kot":
+            esc.pair(i.get("name") or "", "x " + qtxt, bold=True)
+        else:
+            esc.pair(i.get("name") or "",
+                     f"{qtxt} x {int(i.get('unit_price_fils') or 0)/100:.2f} = "
+                     f"{int(i.get('line_total_fils') or 0)/100:.2f}", bold=True)
+        if i.get("name_ar"):
+            esc.line("  " + i["name_ar"])
+        for gname, mods in _v72_mod_groups(i):
+            for m in mods:
+                label = _v72_mod_label(gname)
+                txt = f"  {label}: {m.get('name') or ''}"
+                if m.get("name_ar"):
+                    txt += f" ({m['name_ar']})"
+                if kind == "kot":
+                    txt += f"  x {qtxt}"
+                else:
+                    mp = int(m.get("price_fils") or 0)
+                    txt += (f"  +{mp/100:.2f} x {qtxt} = {mp*qty/100:.2f}"
+                            if mp else "  Free")
+                esc.line(txt)
+        if i.get("notes"):
+            esc.line("  NOTE: " + str(i["notes"]), bold=True)
+        esc.rule(".")
+    if kind == "kot":
+        esc.pair("Total Qty", f"{total_qty:.2f}", bold=True)
+        if st.get("show_arabic"):
+            esc.line("اجمالي الكمية: " + f"{total_qty:.2f}")
+    else:
+        esc.pair("Total", _v72_money(o.get("subtotal_fils"), cur), bold=True)
+        if o.get("discount_fils"):
+            esc.pair("Discount", "-" + _v72_money(o["discount_fils"], cur))
+        if o.get("service_fils"):
+            esc.pair("Service Charge", _v72_money(o["service_fils"], cur))
+        if o.get("delivery_fee_fils"):
+            esc.pair("Delivery Fee", _v72_money(o["delivery_fee_fils"], cur))
+        without = max(0, int(o.get("total_fils") or 0) - int(o.get("tax_fils") or 0)
+                      - int(o.get("service_fils") or 0))
+        esc.pair("Total Without Tax", _v72_money(without, cur))
+        esc.pair(f"VAT ({st.get('vat_pct')}% "
+                 f"{'Incl.' if st.get('tax_inclusive') else 'Excl.'})",
+                 _v72_money(o.get("tax_fils"), cur))
+        esc.rule("=")
+        esc.pair("Grand Total", _v72_money(o.get("total_fils"), cur), bold=True)
+        pays = [p for p in o.get("payments") or [] if p.get("kind") == "payment"]
+        for p in pays:
+            esc.pair(str(p.get("method") or "").title(),
+                     _v72_money(p.get("amount_fils"), cur))
+        change = sum(int(p.get("change_fils") or 0) for p in pays)
+        if change:
+            esc.pair("Change", _v72_money(change, cur))
+        if o.get("balance_fils"):
+            esc.pair("Balance", _v72_money(o["balance_fils"], cur), bold=True)
+        esc.rule()
+        if st.get("receipt_footer"):
+            esc.line(st["receipt_footer"], align=1)
+        esc.line("Powered by ServeWisely", align=1)
+    return esc.finish(cut=cfg["printer_cut"]), o, st, cfg
+
+def _v72_esc_text(conn, bid, title, text, duplicate=False):
+    cfg = _v72_cfg(conn, bid)
+    width = 32 if cfg["printer_paper_width"] == 58 else 42
+    esc = _V72Esc(width, arabic=cfg["printer_arabic"])
+    if duplicate:
+        esc.line("*** DUPLICATE ***", align=1, bold=True)
+    esc.line(title, align=1, bold=True, big=True)
+    esc.rule("=")
+    for raw in str(text or "").splitlines():
+        ln = raw.replace("*", "").strip()
+        if ln:
+            esc.line(ln)
+    esc.rule()
+    esc.line("Powered by ServeWisely", align=1)
+    return esc.finish(cut=cfg["printer_cut"])
+
+def _v72_test_bytes(cfg):
+    width = 32 if cfg["printer_paper_width"] == 58 else 42
+    esc = _V72Esc(width, arabic=cfg["printer_arabic"])
+    esc.line("ServeWisely", align=1, bold=True, big=True)
+    esc.line("Direct printer test", align=1, bold=True)
+    esc.rule("=")
+    esc.line("If this printed with no printer")
+    esc.line("selection page, direct printing")
+    esc.line("is ready for KOT and bills.")
+    if cfg["printer_arabic"]:
+        esc.line("Arabic test: شاورما دجاج", align=1)
+        esc.line("(If Arabic is garbled, turn off")
+        esc.line("Arabic in Direct USB settings")
+        esc.line("or use Browser/Kiosk mode.)")
+    esc.rule()
+    esc.line(now_iso()[:16].replace("T", " "), align=1)
+    return esc.finish(cut=cfg["printer_cut"])
+
+# ---------------- PDF (no deps) ----------------
+def _v72_pdf_escape(s):
+    s = str(s or "").encode("cp1252", "replace").decode("cp1252")
+    return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+def _v72_pdf(title, subtitle, lines, page_w=595, page_h=842, margin=42):
+    """lines: list of (text, size, bold, align) align l/c/r; returns bytes.
+    Helvetica only (no deps): Arabic glyphs cannot render in this font and
+    are replaced; English labels/amounts are exact. Browser/Kiosk thermal
+    print keeps full Arabic."""
+    usable = page_w - 2 * margin
+    pages, cur, y = [], [], page_h - margin
+    def new_page():
+        nonlocal cur, y
+        pages.append(cur)
+        cur, y = [], page_h - margin
+    def add(text, size=10, bold=False, align="l", gap=None):
+        nonlocal y
+        max_chars = max(12, int(usable / (size * 0.52)))
+        wrapped = []
+        for part in str(text or "").split("\n"):
+            wrapped += _v72_wrap.wrap(part, max_chars) or [""]
+        for ln in wrapped:
+            h = gap or (size * 1.45)
+            if y - h < margin + 18:
+                new_page()
+            y -= h
+            cur.append((ln, size, bold, align, y))
+    # header band drawn per page later; reserve space
+    y -= 58
+    add(title, 17, True, "c", 24)
+    if subtitle:
+        add(subtitle, 10, False, "c", 16)
+    add("-" * 72, 9, False, "c", 14)
+    for item in lines:
+        if isinstance(item, str):
+            add(item)
+        else:
+            add(item[0], item[1] if len(item) > 1 else 10,
+                item[2] if len(item) > 2 else False,
+                item[3] if len(item) > 3 else "l")
+    pages.append(cur)
+    objects = []
+    def obj(body):
+        objects.append(body if isinstance(body, bytes) else body.encode("cp1252", "replace"))
+        return len(objects)
+    font_r = obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+                 "/Encoding /WinAnsiEncoding >>")
+    font_b = obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold "
+                 "/Encoding /WinAnsiEncoding >>")
+    page_ids = []
+    for pi, page_lines in enumerate(pages):
+        stream = []
+        # ServeWisely teal header band
+        stream.append("0.078 0.827 0.635 rg")
+        stream.append(f"0 {page_h - 44} {page_w} 44 re f")
+        stream.append("0.016 0.141 0.102 rg BT /F2 15 Tf "
+                      f"{margin} {page_h - 30} Td (ServeWisely) Tj ET")
+        stream.append("BT /F1 9 Tf "
+                      f"{page_w - margin - 120} {page_h - 30} Td "
+                      f"({_v72_pdf_escape('Page ' + str(pi + 1) + ' of ' + str(len(pages)))}) Tj ET")
+        stream.append("0.07 0.09 0.13 rg")
+        for text, size, bold, align, yy in page_lines:
+            font = "/F2" if bold else "/F1"
+            tw = len(text) * size * 0.52
+            x = margin
+            if align == "c":
+                x = max(margin, (page_w - tw) / 2)
+            elif align == "r":
+                x = max(margin, page_w - margin - tw)
+            stream.append(f"BT {font} {size} Tf {x:.1f} {yy:.1f} Td "
+                          f"({_v72_pdf_escape(text)}) Tj ET")
+        stream.append("0.45 0.5 0.58 rg BT /F1 8 Tf "
+                      f"{margin} {margin - 14} Td "
+                      "(Powered by ServeWisely) Tj ET")
+        data = "\n".join(stream).encode("cp1252", "replace")
+        content_id = obj(b"<< /Length " + str(len(data)).encode() +
+                         b" >>\nstream\n" + data + b"\nendstream")
+        page_ids.append((content_id, pi))
+    pages_id_placeholder = len(objects) + len(page_ids) + 1
+    real_page_ids = []
+    for content_id, _pi in page_ids:
+        real_page_ids.append(obj(
+            f"<< /Type /Page /Parent {pages_id_placeholder} 0 R "
+            f"/MediaBox [0 0 {page_w} {page_h}] "
+            f"/Resources << /Font << /F1 {font_r} 0 R /F2 {font_b} 0 R >> >> "
+            f"/Contents {content_id} 0 R >>"))
+    pages_id = obj("<< /Type /Pages /Kids [" +
+                   " ".join(f"{i} 0 R" for i in real_page_ids) +
+                   f"] /Count {len(real_page_ids)} >>")
+    assert pages_id == pages_id_placeholder, (pages_id, pages_id_placeholder)
+    catalog_id = obj(f"<< /Type /Catalog /Pages {pages_id} 0 R >>")
+    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = [0]
+    for i, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n".encode()
+    out += b"0000000000 65535 f \n"
+    for off in offsets[1:]:
+        out += f"{off:010d} 00000 n \n".encode()
+    out += (f"trailer\n<< /Size {len(objects) + 1} /Root {catalog_id} 0 R >>\n"
+            f"startxref\n{xref}\n%%EOF\n").encode()
+    return bytes(out)
+
+def _v72_bill_pdf(conn, bid, order_row, duplicate=False):
+    st = pos_settings(conn, bid)
+    o = pos_order_view(conn, order_row)
+    cur = st.get("currency") or "AED"
+    lines = []
+    if duplicate:
+        lines.append(("*** DUPLICATE ***", 12, True, "c"))
+    addr = " ".join(x for x in [st.get("address"), st.get("city")] if x)
+    for txt in (addr,
+                ("Contact No: " + st["contact_phone"]) if st.get("contact_phone") else "",
+                ("TRN No: " + st["trn"]) if st.get("show_trn") and st.get("trn") else "",
+                st.get("contact_email") or "", st.get("website") or "",
+                st.get("receipt_header") or ""):
+        if txt:
+            lines.append((txt, 10, False, "c"))
+    lines += [
+        (str(o.get("created_at") or "")[:16].replace("T", " "), 10, False, "c"),
+        ("Customer Copy", 11, True, "c"),
+        ({"takeaway": "Pickup", "delivery": "Delivery"}.get(
+            o.get("order_type"), "Dine-in"), 11, True, "c"),
+        (f"KOT No: {o.get('kot_no') or o.get('order_no')}    "
+         f"Token: {o.get('token_code') or o.get('table_name') or '-'}    "
+         f"User: {o.get('cashier') or '-'}", 10, True, "c"),
+    ]
+    if o.get("guest_name") or o.get("guest_phone"):
+        lines.append(("Customer: " + " · ".join(
+            x for x in [o.get("guest_name"), o.get("guest_phone")] if x), 10, False, "l"))
+    if o.get("customer_address"):
+        lines.append(("Address: " + o["customer_address"] +
+                      (f" ({o['area']})" if o.get("area") else ""), 10, False, "l"))
+    lines.append(("=" * 72, 9, False, "c"))
+    lines.append(("Item                                      Qty   Rate     Total", 10, True, "l"))
+    lines.append(("-" * 72, 9, False, "c"))
+    total_qty = 0.0
+    for i in o.get("items") or []:
+        qty = float(i.get("qty") or 0)
+        total_qty += qty
+        lines.append((f"{i.get('name') or ''}", 11, True, "l"))
+        lines.append((f"    {qty:g} x {int(i.get('unit_price_fils') or 0)/100:.2f}"
+                      f"  =  {int(i.get('line_total_fils') or 0)/100:.2f} {cur}",
+                      10, False, "r"))
+        for gname, mods in _v72_mod_groups(i):
+            for m in mods:
+                mp = int(m.get("price_fils") or 0)
+                extra = (f"+{mp/100:.2f} x {qty:g} = {mp*qty/100:.2f}"
+                         if mp else "Free")
+                lines.append((f"    {_v72_mod_label(gname)}: "
+                              f"{m.get('name') or ''}   {extra}", 10, False, "l"))
+        if i.get("notes"):
+            lines.append((f"    NOTE: {i['notes']}", 10, True, "l"))
+    lines.append(("-" * 72, 9, False, "c"))
+    without = max(0, int(o.get("total_fils") or 0) - int(o.get("tax_fils") or 0)
+                  - int(o.get("service_fils") or 0))
+    rows = [(f"Total Qty: {total_qty:g}    Subtotal", o.get("subtotal_fils"))]
+    if o.get("discount_fils"):
+        rows.append(("Discount", -int(o["discount_fils"])))
+    if o.get("service_fils"):
+        rows.append(("Service Charge", o["service_fils"]))
+    if o.get("delivery_fee_fils"):
+        rows.append(("Delivery Fee", o["delivery_fee_fils"]))
+    rows.append(("Total Without Tax", without))
+    rows.append((f"VAT ({st.get('vat_pct')}% "
+                 f"{'Incl.' if st.get('tax_inclusive') else 'Excl.'})",
+                 o.get("tax_fils")))
+    for label, fils in rows:
+        lines.append((f"{label:<52} {_v72_money(fils, cur):>16}", 10, False, "l"))
+    lines.append(("=" * 72, 9, False, "c"))
+    lines.append((f"{'Grand Total':<52} {_v72_money(o.get('total_fils'), cur):>16}",
+                  14, True, "l"))
+    pays = [p for p in o.get("payments") or [] if p.get("kind") == "payment"]
+    for p in pays:
+        lines.append((f"{str(p.get('method') or '').title():<52} "
+                      f"{_v72_money(p.get('amount_fils'), cur):>16}", 10, False, "l"))
+    change = sum(int(p.get("change_fils") or 0) for p in pays)
+    if change:
+        lines.append((f"{'Change':<52} {_v72_money(change, cur):>16}", 10, False, "l"))
+    if o.get("balance_fils"):
+        lines.append((f"{'Balance Due':<52} {_v72_money(o['balance_fils'], cur):>16}",
+                      11, True, "l"))
+    lines.append(("-" * 72, 9, False, "c"))
+    if st.get("receipt_footer"):
+        lines.append((st["receipt_footer"], 10, False, "c"))
+    title = st.get("legal_name") or st.get("business_name") or "Bill"
+    fname = f"ServeWisely-Bill-{o.get('kot_no') or o.get('order_no') or o.get('id')}.pdf"
+    return _v72_pdf(title, "Tax Invoice / Bill", lines), fname, o
+
+def _v72_text_pdf(title, subtitle, text):
+    lines = []
+    for raw in str(text or "").splitlines():
+        ln = raw.replace("*", "").rstrip()
+        if not ln.strip():
+            lines.append(("", 6, False, "l"))
+        elif ln.strip().isupper() and len(ln.strip()) > 3:
+            lines.append((ln.strip(), 11, True, "l"))
+        else:
+            lines.append((ln, 10, False, "l"))
+    return _v72_pdf(title, subtitle, lines)
+
+def _v72_report_pdf(conn, bid, kind, actor_name="staff", day_id=None,
+                    date_from=None, date_to=None):
+    st = pos_settings(conn, bid)
+    biz = st.get("legal_name") or st.get("business_name") or "ServeWisely"
+    day = None
+    if day_id:
+        day = conn.execute("SELECT * FROM pos_days WHERE id=? AND business_id=?",
+                           (day_id, bid)).fetchone()
+    if kind == "opening":
+        rep = pos43_opening_report(conn, bid, day, actor_name)
+        return (_v72_text_pdf(biz, "Opening Report (Start Day)", rep["text"]),
+                "ServeWisely-Opening-Report.pdf")
+    if kind in ("closing", "z", "daily", "day"):
+        rep = pos43_day_report(conn, bid, day, actor_name)
+        text = pos43_report_text(rep)
+        return (_v72_text_pdf(biz, "Closing Report (Z Report)", text),
+                "ServeWisely-Closing-Report.pdf")
+    # generic range report
+    today = billing_today().isoformat()
+    rep = pos_reports(bid, date_from or today, date_to or today)
+    t = rep.get("totals") or {}
+    lines = [f"Period: {rep.get('from')} to {rep.get('to')}", "",
+             "SUMMARY"]
+    for k, v in t.items():
+        lines.append(f"{str(k).replace('_', ' ').title()}: {v}")
+    for section in ("by_payment", "by_type", "top_items", "daily"):
+        rows = rep.get(section) or []
+        if rows:
+            lines += ["", section.replace("_", " ").upper()]
+            for r in rows[:60]:
+                if isinstance(r, dict):
+                    lines.append(" · ".join(f"{k}: {v}" for k, v in r.items()
+                                            if v not in ("", None)))
+                else:
+                    lines.append(str(r))
+    return (_v72_text_pdf(biz, "POS Report", "\n".join(lines)),
+            "ServeWisely-POS-Report.pdf")
+
+def _v72_send_pdf_api(conn, bid, phone, pdf, filename, caption):
+    """Production WhatsApp API document send. Raises on failure."""
+    st = pos_settings(conn, bid)
+    pid = st.get("phone_number_id") or ""
+    if not pid:
+        raise WhatsAppError("No production WhatsApp number connected yet")
+    media_id = upload_whatsapp_media(pid, pdf, "application/pdf", filename)
+    return send_whatsapp_media(pid, phone, "document", media_id,
+                               caption=caption[:1024], filename=filename)
+
+# Override auto/manual report sending: PDF document, never text-only.
+_v72_orig_send_report = pos42_send_report
+def pos42_send_report(bid, kind, actor_name="staff", day_id=None,
+                      recipients=None):
+    with _db_lock, db() as conn:
+        pos43_init(conn)
+        cfg = pos42_settings(conn, bid)
+        st = pos_settings(conn, bid)
+        try:
+            pdf, filename = _v72_report_pdf(conn, bid, kind, actor_name,
+                                            day_id=day_id)
+        except Exception as exc:
+            return {"ok": False, "kind": kind, "results": [],
+                    "error": "PDF report could not be generated: " + str(exc)[:300]}
+        recips = recipients or cfg.get("report_recipients") or []
+        # manager/owner numbers are report recipients too
+        for num in (cfg.get("manager_whatsapp"), cfg.get("owner_whatsapp")):
+            if num and num not in recips:
+                recips = list(recips) + [num]
+        recips = [re.sub(r"\D", "", str(x)) for x in recips]
+        recips = [x for x in recips if len(x) >= 9]
+        # dedupe preserve order
+        recips = list(dict.fromkeys(recips))
+        label = "Opening" if kind == "opening" else "Closing"
+        caption = (f"{label} report (PDF) — "
+                   f"{st.get('legal_name') or st.get('business_name') or ''}").strip()
+        short = (f"{label} report PDF is ready in ServeWisely POS. "
+                 "Please open POS Backend to download/share the PDF, "
+                 "or connect the production WhatsApp number for automatic "
+                 "PDF delivery.")
+        from urllib.parse import quote as _q
+        results = []
+        if not recips:
+            conn.execute(
+                "INSERT INTO pos_report_sends (business_id,kind,recipient,"
+                "status,error,message,day_id,created_by,created_at) "
+                "VALUES (?,?,?,'failed',?,?,?,?,?)",
+                (bid, kind, "",
+                 "No report recipients configured in POS advanced settings.",
+                 caption, day_id, actor_name, now_iso()))
+            conn.commit()
+            return {"ok": False, "kind": kind, "results": [],
+                    "pdf_filename": filename, "pdf_bytes": len(pdf),
+                    "error": "No report recipients configured. Add "
+                             "owner/manager WhatsApp numbers in POS Backend "
+                             "→ Advanced POS."}
+        for to in recips:
+            status, error = "sent", ""
+            try:
+                _v72_send_pdf_api(conn, bid, to, pdf, filename, caption)
+            except Exception as exc:
+                status, error = "failed", str(exc)[:400]
+            wa = f"https://wa.me/{to}?text={_q(short)}"
+            cur = conn.execute(
+                "INSERT INTO pos_report_sends (business_id,kind,recipient,"
+                "status,error,message,wa_link,day_id,created_by,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (bid, kind, to, status, error, caption + " [PDF attached via API]"
+                 if status == "sent" else caption + " [PDF not sent via API]",
+                 wa, day_id, actor_name, now_iso()))
+            results.append({"id": cur.lastrowid, "recipient": to,
+                            "status": status, "error": error, "wa_link": wa,
+                            "pdf_filename": filename, "parts": 1})
+        conn.commit()
+        _pos_audit(conn, bid, actor_name, f"report_send_{kind}_pdf",
+                   ",".join(r["recipient"] + ":" + r["status"] for r in results))
+        conn.commit()
+    ok = any(r["status"] == "sent" for r in results)
+    return {"ok": ok, "kind": kind, "results": results,
+            "pdf_filename": filename, "pdf_bytes": len(pdf),
+            "message": caption,
+            "error": "" if ok else
+            "PDF could not be sent by WhatsApp API yet (production number / "
+            "24-hour window). Use the PDF share/download button in POS."}
+
+# ---------------- pos_action / state / admin wrappers ----------------
+_v72_orig_state = pos_state
+def pos_state(bid, actor):
+    base = _v72_orig_state(bid, actor)
+    if base.get("allowed"):
+        try:
+            with _db_lock, db() as conn:
+                cfg = _v72_cfg(conn, bid)
+            base.setdefault("advanced", {})
+            if isinstance(base["advanced"], dict):
+                base["advanced"].setdefault("settings42", {})
+                if isinstance(base["advanced"]["settings42"], dict):
+                    base["advanced"]["settings42"].update(cfg)
+            if isinstance(base.get("settings"), dict):
+                base["settings"]["printer"] = cfg
+            base["printer"] = cfg
+            base["version"] = APP_VERSION
+        except Exception:
+            pass
+    return base
+
+_V72_ACTIONS = {"printer_settings_save", "printer_payload",
+                "printer_test_payload", "pdf_whatsapp_send",
+                "wa_report_links", "wa_receipt_link",
+                "send_receipt_whatsapp"}
+_v72_orig_pos_action = pos_action
+def pos_action(bid, actor, data):
+    data = dict(data or {})
+    action = str(data.get("action") or "")
+    if action not in _V72_ACTIONS:
+        return _v72_orig_pos_action(bid, actor, data)
+    actor_name = (actor or {}).get("name") or "staff"
+    allowed, reason, _st, _ent = pos_access(bid)
+    if not allowed:
+        return 403, {"error": reason, "code": "pos_locked"}
+    perm = ("pos.reports" if action in ("wa_report_links",) or
+            (action == "pdf_whatsapp_send" and data.get("kind") == "report")
+            else "pos.manage_menu" if action == "printer_settings_save"
+            else "pos.order")
+    if not has_perm(actor, perm):
+        return 403, {"error": f"You need the '{perm}' permission.",
+                     "code": "permission_denied"}
+    from urllib.parse import quote as _q
+    with _db_lock, db() as conn:
+        pos43_init(conn)
+        cfg = _v72_cfg(conn, bid)
+        st = pos_settings(conn, bid)
+        if action == "printer_settings_save":
+            cfg = _v72_save_cfg(conn, bid, data)
+            conn.commit()
+            _pos_audit(conn, bid, actor_name, "printer_settings_save",
+                       cfg["printer_mode"])
+            conn.commit()
+            publish("pos_updated", bid, {"business_id": bid, "action": action})
+            return 200, {"ok": True, "result": {"printer": cfg},
+                         "printer": cfg, "state": pos_state(bid, actor)}
+        if action == "printer_test_payload":
+            raw = _v72_test_bytes(cfg)
+            return 200, {"ok": True, "result": {
+                "escpos_b64": _v72_b64.b64encode(raw).decode(),
+                "bytes": len(raw), "printer": cfg, "copies": 1}}
+        if action == "printer_payload":
+            kind = str(data.get("kind") or "bill")
+            copies = cfg.get({"kot": "kot_copies", "cancel": "cancel_copies"}
+                             .get(kind, "bill_copies"), 1)
+            if data.get("copies"):
+                copies = max(1, min(5, int(data["copies"])))
+            duplicate = bool(data.get("duplicate"))
+            if kind in ("kot", "bill", "cancel"):
+                oid = data.get("order_id") or data.get("id")
+                row = conn.execute(
+                    "SELECT * FROM pos_orders WHERE id=? AND business_id=?",
+                    (oid, bid)).fetchone()
+                if not row:
+                    return _pos_err("Order not found", 404)
+                col = {"kot": "kot_prints", "bill": "bill_prints",
+                       "cancel": "cancel_prints"}[kind]
+                try:
+                    already = int(row[col] or 0)
+                except Exception:
+                    already = 0
+                if data.get("mark_print", True):
+                    duplicate = already > 0
+                    conn.execute(
+                        f"UPDATE pos_orders SET {col}=COALESCE({col},0)+1,"
+                        "updated_at=? WHERE id=?", (now_iso(), row["id"]))
+                    conn.commit()
+                    row = conn.execute("SELECT * FROM pos_orders WHERE id=?",
+                                       (row["id"],)).fetchone()
+                if kind == "cancel":
+                    slip = pos43_cancel_slip(conn, bid, row["id"],
+                                             duplicate=duplicate)
+                    _ov = slip.get("order") or {}
+                    _lines = [
+                        "X CANCELLED",
+                        f"Bill No: {slip.get('order_no') or row['id']}",
+                        f"KOT No: {slip.get('kot_no') or ''}",
+                        f"Token: {slip.get('token_code') or ''}",
+                        f"Customer: {(_ov.get('guest_name') or '-')}",
+                        f"Cancelled By: {slip.get('cancelled_by') or '-'}",
+                        f"Reason: {slip.get('reason') or '-'}", "ITEMS"]
+                    for _i in _ov.get("items") or []:
+                        _lines.append(
+                            f"{float(_i.get('qty') or 0):g} x {_i.get('name') or ''}"
+                            f"  {_v72_money(_i.get('line_total_fils'))}")
+                        for _g, _mods in _v72_mod_groups(_i):
+                            for _m in _mods:
+                                _lines.append(
+                                    f"  {_v72_mod_label(_g)}: {_m.get('name') or ''}")
+                        if _i.get("notes"):
+                            _lines.append(f"  NOTE: {_i['notes']}")
+                    _lines += [
+                        f"Bill Total: {_v72_money(slip.get('total_fils'))}",
+                        f"Paid: {_v72_money(slip.get('paid_fils'))}",
+                        f"Refund: {_v72_money(slip.get('refund_fils'))}"]
+                    raw = _v72_esc_text(conn, bid, "CANCELLED BILL",
+                                        "\n".join(_lines),
+                                        duplicate=duplicate)
+                    order_view = pos_order_view(conn, row)
+                else:
+                    raw, order_view, st, cfg = _v72_esc_order(
+                        conn, bid, row, kind, duplicate=duplicate)
+                _pos_audit(conn, bid, actor_name, f"direct_print_{kind}",
+                           f"order {row['id']} duplicate={duplicate}")
+                conn.commit()
+                return 200, {"ok": True, "result": {
+                    "kind": kind, "duplicate": duplicate, "copies": copies,
+                    "escpos_b64": _v72_b64.b64encode(raw).decode(),
+                    "bytes": len(raw), "printer": cfg,
+                    "order": order_view, "settings": st}}
+            # report direct print
+            rkind = "opening" if kind == "report_opening" else "closing"
+            if rkind == "opening":
+                text = pos43_opening_report(conn, bid, None, actor_name)["text"]
+                title = "OPENING REPORT"
+            else:
+                text = pos43_report_text(pos43_day_report(conn, bid, None,
+                                                          actor_name))
+                title = "CLOSING REPORT"
+            raw = _v72_esc_text(conn, bid, title, text, duplicate=duplicate)
+            return 200, {"ok": True, "result": {
+                "kind": kind, "duplicate": duplicate, "copies": 1,
+                "escpos_b64": _v72_b64.b64encode(raw).decode(),
+                "bytes": len(raw), "printer": cfg, "settings": st}}
+        if action in ("wa_receipt_link", "send_receipt_whatsapp") or (
+                action == "pdf_whatsapp_send" and data.get("kind") != "report"):
+            oid = data.get("order_id") or data.get("id")
+            row = conn.execute(
+                "SELECT * FROM pos_orders WHERE id=? AND business_id=?",
+                (oid, bid)).fetchone()
+            if not row:
+                return _pos_err("Order not found", 404)
+            phone = _v49_phone(data.get("phone") or row["guest_phone"])
+            if len(phone) < 9:
+                return _pos_err("Add the customer WhatsApp number first.")
+            duplicate = int(row["bill_prints"] or 0) > 0
+            pdf, filename, view = _v72_bill_pdf(conn, bid, row, duplicate)
+            caption = (f"Your bill (PDF) — "
+                       f"{st.get('legal_name') or st.get('business_name') or ''} "
+                       f"KOT {view.get('kot_no') or ''} "
+                       f"Total {_v72_money(view.get('total_fils'), st.get('currency') or 'AED')}")
+            sent, error = False, ""
+            if data.get("api_send", True):
+                try:
+                    _v72_send_pdf_api(conn, bid, phone, pdf, filename, caption)
+                    sent = True
+                except Exception as exc:
+                    error = str(exc)[:400]
+            short = ("Your bill PDF is ready. Please attach the downloaded "
+                     f"PDF file ({filename}) in this chat.")
+            result = {
+                "phone": phone, "sent": sent, "api_sent": sent,
+                "error": error, "pdf_filename": filename,
+                "pdf_bytes": len(pdf), "caption": caption,
+                "pdf_url": f"/portal/api/pos/pdf/bill?order_id={row['id']}",
+                "wa_link": f"https://wa.me/{phone}?text={_q(short)}",
+                "web_link": f"https://web.whatsapp.com/send?phone={phone}&text={_q(short)}",
+                "sender": cfg.get("whatsapp_sender_number") or "",
+                "note": ("Bill PDF sent by WhatsApp API." if sent else
+                         "WhatsApp API PDF not sent yet: share the PDF file, "
+                         "or download it and attach it in the WhatsApp chat "
+                         "that opens. wa.me cannot attach files by itself.")}
+            conn.execute(
+                "INSERT INTO pos_report_sends (business_id,kind,recipient,"
+                "status,error,message,wa_link,created_by,created_at) "
+                "VALUES (?,?,?, ?,?,?,?,?,?)",
+                (bid, "receipt_pdf", phone,
+                 "sent" if sent else "opened", error, caption,
+                 result["wa_link"], actor_name, now_iso()))
+            conn.commit()
+            return 200, {"ok": True, "result": result}
+        # wa_report_links / pdf_whatsapp_send report
+        rkind = str(data.get("report_kind") or data.get("kind") or "closing")
+        if rkind == "report":
+            rkind = "closing"
+        pdf, filename = _v72_report_pdf(conn, bid, rkind, actor_name,
+                                        day_id=data.get("day_id"))
+        label = "Opening" if rkind == "opening" else "Closing"
+        caption = (f"{label} report (PDF) — "
+                   f"{st.get('legal_name') or st.get('business_name') or ''}").strip()
+        targets = [("manager", cfg.get("manager_whatsapp")),
+                   ("owner", cfg.get("owner_whatsapp"))]
+        if data.get("phone"):
+            targets = [(str(data.get("role") or "recipient"), data["phone"])]
+        elif data.get("role") in ("manager", "owner"):
+            targets = [t for t in targets if t[0] == data["role"]]
+        recipients, seen = [], set()
+        for role, num in targets:
+            phone = _v49_phone(num)
+            if phone in seen and phone:
+                continue
+            seen.add(phone)
+            sent, error = False, ""
+            if phone and data.get("api_send", True):
+                try:
+                    _v72_send_pdf_api(conn, bid, phone, pdf, filename, caption)
+                    sent = True
+                except Exception as exc:
+                    error = str(exc)[:400]
+            short = (f"{label} report PDF is ready. Please attach the "
+                     f"downloaded PDF file ({filename}) in this chat.")
+            entry = {"role": role, "phone": phone, "sent": sent,
+                     "api_sent": sent, "error": error,
+                     "pdf_filename": filename, "pdf_bytes": len(pdf),
+                     "pdf_url": f"/portal/api/pos/pdf/report?kind={rkind}",
+                     "caption": caption}
+            if phone:
+                entry["wa_link"] = f"https://wa.me/{phone}?text={_q(short)}"
+                entry["web_link"] = (f"https://web.whatsapp.com/send?"
+                                     f"phone={phone}&text={_q(short)}")
+                # legacy fields now point to the short attach note, not text report
+                entry["summary_link"] = entry["wa_link"]
+            recipients.append(entry)
+            if phone:
+                conn.execute(
+                    "INSERT INTO pos_report_sends (business_id,kind,recipient,"
+                    "status,error,message,wa_link,created_by,created_at) "
+                    "VALUES (?,?,?, ?,?,?,?,?,?)",
+                    (bid, rkind + "_pdf", phone,
+                     "sent" if sent else "opened", error, caption,
+                     entry.get("wa_link", ""), actor_name, now_iso()))
+        conn.commit()
+        return 200, {"ok": True, "result": {
+            "kind": rkind, "recipients": recipients,
+            "pdf_filename": filename, "pdf_bytes": len(pdf),
+            "pdf_url": f"/portal/api/pos/pdf/report?kind={rkind}",
+            "sender": cfg.get("whatsapp_sender_number") or "",
+            "settings": cfg,
+            "note": "Report is PDF. API sends the document when the "
+                    "production WhatsApp number is connected; otherwise "
+                    "share/download the PDF and attach it in WhatsApp."}}
+
+_v72_orig_admin_action = pos_admin_action
+def pos_admin_action(data):
+    data = dict(data or {})
+    if str(data.get("action") or "") in _V72_ACTIONS:
+        bid = data.get("business_id")
+        if not bid:
+            return _pos_err("Choose a business first")
+        actor = {"type": "admin", "name": "ServeWisely admin",
+                 "permissions": list(ALL_PERMISSIONS), "business_id": int(bid)}
+        return pos_action(int(bid), actor, data)
+    return _v72_orig_admin_action(data)
+
+# ---------------- authenticated PDF endpoints ----------------
+_v72_orig_get = Handler.do_GET
+def _v72_do_get(self):
+    parsed = urlparse(self.path)
+    path = parsed.path
+    if path not in ("/portal/api/pos/pdf/bill", "/portal/api/pos/pdf/report",
+                    "/admin/api/pos/pdf/bill", "/admin/api/pos/pdf/report"):
+        return _v72_orig_get(self)
+    q = parse_qs(parsed.query)
+    is_admin = path.startswith("/admin/")
+    if is_admin:
+        if not self.authed():
+            return self.send_json(401, {"error": "unauthorized"})
+        bid_raw = q.get("business_id", [""])[0]
+        if not str(bid_raw).isdigit():
+            return self.send_json(400, {"error": "Choose a business first"})
+        bid = int(bid_raw)
+        actor = {"type": "admin", "name": "ServeWisely admin",
+                 "permissions": list(ALL_PERMISSIONS), "business_id": bid}
+    else:
+        sess = self.portal_session()
+        if not sess:
+            return self.send_json(401, {"error": "unauthorized"})
+        actor = actor_from_session(sess)
+        if not actor:
+            return self.send_json(401, {"error": "unauthorized"})
+        bid = actor["business_id"]
+    is_bill = path.endswith("/bill")
+    perm = "pos.order" if is_bill else "pos.reports"
+    if not has_perm(actor, perm):
+        return self.send_json(403, {"error": f"You need the '{perm}' permission."})
+    allowed, reason, _st, _ent = pos_access(bid)
+    if not allowed:
+        return self.send_json(403, {"error": reason, "code": "pos_locked"})
+    actor_name = actor.get("name") or "staff"
+    try:
+        with _db_lock, db() as conn:
+            pos43_init(conn)
+            if is_bill:
+                oid = q.get("order_id", q.get("id", [""]))[0]
+                row = conn.execute(
+                    "SELECT * FROM pos_orders WHERE id=? AND business_id=?",
+                    (oid, bid)).fetchone()
+                if not row:
+                    return self.send_json(404, {"error": "Order not found"})
+                dup_param = q.get("duplicate", [None])[0]
+                duplicate = (int(row["bill_prints"] or 0) > 0
+                             if dup_param is None else dup_param in ("1", "true"))
+                pdf, filename, _view = _v72_bill_pdf(conn, bid, row, duplicate)
+            else:
+                kind = q.get("kind", ["closing"])[0]
+                day_id = q.get("day_id", [None])[0]
+                pdf, filename = _v72_report_pdf(
+                    conn, bid, kind, actor_name,
+                    day_id=int(day_id) if str(day_id or "").isdigit() else None,
+                    date_from=q.get("from", [None])[0],
+                    date_to=q.get("to", [None])[0])
+    except Exception as exc:
+        return self.send_json(500, {"error": "PDF could not be generated: "
+                                     + str(exc)[:300]})
+    self.send_response(200)
+    self.send_header("Content-Type", "application/pdf")
+    self.send_header("Content-Disposition",
+                     f'attachment; filename="{filename}"')
+    self.send_header("Cache-Control", "no-store")
+    self.send_header("X-ServeWisely-Version", APP_VERSION)
+    self.send_header("Content-Length", str(len(pdf)))
+    self.end_headers()
+    if self.command != "HEAD":
+        self.wfile.write(pdf)
+Handler.do_GET = _v72_do_get
+
+# ---------------- client overlay ----------------
+V72_OVERLAY = r"""
+<style>
+.sw72-card{border:1px solid var(--line,#24344f);border-radius:16px;
+  padding:16px;margin:14px 0;background:var(--card,rgba(255,255,255,.03))}
+.sw72-card h4{margin:0 0 6px}.sw72-note{color:var(--muted,#93a4c4);
+  font-size:13px;line-height:1.55}.sw72-grid{display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));
+  gap:10px;margin:12px 0}.sw72-grid label{display:block;font-size:12.5px;
+  font-weight:700;margin-bottom:5px}.sw72-grid select,.sw72-grid input{
+  width:100%;box-sizing:border-box}.sw72-checks{display:flex;flex-wrap:wrap;
+  gap:8px 18px;margin:10px 0}.sw72-checks label{display:flex;gap:7px;
+  align-items:center;font-size:13.5px}.sw72-checks input{width:auto}
+.sw72-status{font-weight:800}.sw72-code{font-family:ui-monospace,monospace;
+  font-size:12px;word-break:break-all;background:rgba(127,127,127,.12);
+  border-radius:10px;padding:9px 11px}
+</style>
+<script>
+/* ===== ServeWisely v72: direct print + PDF WhatsApp ===== */
+(function(){
+"use strict";
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+function $(id){return document.getElementById(id);}
+function E(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function toast72(m,err){if(window.toast)toast(m,err);else console.log(m);}
+function token72(){try{return localStorage.getItem(
+  IS_ADMIN?'sw_admin_token':'sw_portal_token')||'';}catch(_){return '';}}
+function bizId72(){
+  try{var v=localStorage.getItem('sw72_business_id')||
+    localStorage.getItem('sw_admin_business_id')||'';
+    if(v)return parseInt(v,10)||null;}catch(_){}
+  var m=/[?&]business_id=(\d+)/.exec(location.search||'');
+  return m?parseInt(m[1],10):null;
+}
+async function api72(path,opts){
+  opts=opts||{};
+  var r=await fetch(path,Object.assign({},opts,{headers:Object.assign(
+    {'Content-Type':'application/json',
+     'Authorization':'Bearer '+token72(),
+     'X-Admin-Password':localStorage.getItem('sw_pw')||''},
+    opts.headers||{})}));
+  var j=await r.json().catch(function(){return{};});
+  if(!r.ok)throw new Error(j.error||('Request failed ('+r.status+')'));
+  return j;
+}
+function posAct72(data){
+  if(IS_ADMIN&&bizId72())data.business_id=bizId72();
+  return api72(IS_ADMIN?'/admin/api/pos/action':'/portal/api/pos/action',
+    {method:'POST',body:JSON.stringify(data)});
+}
+var CFG=null;
+try{CFG=JSON.parse(localStorage.getItem('sw72_printer_cfg')||'null');}catch(_){}
+function cacheCfg(c){if(!c)return;CFG=Object.assign({},CFG||{},c);
+  try{localStorage.setItem('sw72_printer_cfg',JSON.stringify(CFG));}catch(_){}}
+async function loadCfg(){
+  if(IS_ADMIN)return CFG||{};
+  try{var st=await api72('/portal/api/pos/state');
+    var c=(st.printer)||((st.advanced||{}).settings42)||
+      ((st.settings||{}).printer);
+    if(c)cacheCfg(c);
+  }catch(_){}
+  return CFG||{};
+}
+function b64bytes(b64){
+  var bin=atob(b64),out=new Uint8Array(bin.length);
+  for(var i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);
+  return out;
+}
+/* ---------- WebUSB direct thermal ---------- */
+var usbDevice=null,usbEndpoint=null,usbIface=null;
+async function usbOpen(dev){
+  if(!dev.opened)await dev.open();
+  if(dev.configuration===null)await dev.selectConfiguration(1);
+  var cfg=dev.configuration,found=null;
+  for(var i=0;i<cfg.interfaces.length&&!found;i++){
+    var iface=cfg.interfaces[i];
+    for(var a=0;a<iface.alternates.length&&!found;a++){
+      var alt=iface.alternates[a];
+      for(var e=0;e<alt.endpoints.length;e++){
+        var ep=alt.endpoints[e];
+        if(ep.direction==='out'&&ep.type==='bulk'){
+          found={iface:iface.interfaceNumber,alt:alt.alternateSetting,
+                 endpoint:ep.endpointNumber};break;
+        }
+      }
+    }
+  }
+  if(!found)throw new Error('This USB device has no bulk OUT endpoint '+
+    '(not a direct thermal printer). Use Browser/Kiosk mode.');
+  await dev.claimInterface(found.iface);
+  try{await dev.selectAlternateInterface(found.iface,found.alt);}catch(_){}
+  usbDevice=dev;usbEndpoint=found.endpoint;usbIface=found.iface;
+  return dev;
+}
+async function usbRemembered(){
+  if(!navigator.usb)return null;
+  if(usbDevice&&usbDevice.opened)return usbDevice;
+  var devices=await navigator.usb.getDevices();
+  if(!devices.length)return null;
+  var want=CFG||{};
+  var dev=devices.filter(function(d){
+    return (!want.printer_vendor_id||d.vendorId===want.printer_vendor_id)&&
+           (!want.printer_product_id||d.productId===want.printer_product_id);
+  })[0]||devices[0];
+  return usbOpen(dev);
+}
+async function usbSelect(){
+  if(!navigator.usb)throw new Error(
+    'WebUSB is not available in this browser. Use Chrome or Edge on '+
+    'desktop, or Browser/Kiosk printing mode.');
+  var filters=[{classCode:7},
+    {vendorId:0x04b8},{vendorId:0x0519},{vendorId:0x0fe6},
+    {vendorId:0x28e9},{vendorId:0x0483},{vendorId:0x6868},
+    {vendorId:0x1fc9},{vendorId:0x1504},{vendorId:0x0dd4},
+    {vendorId:0x0416},{vendorId:0x20d1},{vendorId:0x0a5f}];
+  var dev=await navigator.usb.requestDevice({filters:filters});
+  await usbOpen(dev);
+  cacheCfg({printer_mode:'usb',printer_name:dev.productName||'USB thermal printer',
+    printer_vendor_id:dev.vendorId,printer_product_id:dev.productId,
+    printer_setup_done:true});
+  return dev;
+}
+async function usbSend(bytes,copies){
+  var dev=await usbRemembered();
+  if(!dev)throw new Error('Direct USB printer is not connected/allowed yet. '+
+    'Open POS Backend → Advanced POS → Direct printing setup and tap '+
+    'Select USB printer once.');
+  for(var c=0;c<(copies||1);c++){
+    for(var off=0;off<bytes.length;off+=16384){
+      var chunk=bytes.slice(off,off+16384);
+      var res=await dev.transferOut(usbEndpoint,chunk);
+      if(res.status!=='ok')throw new Error('Printer transfer failed: '+res.status);
+    }
+  }
+}
+/* ---------- silent iframe (kiosk) / browser dialog fallback ---------- */
+function iframePrint(title,html,paper){
+  var w=(paper===58)?58:80;
+  var frame=document.createElement('iframe');
+  frame.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;'+
+    'border:0;visibility:hidden';
+  frame.setAttribute('aria-hidden','true');
+  document.body.appendChild(frame);
+  var doc=frame.contentWindow.document;
+  doc.open();
+  doc.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>'+
+    E(title)+'</title><style>@page{size:'+w+'mm auto;margin:0}'+
+    'html,body{margin:0;padding:0;background:#fff;color:#111}'+
+    'body{width:'+w+'mm;font-family:Arial,Helvetica,sans-serif}'+
+    '.sw-thermal{background:#fff;color:#111;width:'+w+'mm;box-sizing:border-box;'+
+    'padding:4mm 3mm;font-size:'+(w===58?'11.5px':'13px')+';line-height:1.45}'+
+    '.sw-thermal .c{text-align:center}.sw-thermal .b{font-weight:800}'+
+    '.sw-thermal .big{font-size:19px;font-weight:900}'+
+    '.sw-thermal .logo{max-width:34mm;max-height:30mm;object-fit:contain;'+
+    'filter:grayscale(1) contrast(1.25);display:block;margin:0 auto 2mm}'+
+    '.sw-thermal .rule{border-top:1.5px solid #111;margin:2.2mm 0}'+
+    '.sw-thermal table{width:100%;border-collapse:collapse}'+
+    '.sw-thermal th,.sw-thermal td{vertical-align:top;padding:.6mm 0;text-align:left}'+
+    '.sw-thermal .r{text-align:right}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate}'+
+    '.sw-thermal .mod{padding-left:3mm;line-height:1.5}'+
+    '.sw-thermal .sw67-item-name{font-weight:900;font-size:1.08em}'+
+    '.sw-thermal .sw67-item-row td{padding:1.4mm 0;border-bottom:1px dashed #999}'+
+    '.sw-thermal .sw67-mod-tag{font-weight:900;text-transform:uppercase;font-size:.78em}'+
+    '.sw-thermal .sw67-note-print{font-weight:900;border:1.5px solid #111;'+
+    'padding:1mm 1.5mm;margin-top:1mm}.sw-thermal .sw67-qty{font-weight:900}'+
+    '.sw-thermal .grand{font-size:19px;font-weight:900}'+
+    '.sw-thermal .dup{border:2px solid #111;text-align:center;font-weight:900;'+
+    'padding:1mm;margin:2mm 0}.avoid{page-break-inside:avoid}'+
+    '</style></head><body>'+html+'</body></html>');
+  doc.close();
+  return new Promise(function(resolve){
+    setTimeout(function(){
+      try{frame.contentWindow.focus();frame.contentWindow.print();}
+      catch(e){console.warn('[ServeWisely v72 print]',e);}
+      setTimeout(function(){frame.remove();resolve(true);},1200);
+    },250);
+  });
+}
+function setupPromptOnce(mode){
+  try{
+    if(localStorage.getItem('sw72_setup_prompted'))return;
+    localStorage.setItem('sw72_setup_prompted','1');
+  }catch(_){}
+  toast72(mode==='kiosk'
+    ?'Silent printing needs Chrome started with --kiosk-printing and the '+
+     'thermal printer set as default. Setup: POS Backend → Advanced POS.'
+    :'One-time setup for no-dialog printing: POS Backend → Advanced POS → '+
+     'Direct printing setup (USB thermal or Chrome kiosk).');
+}
+async function printPayload(kind,orderId,opts){
+  opts=opts||{};
+  var r=await posAct72({action:'printer_payload',kind:kind,
+    order_id:orderId||undefined,duplicate:!!opts.duplicate,
+    mark_print:opts.markPrint!==false,copies:opts.copies||undefined});
+  var res=r.result||r;
+  if(res.printer)cacheCfg(res.printer);
+  return res;
+}
+
+function buildSlipHtml72(kind,res){
+  var o=res.order||{},st=res.settings||{};
+  var cur=st.currency||'AED';
+  function amt(f){return cur+' '+(Number(f||0)/100).toFixed(2);}
+  function ar(t){return (st.show_arabic&&t)
+    ?'<div class="ar" dir="rtl" lang="ar">'+E(t)+'</div>':'';}
+  var rows=(o.items||[]).map(function(i){
+    var groups={},order=[];
+    (i.modifiers||[]).forEach(function(m){
+      var g=m.group_name||m.group||'Add-ons';
+      if(!groups[g]){groups[g]=[];order.push(g);}
+      groups[g].push(m);});
+    var mods=order.map(function(g){
+      var label=/variant/i.test(g)?'Variant':/spice/i.test(g)?'Spice':'Add-ons';
+      return groups[g].map(function(m){
+        var mp=Number(m.price_fils||0);
+        var extra=kind==='kot'?(' × '+Number(i.qty||0))
+          :(mp?(' +'+(mp/100).toFixed(2)+' × '+Number(i.qty||0)+
+                ' = '+(mp*Number(i.qty||0)/100).toFixed(2)):' Free');
+        return '<div class="mod"><span class="sw67-mod-tag">'+label+
+          '</span> '+E(m.name)+
+          (st.show_arabic&&m.name_ar?' ('+E(m.name_ar)+')':'')+
+          '<b>'+extra+'</b></div>';}).join('');}).join('');
+    return '<tr class="sw67-item-row"><td><div class="sw67-item-name">'+
+      E(i.name)+'</div>'+ar(i.name_ar)+mods+
+      (i.notes?'<div class="mod sw67-note-print">📝 NOTE: '+E(i.notes)+
+        '</div>':'')+'</td><td class="r b sw67-qty">'+Number(i.qty||0)+
+      '</td>'+(kind==='bill'
+        ?'<td class="r">'+(Number(i.unit_price_fils||0)/100).toFixed(2)+
+         '</td><td class="r"><b>'+
+         (Number(i.line_total_fils||0)/100).toFixed(2)+'</b></td>':'')+
+      '</tr>';}).join('');
+  var head='';
+  if(kind==='kot'){
+    head='<div class="c"><div>New Order</div><div class="big">KOT No: '+
+      E(o.kot_no||o.order_no||'')+'</div><div class="b">'+
+      E(o.token_code||o.table_name||'')+'</div><div class="b">'+
+      E(o.order_type||'')+'</div><div class="b">'+
+      E(st.kitchen_name||'Food kitchen')+'</div></div>';
+  }else{
+    head='<div class="c">'+ar(st.name_ar)+
+      '<div class="b" style="font-size:16px">'+
+      E(st.legal_name||st.business_name||'')+'</div>'+
+      (st.address?'<div>'+E(st.address)+' '+E(st.city||'')+'</div>':'')+
+      (st.contact_phone?'<div>Contact No: '+E(st.contact_phone)+'</div>':'')+
+      (st.show_trn&&st.trn?'<div>TRN No: '+E(st.trn)+'</div>':'')+
+      '<div class="b">Customer Copy</div><div class="b">KOT No: '+
+      E(o.kot_no||o.order_no||'')+'</div><div class="b">'+
+      E(o.token_code||o.table_name||'')+'</div></div>';
+  }
+  var totals='';
+  if(kind==='bill'){
+    totals='<div class="rule"></div><table class="tot">'+
+      '<tr><td>Subtotal</td><td class="r">'+amt(o.subtotal_fils)+'</td></tr>'+
+      (o.discount_fils?'<tr><td>Discount</td><td class="r">-'+
+        amt(o.discount_fils)+'</td></tr>':'')+
+      (o.service_fils?'<tr><td>Service</td><td class="r">'+
+        amt(o.service_fils)+'</td></tr>':'')+
+      '<tr><td>VAT</td><td class="r">'+amt(o.tax_fils)+'</td></tr>'+
+      '<tr class="grand"><td>Grand Total</td><td class="r">'+
+      amt(o.total_fils)+'</td></tr>'+
+      (o.balance_fils?'<tr><td><b>Balance</b></td><td class="r"><b>'+
+        amt(o.balance_fils)+'</b></td></tr>':'')+'</table>'+
+      '<div class="rule"></div><div class="c">'+
+      E(st.receipt_footer||'')+'<div>Powered by ServeWisely</div></div>';
+  }
+  return '<div class="sw-thermal'+(st.paper_width===58?' w58':'')+'">'+
+    (res.duplicate?'<div class="dup">DUPLICATE</div>':'')+head+
+    '<div class="rule"></div><table><thead><tr><th>Item</th>'+
+    '<th class="r">Qty</th>'+(kind==='bill'
+      ?'<th class="r">Rate</th><th class="r">Total</th>':'')+
+    '</tr></thead><tbody>'+rows+'</tbody></table>'+totals+'</div>';
+}
+async function directPrint(kind,orderId,opts){
+  opts=opts||{};
+  var cfg=await loadCfg();
+  var mode=cfg.printer_mode||'browser';
+  var res=null;
+  try{
+    res=await printPayload(kind,orderId,opts);
+    cfg=res.printer||cfg;mode=cfg.printer_mode||mode;
+    if(mode==='usb'){
+      await usbSend(b64bytes(res.escpos_b64),res.copies||1);
+      toast72('🖨 Printed directly'+(res.duplicate?' (DUPLICATE)':'')+
+        ' — no printer page');
+      return res;
+    }
+    /* kiosk/browser: silent iframe attempt. In kiosk-printing Chrome this
+       prints with no dialog; in normal Chrome the dialog is the fallback. */
+    var html=opts.html;
+    if(!html&&window.__swPos&&window.__swPos._print){
+      var p=window.__swPos._print;
+      /* core kotHtml/billHtml are closure-private; preview DOM is the source */
+      var modalEl=document.querySelector('.sw-thermal');
+      if(modalEl)html=modalEl.outerHTML;
+    }
+    if(!html)html=buildSlipHtml72(kind,res);
+    for(var c=0;c<(res.copies||1);c++)
+      await iframePrint(kind,html,cfg.printer_paper_width);
+    if(mode==='browser')setupPromptOnce(mode);
+    toast72(mode==='kiosk'?'🖨 Sent to default printer (kiosk mode)'
+      :'🖨 Print sent — Chrome dialog is the fallback until Direct USB '+
+       'or kiosk setup is done');
+    return res;
+  }catch(e){
+    if(mode==='usb'&&res&&res.escpos_b64){
+      toast72(e.message,true);
+      setupPromptOnce('usb');
+      if(opts.html){
+        await iframePrint(kind,opts.html,(CFG||{}).printer_paper_width);
+        toast72('Fallback print opened. Reconnect USB printer for '+
+          'one-click direct printing.');
+        return res;
+      }
+      throw e;
+    }
+    toast72(e.message,true);
+    throw e;
+  }
+}
+async function printHtmlDirect(title,html,copies){
+  var cfg=await loadCfg();
+  var mode=cfg.printer_mode||'browser';
+  if(mode==='usb'){
+    /* generic HTML slips (cancel/Z/opening) go through payload kinds when
+       known; unknown HTML falls back to iframe so nothing is lost */
+    var kind=/cancel/i.test(title)?'cancel':
+      /closing/i.test(title)?'report_closing':
+      /opening/i.test(title)?'report_opening':null;
+    var oid=window.__sw43Slip&&window.__sw43Slip.order_id;
+    if(kind&&(kind.indexOf('report')===0||oid)){
+      try{return await directPrint(kind,oid,{html:html,copies:copies,
+        markPrint:false});}catch(_){}
+    }
+  }
+  for(var c=0;c<(copies||1);c++)
+    await iframePrint(title,html,cfg.printer_paper_width);
+  if(mode==='browser')setupPromptOnce(mode);
+  return true;
+}
+/* ---------- PDF fetch / share / download ---------- */
+async function fetchPdf(url){
+  var r=await fetch(url,{headers:{'Authorization':'Bearer '+token72(),
+    'X-Admin-Password':localStorage.getItem('sw_pw')||''}});
+  if(!r.ok){
+    var j=await r.json().catch(function(){return{};});
+    throw new Error(j.error||('PDF failed ('+r.status+')'));
+  }
+  var blob=await r.blob();
+  var cd=r.headers.get('Content-Disposition')||'';
+  var m=/filename="([^"]+)"/.exec(cd);
+  return {blob:blob,filename:m?m[1]:'ServeWisely.pdf'};
+}
+function downloadPdf(blob,filename){
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);a.download=filename;
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(function(){URL.revokeObjectURL(a.href);},4000);
+}
+async function shareOrDownloadPdf(url,fallbackName,caption,waLink){
+  var got=await fetchPdf(url);
+  var filename=got.filename||fallbackName;
+  var file=null;
+  try{file=new File([got.blob],filename,{type:'application/pdf'});}catch(_){}
+  if(file&&navigator.canShare&&navigator.canShare({files:[file]})&&
+     navigator.share){
+    try{
+      await navigator.share({files:[file],title:filename,text:caption||''});
+      toast72('📄 PDF shared — choose WhatsApp and the contact');
+      return {shared:true,filename:filename};
+    }catch(e){
+      if(e&&e.name==='AbortError')return {shared:false,cancelled:true};
+    }
+  }
+  downloadPdf(got.blob,filename);
+  if(waLink){
+    window.open(waLink,'_blank','noopener');
+    toast72('📄 PDF downloaded and WhatsApp opened — attach the PDF '+
+      'file in the chat (wa.me cannot attach files by itself)');
+  }else{
+    toast72('📄 PDF downloaded: '+filename);
+  }
+  return {downloaded:true,filename:filename};
+}
+async function waReceiptPdf(orderId,phoneHint){
+  try{
+    var phone=phoneHint;
+    if(!phone){
+      phone=window.__swPrompt
+        ?await __swPrompt('Customer WhatsApp number (with country code):','+971')
+        :prompt('Customer WhatsApp number (with country code):','+971');
+    }
+    if(!phone)return;
+    var r=await posAct72({action:'pdf_whatsapp_send',kind:'bill',
+      order_id:orderId,phone:phone});
+    var res=r.result||r;
+    if(res.api_sent){toast72('📄 Bill PDF sent on WhatsApp ✅');return res;}
+    await shareOrDownloadPdf(res.pdf_url,res.pdf_filename,res.caption,
+      res.wa_link);
+    return res;
+  }catch(e){toast72(e.message,true);}
+}
+async function waReportPdf(kind,role){
+  try{
+    var data={action:'pdf_whatsapp_send',kind:'report',report_kind:kind};
+    if(role)data.role=role;
+    var r=await posAct72(data);
+    var res=r.result||r;
+    var recips=res.recipients||[];
+    var sent=recips.filter(function(x){return x.api_sent;});
+    if(sent.length&&sent.length===recips.filter(function(x){
+      return x.phone;}).length){
+      toast72('📄 '+kind+' report PDF sent on WhatsApp ✅');return res;
+    }
+    var target=recips.filter(function(x){return x.phone;})[0]||recips[0]||{};
+    if(!target.phone&&role){
+      toast72('Add the '+role+' WhatsApp number in Advanced POS first. '+
+        'Downloading the PDF instead.',true);
+    }
+    await shareOrDownloadPdf(res.pdf_url||target.pdf_url,
+      res.pdf_filename,target.caption,target.wa_link);
+    return res;
+  }catch(e){toast72(e.message,true);}
+}
+async function downloadBillPdf(orderId){
+  try{var got=await fetchPdf('/portal/api/pos/pdf/bill?order_id='+orderId);
+    downloadPdf(got.blob,got.filename);toast72('📄 Bill PDF downloaded');}
+  catch(e){toast72(e.message,true);}
+}
+async function downloadReportPdf(kind){
+  try{var got=await fetchPdf('/portal/api/pos/pdf/report?kind='+kind);
+    downloadPdf(got.blob,got.filename);toast72('📄 Report PDF downloaded');}
+  catch(e){toast72(e.message,true);}
+}
+/* ---------- setup card ---------- */
+function cardHtml(cfg){
+  cfg=cfg||{};
+  var mode=cfg.printer_mode||'browser';
+  function sel(v,label){return '<option value="'+v+'"'+
+    (mode===v?' selected':'')+'>'+label+'</option>';}
+  function chk(id,label,on){return '<label><input type="checkbox" id="'+id+'"'+
+    (on?' checked':'')+'> '+label+'</label>';}
+  return '<h4>🖨 Direct printing setup (one time)</h4>'+
+  '<p class="sw72-note">After setup, KOT / bill / reprint prints in '+
+  '<b>one click with no printer-selection page</b>. '+
+  '<b>Direct USB thermal</b> is best for a USB receipt printer '+
+  '(Chrome/Edge desktop, select once — Chrome remembers permission). '+
+  '<b>Chrome silent kiosk</b> prints to the computer default printer '+
+  'with no dialog. <b>Browser dialog</b> is the fallback: a normal web '+
+  'page cannot silently print without one of these two setups.</p>'+
+  '<div class="sw72-grid">'+
+  '<div><label>Printing mode</label><select id="sw72Mode">'+
+  sel('usb','Direct USB thermal (no dialog)')+
+  sel('kiosk','Chrome silent kiosk (default printer)')+
+  sel('browser','Browser dialog (fallback)')+'</select></div>'+
+  '<div><label>Paper width</label><select id="sw72Paper">'+
+  '<option value="80"'+(cfg.printer_paper_width!==58?' selected':'')+
+  '>80mm</option><option value="58"'+
+  (cfg.printer_paper_width===58?' selected':'')+'>58mm</option></select></div>'+
+  '<div><label>KOT copies</label><input id="sw72KotCopies" type="number" '+
+  'min="1" max="5" value="'+(cfg.kot_copies||1)+'"></div>'+
+  '<div><label>Bill copies</label><input id="sw72BillCopies" type="number" '+
+  'min="1" max="5" value="'+(cfg.bill_copies||1)+'"></div>'+
+  '<div><label>Cancel copies</label><input id="sw72CancelCopies" type="number" '+
+  'min="1" max="5" value="'+(cfg.cancel_copies||1)+'"></div>'+
+  '<div><label>Selected USB printer</label><input id="sw72PrinterName" '+
+  'readonly value="'+E(cfg.printer_name||'Not selected yet')+'"></div>'+
+  '</div>'+
+  '<div class="sw72-checks">'+
+  chk('sw72KotAuto','Auto-print KOT on save',cfg.kot_auto_print)+
+  chk('sw72BillAuto','Auto-print bill on settle',cfg.bill_auto_print)+
+  chk('sw72CancelAuto','Auto-print cancelled bill',
+      cfg.cancel_auto_print!==false)+
+  chk('sw72Arabic','Arabic on direct USB print',cfg.printer_arabic!==false)+
+  chk('sw72Cut','Auto-cut paper',cfg.printer_cut!==false)+
+  '</div>'+
+  '<div class="row" style="gap:8px;flex-wrap:wrap">'+
+  '<button type="button" class="btn" onclick="__sw72.selectUsb()">'+
+  '🔌 Select USB printer once</button>'+
+  '<button type="button" class="btn ghost" onclick="__sw72.testPrint()">'+
+  '🧪 Test print</button>'+
+  '<button type="button" class="btn" onclick="__sw72.saveSetup()">'+
+  'Save printing setup</button>'+
+  '<button type="button" class="btn ghost" '+
+  'onclick="__sw72.downloadReportPdf(\'closing\')">📄 Closing PDF</button>'+
+  '<button type="button" class="btn ghost" '+
+  'onclick="__sw72.downloadReportPdf(\'opening\')">📄 Opening PDF</button>'+
+  '</div>'+
+  '<p class="sw72-note" id="sw72Status">Status: '+
+  (mode==='usb'
+    ?(cfg.printer_name?'USB printer saved: '+E(cfg.printer_name)
+      :'USB mode chosen — tap Select USB printer once.')
+    :mode==='kiosk'?'Kiosk mode: start Chrome with --kiosk-printing and '+
+      'set the thermal printer as computer default.'
+    :'Browser dialog fallback until USB or kiosk setup is saved.')+'</p>'+
+  '<p class="sw72-note"><b>Chrome silent kiosk (Windows):</b> set the '+
+  'thermal printer as Windows default, paper 80mm roll, then make a '+
+  'Chrome shortcut with target ending:</p>'+
+  '<div class="sw72-code">chrome.exe --kiosk-printing '+
+  '--app=https://servewisely.onrender.com/portal</div>'+
+  '<p class="sw72-note"><b>macOS:</b></p>'+
+  '<div class="sw72-code">open -a "Google Chrome" --args '+
+  '--kiosk-printing --app=https://servewisely.onrender.com/portal</div>'+
+  '<p class="sw72-note">Arabic: Browser/Kiosk and PDF keep the designed '+
+  'layout. Direct USB sends Arabic as UTF-8 text — most ESC/POS printers '+
+  'accept it; if yours prints garbled Arabic, untick Arabic above or use '+
+  'Kiosk mode. WhatsApp bills/reports are PDF documents, never text-only.</p>';
+}
+async function injectCard(){
+  if(IS_ADMIN)return;
+  if($('sw72PrinterCard'))return;
+  var host=null;
+  var rp=$('rpRecips');
+  if(rp)host=rp.closest('.card');
+  if(!host){
+    var heads=document.querySelectorAll('.card h3,.card h4');
+    for(var i=0;i<heads.length;i++){
+      if(/WhatsApp reports|Advanced POS|Bill & KOT print/i.test(
+          heads[i].textContent||'')){
+        host=heads[i].closest('.card');break;
+      }
+    }
+  }
+  if(!host)return;
+  var cfg=await loadCfg();
+  if($('sw72PrinterCard'))return;
+  var div=document.createElement('div');
+  div.className='sw72-card';div.id='sw72PrinterCard';
+  div.innerHTML=cardHtml(cfg);
+  host.appendChild(div);
+}
+async function saveSetup(extra){
+  var data={action:'printer_settings_save',
+    printer_mode:($('sw72Mode')||{}).value||(CFG||{}).printer_mode||'browser',
+    printer_paper_width:parseInt(($('sw72Paper')||{}).value,10)||80,
+    kot_copies:parseInt(($('sw72KotCopies')||{}).value,10)||1,
+    bill_copies:parseInt(($('sw72BillCopies')||{}).value,10)||1,
+    cancel_copies:parseInt(($('sw72CancelCopies')||{}).value,10)||1,
+    kot_auto_print:!!($('sw72KotAuto')&&$('sw72KotAuto').checked),
+    bill_auto_print:!!($('sw72BillAuto')&&$('sw72BillAuto').checked),
+    cancel_auto_print:!!($('sw72CancelAuto')&&$('sw72CancelAuto').checked),
+    printer_arabic:!!($('sw72Arabic')&&$('sw72Arabic').checked),
+    printer_cut:!!($('sw72Cut')&&$('sw72Cut').checked),
+    printer_setup_done:true};
+  if(CFG){
+    data.printer_name=CFG.printer_name||'';
+    data.printer_vendor_id=CFG.printer_vendor_id||0;
+    data.printer_product_id=CFG.printer_product_id||0;
+  }
+  Object.assign(data,extra||{});
+  var r=await posAct72(data);
+  var cfg=(r.result&&r.result.printer)||r.printer;
+  if(cfg)cacheCfg(cfg);
+  try{localStorage.removeItem('sw72_setup_prompted');}catch(_){}
+  toast72('🖨 Printing setup saved — KOT/bill now one-click');
+  var card=$('sw72PrinterCard');
+  if(card&&cfg)card.innerHTML=cardHtml(cfg);
+  return cfg;
+}
+async function selectUsb(){
+  try{
+    var dev=await usbSelect();
+    var nameEl=$('sw72PrinterName');
+    if(nameEl)nameEl.value=dev.productName||'USB thermal printer';
+    var modeEl=$('sw72Mode');if(modeEl)modeEl.value='usb';
+    await saveSetup({printer_mode:'usb',
+      printer_name:dev.productName||'USB thermal printer',
+      printer_vendor_id:dev.vendorId,printer_product_id:dev.productId});
+    toast72('🔌 USB printer connected and remembered: '+
+      (dev.productName||'thermal printer'));
+  }catch(e){toast72(e.message,true);}
+}
+async function testPrint(){
+  try{
+    var cfg=await loadCfg();
+    if((cfg.printer_mode||'browser')==='usb'&&!usbDevice)
+      await usbRemembered();
+    var r=await posAct72({action:'printer_test_payload'});
+    var res=r.result||r;
+    if((cfg.printer_mode||'browser')==='usb'){
+      await usbSend(b64bytes(res.escpos_b64),1);
+      toast72('🧪 Test printed directly — setup ready');
+    }else{
+      await iframePrint('ServeWisely test',
+        '<div class="sw-thermal"><div class="c b" style="font-size:19px">'+
+        'ServeWisely</div><div class="c b">Printer test</div>'+
+        '<div class="c">KOT and bills will print from here.</div></div>',
+        cfg.printer_paper_width);
+      setupPromptOnce(cfg.printer_mode);
+    }
+  }catch(e){toast72(e.message,true);}
+}
+/* ---------- hook existing print / WhatsApp entry points ---------- */
+function hookPos(){
+  var P=window.__swPos;
+  if(P&&!P.__sw72){
+    P.__sw72=true;
+    var origReceipt=P.receipt,origKotById=P.kotById;
+    P.doPrint=async function(){
+      var p=P._print;if(!p)return;
+      var modalEl=document.querySelector('.sw-thermal');
+      var html=modalEl?modalEl.outerHTML:null;
+      var oid=p.order&&p.order.id;
+      if(oid){
+        try{await directPrint(p.kind,oid,{html:html});return;}
+        catch(_){/* fall through to preview print */}
+      }
+      if(html)await printHtmlDirect(p.kind==='kot'?'KOT':'Bill',html,1);
+    };
+    /* one click from boards/history: direct print, no preview page.
+       Preview remains available by opening the order first. */
+    P.kotById=async function(id){
+      try{await directPrint('kot',id,{});}
+      catch(_){if(origKotById)return origKotById.call(P,id);}
+    };
+    P.receipt=async function(id){
+      /* Preview modal; its Print button is one-click direct (doPrint).
+         Settle auto-print is handled by the action-response hook, so
+         this never double-prints. */
+      if(origReceipt)return origReceipt.call(P,id);
+    };
+    P.waReceiptId=function(id){return waReceiptPdf(id);};
+  }
+  var A=window.__sw42;
+  if(A&&!A.__sw72){
+    A.__sw72=true;
+    A.sendReport=async function(kind){
+      var role='manager';
+      if(window.__swPrompt){
+        role=await __swPrompt(
+          'Send '+kind+' report PDF to manager or owner? Type: manager / owner',
+          'manager');
+        if(!role)return;
+        role=/owner/i.test(role)?'owner':'manager';
+      }
+      return waReportPdf(kind,role);
+    };
+  }
+  var Z=window.__sw43;
+  if(Z&&!Z.__sw72){
+    Z.__sw72=true;
+    Z.printZ=function(){return directPrint('report_closing',null,
+      {markPrint:false,html:(window.__sw43Z||{}).html});};
+    Z.printOpening=function(){return directPrint('report_opening',null,
+      {markPrint:false,html:(window.__sw43Opening||{}).html});};
+    Z.printSlip=function(){
+      var s=window.__sw43Slip||{};
+      return directPrint('cancel',s.order_id,
+        {markPrint:false,html:s.html,copies:s.copies||1});};
+    Z.sendZ=function(){return waReportPdf('closing','manager');};
+    Z.sendOpening=function(){return waReportPdf('opening','manager');};
+  }
+}
+/* auto-print on save/settle/cancel via action responses */
+var origFetch72=window.fetch.bind(window);
+window.fetch=async function(input,opts){
+  var res=await origFetch72(input,opts);
+  try{
+    var url=typeof input==='string'?input:(input&&input.url)||'';
+    if(/\/pos\/action/.test(url)&&opts&&opts.body&&res.ok){
+      var data={};try{data=JSON.parse(opts.body);}catch(_){}
+      var act=data.action||'';
+      if(['order_create','order_update','order_pay','order_settle',
+          'order_cancel'].indexOf(act)>=0){
+        res.clone().json().then(async function(j){
+          var order=j.order||(j.result&&j.result.order)||{};
+          var oid=order.id||data.order_id;
+          if(!oid)return;
+          var cfg=CFG||await loadCfg();
+          if(act==='order_cancel'){
+            /* existing cancel-slip flow auto-prints via printHtml43,
+               which v72 routes to direct/kiosk printing (no double) */
+          }else if(act==='order_pay'||act==='order_settle'){
+            if(cfg.bill_auto_print&&order.status==='completed')
+              await directPrint('bill',oid,{}).catch(function(){});
+          }else if(cfg.kot_auto_print){
+            await directPrint('kot',oid,{}).catch(function(){});
+          }
+        }).catch(function(){});
+      }
+    }
+    if(/\/pos\/state/.test(url)&&res.ok){
+      res.clone().json().then(function(j){
+        var c=j.printer||((j.advanced||{}).settings42);
+        if(c)cacheCfg(c);
+      }).catch(function(){});
+    }
+  }catch(_){}
+  return res;
+};
+/* rename WhatsApp buttons to PDF + add download buttons in modals */
+function polishButtons(){
+  document.querySelectorAll('button').forEach(function(b){
+    var t=b.textContent||'';
+    if(/WhatsApp receipt/.test(t)&&!/PDF/.test(t))
+      b.textContent=t.replace('WhatsApp receipt','WhatsApp PDF receipt');
+    if(/WhatsApp closing report/.test(t)&&!/PDF/.test(t))
+      b.textContent=t.replace('WhatsApp closing report',
+        'WhatsApp closing report PDF');
+    if(/WhatsApp opening report/.test(t)&&!/PDF/.test(t))
+      b.textContent=t.replace('WhatsApp opening report',
+        'WhatsApp opening report PDF');
+    if(/WhatsApp summary/.test(t)&&!/PDF/.test(t))
+      b.textContent=t.replace('WhatsApp summary','WhatsApp report PDF');
+  });
+  var modalEl=document.querySelector('.sw-thermal');
+  if(modalEl&&!document.getElementById('sw72PdfBtn')){
+    var row=modalEl.parentElement&&
+      modalEl.parentElement.querySelector('.row');
+    var P=window.__swPos;
+    if(row&&P&&P._print&&P._print.order&&P._print.order.id&&
+       P._print.kind==='bill'){
+      var btn=document.createElement('button');
+      btn.type='button';btn.className='btn ghost';btn.id='sw72PdfBtn';
+      btn.textContent='📄 Download bill PDF';
+      btn.onclick=function(){downloadBillPdf(P._print.order.id);};
+      row.appendChild(btn);
+    }
+  }
+}
+function tick72(){hookPos();injectCard();polishButtons();}
+tick72();
+setInterval(tick72,1500);
+try{new MutationObserver(function(){
+  hookPos();polishButtons();
+}).observe(document.body,{childList:true,subtree:true});}catch(_){}
+window.__sw72={version:'72.0',directPrint:directPrint,
+  printHtmlDirect:printHtmlDirect,waReceiptPdf:waReceiptPdf,
+  waReportPdf:waReportPdf,downloadBillPdf:downloadBillPdf,
+  downloadReportPdf:downloadReportPdf,selectUsb:selectUsb,
+  testPrint:testPrint,saveSetup:saveSetup,loadCfg:loadCfg,
+  usbSend:usbSend,_cfg:function(){return CFG;}};
+})();
+</script>
+"""
+# Route legacy WhatsApp/print helpers to v72 PDF/direct flows.
+for _old, _new in (
+    ("async function waReport(kind,role){",
+     "async function waReport(kind,role){"
+     "return window.__sw72.waReportPdf(kind,role);}"
+     "async function waReportOld49(kind,role){"),
+    ("async function waReceipt(orderId,phoneHint){",
+     "async function waReceipt(orderId,phoneHint){"
+     "return window.__sw72.waReceiptPdf(orderId,phoneHint);}"
+     "async function waReceiptOld49(orderId,phoneHint){"),
+    ("function printHtml43(title,html,copies){",
+     "function printHtml43(title,html,copies){"
+     "return window.__sw72.printHtmlDirect(title,html,copies);}"
+     "function printHtml43Old(title,html,copies){"),
+):
+    ADMIN_HTML = ADMIN_HTML.replace(_old, _new)
+    PORTAL_HTML = PORTAL_HTML.replace(_old, _new)
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V72_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V72_OVERLAY + "</body>"
+APP_VERSION = "72.0"
+
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -33145,7 +34876,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V71_OVERLAY + "</body>"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "71.0"
+APP_VERSION = "72.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
