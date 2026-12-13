@@ -4578,7 +4578,12 @@ async function loadAll(manual){
         if(g&&convs.some(c=>c.business_id===g.bid&&c.guest_number===g.guest)&&view==='conversations')
           openThread(g.bid,g.guest);}catch(_){}}
     if(manual)toast('Dashboard refreshed');
-  }catch(e){if(e.message==='unauthorized'){logout();}else toast('Could not load: '+e.message,true);}
+  }catch(e){if(e.message==='unauthorized'){logout();}
+    else{toast('Could not load: '+e.message,true);
+      if(view==='overview'&&!stats)setHtml($('view-overview'),
+        '<div class="card empty"><div class="big">⚠️</div>'+
+        'Could not load overview: '+esc(e.message)+
+        '<br><br><button type="button" class="btn" onclick="loadAll(true)">↻ Retry</button></div>');}}
 }
 function delta(today,yday,invert){
   if(!yday)return'<span class="delta">vs yesterday —</span>';
@@ -6679,7 +6684,12 @@ async function loadAll(){
     if(!window._restoredGuest){window._restoredGuest=true;
       const g=localStorage.getItem('sw_portal_guest');
       if(g&&page==='inbox'&&convs.some(c=>c.guest_number===g))openGuest(g);}
-  }catch(e){if(TOKEN)toast(e.message,true);}
+  }catch(e){if(TOKEN){toast(e.message,true);
+    if(page==='overview'&&!stats){var _h=$('page');
+      if(_h){delete _h.dataset.htmlSig;
+        _h.innerHTML='<div class="card empty"><div class="big">⚠️</div>'+
+          'Could not load overview: '+esc(e.message)+
+          '<br><br><button type="button" class="btn" onclick="loadAll()">↻ Retry</button></div>';}}}}
 }
 function show(p){
   if(!TITLES[p])p='overview';
@@ -18214,7 +18224,8 @@ async function load(force){
   var h=host();if(!h)return;
   /* v44: paint cached POS instantly, refresh in background if stale */
   if(IS_ADMIN&&ADMIN)renderAdmin();
-  if(!IS_ADMIN&&S)render();
+  if(!IS_ADMIN&&S&&!window.__sw49Backend&&
+     (!window.__sw59Page||window.__sw59Page==='pos'))render();
   if(!force&&Date.now()-LOAD_AT<8000&&(S||ADMIN))return;
   var seq=++LOAD_SEQ;
   try{
@@ -18264,6 +18275,13 @@ function tabsHtml(){
   }).join('')+'</div>';
 }
 function render(){
+  /* v59 single render owner: Reception never paints over another page.
+     Internal render() calls bypassed the __swPos._render wrapper, and
+     showBackend never updated core `page`, so the self-heal interval
+     repainted Reception over Backend -> blink. Guard at the source. */
+  if(!IS_ADMIN&&(window.__sw49Backend||window.__sw59Page==='posbackend'||
+     document.querySelector('[data-backend-tab]')))return;
+  if(!IS_ADMIN&&window.__sw59Page&&window.__sw59Page!=='pos')return;
   var h=host();if(!h||!S)return;
   if(!S.allowed){
     h.innerHTML='<div class="card sw-pos-lock"><div class="big">🧾🔒</div>'+
@@ -19777,6 +19795,7 @@ window.__swPos={
 try{
   var _show38=show;
   show=function(p){
+    window.__sw59Page=p;if(p!=='posbackend')window.__sw49Backend=false;
     var r=_show38(p);
     ensureNav();
     if(p==='pos'){
@@ -19794,7 +19813,7 @@ setInterval(function(){
   ensureNav();
   try{
     var cur=IS_ADMIN?((typeof view!=='undefined')?view:''):((typeof page!=='undefined')?page:'');
-    if(cur==='pos'&&!$('swPosModal')&&!document.hidden){
+    if(cur==='pos'&&!window.__sw49Backend&&window.__sw59Page!=='posbackend'&&!$('swPosModal')&&!document.hidden){
       var h=host();
       if(h&&!h.querySelector('#sw44Tabs')&&!IS_ADMIN&&S)render();
       if(h&&IS_ADMIN&&!h.querySelector('.card'))load();
@@ -23402,7 +23421,13 @@ async function loadState(force){
   if(window.__swPos&&__swPos._setState&&ST&&ST.allowed)__swPos._setState(ST);
   return ST;
 }
-function host(){return document.getElementById('sw49BackendBody')||document.getElementById('sw44Body')||(IS_ADMIN?$('posPage'):$('page'));}
+function host(){
+  /* v59: Backend content only ever paints into the Backend body;
+     Reception content only into its own body. No cross-painting. */
+  var bb=document.getElementById('sw49BackendBody');
+  if(window.__sw49Backend||window.__sw59Page==='posbackend')return bb;
+  return document.getElementById('sw44Body')||(IS_ADMIN?$('posPage'):$('page'));
+}
 function tabs(active){return ''; /* v44: single fixed main tab bar owns navigation */
   if(false){
   return '<div class="sw-pos-tabs">'+
@@ -23462,6 +23487,8 @@ async function fetchReports(from,to){
   REP=r;try{renderReports();}catch(e){reportError54(e);}
 }
 function renderReports(){
+  if(window.__sw49Backend&&window.__sw54BackendTab&&
+     window.__sw54BackendTab!=='reportcenter')return;
   if(!window.__sw49Backend&&!IS_ADMIN&&window.__sw44&&__sw44.current()!=='reportcenter')return;
   var h=host();if(!h)return;
   if(!REP){h.innerHTML=tabs('reports')+'<div class="card empty">Loading report center…</div>';return;}
@@ -23551,6 +23578,9 @@ function renderReports(){
         var x=REP.comparison[k];return {key:k,orders:x.current,sales_fmt:(x.pct>=0?'+':'')+x.pct+'%'};}),
         function(r){return [r.key,'current '+r.orders,r.sales_fmt];});
   }
+  var _sig59=head.length+':'+body.length+':'+RTAB+':'+(REP.from||'')+(REP.to||'');
+  if(h.dataset.sw59Sig===_sig59&&h.innerHTML)return;
+  h.dataset.sw59Sig=_sig59;
   h.innerHTML=head+body;
 }
 function renderKds(){
@@ -23590,6 +23620,8 @@ function opts(rows,value,label){
     return '<option value="'+E(value(r))+'">'+E(label(r))+'</option>';}).join('');
 }
 function renderOps(){
+  if(window.__sw49Backend&&window.__sw54BackendTab&&
+     window.__sw54BackendTab!=='advanced')return;
   if(!window.__sw49Backend&&!IS_ADMIN&&window.__sw44&&__sw44.current()!=='advanced')return;
   var h=host();if(!h||!ST)return;
   var adv=ST.advanced||{},cfg=adv.settings42||{};
@@ -24628,6 +24660,10 @@ function focusRestore(snap){
   try{el.setSelectionRange(snap.start,snap.end);}catch(_){}
 }
 function patch(st){
+  if(window.__sw49Backend||window.__sw59Page==='posbackend'){
+    if(window.__swPos&&__swPos._setState)__swPos._setState(st);
+    return; /* v59: state fresh, Backend screen untouched */
+  }
   var tab=window.__sw44?__sw44.current():'overview';
   if(window.__swPos&&__swPos._setState)__swPos._setState(st);
   var modalOpen=!!document.querySelector('.sw-pos-modal,.sw43-modal');
@@ -24693,7 +24729,7 @@ window.__sw45={
 };
 /* poll fallback (single interval): <=5s even if SSE drops */
 setInterval(function(){
-  if(IS_ADMIN||document.hidden||!$('sw44Tabs'))return;
+  if(IS_ADMIN||document.hidden||window.__sw49Backend||!$('sw44Tabs'))return;
   sync(false);
 },5000);
 document.addEventListener('visibilitychange',function(){
@@ -25383,7 +25419,7 @@ def pos_action(bid, actor, data):
     return code, obj
 
 
-V49_OVERLAY = '<style>\n/* ===== v49 POS Backend + understandable reports/advanced ===== */\n.sw49-tabs{display:flex;gap:8px;overflow-x:auto;padding:4px 0 12px;flex-wrap:nowrap;overscroll-behavior-x:contain}\n.sw49-tabs button{flex:none;border:1px solid var(--line,#24344f);background:#0f1a2e;color:var(--text,#e8eefc);border-radius:999px;padding:11px 18px;font-weight:800;min-height:46px;cursor:pointer;white-space:nowrap}\n.sw49-tabs button.active{background:#14d3a2;color:#04241a;border-color:#14d3a2}\n.sw49-sum{border:1px solid #1f4d3a;background:linear-gradient(135deg,rgba(20,211,162,.12),rgba(56,189,248,.06));border-radius:16px;padding:16px;margin:0 0 14px}\n.sw49-sum h3{margin:0 0 8px}.sw49-sum p{margin:5px 0;line-height:1.65;color:var(--text,#e8eefc)}\n.sw49-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(170px,100%),1fr));gap:10px;margin:12px 0}\n.sw49-card{border:1px solid var(--line,#24344f);background:#0f1a2e;border-radius:14px;padding:13px;min-width:0}\n.sw49-card small{display:block;color:var(--muted,#93a4c4);font-weight:700;margin-bottom:5px}\n.sw49-card b{font-size:20px;overflow-wrap:anywhere}\n.sw49-card span{display:block;color:var(--muted,#93a4c4);font-size:12.5px;margin-top:4px;line-height:1.45}\n.sw49-secnav{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 12px}\n.sw49-secnav button{border:1px solid var(--line,#24344f);background:#0b1424;color:#cfe3ff;border-radius:999px;padding:8px 13px;font-weight:700;cursor:pointer;min-height:40px}\n.sw49-explain{color:var(--muted,#93a4c4);line-height:1.55;margin:4px 0 12px;font-size:13.5px}\n.sw49-collapse{float:right}\n.sw49-wa{border:1px solid #14532d;background:rgba(37,211,102,.07);border-radius:14px;padding:13px;margin:12px 0}\n.sw49-wa .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:9px}\n.sw49-range-active{background:#14d3a2!important;color:#04241a!important;border-color:#14d3a2!important}\n@media(max-width:820px){.sw49-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}\n@media(max-width:420px){.sw49-cards{grid-template-columns:minmax(0,1fr)}}\n</style>\n<script>\n/* ===== ServeWisely v49: cash shortage popup, Chrome password-prompt fix,\n   WhatsApp report/receipt deep links, POS Backend page, clear reports ===== */\n(function(){\n"use strict";\nvar IS_ADMIN=!!document.querySelector(\'nav button[data-view]\');\nfunction $(id){return document.getElementById(id);}\nfunction E(s){return String(s==null?\'\':s).replace(/[&<>"]/g,function(c){\n  return {\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\'}[c];});}\nfunction money(f){return \'AED \'+(Number(f||0)/100).toFixed(2);}\nfunction toast49(m,err){if(window.toast)toast(m,err);else alert(m);}\nvar BACKEND_TAB=\'reportcenter\';\n\n/* ---------- 2. Chrome "Update password?" fix ----------\n   Root cause: the hidden login username+password pair stayed filled in the\n   DOM while SPA actions changed many inputs, so Chrome\'s password manager\n   heuristically offered to update the saved password. Fix: clear login\n   password once inside the app, autocomplete=off everywhere except real\n   login/change-password, buttons type=button, no form submits. */\nvar PW_OK={pw:1,li_pass:1,cp_cur:1,cp_new:1,cp_new2:1};\nfunction hardenForms(root){\n  try{\n    (root||document).querySelectorAll(\'form\').forEach(function(f){\n      f.setAttribute(\'autocomplete\',\'off\');\n      if(!f.dataset.sw49){f.dataset.sw49=\'1\';\n        f.addEventListener(\'submit\',function(e){e.preventDefault();});}\n    });\n    (root||document).querySelectorAll(\'button:not([type])\').forEach(function(b){\n      b.type=\'button\';});\n    (root||document).querySelectorAll(\'input,select,textarea\').forEach(function(inp){\n      var id=inp.id||\'\';\n      if(inp.type===\'password\'&&PW_OK[id]){\n        inp.setAttribute(\'autocomplete\',id.indexOf(\'cp_new\')===0?\'new-password\':\'current-password\');\n        return;\n      }\n      if(inp.type===\'password\'){inp.type=\'text\';inp.setAttribute(\'autocomplete\',\'new-password\');return;}\n      if(id===\'cl_user\')inp.setAttribute(\'autocomplete\',\'username\');\n      else if(id===\'cl_pass\')inp.setAttribute(\'autocomplete\',\'new-password\');\n      else if(!inp.getAttribute(\'autocomplete\'))inp.setAttribute(\'autocomplete\',\'off\');\n      if(/user|login/i.test(id)&&id!==\'li_user\'&&id!==\'cl_user\')\n        inp.setAttribute(\'autocomplete\',\'off\');\n    });\n    /* inside the app: login password must not sit filled in hidden DOM */\n    var shell=$(\'shell\'),login=$(\'login\');\n    var inside=IS_ADMIN?!!document.querySelector(\'nav button[data-view]\')\n      :(shell&&!shell.classList.contains(\'hidden\'));\n    if(inside){[\'pw\',\'li_pass\'].forEach(function(id){\n      var e=$(id);if(e&&e.value)e.value=\'\';});}\n  }catch(_){}\n}\n\n/* ---------- fetch wrapper: cash variance popup + report capture ---------- */\nvar origFetch=window.fetch.bind(window);\nwindow.__sw49Reports={};\nfunction cashPopup(d){\n  var v=d.variance_fils||0,short=v<0;\n  var msg=(short?\'⚠️ Cash shortage \'+money(-v):\'⚠️ Cash excess \'+money(v))+\n    \'\\n\\nExpected cash: \'+money(d.expected_cash_fils)+\n    \'\\nCounted cash: \'+money(d.counted_cash_fils)+\n    \'\\nDifference: \'+(v<0?\'−\':\'+\')+money(Math.abs(v))+\n    \'\\n\\n\'+(short?\'The drawer has \'+money(-v)+\' LESS than expected.\':\n      \'The drawer has \'+money(v)+\' MORE than expected.\')+\n    \'\\nClose anyway? A comment will be asked next.\';\n  if(!confirm(msg))return null;\n  var comment=prompt(\'Comment for \'+(short?\'shortage\':\'excess\')+\' of \'+\n    money(Math.abs(v))+\' (required):\',\'\')||\'\';\n  if(!comment.trim()){toast49(\'Comment is required to close with a cash difference\',true);return null;}\n  return comment.trim();\n}\nif(origFetch)window.fetch=async function(input,opts){\n  opts=opts||{};\n  var url=typeof input===\'string\'?input:(input&&input.url)||\'\';\n  var res=await origFetch(input,opts);\n  try{\n    if(/\\/pos\\/(advanced-)?reports/.test(url)&&res.ok){\n      res.clone().json().then(function(j){\n        window.__sw49Reports[url.indexOf(\'advanced\')>=0?\'advanced\':\'simple\']=j;\n        setTimeout(injectSummary,60);\n      }).catch(function(){});\n    }\n    if(res.status===409&&/\\/pos\\/action/.test(url)&&opts.body){\n      var data={};try{data=JSON.parse(opts.body);}catch(_){}\n      if((data.action===\'day_close\'||data.action===\'shift_close\')&&\n         !data.cash_variance_confirmed){\n        var d=await res.clone().json().catch(function(){return{};});\n        if(d.code===\'cash_variance\'){\n          var comment=cashPopup(d);\n          if(comment==null)return res; /* user cancelled: original 409 surfaces */\n          data.cash_variance_confirmed=true;\n          data.cash_variance_comment=comment;\n          data.notes=((data.notes||data.handover_note||\'\')+\n            \' Cash difference comment: \'+comment).trim();\n          if(data.action===\'shift_close\')data.handover_note=data.notes;\n          return origFetch(input,Object.assign({},opts,{body:JSON.stringify(data)}));\n        }\n      }\n    }\n  }catch(_){}\n  return res;\n};\n\n/* ---------- POS Backend page ---------- */\nfunction ensureBackendNav(){\n  if(IS_ADMIN)return;\n  try{if(window.TITLES)TITLES.posbackend=[\'POS Backend\',\n    \'Report Center and Advanced POS — organised and easy\'];}catch(_){}\n  var nav=$(\'nav\');\n  if(nav&&!nav.querySelector(\'[data-page="posbackend"]\')){\n    var b=document.createElement(\'button\');b.type=\'button\';\n    b.dataset.page=\'posbackend\';b.textContent=\'🗄 POS Backend\';\n    b.onclick=function(){showBackend(BACKEND_TAB);};\n    var pos=nav.querySelector(\'[data-page="pos"]\');\n    if(pos&&pos.nextSibling)nav.insertBefore(b,pos.nextSibling);\n    else if(pos)nav.appendChild(b);else nav.appendChild(b);\n  }\n  var sheet=$(\'swMoreSheet\');\n  if(sheet&&!sheet.querySelector(\'[data-more="posbackend"]\')){\n    var mb=document.createElement(\'button\');mb.type=\'button\';\n    mb.dataset.more=\'posbackend\';mb.textContent=\'🗄 POS Backend\';\n    mb.onclick=function(){if(window.__swV32)__swV32.closeMore();\n      showBackend(BACKEND_TAB);};\n    var posM=sheet.querySelector(\'[data-more="pos"]\');\n    if(posM&&posM.nextSibling)sheet.insertBefore(mb,posM.nextSibling);\n    else sheet.appendChild(mb);\n  }\n}\nfunction backendShell(){\n  return \'<div class="sw49-tabs" role="tablist">\'+\n    [[\'reportcenter\',\'📈 Report Center\'],[\'advanced\',\'⚙ Advanced POS\']].map(function(t){\n      return \'<button type="button" role="tab" data-backend-tab="\'+t[0]+\'" class="\'+\n        (BACKEND_TAB===t[0]?\'active\':\'\')+\'" onclick="__sw49.backend(\\\'\'+t[0]+\'\\\')">\'+\n        t[1]+\'</button>\';}).join(\'\')+\'</div>\'+\n    \'<div id="sw49BackendBody"><div class="card empty">Loading…</div></div>\';\n}\nasync function showBackend(tab){\n  BACKEND_TAB=(tab===\'advanced\')?\'advanced\':\'reportcenter\';window.__sw54BackendTab=BACKEND_TAB;\n  window.__sw49Backend=true;\n  document.querySelectorAll(\'#nav button\').forEach(function(b){\n    b.classList.toggle(\'active\',b.dataset.page===\'posbackend\');});\n  var t=$(\'pageTitle\'),sub=$(\'pageSub\'),page=$(\'page\');\n  if(t)t.textContent=\'POS Backend\';\n  if(sub)sub.textContent=\'Report Center and Advanced POS — organised and easy\';\n  try{localStorage.setItem(\'sw_portal_page\',\'posbackend\');}catch(_){}\n  if(page){delete page.dataset.htmlSig;page.innerHTML=backendShell();}\n  if(BACKEND_TAB===\'reportcenter\'&&window.__sw42)await __sw42.reports();\n  else if(BACKEND_TAB===\'advanced\'&&window.__sw42)await __sw42.ops();\n  /* v54: no Reports tab in Backend; Yesterday lives in Report Center */\n  setTimeout(function(){injectSummary();organizeAdvanced();injectWaSettings();},80);\n}\nfunction leaveBackend(){window.__sw49Backend=false;}\n/* leaving via any other nav clears backend mode */\ndocument.addEventListener(\'click\',function(e){\n  var b=e.target.closest&&e.target.closest(\'#nav button[data-page],#swBottomNav button[data-mpage],[data-more]\');\n  if(b){var p=b.dataset.page||b.dataset.mpage||b.dataset.more;\n    if(p&&p!==\'posbackend\'&&p!==\'__more\')leaveBackend();}\n},true);\n/* deep links: old POS tabs redirect to Backend */\nfunction hookPosTabs(){\n  if(window.__sw44&&!__sw44.__sw49){\n    var orig=__sw44.tab;\n    __sw44.tab=function(t){\n      if(t===\'reportcenter\'||t===\'advanced\'){showBackend(t);return;}\n      leaveBackend();return orig(t);};\n    __sw44.__sw49=true;\n  }\n}\n\n/* ---------- understandable summary (plain English first) ---------- */\nfunction summaryHtml(rep,kind){\n  if(!rep)return \'\';\n  var t=rep.totals||{};\n  var pays={};(rep.by_payment||[]).forEach(function(r){pays[r.key]=r.sales_fils;});\n  var top=(rep.top_items||[])[0];\n  var sales=t.sales_fils||0,orders=t.orders_count||t.orders||0;\n  var avg=t.avg_ticket_fils||(orders?Math.round(sales/orders):0);\n  var cards=[\n    [\'💰 Sales\',money(sales),orders+\' completed order(s)\'],\n    [\'🧾 Orders\',orders,\'average bill \'+money(avg)],\n    [\'💵 Cash\',money(pays.cash||0),\'collected in cash\'],\n    [\'💳 Card\',money(pays.card||0),\'collected by card\'],\n    [\'🌐 Online\',money(pays.online||0),\'online / aggregator\'],\n    [\'🏷 Discount given\',money(t.discount_fils||0),\'including promotions\'],\n    [\'🧾 VAT\',money(t.tax_fils||0),\'tax included in prices\'],\n    [\'📤 Expenses\',money(t.expenses_fils||0),\'recorded expenses\'],\n    [\'📈 Profit (est.)\',money(t.net_profit_fils!=null?t.net_profit_fils:\n      (t.gross_profit_fils||0)),\'after food cost & expenses\'],\n    [\'⭐ Top item\',top?E(top.name):\'—\',top?(\'sold ×\'+top.qty):\'no sales yet\'],\n    [\'🕐 Peak hour\',t.peak_hour==null?\'—\':t.peak_hour+\':00\',\'busiest sales hour\']\n  ];\n  return \'<div class="sw49-sum" data-sw49-summary="\'+kind+\'">\'+\n    \'<h3>📌 Simple summary · \'+E(rep.from||\'\')+\' → \'+E(rep.to||\'\')+\'</h3>\'+\n    \'<p>You sold <b>\'+money(sales)+\'</b> in <b>\'+orders+\' order(s)</b>\'+\n    (orders?\', average bill <b>\'+money(avg)+\'</b>\':\'\')+\'. \'+\n    \'Cash \'+money(pays.cash||0)+\' · Card \'+money(pays.card||0)+\n    \' · Online \'+money(pays.online||0)+\'.\'+\n    (top?\' Best seller: <b>\'+E(top.name)+\'</b> (×\'+top.qty+\').\':\'\')+\'</p>\'+\n    \'<div class="sw49-cards">\'+cards.map(function(c){\n      return \'<div class="sw49-card"><small>\'+c[0]+\'</small><b>\'+c[1]+\n        \'</b><span>\'+c[2]+\'</span></div>\';}).join(\'\')+\'</div>\'+\n    \'<p style="color:var(--muted);font-size:13px">Profit is an estimate from item costs. \'+\n    \'VAT is already included in menu prices. Details are below.</p></div>\';\n}\nfunction injectSummary(){\n  try{\n    var adv=window.__sw49Reports.advanced,sim=window.__sw49Reports.simple;\n    var hostEl=$(\'sw49BackendBody\')||$(\'sw44Body\');\n    if(hostEl&&adv&&BACKEND_TAB===\'reportcenter\'&&window.__sw49Backend&&\n       !hostEl.querySelector(\'[data-sw49-summary="advanced"]\')){\n      var bar=hostEl.querySelector(\'.sw-pos-bar\');\n      var div=document.createElement(\'div\');div.innerHTML=summaryHtml(adv,\'advanced\');\n      if(bar&&bar.nextSibling)hostEl.insertBefore(div.firstChild,bar.nextSibling);\n      else hostEl.insertBefore(div.firstChild,hostEl.firstChild);\n    }\n    if(hostEl&&sim&&!hostEl.querySelector(\'[data-sw49-summary="simple"]\')&&\n       document.querySelector(\'[data-rep-range]\')){\n      var bar2=hostEl.querySelector(\'.sw-pos-bar\');\n      var d2=document.createElement(\'div\');d2.innerHTML=summaryHtml(sim,\'simple\');\n      if(bar2&&bar2.nextSibling)hostEl.insertBefore(d2.firstChild,bar2.nextSibling);\n    }\n    /* range buttons: clear active state */\n    document.querySelectorAll(\'button\').forEach(function(b){\n      var m=/__sw42\\.range\\(\'(\\w+)\'\\)/.exec(b.getAttribute(\'onclick\')||\'\');\n      if(m&&adv){\n        var span=(new Date(adv.to)-new Date(adv.from))/864e5+1;\n        var on=(m[1]===\'today\'&&span===1)||(m[1]===\'week\'&&span===7)||\n               (m[1]===\'month\'&&(span===30||span>=28));\n        b.classList.toggle(\'sw49-range-active\',!!on);\n        b.textContent={today:\'Today\',yesterday:\'Yesterday\',week:\'Week\',month:\'Month\'}[m[1]];\n      }\n    });\n  }catch(_){}\n}\nasync function renderSimpleReports(){\n  var body=$(\'sw49BackendBody\');if(!body)return;\n  body.innerHTML=\'<div class="card empty">Loading reports…</div>\';\n  try{\n    var to=new Date().toISOString().slice(0,10);\n    var rep=await api(\'/portal/api/pos/reports?from=\'+to+\'&to=\'+to);\n    window.__sw49Reports.simple=rep;\n    body.innerHTML=\'<div class="sw-pos-bar">\'+\n      [\'today\',\'yesterday\',\'week\',\'month\'].map(function(r){\n        return \'<button type="button" class="btn ghost sm" data-sw49-simple-range="\'+r+\n          \'" onclick="__sw49.simpleRange(\\\'\'+r+\'\\\')">\'+\n          {today:\'Today\',yesterday:\'Yesterday\',week:\'Week\',month:\'Month\'}[r]+\'</button>\';}).join(\'\')+\n      \'<button type="button" class="btn ghost sm" onclick="window.print()">🖨 Print</button></div>\'+\n      summaryHtml(rep,\'simple\')+\n      \'<div class="card"><h3>Daily sales</h3>\'+(rep.daily||[]).map(function(d){\n        return \'<div class="sw-pos-total"><span>\'+E(d.date)+\'</span><b>\'+E(d.sales_fmt)+\'</b></div>\';\n      }).join(\'\')+\'</div>\'+\n      \'<div class="cols"><div class="card"><h3>By payment</h3>\'+(rep.by_payment||[]).map(function(r){\n        return \'<div class="sw-pos-total"><span>\'+E(r.key)+\'</span><b>\'+E(r.sales_fmt)+\'</b></div>\';\n      }).join(\'\')+\'</div><div class="card"><h3>Top items</h3>\'+(rep.top_items||[]).map(function(r){\n        return \'<div class="sw-pos-total"><span>\'+E(r.name)+\' ×\'+r.qty+\'</span><b>\'+E(r.sales_fmt)+\'</b></div>\';\n      }).join(\'\')+\'</div></div>\';\n    markSimpleRange(\'today\');\n  }catch(e){body.innerHTML=\'<div class="card empty">Could not load reports: \'+E(e.message)+\'</div>\';}\n}\nfunction markSimpleRange(r){\n  document.querySelectorAll(\'[data-sw49-simple-range]\').forEach(function(b){\n    b.classList.toggle(\'sw49-range-active\',b.dataset.sw49SimpleRange===r);});\n}\nasync function simpleRange(r){\n  markSimpleRange(r);\n  var now=new Date(),to=now.toISOString().slice(0,10),from=to;\n  if(r===\'yesterday\'){to=new Date(now-864e5).toISOString().slice(0,10);from=to;}\n  if(r===\'week\')from=new Date(now-6*864e5).toISOString().slice(0,10);\n  if(r===\'month\')from=to.slice(0,8)+\'01\';\n  var rep=await api(\'/portal/api/pos/reports?from=\'+from+\'&to=\'+to);\n  window.__sw49Reports.simple=rep;\n  var body=$(\'sw49BackendBody\');\n  if(body){var old=body.querySelector(\'[data-sw49-summary="simple"]\');\n    if(old){var d=document.createElement(\'div\');d.innerHTML=summaryHtml(rep,\'simple\');\n      old.replaceWith(d.firstChild);}}\n}\n\n/* ---------- Advanced POS: organised sections ---------- */\nvar ADV_EXPLAIN=[\n  [/Promotion/,\'🎟 Promotions\',\'Coupons, happy hour and deals that discount bills automatically or by code.\'],\n  [/Loyalty/,\'⭐ Loyalty & Credit\',\'Customer points and khata (credit) balances.\'],\n  [/Inventory/,\'📦 Inventory\',\'Stock in, wastage, favorites, SKU and kitchen station per item.\'],\n  [/Shifts/,\'🕐 Shifts & Cash\',\'Cashier shifts, cash in/out and drawer closing with shortage popup.\'],\n  [/Reservations/,\'📅 Reservations\',\'Table bookings and scheduled future orders.\'],\n  [/WhatsApp reports/,\'📲 WhatsApp Reports & Printer\',\'Owner/manager report numbers, auto reports and print copies.\']];\nfunction organizeAdvanced(){\n  try{\n    var hostEl=$(\'sw49BackendBody\')||$(\'sw44Body\');\n    if(!hostEl||hostEl.querySelector(\'[data-sw49-secnav]\'))return;\n    var cards=Array.prototype.slice.call(hostEl.querySelectorAll(\'.card\'));\n    var found=[];\n    cards.forEach(function(card,i){\n      var h=card.querySelector(\'h3\');if(!h)return;\n      ADV_EXPLAIN.forEach(function(x){\n        if(x[0].test(h.textContent)&&!card.dataset.sw49Sec){\n          card.dataset.sw49Sec=\'1\';card.id=\'sw49Sec\'+i;\n          h.textContent=x[1];\n          var p=document.createElement(\'p\');p.className=\'sw49-explain\';\n          p.textContent=x[2];h.after(p);\n          var btn=document.createElement(\'button\');btn.type=\'button\';\n          btn.className=\'btn ghost sm sw49-collapse\';btn.textContent=\'Hide\';\n          btn.onclick=function(){\n            var hide=card.classList.toggle(\'sw49-collapsed\');\n            Array.prototype.forEach.call(card.children,function(ch){\n              if(ch!==h&&ch!==p&&ch!==btn)ch.style.display=hide?\'none\':\'\';});\n            btn.textContent=hide?\'Show\':\'Hide\';};\n          card.insertBefore(btn,card.firstChild);\n          found.push({id:card.id,label:x[1]});\n        }});\n    });\n    if(found.length>1){\n      var nav=document.createElement(\'div\');nav.className=\'sw49-secnav\';\n      nav.dataset.sw49Secnav=\'1\';\n      nav.innerHTML=found.map(function(f){\n        return \'<button type="button" onclick="document.getElementById(\\\'\'+f.id+\n          \'\\\').scrollIntoView({behavior:\\\'smooth\\\',block:\\\'start\\\'})">\'+f.label+\'</button>\';\n      }).join(\'\');\n      hostEl.insertBefore(nav,hostEl.firstChild);\n    }\n  }catch(_){}\n}\n\n/* ---------- WhatsApp numbers settings + deep links ---------- */\nfunction posApi(data){\n  return api(IS_ADMIN?\'/admin/api/pos/action\':\'/portal/api/pos/action\',\n    {method:\'POST\',body:JSON.stringify(data)});\n}\nasync function waSettings(){\n  var st=await api(\'/portal/api/pos/state\');\n  return ((st.advanced||{}).settings42)||{};\n}\nfunction injectWaSettings(){\n  try{\n    var hostEl=$(\'sw49BackendBody\')||$(\'sw44Body\');\n    if(!hostEl||hostEl.querySelector(\'[data-sw49-wa-settings]\'))return;\n    if(!hostEl.querySelector(\'#rpRecips\'))return;\n    var div=document.createElement(\'div\');div.className=\'sw49-wa\';\n    div.dataset.sw49WaSettings=\'1\';\n    div.innerHTML=\'<h4 style="margin:0">📲 WhatsApp report numbers</h4>\'+\n      \'<p class="sw49-explain">Closing/opening reports open in WhatsApp for the \'+\n      \'manager and owner. WhatsApp sends from the account logged in on this \'+\n      \'device/browser — log in with the business number below.</p>\'+\n      \'<div class="sw-pos-form"><div class="sw-pos-2">\'+\n      \'<div><label>Business WhatsApp (sender)</label><input id="wa49Sender" placeholder="+971563005790"></div>\'+\n      \'<div><label>Manager WhatsApp</label><input id="wa49Manager" placeholder="+9715…"></div></div>\'+\n      \'<div class="sw-pos-2"><div><label>Owner WhatsApp</label><input id="wa49Owner" placeholder="+9715…"></div>\'+\n      \'<div><label>&nbsp;</label><button type="button" class="btn" onclick="__sw49.saveWaNumbers()">Save WhatsApp numbers</button></div></div></div>\'+\n      \'<div class="row">\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'closing\\\',\\\'manager\\\')">📲 Closing report to Manager</button>\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'closing\\\',\\\'owner\\\')">📲 Closing report to Owner</button>\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'opening\\\',\\\'manager\\\')">📲 Opening report to Manager</button>\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'opening\\\',\\\'owner\\\')">📲 Opening report to Owner</button></div>\';\n    var card=hostEl.querySelector(\'#rpRecips\').closest(\'.card\');\n    if(card)card.insertBefore(div,card.firstChild.nextSibling);\n    waSettings().then(function(cfg){\n      if($(\'wa49Sender\'))$(\'wa49Sender\').value=cfg.whatsapp_sender_number?(\'+\'+cfg.whatsapp_sender_number):\'\';\n      if($(\'wa49Manager\'))$(\'wa49Manager\').value=cfg.manager_whatsapp?(\'+\'+cfg.manager_whatsapp):\'\';\n      if($(\'wa49Owner\'))$(\'wa49Owner\').value=cfg.owner_whatsapp?(\'+\'+cfg.owner_whatsapp):\'\';\n    }).catch(function(){});\n  }catch(_){}\n}\nasync function saveWaNumbers(){\n  var v=function(id){return ($(id)||{}).value||\'\';};\n  await posApi({action:\'adv_settings_save\',\n    whatsapp_sender_number:v(\'wa49Sender\'),manager_whatsapp:v(\'wa49Manager\'),\n    owner_whatsapp:v(\'wa49Owner\')});\n  toast49(\'WhatsApp numbers saved ✅\');\n}\nasync function ensureNumber(role,cfg){\n  var num=role===\'manager\'?cfg.manager_whatsapp:cfg.owner_whatsapp;\n  if(num)return num;\n  var entered=prompt(\'Add \'+role+\' WhatsApp number (with country code):\',\'+971\');\n  if(!entered)return null;\n  var data={action:\'adv_settings_save\'};\n  data[role===\'manager\'?\'manager_whatsapp\':\'owner_whatsapp\']=entered;\n  await posApi(data);\n  return entered.replace(/\\D/g,\'\');\n}\nasync function waReport(kind,role){\n  try{\n    var r=await posApi({action:\'wa_report_links\',kind:kind});\n    var res=r.result||r;\n    var target=(res.recipients||[]).filter(function(x){return x.role===role;})[0];\n    if(!target||!target.phone){\n      var cfg=res.settings||await waSettings();\n      var num=await ensureNumber(role,cfg);\n      if(!num)return;\n      r=await posApi({action:\'wa_report_links\',kind:kind});res=r.result||r;\n      target=(res.recipients||[]).filter(function(x){return x.role===role;})[0];\n    }\n    if(!target){toast49(\'No \'+role+\' number saved yet\',true);return;}\n    var full=confirm(\'Send FULL \'+kind+\' report to \'+role+\' (+\'+target.phone+\')?\\n\\n\'+\n      \'OK = full report\\nCancel = short summary\\n\\n\'+\n      \'WhatsApp will open — send from business number +\'+\n      (res.sender||\'971563005790\')+\' (account logged in on this device).\');\n    var link=full?target.wa_link:target.summary_link;\n    window.open(link,\'_blank\',\'noopener\');\n    posApi({action:\'wa_link_opened\',kind:kind,recipient:target.phone,\n      wa_link:link}).catch(function(){});\n    toast49(\'WhatsApp opened for \'+role+\' — press Send in WhatsApp 📲\');\n  }catch(e){toast49(e.message,true);}\n}\nasync function waReceipt(orderId,phoneHint){\n  try{\n    var phone=phoneHint||prompt(\'Customer WhatsApp number (with country code):\',\'+971\');\n    if(!phone)return;\n    var r=await posApi({action:\'wa_receipt_link\',order_id:orderId,phone:phone});\n    var res=r.result||r;\n    window.open(res.wa_link,\'_blank\',\'noopener\');\n    posApi({action:\'wa_link_opened\',kind:\'receipt\',recipient:res.phone,\n      wa_link:res.wa_link,order_id:orderId}).catch(function(){});\n    toast49(\'WhatsApp opened for customer — send from business number +\'+\n      (res.sender||\'971563005790\'));\n  }catch(e){toast49(e.message,true);}\n}\n/* intercept old WhatsApp buttons -> deep-link flow */\ndocument.addEventListener(\'click\',function(e){\n  var b=e.target.closest&&e.target.closest(\'button\');\n  if(!b)return;\n  var oc=b.getAttribute(\'onclick\')||\'\';\n  var m=/waReceiptId\\((\\d+)\\)/.exec(oc);\n  if(m){e.preventDefault();e.stopPropagation();waReceipt(parseInt(m[1],10));return;}\n  if(/sendZ\\(\\)|sendReport\\(\'closing\'\\)/.test(oc)){\n    e.preventDefault();e.stopPropagation();\n    var role=prompt(\'Send closing report to manager or owner? Type: manager / owner\',\'manager\');\n    if(role)waReport(\'closing\',/owner/i.test(role)?\'owner\':\'manager\');\n    return;}\n  if(/sendOpening\\(\\)|sendReport\\(\'opening\'\\)/.test(oc)){\n    e.preventDefault();e.stopPropagation();\n    var role2=prompt(\'Send opening report to manager or owner? Type: manager / owner\',\'manager\');\n    if(role2)waReport(\'opening\',/owner/i.test(role2)?\'owner\':\'manager\');\n  }\n},true);\n\nwindow.__sw49={version:\'49.0\',backend:showBackend,simpleRange:simpleRange,\n  waReport:waReport,waReceipt:waReceipt,saveWaNumbers:saveWaNumbers,\n  hardenForms:hardenForms,summaryHtml:summaryHtml};\nfunction tick(){\n  hardenForms();ensureBackendNav();hookPosTabs();\n  injectSummary();organizeAdvanced();injectWaSettings();\n  var b=$(\'swVersionBadge\');\n  if(b&&b.textContent!==\'ServeWisely v49 · POS Backend\')\n    b.textContent=\'ServeWisely v49 · POS Backend\';\n}\ntick();setInterval(tick,1200);\ntry{new MutationObserver(function(){hardenForms();}).observe(document.body,\n  {childList:true,subtree:true});}catch(_){}\n})();\n</script>\n'
+V49_OVERLAY = '<style>\n/* ===== v49 POS Backend + understandable reports/advanced ===== */\n.sw49-tabs{display:flex;gap:8px;overflow-x:auto;padding:4px 0 12px;flex-wrap:nowrap;overscroll-behavior-x:contain}\n.sw49-tabs button{flex:none;border:1px solid var(--line,#24344f);background:#0f1a2e;color:var(--text,#e8eefc);border-radius:999px;padding:11px 18px;font-weight:800;min-height:46px;cursor:pointer;white-space:nowrap}\n.sw49-tabs button.active{background:#14d3a2;color:#04241a;border-color:#14d3a2}\n.sw49-sum{border:1px solid #1f4d3a;background:linear-gradient(135deg,rgba(20,211,162,.12),rgba(56,189,248,.06));border-radius:16px;padding:16px;margin:0 0 14px}\n.sw49-sum h3{margin:0 0 8px}.sw49-sum p{margin:5px 0;line-height:1.65;color:var(--text,#e8eefc)}\n.sw49-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(170px,100%),1fr));gap:10px;margin:12px 0}\n.sw49-card{border:1px solid var(--line,#24344f);background:#0f1a2e;border-radius:14px;padding:13px;min-width:0}\n.sw49-card small{display:block;color:var(--muted,#93a4c4);font-weight:700;margin-bottom:5px}\n.sw49-card b{font-size:20px;overflow-wrap:anywhere}\n.sw49-card span{display:block;color:var(--muted,#93a4c4);font-size:12.5px;margin-top:4px;line-height:1.45}\n.sw49-secnav{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 12px}\n.sw49-secnav button{border:1px solid var(--line,#24344f);background:#0b1424;color:#cfe3ff;border-radius:999px;padding:8px 13px;font-weight:700;cursor:pointer;min-height:40px}\n.sw49-explain{color:var(--muted,#93a4c4);line-height:1.55;margin:4px 0 12px;font-size:13.5px}\n.sw49-collapse{float:right}\n.sw49-wa{border:1px solid #14532d;background:rgba(37,211,102,.07);border-radius:14px;padding:13px;margin:12px 0}\n.sw49-wa .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:9px}\n.sw49-range-active{background:#14d3a2!important;color:#04241a!important;border-color:#14d3a2!important}\n@media(max-width:820px){.sw49-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}\n@media(max-width:420px){.sw49-cards{grid-template-columns:minmax(0,1fr)}}\n</style>\n<script>\n/* ===== ServeWisely v49: cash shortage popup, Chrome password-prompt fix,\n   WhatsApp report/receipt deep links, POS Backend page, clear reports ===== */\n(function(){\n"use strict";\nvar IS_ADMIN=!!document.querySelector(\'nav button[data-view]\');\nfunction $(id){return document.getElementById(id);}\nfunction E(s){return String(s==null?\'\':s).replace(/[&<>"]/g,function(c){\n  return {\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\'}[c];});}\nfunction money(f){return \'AED \'+(Number(f||0)/100).toFixed(2);}\nfunction toast49(m,err){if(window.toast)toast(m,err);else alert(m);}\nvar BACKEND_TAB=\'reportcenter\';\n\n/* ---------- 2. Chrome "Update password?" fix ----------\n   Root cause: the hidden login username+password pair stayed filled in the\n   DOM while SPA actions changed many inputs, so Chrome\'s password manager\n   heuristically offered to update the saved password. Fix: clear login\n   password once inside the app, autocomplete=off everywhere except real\n   login/change-password, buttons type=button, no form submits. */\nvar PW_OK={pw:1,li_pass:1,cp_cur:1,cp_new:1,cp_new2:1};\nfunction hardenForms(root){\n  try{\n    (root||document).querySelectorAll(\'form\').forEach(function(f){\n      f.setAttribute(\'autocomplete\',\'off\');\n      if(!f.dataset.sw49){f.dataset.sw49=\'1\';\n        f.addEventListener(\'submit\',function(e){e.preventDefault();});}\n    });\n    (root||document).querySelectorAll(\'button:not([type])\').forEach(function(b){\n      b.type=\'button\';});\n    (root||document).querySelectorAll(\'input,select,textarea\').forEach(function(inp){\n      var id=inp.id||\'\';\n      if(inp.type===\'password\'&&PW_OK[id]){\n        inp.setAttribute(\'autocomplete\',id.indexOf(\'cp_new\')===0?\'new-password\':\'current-password\');\n        return;\n      }\n      if(inp.type===\'password\'){inp.type=\'text\';inp.setAttribute(\'autocomplete\',\'new-password\');return;}\n      if(id===\'cl_user\')inp.setAttribute(\'autocomplete\',\'username\');\n      else if(id===\'cl_pass\')inp.setAttribute(\'autocomplete\',\'new-password\');\n      else if(!inp.getAttribute(\'autocomplete\'))inp.setAttribute(\'autocomplete\',\'off\');\n      if(/user|login/i.test(id)&&id!==\'li_user\'&&id!==\'cl_user\')\n        inp.setAttribute(\'autocomplete\',\'off\');\n    });\n    /* inside the app: login password must not sit filled in hidden DOM */\n    var shell=$(\'shell\'),login=$(\'login\');\n    var inside=IS_ADMIN?!!document.querySelector(\'nav button[data-view]\')\n      :(shell&&!shell.classList.contains(\'hidden\'));\n    if(inside){[\'pw\',\'li_pass\'].forEach(function(id){\n      var e=$(id);if(e&&e.value)e.value=\'\';});}\n  }catch(_){}\n}\n\n/* ---------- fetch wrapper: cash variance popup + report capture ---------- */\nvar origFetch=window.fetch.bind(window);\nwindow.__sw49Reports={};\nfunction cashPopup(d){\n  var v=d.variance_fils||0,short=v<0;\n  var msg=(short?\'⚠️ Cash shortage \'+money(-v):\'⚠️ Cash excess \'+money(v))+\n    \'\\n\\nExpected cash: \'+money(d.expected_cash_fils)+\n    \'\\nCounted cash: \'+money(d.counted_cash_fils)+\n    \'\\nDifference: \'+(v<0?\'−\':\'+\')+money(Math.abs(v))+\n    \'\\n\\n\'+(short?\'The drawer has \'+money(-v)+\' LESS than expected.\':\n      \'The drawer has \'+money(v)+\' MORE than expected.\')+\n    \'\\nClose anyway? A comment will be asked next.\';\n  if(!confirm(msg))return null;\n  var comment=prompt(\'Comment for \'+(short?\'shortage\':\'excess\')+\' of \'+\n    money(Math.abs(v))+\' (required):\',\'\')||\'\';\n  if(!comment.trim()){toast49(\'Comment is required to close with a cash difference\',true);return null;}\n  return comment.trim();\n}\nif(origFetch)window.fetch=async function(input,opts){\n  opts=opts||{};\n  var url=typeof input===\'string\'?input:(input&&input.url)||\'\';\n  var res=await origFetch(input,opts);\n  try{\n    if(/\\/pos\\/(advanced-)?reports/.test(url)&&res.ok){\n      res.clone().json().then(function(j){\n        window.__sw49Reports[url.indexOf(\'advanced\')>=0?\'advanced\':\'simple\']=j;\n        setTimeout(injectSummary,60);\n      }).catch(function(){});\n    }\n    if(res.status===409&&/\\/pos\\/action/.test(url)&&opts.body){\n      var data={};try{data=JSON.parse(opts.body);}catch(_){}\n      if((data.action===\'day_close\'||data.action===\'shift_close\')&&\n         !data.cash_variance_confirmed){\n        var d=await res.clone().json().catch(function(){return{};});\n        if(d.code===\'cash_variance\'){\n          var comment=cashPopup(d);\n          if(comment==null)return res; /* user cancelled: original 409 surfaces */\n          data.cash_variance_confirmed=true;\n          data.cash_variance_comment=comment;\n          data.notes=((data.notes||data.handover_note||\'\')+\n            \' Cash difference comment: \'+comment).trim();\n          if(data.action===\'shift_close\')data.handover_note=data.notes;\n          return origFetch(input,Object.assign({},opts,{body:JSON.stringify(data)}));\n        }\n      }\n    }\n  }catch(_){}\n  return res;\n};\n\n/* ---------- POS Backend page ---------- */\nfunction ensureBackendNav(){\n  if(IS_ADMIN)return;\n  try{if(window.TITLES)TITLES.posbackend=[\'POS Backend\',\n    \'Report Center and Advanced POS — organised and easy\'];}catch(_){}\n  var nav=$(\'nav\');\n  if(nav&&!nav.querySelector(\'[data-page="posbackend"]\')){\n    var b=document.createElement(\'button\');b.type=\'button\';\n    b.dataset.page=\'posbackend\';b.textContent=\'🗄 POS Backend\';\n    b.onclick=function(){showBackend(BACKEND_TAB);};\n    var pos=nav.querySelector(\'[data-page="pos"]\');\n    if(pos&&pos.nextSibling)nav.insertBefore(b,pos.nextSibling);\n    else if(pos)nav.appendChild(b);else nav.appendChild(b);\n  }\n  var sheet=$(\'swMoreSheet\');\n  if(sheet&&!sheet.querySelector(\'[data-more="posbackend"]\')){\n    var mb=document.createElement(\'button\');mb.type=\'button\';\n    mb.dataset.more=\'posbackend\';mb.textContent=\'🗄 POS Backend\';\n    mb.onclick=function(){if(window.__swV32)__swV32.closeMore();\n      showBackend(BACKEND_TAB);};\n    var posM=sheet.querySelector(\'[data-more="pos"]\');\n    if(posM&&posM.nextSibling)sheet.insertBefore(mb,posM.nextSibling);\n    else sheet.appendChild(mb);\n  }\n}\nfunction backendShell(){\n  return \'<div class="sw49-tabs" role="tablist">\'+\n    [[\'reportcenter\',\'📈 Report Center\'],[\'advanced\',\'⚙ Advanced POS\']].map(function(t){\n      return \'<button type="button" role="tab" data-backend-tab="\'+t[0]+\'" class="\'+\n        (BACKEND_TAB===t[0]?\'active\':\'\')+\'" onclick="__sw49.backend(\\\'\'+t[0]+\'\\\')">\'+\n        t[1]+\'</button>\';}).join(\'\')+\'</div>\'+\n    \'<div id="sw49BackendBody"><div class="card empty">Loading…</div></div>\';\n}\nvar BACKEND_SEQ=0,BACKEND_CACHE={};\nasync function showBackend(tab){\n  BACKEND_TAB=(tab===\'advanced\')?\'advanced\':\'reportcenter\';window.__sw54BackendTab=BACKEND_TAB;\n  window.__sw49Backend=true;window.__sw59Page=\'posbackend\';window.__sw53Page=\'posbackend\';\n  var mySeq=++BACKEND_SEQ;\n  document.querySelectorAll(\'#nav button\').forEach(function(b){\n    b.classList.toggle(\'active\',b.dataset.page===\'posbackend\');});\n  var t=$(\'pageTitle\'),sub=$(\'pageSub\'),page=$(\'page\');\n  if(t)t.textContent=\'POS Backend\';\n  if(sub)sub.textContent=\'Report Center and Advanced POS — organised and easy\';\n  try{localStorage.setItem(\'sw_portal_page\',\'posbackend\');}catch(_){}\n  var existing=$(\'sw49BackendBody\');\n  if(existing&&page&&page.querySelector(\'[data-backend-tab]\')){\n    page.querySelectorAll(\'[data-backend-tab]\').forEach(function(b){b.classList.toggle(\'active\',b.dataset.backendTab===BACKEND_TAB);});\n    if(BACKEND_CACHE[BACKEND_TAB])existing.innerHTML=BACKEND_CACHE[BACKEND_TAB];\n  }else if(page){delete page.dataset.htmlSig;page.innerHTML=backendShell();\n    if(BACKEND_CACHE[BACKEND_TAB])$(\'sw49BackendBody\').innerHTML=BACKEND_CACHE[BACKEND_TAB];}\n  if(BACKEND_TAB===\'reportcenter\'&&window.__sw42)await __sw42.reports();\n  else if(BACKEND_TAB===\'advanced\'&&window.__sw42)await __sw42.ops();\n  if(mySeq!==BACKEND_SEQ||!window.__sw49Backend)return;\n  var bb=$(\'sw49BackendBody\');if(bb&&bb.innerHTML&&bb.innerHTML.indexOf(\'Loading\')<0)BACKEND_CACHE[BACKEND_TAB]=bb.innerHTML;\n  /* v54: no Reports tab in Backend; Yesterday lives in Report Center */\n  setTimeout(function(){injectSummary();organizeAdvanced();injectWaSettings();},80);\n}\nfunction leaveBackend(){window.__sw49Backend=false;if(window.__sw59Page===\'posbackend\')window.__sw59Page=null;BACKEND_SEQ++;}\n/* leaving via any other nav clears backend mode */\ndocument.addEventListener(\'click\',function(e){\n  var b=e.target.closest&&e.target.closest(\'#nav button[data-page],#swBottomNav button[data-mpage],[data-more]\');\n  if(b){var p=b.dataset.page||b.dataset.mpage||b.dataset.more;\n    if(p&&p!==\'posbackend\'&&p!==\'__more\')leaveBackend();}\n},true);\n/* deep links: old POS tabs redirect to Backend */\nfunction hookPosTabs(){\n  if(window.__sw44&&!__sw44.__sw49){\n    var orig=__sw44.tab;\n    __sw44.tab=function(t){\n      if(t===\'reportcenter\'||t===\'advanced\'){showBackend(t);return;}\n      leaveBackend();return orig(t);};\n    __sw44.__sw49=true;\n  }\n}\n\n/* ---------- understandable summary (plain English first) ---------- */\nfunction summaryHtml(rep,kind){\n  if(!rep)return \'\';\n  var t=rep.totals||{};\n  var pays={};(rep.by_payment||[]).forEach(function(r){pays[r.key]=r.sales_fils;});\n  var top=(rep.top_items||[])[0];\n  var sales=t.sales_fils||0,orders=t.orders_count||t.orders||0;\n  var avg=t.avg_ticket_fils||(orders?Math.round(sales/orders):0);\n  var cards=[\n    [\'💰 Sales\',money(sales),orders+\' completed order(s)\'],\n    [\'🧾 Orders\',orders,\'average bill \'+money(avg)],\n    [\'💵 Cash\',money(pays.cash||0),\'collected in cash\'],\n    [\'💳 Card\',money(pays.card||0),\'collected by card\'],\n    [\'🌐 Online\',money(pays.online||0),\'online / aggregator\'],\n    [\'🏷 Discount given\',money(t.discount_fils||0),\'including promotions\'],\n    [\'🧾 VAT\',money(t.tax_fils||0),\'tax included in prices\'],\n    [\'📤 Expenses\',money(t.expenses_fils||0),\'recorded expenses\'],\n    [\'📈 Profit (est.)\',money(t.net_profit_fils!=null?t.net_profit_fils:\n      (t.gross_profit_fils||0)),\'after food cost & expenses\'],\n    [\'⭐ Top item\',top?E(top.name):\'—\',top?(\'sold ×\'+top.qty):\'no sales yet\'],\n    [\'🕐 Peak hour\',t.peak_hour==null?\'—\':t.peak_hour+\':00\',\'busiest sales hour\']\n  ];\n  return \'<div class="sw49-sum" data-sw49-summary="\'+kind+\'">\'+\n    \'<h3>📌 Simple summary · \'+E(rep.from||\'\')+\' → \'+E(rep.to||\'\')+\'</h3>\'+\n    \'<p>You sold <b>\'+money(sales)+\'</b> in <b>\'+orders+\' order(s)</b>\'+\n    (orders?\', average bill <b>\'+money(avg)+\'</b>\':\'\')+\'. \'+\n    \'Cash \'+money(pays.cash||0)+\' · Card \'+money(pays.card||0)+\n    \' · Online \'+money(pays.online||0)+\'.\'+\n    (top?\' Best seller: <b>\'+E(top.name)+\'</b> (×\'+top.qty+\').\':\'\')+\'</p>\'+\n    \'<div class="sw49-cards">\'+cards.map(function(c){\n      return \'<div class="sw49-card"><small>\'+c[0]+\'</small><b>\'+c[1]+\n        \'</b><span>\'+c[2]+\'</span></div>\';}).join(\'\')+\'</div>\'+\n    \'<p style="color:var(--muted);font-size:13px">Profit is an estimate from item costs. \'+\n    \'VAT is already included in menu prices. Details are below.</p></div>\';\n}\nfunction injectSummary(){\n  try{\n    var adv=window.__sw49Reports.advanced,sim=window.__sw49Reports.simple;\n    var hostEl=$(\'sw49BackendBody\')||$(\'sw44Body\');\n    if(hostEl&&adv&&BACKEND_TAB===\'reportcenter\'&&window.__sw49Backend&&\n       !hostEl.querySelector(\'[data-sw49-summary="advanced"]\')){\n      var bar=hostEl.querySelector(\'.sw-pos-bar\');\n      var div=document.createElement(\'div\');div.innerHTML=summaryHtml(adv,\'advanced\');\n      if(bar&&bar.nextSibling)hostEl.insertBefore(div.firstChild,bar.nextSibling);\n      else hostEl.insertBefore(div.firstChild,hostEl.firstChild);\n    }\n    if(hostEl&&sim&&!hostEl.querySelector(\'[data-sw49-summary="simple"]\')&&\n       document.querySelector(\'[data-rep-range]\')){\n      var bar2=hostEl.querySelector(\'.sw-pos-bar\');\n      var d2=document.createElement(\'div\');d2.innerHTML=summaryHtml(sim,\'simple\');\n      if(bar2&&bar2.nextSibling)hostEl.insertBefore(d2.firstChild,bar2.nextSibling);\n    }\n    /* range buttons: clear active state */\n    document.querySelectorAll(\'button\').forEach(function(b){\n      var m=/__sw42\\.range\\(\'(\\w+)\'\\)/.exec(b.getAttribute(\'onclick\')||\'\');\n      if(m&&adv){\n        var span=(new Date(adv.to)-new Date(adv.from))/864e5+1;\n        var on=(m[1]===\'today\'&&span===1)||(m[1]===\'week\'&&span===7)||\n               (m[1]===\'month\'&&(span===30||span>=28));\n        b.classList.toggle(\'sw49-range-active\',!!on);\n        b.textContent={today:\'Today\',yesterday:\'Yesterday\',week:\'Week\',month:\'Month\'}[m[1]];\n      }\n    });\n  }catch(_){}\n}\nasync function renderSimpleReports(){\n  var body=$(\'sw49BackendBody\');if(!body)return;\n  body.innerHTML=\'<div class="card empty">Loading reports…</div>\';\n  try{\n    var to=new Date().toISOString().slice(0,10);\n    var rep=await api(\'/portal/api/pos/reports?from=\'+to+\'&to=\'+to);\n    window.__sw49Reports.simple=rep;\n    body.innerHTML=\'<div class="sw-pos-bar">\'+\n      [\'today\',\'yesterday\',\'week\',\'month\'].map(function(r){\n        return \'<button type="button" class="btn ghost sm" data-sw49-simple-range="\'+r+\n          \'" onclick="__sw49.simpleRange(\\\'\'+r+\'\\\')">\'+\n          {today:\'Today\',yesterday:\'Yesterday\',week:\'Week\',month:\'Month\'}[r]+\'</button>\';}).join(\'\')+\n      \'<button type="button" class="btn ghost sm" onclick="window.print()">🖨 Print</button></div>\'+\n      summaryHtml(rep,\'simple\')+\n      \'<div class="card"><h3>Daily sales</h3>\'+(rep.daily||[]).map(function(d){\n        return \'<div class="sw-pos-total"><span>\'+E(d.date)+\'</span><b>\'+E(d.sales_fmt)+\'</b></div>\';\n      }).join(\'\')+\'</div>\'+\n      \'<div class="cols"><div class="card"><h3>By payment</h3>\'+(rep.by_payment||[]).map(function(r){\n        return \'<div class="sw-pos-total"><span>\'+E(r.key)+\'</span><b>\'+E(r.sales_fmt)+\'</b></div>\';\n      }).join(\'\')+\'</div><div class="card"><h3>Top items</h3>\'+(rep.top_items||[]).map(function(r){\n        return \'<div class="sw-pos-total"><span>\'+E(r.name)+\' ×\'+r.qty+\'</span><b>\'+E(r.sales_fmt)+\'</b></div>\';\n      }).join(\'\')+\'</div></div>\';\n    markSimpleRange(\'today\');\n  }catch(e){body.innerHTML=\'<div class="card empty">Could not load reports: \'+E(e.message)+\'</div>\';}\n}\nfunction markSimpleRange(r){\n  document.querySelectorAll(\'[data-sw49-simple-range]\').forEach(function(b){\n    b.classList.toggle(\'sw49-range-active\',b.dataset.sw49SimpleRange===r);});\n}\nasync function simpleRange(r){\n  markSimpleRange(r);\n  var now=new Date(),to=now.toISOString().slice(0,10),from=to;\n  if(r===\'yesterday\'){to=new Date(now-864e5).toISOString().slice(0,10);from=to;}\n  if(r===\'week\')from=new Date(now-6*864e5).toISOString().slice(0,10);\n  if(r===\'month\')from=to.slice(0,8)+\'01\';\n  var rep=await api(\'/portal/api/pos/reports?from=\'+from+\'&to=\'+to);\n  window.__sw49Reports.simple=rep;\n  var body=$(\'sw49BackendBody\');\n  if(body){var old=body.querySelector(\'[data-sw49-summary="simple"]\');\n    if(old){var d=document.createElement(\'div\');d.innerHTML=summaryHtml(rep,\'simple\');\n      old.replaceWith(d.firstChild);}}\n}\n\n/* ---------- Advanced POS: organised sections ---------- */\nvar ADV_EXPLAIN=[\n  [/Promotion/,\'🎟 Promotions\',\'Coupons, happy hour and deals that discount bills automatically or by code.\'],\n  [/Loyalty/,\'⭐ Loyalty & Credit\',\'Customer points and khata (credit) balances.\'],\n  [/Inventory/,\'📦 Inventory\',\'Stock in, wastage, favorites, SKU and kitchen station per item.\'],\n  [/Shifts/,\'🕐 Shifts & Cash\',\'Cashier shifts, cash in/out and drawer closing with shortage popup.\'],\n  [/Reservations/,\'📅 Reservations\',\'Table bookings and scheduled future orders.\'],\n  [/WhatsApp reports/,\'📲 WhatsApp Reports & Printer\',\'Owner/manager report numbers, auto reports and print copies.\']];\nfunction organizeAdvanced(){\n  try{\n    var hostEl=$(\'sw49BackendBody\')||$(\'sw44Body\');\n    if(!hostEl||hostEl.querySelector(\'[data-sw49-secnav]\'))return;\n    var cards=Array.prototype.slice.call(hostEl.querySelectorAll(\'.card\'));\n    var found=[];\n    cards.forEach(function(card,i){\n      var h=card.querySelector(\'h3\');if(!h)return;\n      ADV_EXPLAIN.forEach(function(x){\n        if(x[0].test(h.textContent)&&!card.dataset.sw49Sec){\n          card.dataset.sw49Sec=\'1\';card.id=\'sw49Sec\'+i;\n          h.textContent=x[1];\n          var p=document.createElement(\'p\');p.className=\'sw49-explain\';\n          p.textContent=x[2];h.after(p);\n          var btn=document.createElement(\'button\');btn.type=\'button\';\n          btn.className=\'btn ghost sm sw49-collapse\';btn.textContent=\'Hide\';\n          btn.onclick=function(){\n            var hide=card.classList.toggle(\'sw49-collapsed\');\n            Array.prototype.forEach.call(card.children,function(ch){\n              if(ch!==h&&ch!==p&&ch!==btn)ch.style.display=hide?\'none\':\'\';});\n            btn.textContent=hide?\'Show\':\'Hide\';};\n          card.insertBefore(btn,card.firstChild);\n          found.push({id:card.id,label:x[1]});\n        }});\n    });\n    if(found.length>1){\n      var nav=document.createElement(\'div\');nav.className=\'sw49-secnav\';\n      nav.dataset.sw49Secnav=\'1\';\n      nav.innerHTML=found.map(function(f){\n        return \'<button type="button" onclick="document.getElementById(\\\'\'+f.id+\n          \'\\\').scrollIntoView({behavior:\\\'smooth\\\',block:\\\'start\\\'})">\'+f.label+\'</button>\';\n      }).join(\'\');\n      hostEl.insertBefore(nav,hostEl.firstChild);\n    }\n  }catch(_){}\n}\n\n/* ---------- WhatsApp numbers settings + deep links ---------- */\nfunction posApi(data){\n  return api(IS_ADMIN?\'/admin/api/pos/action\':\'/portal/api/pos/action\',\n    {method:\'POST\',body:JSON.stringify(data)});\n}\nasync function waSettings(){\n  var st=await api(\'/portal/api/pos/state\');\n  return ((st.advanced||{}).settings42)||{};\n}\nfunction injectWaSettings(){\n  try{\n    var hostEl=$(\'sw49BackendBody\')||$(\'sw44Body\');\n    if(!hostEl||hostEl.querySelector(\'[data-sw49-wa-settings]\'))return;\n    if(!hostEl.querySelector(\'#rpRecips\'))return;\n    var div=document.createElement(\'div\');div.className=\'sw49-wa\';\n    div.dataset.sw49WaSettings=\'1\';\n    div.innerHTML=\'<h4 style="margin:0">📲 WhatsApp report numbers</h4>\'+\n      \'<p class="sw49-explain">Closing/opening reports open in WhatsApp for the \'+\n      \'manager and owner. WhatsApp sends from the account logged in on this \'+\n      \'device/browser — log in with the business number below.</p>\'+\n      \'<div class="sw-pos-form"><div class="sw-pos-2">\'+\n      \'<div><label>Business WhatsApp (sender)</label><input id="wa49Sender" placeholder="+971563005790"></div>\'+\n      \'<div><label>Manager WhatsApp</label><input id="wa49Manager" placeholder="+9715…"></div></div>\'+\n      \'<div class="sw-pos-2"><div><label>Owner WhatsApp</label><input id="wa49Owner" placeholder="+9715…"></div>\'+\n      \'<div><label>&nbsp;</label><button type="button" class="btn" onclick="__sw49.saveWaNumbers()">Save WhatsApp numbers</button></div></div></div>\'+\n      \'<div class="row">\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'closing\\\',\\\'manager\\\')">📲 Closing report to Manager</button>\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'closing\\\',\\\'owner\\\')">📲 Closing report to Owner</button>\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'opening\\\',\\\'manager\\\')">📲 Opening report to Manager</button>\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'opening\\\',\\\'owner\\\')">📲 Opening report to Owner</button></div>\';\n    var card=hostEl.querySelector(\'#rpRecips\').closest(\'.card\');\n    if(card)card.insertBefore(div,card.firstChild.nextSibling);\n    waSettings().then(function(cfg){\n      if($(\'wa49Sender\'))$(\'wa49Sender\').value=cfg.whatsapp_sender_number?(\'+\'+cfg.whatsapp_sender_number):\'\';\n      if($(\'wa49Manager\'))$(\'wa49Manager\').value=cfg.manager_whatsapp?(\'+\'+cfg.manager_whatsapp):\'\';\n      if($(\'wa49Owner\'))$(\'wa49Owner\').value=cfg.owner_whatsapp?(\'+\'+cfg.owner_whatsapp):\'\';\n    }).catch(function(){});\n  }catch(_){}\n}\nasync function saveWaNumbers(){\n  var v=function(id){return ($(id)||{}).value||\'\';};\n  await posApi({action:\'adv_settings_save\',\n    whatsapp_sender_number:v(\'wa49Sender\'),manager_whatsapp:v(\'wa49Manager\'),\n    owner_whatsapp:v(\'wa49Owner\')});\n  toast49(\'WhatsApp numbers saved ✅\');\n}\nasync function ensureNumber(role,cfg){\n  var num=role===\'manager\'?cfg.manager_whatsapp:cfg.owner_whatsapp;\n  if(num)return num;\n  var entered=prompt(\'Add \'+role+\' WhatsApp number (with country code):\',\'+971\');\n  if(!entered)return null;\n  var data={action:\'adv_settings_save\'};\n  data[role===\'manager\'?\'manager_whatsapp\':\'owner_whatsapp\']=entered;\n  await posApi(data);\n  return entered.replace(/\\D/g,\'\');\n}\nasync function waReport(kind,role){\n  try{\n    var r=await posApi({action:\'wa_report_links\',kind:kind});\n    var res=r.result||r;\n    var target=(res.recipients||[]).filter(function(x){return x.role===role;})[0];\n    if(!target||!target.phone){\n      var cfg=res.settings||await waSettings();\n      var num=await ensureNumber(role,cfg);\n      if(!num)return;\n      r=await posApi({action:\'wa_report_links\',kind:kind});res=r.result||r;\n      target=(res.recipients||[]).filter(function(x){return x.role===role;})[0];\n    }\n    if(!target){toast49(\'No \'+role+\' number saved yet\',true);return;}\n    var full=confirm(\'Send FULL \'+kind+\' report to \'+role+\' (+\'+target.phone+\')?\\n\\n\'+\n      \'OK = full report\\nCancel = short summary\\n\\n\'+\n      \'WhatsApp will open — send from business number +\'+\n      (res.sender||\'971563005790\')+\' (account logged in on this device).\');\n    var link=full?target.wa_link:target.summary_link;\n    window.open(link,\'_blank\',\'noopener\');\n    posApi({action:\'wa_link_opened\',kind:kind,recipient:target.phone,\n      wa_link:link}).catch(function(){});\n    toast49(\'WhatsApp opened for \'+role+\' — press Send in WhatsApp 📲\');\n  }catch(e){toast49(e.message,true);}\n}\nasync function waReceipt(orderId,phoneHint){\n  try{\n    var phone=phoneHint||prompt(\'Customer WhatsApp number (with country code):\',\'+971\');\n    if(!phone)return;\n    var r=await posApi({action:\'wa_receipt_link\',order_id:orderId,phone:phone});\n    var res=r.result||r;\n    window.open(res.wa_link,\'_blank\',\'noopener\');\n    posApi({action:\'wa_link_opened\',kind:\'receipt\',recipient:res.phone,\n      wa_link:res.wa_link,order_id:orderId}).catch(function(){});\n    toast49(\'WhatsApp opened for customer — send from business number +\'+\n      (res.sender||\'971563005790\'));\n  }catch(e){toast49(e.message,true);}\n}\n/* intercept old WhatsApp buttons -> deep-link flow */\ndocument.addEventListener(\'click\',function(e){\n  var b=e.target.closest&&e.target.closest(\'button\');\n  if(!b)return;\n  var oc=b.getAttribute(\'onclick\')||\'\';\n  var m=/waReceiptId\\((\\d+)\\)/.exec(oc);\n  if(m){e.preventDefault();e.stopPropagation();waReceipt(parseInt(m[1],10));return;}\n  if(/sendZ\\(\\)|sendReport\\(\'closing\'\\)/.test(oc)){\n    e.preventDefault();e.stopPropagation();\n    var role=prompt(\'Send closing report to manager or owner? Type: manager / owner\',\'manager\');\n    if(role)waReport(\'closing\',/owner/i.test(role)?\'owner\':\'manager\');\n    return;}\n  if(/sendOpening\\(\\)|sendReport\\(\'opening\'\\)/.test(oc)){\n    e.preventDefault();e.stopPropagation();\n    var role2=prompt(\'Send opening report to manager or owner? Type: manager / owner\',\'manager\');\n    if(role2)waReport(\'opening\',/owner/i.test(role2)?\'owner\':\'manager\');\n  }\n},true);\n\nwindow.__sw49={version:\'49.0\',backend:showBackend,simpleRange:simpleRange,\n  waReport:waReport,waReceipt:waReceipt,saveWaNumbers:saveWaNumbers,\n  hardenForms:hardenForms,summaryHtml:summaryHtml};\nfunction tick(){\n  hardenForms();ensureBackendNav();hookPosTabs();\n  if(window.__sw49Backend){injectSummary();organizeAdvanced();injectWaSettings();}\n  var b=$(\'swVersionBadge\');\n  if(b&&b.textContent!==\'ServeWisely v49 · POS Backend\')\n    b.textContent=\'ServeWisely v49 · POS Backend\';\n}\ntick();setInterval(tick,1200);\ntry{new MutationObserver(function(){hardenForms();}).observe(document.body,\n  {childList:true,subtree:true});}catch(_){}\n})();\n</script>\n'
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V49_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V49_OVERLAY + "</body>"
 
@@ -27175,7 +27211,8 @@ if(desired){
   }
   setTimeout(enforceBoot,60);
 }
-setInterval(enforceBoot,250);
+var _enf53=setInterval(function(){enforceBoot();
+  if(!bootLock)clearInterval(_enf53);},250);
 window.addEventListener('hashchange',function(){
   var r=parseHash53();
   if(r&&routeToHash53(r)!==routeToHash53(desired||{})){
@@ -27209,6 +27246,7 @@ document.addEventListener('click',function(e){
 window.__sw53Page=window.__sw53Page||
   (desired?desired.page:null);
 function guardBackendPaint(){
+  return; /* v59 retired: prevention at render source, no restore blink */
   /* stale Reception paint over Backend -> restore Backend immediately */
   if(window.__sw53Page==='posbackend'&&
      document.querySelector('#sw44Tabs')&&
@@ -27754,13 +27792,18 @@ try{
 
 function tick54(){
   applyRoute54();
-  backendAuthority();
+  /* v59: backendAuthority restore-paint retired — core render guards
+     prevent Reception painting over Backend, so no correction/blink. */
   var b=$('swVersionBadge');
   if(b&&b.textContent!=='ServeWisely v54 · Stable System')
     b.textContent='ServeWisely v54 · Stable System';
 }
 tick54();
-setInterval(tick54,400);
+var _tick54n=0,_tick54id=setInterval(function(){
+  tick54();
+  if((verified54||userTookOver)&&++_tick54n>3)clearInterval(_tick54id);
+  if(_tick54n>200)clearInterval(_tick54id);
+},400);
 window.__sw54={version:'54.0',parseRoute:parseRoute54,hashOf:hashOf,
   desired:function(){return desired;},
   verified:function(){return verified54;},
@@ -29223,13 +29266,13 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V56_OVERLAY + "</body>"
 # ------------------------------------------------------------ v57 loop fix
 # Page Unresponsive: badge war + observer/interval storms (guard above runs
 # first). This overlay is the single badge owner and adds a watchdog.
-APP_VERSION = "57.0"
+APP_VERSION = "59.0"
 V57_OVERLAY = r"""
 <script>
-/* ===== ServeWisely v57: single badge owner + watchdog ===== */
+/* ===== ServeWisely v58: single badge owner + watchdog (v57 loop guards kept) ===== */
 (function(){
 "use strict";
-var BADGE='ServeWisely v57 · Responsive Fix';
+var BADGE='ServeWisely v59 · Stable Render';
 function lockBadge(){
   var b=document.getElementById('swVersionBadge');
   if(!b||b.dataset.sw57)return;
@@ -29241,7 +29284,7 @@ function lockBadge(){
         configurable:true,
         get:function(){return desc.get.call(b);},
         set:function(v){ /* ignore legacy overlay badge rewrites */
-          if(String(v).indexOf('v57')>=0)desc.set.call(b,v);
+          if(String(v).indexOf('v59')>=0)desc.set.call(b,v);
         }});
     }
   }catch(_){}
@@ -29284,6 +29327,141 @@ window.__sw57Badge=BADGE;
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V57_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V57_OVERLAY + "</body>"
 
+
+# ------------------------------------------------------------ v59 full review
+# POS Backend blink root cause: showBackend never updated core `page`, POS
+# render() had no page guard and internal calls bypassed the _render
+# wrapper, so the 2.5s self-heal + 5s poll repainted Reception over
+# Backend and restore-guards repainted Backend -> blink cycle. v59 guards
+# at render source (render/load/patch/host/showBackend), caches Backend
+# tab bodies, retires restore-paint guards, stops boot ticks after verify.
+# Contrast: 16 dark-bg CSS rules had no text color (inherited dark navy
+# in light mode = black-on-black); semantic surface/text layer below.
+APP_VERSION = "59.0"
+V59_OVERLAY = r"""
+<style>
+/* ===== v59 semantic contrast layer (both themes) ===== */
+:root{--surface:#0f1a2e;--surface2:#12233d;--on-surface:#e8eefc;
+  --muted2:#a8b8d4;--border2:#2a3a56}
+html[data-theme="light"]{--surface:#ffffff;--surface2:#eef3fa;
+  --on-surface:#12233d;--muted2:#43597a;--border2:#b9c7dc}
+body{color:var(--text)}
+.card,.kpi,.modal,.guest,.sw-pos-table,.sw-pos-item,.sw-pos-cart,
+.sw47-cart,.sw49-card,.sw42-kds .card,.sw-notif-panel,.sw43-sheet,
+.sw51-sheet,.sw-bill-sheet,.sw-pos-sheet,.drawer{
+  background:var(--surface);color:var(--on-surface);border-color:var(--border2)}
+.card h1,.card h2,.card h3,.card h4,.kpi .value,.modal h2,.modal h3{
+  color:var(--on-surface)}
+.kpi .label,.kpi .delta,.card small,.empty{color:var(--muted2)}
+input,select,textarea{background:var(--surface);color:var(--on-surface);
+  border-color:var(--border2)}
+input::placeholder,textarea::placeholder{color:var(--muted2);opacity:1}
+option{background:var(--surface);color:var(--on-surface)}
+label{color:var(--on-surface)}
+.thread{background:var(--surface2);color:var(--on-surface)}
+.bubble{background:var(--surface);color:var(--on-surface)}
+.bubble.user,.bubble.me,.bubble.out{background:#123528;color:#d1fae5}
+.bubble.ai{background:#12233d;color:#dbeafe}
+.bar,.progress,.sw42-bar,.sw50-progress,.sw-bill-progress{
+  background:var(--surface2)}
+.sw42-heat i{background:var(--surface2)}
+.sw-pos-table.occupied{background:#2a1f0d;color:#fde68a}
+.sw-pos-table.billing{background:#241540;color:#ddd6fe}
+.sw-pos-table.reserved{background:#0b2a44;color:#bae6fd}
+.sw43-drop,.sw51-drop-list,.sw43-chip,.sw45-chip,.sw45-panel,
+.sw49-secnav button,.sw-pos-bar,.sw44-crumb,#sw44Crumb{
+  background:var(--surface);color:var(--on-surface);border-color:var(--border2)}
+.sw43-drop button,.sw51-drop-list button{background:transparent;
+  color:var(--on-surface)}
+.sw43-drop button.active,.sw43-drop button:hover,
+.sw51-drop-list button:hover{background:var(--surface2);color:var(--on-surface)}
+.sw-pos-pill{background:#123528;color:#6ee7b7}
+.sw-pos-pill.occupied,.sw-pos-pill.held,.sw-pos-pill.preparing{
+  background:#3a2d10;color:#fcd34d}
+.sw-pos-pill.billing,.sw-pos-pill.ready{background:#2e1065;color:#ddd6fe}
+.sw-pos-pill.cancelled,.sw-pos-pill.void,.sw-pos-pill.refunded{
+  background:#3d1620;color:#fca5a5}
+.badge,.pill{background:var(--surface2);color:var(--on-surface);
+  border:1px solid var(--border2)}
+table th{color:var(--muted2)}table td{color:var(--on-surface)}
+.toast{background:#0d2b22;color:#bbf7d0;border:1px solid #14532d}
+.toast.err{background:#3a1620;color:#fecaca;border-color:#6b2430}
+.sw-notif-item{color:var(--on-surface)}
+.sw-notif-item .sw-notif-body,.sw-notif-item small{color:var(--muted2)}
+.btn:disabled{opacity:.55}
+:focus-visible{outline:2px solid var(--teal,#14d3a2);outline-offset:2px}
+/* light: every hard-coded dark surface becomes light with dark text */
+html[data-theme="light"] .thread,html[data-theme="light"] .bar,
+html[data-theme="light"] .progress,html[data-theme="light"] .sw42-bar,
+html[data-theme="light"] .sw50-progress,
+html[data-theme="light"] .sw-bill-progress,
+html[data-theme="light"] .sw42-heat i{background:#dbe5f3!important}
+html[data-theme="light"] .bubble.user,html[data-theme="light"] .bubble.me,
+html[data-theme="light"] .bubble.out{background:#d9f5ea!important;color:#0b3d2c!important}
+html[data-theme="light"] .bubble.ai{background:#e3edf9!important;color:#173a5e!important}
+html[data-theme="light"] .sw-pos-table.occupied{
+  background:#fef3c7!important;color:#92400e!important}
+html[data-theme="light"] .sw-pos-table.billing{
+  background:#ede9fe!important;color:#5b21b6!important}
+html[data-theme="light"] .sw-pos-table.reserved{
+  background:#e0f2fe!important;color:#075985!important}
+html[data-theme="light"] .sw43-drop,html[data-theme="light"] .sw51-drop-list,
+html[data-theme="light"] .sw45-panel,html[data-theme="light"] .sw-pos-bar,
+html[data-theme="light"] .kpi,html[data-theme="light"] .guest,
+html[data-theme="light"] .sw47-cart,html[data-theme="light"] .drawer,
+html[data-theme="light"] .modal{
+  background:#ffffff!important;color:#12233d!important;border-color:#d5deeb!important}
+html[data-theme="light"] .sw-pos-pill{background:#dcfce7!important;color:#166534!important}
+html[data-theme="light"] .sw-pos-pill.occupied,
+html[data-theme="light"] .sw-pos-pill.held,
+html[data-theme="light"] .sw-pos-pill.preparing{
+  background:#fef3c7!important;color:#92400e!important}
+html[data-theme="light"] .sw-pos-pill.billing,
+html[data-theme="light"] .sw-pos-pill.ready{
+  background:#ede9fe!important;color:#5b21b6!important}
+html[data-theme="light"] .sw-pos-pill.cancelled,
+html[data-theme="light"] .sw-pos-pill.void,
+html[data-theme="light"] .sw-pos-pill.refunded{
+  background:#fee2e2!important;color:#991b1b!important}
+html[data-theme="light"] .toast{background:#065f46!important;color:#ecfdf5!important}
+html[data-theme="light"] .toast.err{background:#991b1b!important;color:#fef2f2!important}
+html[data-theme="light"] option{background:#ffffff;color:#12233d}
+html[data-theme="light"] .sw-notif-item{color:#12233d!important}
+html[data-theme="light"] .sw55-banner{color:#12233d!important}
+html[data-theme="light"] .sw47-open-sub,
+html[data-theme="light"] .sw47-open-due small{color:#43597a!important}
+</style>
+<script>
+/* ===== ServeWisely v59: single page token + error boundary ===== */
+(function(){
+"use strict";
+/* trusted nav clicks are the page truth for every renderer */
+document.addEventListener('click',function(e){
+  if(!e.isTrusted)return;
+  var b=e.target&&e.target.closest?
+    e.target.closest('button[data-page],button[data-view],'+
+      'button[data-mpage],button[data-more]'):null;
+  if(!b)return;
+  var p=b.dataset.page||b.dataset.view||b.dataset.mpage||b.dataset.more;
+  if(p&&p!=='__more'){
+    window.__sw59Page=p;
+    if(p!=='posbackend')window.__sw49Backend=false;
+  }
+},true);
+var seenErr={};
+window.addEventListener('error',function(e){
+  var m=String(e&&e.message||'');
+  if(!m||seenErr[m])return;seenErr[m]=1;
+  try{console.error('[ServeWisely v59]',m);}catch(_){}
+});
+window.__sw59={version:'59.0',
+  page:function(){return window.__sw59Page||null;}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V59_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V59_OVERLAY + "</body>"
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -29292,10 +29470,10 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V57_OVERLAY + "</body>"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "57.0"
+APP_VERSION = "59.0"
 
 _V46_SCHEDULER = r"""<script>
-/* v57 loop guard — runs FIRST, before every legacy overlay.
+/* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
    Root causes of Page Unresponsive: ~60 setInterval injectors (several
    250-1200ms) scanning the DOM, 14 MutationObservers (some subtree+
    characterData) reacting to each other's writes, badge text war between
@@ -29411,24 +29589,107 @@ try{
     return _click.apply(this,arguments);
   };
 }catch(_){}
-/* ---- identical in-flight GET dedupe (duplicate pollers/tabs) ---- */
+/* ---- identical in-flight GET dedupe (duplicate pollers/tabs) ----
+   v58: NEVER share a Response object. v57 returned the original
+   Response to the first caller and r.clone() to later callers; once
+   the first caller read the body, clone() threw "Response body is
+   already used" and Overview stuck on Loading. Now the shared
+   promise resolves to an immutable snapshot (status/headers/body
+   bytes read exactly once) and EVERY caller gets a brand-new
+   Response built from a copy of those bytes, so json()/text()/
+   blob()/clone() work independently for each caller. */
 try{
   var _fetch=window.fetch.bind(window),inflight={};
+  function headerPairs(h){
+    var out=[];
+    try{
+      if(!h)return out;
+      if(typeof Headers!=='undefined'&&h instanceof Headers){
+        h.forEach(function(v,k){out.push([String(k).toLowerCase(),String(v)]);});
+      }else if(Array.isArray(h)){
+        h.forEach(function(pair){if(pair&&pair.length>=2)
+          out.push([String(pair[0]).toLowerCase(),String(pair[1])]);});
+      }else if(typeof h==='object'){
+        Object.keys(h).forEach(function(k){
+          out.push([String(k).toLowerCase(),String(h[k])]);});
+      }
+    }catch(_){}
+    out.sort(function(a,b){return a[0]<b[0]?-1:(a[0]>b[0]?1:0);});
+    return out;
+  }
+  function dedupeKey(input,opts,method,url){
+    var headers=headerPairs(opts&&opts.headers);
+    if(!headers.length&&input&&typeof input==='object')
+      headers=headerPairs(input.headers);
+    /* auth and every other header are part of the key: different
+       credentials must never share a cached snapshot */
+    return [method,url,
+      (opts&&opts.credentials)||(input&&input.credentials)||'',
+      (opts&&opts.mode)||(input&&input.mode)||'',
+      (opts&&opts.cache)||(input&&input.cache)||'',
+      (opts&&opts.redirect)||(input&&input.redirect)||'',
+      JSON.stringify(headers)].join('\n');
+  }
+  function freshResponse(snap){
+    var noBody=(snap.status===204||snap.status===205||snap.status===304);
+    var body=noBody?null:snap.body.slice(0);
+    var r=new Response(body,{status:snap.status,
+      statusText:snap.statusText,headers:snap.headers});
+    try{Object.defineProperty(r,'url',{value:snap.url});}catch(_){}
+    try{Object.defineProperty(r,'redirected',{value:snap.redirected});}catch(_){}
+    return r;
+  }
   window.fetch=function(input,opts){
-    var method=((opts&&opts.method)||'GET').toUpperCase();
+    opts=opts||{};
+    var method=String(opts.method||(input&&input.method)||'GET').toUpperCase();
     var url=typeof input==='string'?input:(input&&input.url)||'';
-    if(method!=='GET'||!url)return _fetch(input,opts);
-    if(inflight[url]){stats.fetchDeduped++;
-      return inflight[url].then(function(r){return r.clone();});}
-    var p=_fetch(input,opts);
-    inflight[url]=p;
-    var clear=function(){setTimeout(function(){
-      if(inflight[url]===p)delete inflight[url];},300);};
-    p.then(clear,clear);
-    return p;
+    /* POST/PUT/etc. and caller-abortable requests are never deduped */
+    if((method!=='GET'&&method!=='HEAD')||!url||opts.body||
+       opts.signal||(input&&input.signal))
+      return _fetch(input,opts);
+    var key=dedupeKey(input,opts,method,url);
+    if(inflight[key]){stats.fetchDeduped++;
+      return inflight[key].then(freshResponse);}
+    var ctrl=(typeof AbortController!=='undefined')?new AbortController():null;
+    var timer=null,timedOut=false;
+    var fetchOpts=ctrl?Object.assign({},opts,{signal:ctrl.signal}):opts;
+    if(ctrl&&/\/api\//.test(url)){
+      timer=setTimeout(function(){timedOut=true;
+        try{ctrl.abort();}catch(_){}},25000);
+    }
+    var shared=_fetch(input,fetchOpts).then(function(r){
+      return r.arrayBuffer().then(function(buf){
+        var headers=[];
+        try{r.headers.forEach(function(v,k){
+          var lk=String(k).toLowerCase();
+          /* body bytes are already decoded; stale encoding/length
+             headers would lie about the reconstructed Response */
+          if(lk!=='content-encoding'&&lk!=='content-length'&&
+             lk!=='transfer-encoding')headers.push([k,v]);
+        });}catch(_){}
+        return {status:r.status,statusText:r.statusText,headers:headers,
+          body:buf,url:r.url||url,redirected:!!r.redirected};
+      });
+    }).then(function(snap){
+      if(timer)clearTimeout(timer);
+      /* brief settle window so near-simultaneous duplicate pollers
+         share the snapshot; each still gets its own fresh Response */
+      setTimeout(function(){if(inflight[key]===shared)delete inflight[key];},300);
+      return snap;
+    },function(err){
+      if(timer)clearTimeout(timer);
+      if(inflight[key]===shared)delete inflight[key]; /* errors never cached */
+      if(timedOut){
+        var e=new Error('Request timed out — please check the connection and retry');
+        e.name='TimeoutError';throw e;
+      }
+      throw err;
+    });
+    inflight[key]=shared;
+    return shared.then(freshResponse);
   };
 }catch(_){}
-window.__sw57={version:'57.0',stats:stats,
+window.__sw57={version:'59.0',stats:stats,
   isLeader:function(){return stats.leader;}};
 })();
 </script>"""
@@ -29468,17 +29729,18 @@ _V46_STATIC = {}
 _V46_PAGES = {}
 for _name, _html in (("portal", PORTAL_HTML), ("admin", ADMIN_HTML)):
     _html = _html.replace("ServeWisely v45 · Fast POS",
-                          "ServeWisely v57 · Responsive Fix")
+                          "ServeWisely v59 · Stable Render")
     _html = _html.replace("ServeWisely v46 · Fast",
-                          "ServeWisely v57 · Responsive Fix")
+                          "ServeWisely v59 · Stable Render")
     for _old_badge in ("ServeWisely v47 · Status Sync",
                        "ServeWisely v48 · Responsive",
                        "ServeWisely v49 · POS Backend",
                        "ServeWisely v50 · Tables & Panels",
                        "ServeWisely v51 · Customer Popup",
-                       "ServeWisely v52 · Smooth & Restore"):
+                       "ServeWisely v52 · Smooth & Restore",
+                       "ServeWisely v57 · Responsive Fix"):
         _html = _html.replace(_old_badge,
-                              "ServeWisely v57 · Responsive Fix")
+                              "ServeWisely v59 · Stable Render")
     _html = _html.replace("'/portal/api/pos/state?_='+Date.now()",
                           "'/portal/api/pos/state'")
     # scheduler must run before every other script: first script block
@@ -29765,5 +30027,5 @@ Handler.do_GET = _v48_do_get
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Responsive Fix) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Stable Render) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
