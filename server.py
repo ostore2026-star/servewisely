@@ -29219,6 +29219,71 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V56_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V56_OVERLAY + "</body>"
 
 
+
+# ------------------------------------------------------------ v57 loop fix
+# Page Unresponsive: badge war + observer/interval storms (guard above runs
+# first). This overlay is the single badge owner and adds a watchdog.
+APP_VERSION = "57.0"
+V57_OVERLAY = r"""
+<script>
+/* ===== ServeWisely v57: single badge owner + watchdog ===== */
+(function(){
+"use strict";
+var BADGE='ServeWisely v57 · Responsive Fix';
+function lockBadge(){
+  var b=document.getElementById('swVersionBadge');
+  if(!b||b.dataset.sw57)return;
+  b.dataset.sw57='1';
+  try{
+    var desc=Object.getOwnPropertyDescriptor(Node.prototype,'textContent');
+    if(desc&&desc.set){
+      Object.defineProperty(b,'textContent',{
+        configurable:true,
+        get:function(){return desc.get.call(b);},
+        set:function(v){ /* ignore legacy overlay badge rewrites */
+          if(String(v).indexOf('v57')>=0)desc.set.call(b,v);
+        }});
+    }
+  }catch(_){}
+  try{b.textContent=BADGE;}catch(_){}
+  /* force once in case setter was locked before value set */
+  try{
+    var d2=Object.getOwnPropertyDescriptor(Node.prototype,'textContent');
+    if(d2&&d2.set&&b.textContent!==BADGE)d2.set.call(b,BADGE);
+  }catch(_){}
+}
+lockBadge();
+if(window.requestIdleCallback)requestIdleCallback(lockBadge,{timeout:2000});
+else setTimeout(lockBadge,800);
+var lastTrips=0;
+setInterval(function(){
+  lockBadge();
+  var st=window.__sw57stats;
+  if(st&&(st.breakerTrips+st.observerTrips)>lastTrips){
+    lastTrips=st.breakerTrips+st.observerTrips;
+    try{console.warn('[ServeWisely v57] loop breaker tripped',st);}catch(_){}
+  }
+},5000);
+try{ /* long-task watchdog: log only, never blocks */
+  if(window.PerformanceObserver){
+    var longTasks=0;
+    new PerformanceObserver(function(list){
+      list.getEntries().forEach(function(e){
+        if(e.duration>500){longTasks++;
+          try{console.warn('[ServeWisely v57] long task',
+            Math.round(e.duration)+'ms');}catch(_){}}
+      });
+    }).observe({entryTypes:['longtask']});
+    window.__sw57LongTasks=function(){return longTasks;};
+  }
+}catch(_){}
+window.__sw57Badge=BADGE;
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V57_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V57_OVERLAY + "</body>"
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -29227,18 +29292,145 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V56_OVERLAY + "</body>"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "56.0"
+APP_VERSION = "57.0"
 
 _V46_SCHEDULER = r"""<script>
-/* v46 scheduler: one wrapper for every legacy setInterval — pause work in
-   hidden tabs, throttle sub-second DOM injectors to 1s. */
-(function(){var _si=window.setInterval,_ci=window.clearInterval;
-window.setInterval=function(fn,delay){var d=+delay||0;
-  if(d>=500&&d<1000)d=1000;
-  if(d>=400){var orig=fn;fn=function(){if(document.hidden||window.__sw52Scrolling)return;return orig.apply(this,arguments);};}
-  return _si.call(window,fn,d);};
+/* v57 loop guard — runs FIRST, before every legacy overlay.
+   Root causes of Page Unresponsive: ~60 setInterval injectors (several
+   250-1200ms) scanning the DOM, 14 MutationObservers (some subtree+
+   characterData) reacting to each other's writes, badge text war between
+   overlay versions (v49-v56 each rewriting #swVersionBadge on timers/
+   observers), route guards programmatic-clicking, all multiplied by
+   duplicate admin/portal tabs. This guard bounds every one of them. */
+(function(){
+"use strict";
+var stats={intervals:0,intervalRuns:0,intervalMs:0,skipped:0,
+  observers:0,observerCallbacks:0,observerTrips:0,clicksSuppressed:0,
+  fetchDeduped:0,breakerTrips:0,pausedUntil:0,leader:true};
+window.__sw57stats=stats;
+function now(){return Date.now();}
+function toastOnce(msg){
+  if(stats._toasted)return;stats._toasted=1;
+  try{console.warn('[ServeWisely v57]',msg);}catch(_){}
+  setTimeout(function(){try{if(window.toast)toast(msg);}catch(_){}},1500);
+}
+/* ---- duplicate-tab leader election (BroadcastChannel + focus claim) ---- */
+var tabId=Math.random().toString(36).slice(2),lastBeat=0;
+try{
+  var bc=new BroadcastChannel('sw57-leader');
+  bc.onmessage=function(e){
+    var d=e.data||{};
+    if(d.id===tabId)return;
+    if(d.type==='beat'&&stats.leader&&d.at>lastBeat){stats.leader=false;}
+    if(d.type==='claim'){stats.leader=false;}
+  };
+  function claim(){stats.leader=true;lastBeat=now();
+    try{bc.postMessage({type:'claim',id:tabId,at:lastBeat});}catch(_){}}
+  window.addEventListener('focus',claim);
+  document.addEventListener('visibilitychange',function(){
+    if(!document.hidden)claim();});
+  if(!document.hidden)claim();
+  setInterval(function(){ /* native timer below is not yet wrapped here */
+    if(stats.leader){lastBeat=now();
+      try{bc.postMessage({type:'beat',id:tabId,at:lastBeat});}catch(_){}}
+  },4000);
+}catch(_){stats.leader=true;}
+/* ---- setInterval: throttle, pause, budget circuit breaker ---- */
+var _si=window.setInterval,_ci=window.clearInterval;
+var winStart=now(),winMs=0;
+window.setInterval=function(fn,delay){
+  var d=+delay||0;stats.intervals++;
+  var origDelay=d;
+  if(d>0&&d<1500)d=1500;               /* enhancers: max ~0.7/s each */
+  var wrapped=function(){
+    var t=now();
+    if(t<stats.pausedUntil&&origDelay<2000){stats.skipped++;return;}
+    if(document.hidden&&origDelay>=400){stats.skipped++;return;}
+    if(window.__sw52Scrolling&&origDelay>=400){stats.skipped++;return;}
+    if(!stats.leader&&origDelay>=8000){stats.skipped++;return;}
+    var t0=performance.now();
+    try{return fn.apply(this,arguments);}
+    finally{
+      var dur=performance.now()-t0;
+      stats.intervalRuns++;stats.intervalMs+=dur;
+      if(t-winStart>1000){winStart=t;winMs=0;}
+      winMs+=dur;
+      if(winMs>400){ /* enhancers eating >40% CPU: pause them 10s */
+        stats.pausedUntil=t+10000;stats.breakerTrips++;winMs=0;
+        toastOnce('Background enhancers paused 10s to keep the page responsive');
+      }
+    }
+  };
+  return _si.call(window,wrapped,d);
+};
 window.clearInterval=function(id){return _ci.call(window,id);};
-window.__sw46={version:'46.0'};})();
+/* ---- MutationObserver: coalesce + storm circuit breaker ---- */
+var _MO=window.MutationObserver;
+if(_MO){
+  window.MutationObserver=function(cb){
+    stats.observers++;
+    var pending=false,timer=null,args=null,obs=null,times=[],dead=false;
+    function fire(records){
+      var t=now();
+      times=times.filter(function(x){return t-x<2000;});
+      times.push(t);stats.observerCallbacks++;
+      if(times.length>40){ /* storm: disconnect 10s, then re-observe */
+        stats.observerTrips++;times=[];
+        try{obs.disconnect();}catch(_){}
+        toastOnce('A background watcher was paused to keep the page responsive');
+        setTimeout(function(){
+          if(!dead&&args){try{obs.observe(args[0],args[1]);}catch(_){}}
+        },10000);
+        return;
+      }
+      try{cb(records,obs);}catch(_){}
+    }
+    obs=new _MO(function(records){
+      if(pending)return;pending=true;
+      timer=setTimeout(function(){pending=false;fire(records);},200);
+    });
+    var _observe=obs.observe.bind(obs),_disconnect=obs.disconnect.bind(obs);
+    obs.observe=function(target,opts){args=[target,opts];dead=false;
+      return _observe(target,opts);};
+    obs.disconnect=function(){dead=true;clearTimeout(timer);
+      pending=false;return _disconnect();};
+    return obs;
+  };
+  window.MutationObserver.prototype=_MO.prototype;
+}
+/* ---- programmatic click storm guard (route guards etc.) ---- */
+try{
+  var _click=HTMLElement.prototype.click,clickLog={};
+  HTMLElement.prototype.click=function(){
+    var key=(this.id||'')+'|'+(this.dataset&&(this.dataset.page||
+      this.dataset.view||this.dataset.posTab||this.dataset.backendTab)||'')+
+      '|'+String(this.textContent||'').slice(0,40);
+    var t=now(),arr=(clickLog[key]||[]).filter(function(x){return t-x<3000;});
+    if(arr.length>=6){stats.clicksSuppressed++;clickLog[key]=arr;return;}
+    arr.push(t);clickLog[key]=arr;
+    return _click.apply(this,arguments);
+  };
+}catch(_){}
+/* ---- identical in-flight GET dedupe (duplicate pollers/tabs) ---- */
+try{
+  var _fetch=window.fetch.bind(window),inflight={};
+  window.fetch=function(input,opts){
+    var method=((opts&&opts.method)||'GET').toUpperCase();
+    var url=typeof input==='string'?input:(input&&input.url)||'';
+    if(method!=='GET'||!url)return _fetch(input,opts);
+    if(inflight[url]){stats.fetchDeduped++;
+      return inflight[url].then(function(r){return r.clone();});}
+    var p=_fetch(input,opts);
+    inflight[url]=p;
+    var clear=function(){setTimeout(function(){
+      if(inflight[url]===p)delete inflight[url];},300);};
+    p.then(clear,clear);
+    return p;
+  };
+}catch(_){}
+window.__sw57={version:'57.0',stats:stats,
+  isLeader:function(){return stats.leader;}};
+})();
 </script>"""
 
 def _v46_entry(data, ctype, cache):
@@ -29276,9 +29468,9 @@ _V46_STATIC = {}
 _V46_PAGES = {}
 for _name, _html in (("portal", PORTAL_HTML), ("admin", ADMIN_HTML)):
     _html = _html.replace("ServeWisely v45 · Fast POS",
-                          "ServeWisely v56 · Closing · Themes · KDS")
+                          "ServeWisely v57 · Responsive Fix")
     _html = _html.replace("ServeWisely v46 · Fast",
-                          "ServeWisely v56 · Closing · Themes · KDS")
+                          "ServeWisely v57 · Responsive Fix")
     for _old_badge in ("ServeWisely v47 · Status Sync",
                        "ServeWisely v48 · Responsive",
                        "ServeWisely v49 · POS Backend",
@@ -29286,7 +29478,7 @@ for _name, _html in (("portal", PORTAL_HTML), ("admin", ADMIN_HTML)):
                        "ServeWisely v51 · Customer Popup",
                        "ServeWisely v52 · Smooth & Restore"):
         _html = _html.replace(_old_badge,
-                              "ServeWisely v56 · Closing · Themes · KDS")
+                              "ServeWisely v57 · Responsive Fix")
     _html = _html.replace("'/portal/api/pos/state?_='+Date.now()",
                           "'/portal/api/pos/state'")
     # scheduler must run before every other script: first script block
@@ -29573,5 +29765,5 @@ Handler.do_GET = _v48_do_get
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Closing/Themes/KDS) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Responsive Fix) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
