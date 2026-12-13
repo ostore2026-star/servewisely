@@ -29283,7 +29283,7 @@ V57_OVERLAY = r"""
 /* ===== ServeWisely v58: single badge owner + watchdog (v57 loop guards kept) ===== */
 (function(){
 "use strict";
-var BADGE='ServeWisely v61 · Stable System';
+var BADGE='ServeWisely v62 · Brand Contrast';
 function lockBadge(){
   var b=document.getElementById('swVersionBadge');
   if(!b||b.dataset.sw57)return;
@@ -29295,7 +29295,7 @@ function lockBadge(){
         configurable:true,
         get:function(){return desc.get.call(b);},
         set:function(v){ /* ignore legacy overlay badge rewrites */
-          if(String(v).indexOf('v61')>=0)desc.set.call(b,v);
+          if(String(v).indexOf('v62')>=0)desc.set.call(b,v);
         }});
     }
   }catch(_){}
@@ -30228,7 +30228,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V60_OVERLAY + "</body>"
 # consolidation layer (static tab bars, signature dedupe, scroll preserve,
 # complete brand mapping, first-paint reserve). No new interval injectors
 # for static UI: one coalesced MutationObserver, writes only on change.
-APP_VERSION = "61.0"
+APP_VERSION = "62.0"
 V61_OVERLAY = r"""
 <style>
 /* ===== v61: stable tabs/cart/KDS, natural scroll, complete brand ===== */
@@ -30313,8 +30313,8 @@ function stabilize(){
         c.scrollTop=cartScroll[id];stats.scrollRestores++;}
     });
     var b=document.getElementById('swVersionBadge');
-    if(b&&b.textContent!=='ServeWisely v61 · Stable System')
-      b.textContent='ServeWisely v61 · Stable System';
+    if(b&&b.textContent!=='ServeWisely v62 · Brand Contrast')
+      b.textContent='ServeWisely v62 · Brand Contrast';
   }catch(_){}
 }
 function queue(){
@@ -30342,6 +30342,395 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V61_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V61_OVERLAY + "</body>"
 
 
+
+# ------------------------------------------------------------ v62 brand contrast
+# Screenshot: orange brand -> white KPI cards, pale values/headings, dark
+# page, dim sidebar. Root cause: v60 applyPalette mapped user palette
+# background->--surface, sidebar->--card, text->--on-surface, accent->
+# --muted, so any saved palette could make text pale on white/dark.
+# v62: palette controls hue/accent/button/sidebar-accent ONLY. Surfaces,
+# text and muted are derived from the dark/light theme with guaranteed
+# contrast. Existing saved palettes are sanitized on read (orange stays
+# orange accents/buttons/prices) - no re-save needed.
+APP_VERSION = "62.0"
+
+def _v62_rgb(hexv):
+    m = re.fullmatch(r"#([0-9a-fA-F]{6})", str(hexv or ""))
+    if not m:
+        return None
+    n = int(m.group(1), 16)
+    return ((n >> 16) & 255, (n >> 8) & 255, n & 255)
+
+def _v62_hex(r, g, b):
+    return "#%02x%02x%02x" % (max(0, min(255, round(r))),
+                              max(0, min(255, round(g))),
+                              max(0, min(255, round(b))))
+
+def _v62_lum(hexv):
+    rgb = _v62_rgb(hexv) or (0, 0, 0)
+    def f(v):
+        v /= 255.0
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+    r, g, b = rgb
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+
+def _v62_contrast(a, b):
+    x, y = _v62_lum(a), _v62_lum(b)
+    return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+
+def _v62_hsl(hexv):
+    import colorsys
+    r, g, b = [v / 255.0 for v in (_v62_rgb(hexv) or (20, 211, 162))]
+    h, l, s = colorsys.rgb_to_hls(r, g, b)
+    return h, s, l
+
+def _v62_from_hsl(h, s, l):
+    import colorsys
+    r, g, b = colorsys.hls_to_rgb(h % 1.0, max(0.0, min(1.0, l)),
+                                  max(0.0, min(1.0, s)))
+    return _v62_hex(r * 255, g * 255, b * 255)
+
+def _v62_on(bg):
+    return "#ffffff" if _v62_contrast(bg, "#ffffff") >= \
+        _v62_contrast(bg, "#0b1424") else "#0b1424"
+
+def _v62_fit(hexv, bg, target=4.5):
+    """Keep hue/saturation, move lightness until contrast vs bg passes."""
+    if not _v62_rgb(hexv):
+        hexv = "#14d3a2"
+    if _v62_contrast(hexv, bg) >= target:
+        return hexv.lower()
+    h, s, l = _v62_hsl(hexv)
+    s = max(0.45, min(0.95, s if s > 0.08 else 0.65))
+    darken = _v62_lum(bg) > 0.18
+    for i in range(1, 41):
+        nl = l - i * 0.02 if darken else l + i * 0.02
+        if nl < 0.04 or nl > 0.96:
+            break
+        cand = _v62_from_hsl(h, s, nl)
+        if _v62_contrast(cand, bg) >= target:
+            return cand
+    return _v62_from_hsl(h, s, 0.18 if darken else 0.82)
+
+def _v62_sanitize(pal):
+    pal = pal if isinstance(pal, dict) else {}
+    def pick(k, dflt):
+        v = str(pal.get(k) or "")
+        return v.lower() if _v62_rgb(v) else dflt
+    primary = pick("primary", "#14d3a2")
+    accent = pick("accent", primary)
+    button = pick("button", primary)
+    sidebar_src = pick("sidebar", primary)
+    # button bg: guarantee its on-color passes 4.5 (orange -> deeper orange)
+    btn = button
+    if _v62_contrast(btn, _v62_on(btn)) < 4.5:
+        btn = _v62_fit(btn, _v62_on(btn), 4.5)
+    h, s, _l = _v62_hsl(sidebar_src)
+    if s < 0.08:  # white/grey sidebar: tint from brand primary hue
+        h, s, _l = _v62_hsl(primary)
+    sidebar_dark = _v62_from_hsl(h, min(0.55, max(0.25, s)), 0.10)
+    out = {
+        "primary": primary, "accent": accent,
+        "sidebar": sidebar_dark, "background": "#0b1220",
+        "button": btn, "text": "#f2f6ff",
+        "derived": {
+            "primary_on_light": _v62_fit(primary, "#ffffff"),
+            "primary_on_dark": _v62_fit(primary, "#111c30"),
+            "accent_on_light": _v62_fit(accent, "#ffffff"),
+            "accent_on_dark": _v62_fit(accent, "#111c30"),
+            "button": btn, "on_button": _v62_on(btn),
+            "sidebar_dark": sidebar_dark, "on_sidebar": "#eef4ff",
+            "sidebar_light": "#ffffff",
+            "active_tint_light": _v62_from_hsl(
+                *_v62_hsl(primary)[:2], 0.92) if False else
+                _v62_from_hsl(_v62_hsl(primary)[0],
+                              min(0.85, max(0.4, _v62_hsl(primary)[1])), 0.92),
+            "primary_on_tint": _v62_fit(primary, _v62_from_hsl(
+                _v62_hsl(primary)[0],
+                min(0.85, max(0.4, _v62_hsl(primary)[1])), 0.92)),
+            "text_dark_theme": "#f2f6ff", "muted_dark_theme": "#a9bcd8",
+            "surface_dark": "#111c30", "bg_dark": "#0b1220",
+            "text_light_theme": "#12233d", "muted_light_theme": "#46597a",
+            "surface_light": "#ffffff", "bg_light": "#f4f7fb",
+        },
+    }
+    return out
+
+_v62_orig_palette = _v60_palette
+def _v60_palette(conn, bid):  # sanitized on every read: auto-corrects saved
+    return _v62_sanitize(_v62_orig_palette(conn, bid))
+
+_v62_orig_action = pos_action
+def pos_action(bid, actor, data):
+    if (data or {}).get("action") == "brand_palette_save":
+        data = dict(data)
+        raw = data.get("palette") or {}
+        safe = _v62_sanitize(raw)
+        data["palette"] = {k: safe[k] for k in _V60_PALETTE_KEYS}
+    return _v62_orig_action(bid, actor, data)
+
+# admin editor posts to /admin/api/pos/action (pos_admin_action), which
+# never knew brand_palette_* - route it to pos_action as admin.
+_v62_orig_admin_action = pos_admin_action
+def pos_admin_action(data):
+    if (data or {}).get("action") in ("brand_palette_save",
+                                      "brand_palette_get"):
+        return pos_action((data or {}).get("business_id"),
+                          {"type": "admin", "name": "admin"}, data)
+    return _v62_orig_admin_action(data)
+
+V62_OVERLAY = r"""
+<style>
+/* ===== v62: brand hue only; theme owns surfaces/text (guaranteed) ===== */
+html[data-theme="dark"]{
+  --bg:#0b1220!important;--panel:#111c30!important;--panel2:#16233c!important;
+  --surface:#111c30!important;--surface2:#16233c!important;--card:#111c30!important;
+  --text:#f2f6ff!important;--on-surface:#f2f6ff!important;
+  --muted:#a9bcd8!important;--muted2:#a9bcd8!important;--line:#2a3a56!important;
+  --border2:#2a3a56!important}
+html[data-theme="light"]{
+  --bg:#f4f7fb!important;--panel:#ffffff!important;--panel2:#eef3fa!important;
+  --surface:#ffffff!important;--surface2:#eef3fa!important;--card:#ffffff!important;
+  --text:#12233d!important;--on-surface:#12233d!important;
+  --muted:#46597a!important;--muted2:#46597a!important;--line:#d5deeb!important;
+  --border2:#d5deeb!important}
+/* surfaces + text always theme-owned, brand or not */
+body,#page,main{background:var(--bg)!important;color:var(--text)!important}
+.card,.kpi,.sw49-card,.sw47-open-card,.sw-pos-table,.sw-pos-item,
+.sw-notif-panel,.sw60-dlg{background:var(--surface)!important;
+  color:var(--text)!important;border-color:var(--line)!important}
+.card h1,.card h2,.card h3,.card h4,.kpi .value{color:var(--text)!important;
+  opacity:1!important}
+.kpi .label{color:var(--muted)!important;opacity:1!important}
+.kpi .delta,.card .muted,.card small{color:var(--muted)!important;opacity:1!important}
+h1,h2,h3{color:var(--text)}
+/* brand accents: hue preserved, lightness fitted per theme by JS vars */
+html[data-brand="1"] .price,html[data-brand="1"] [class*="price"],
+html[data-brand="1"] .sw-pos-item b,html[data-brand="1"] .money,
+html[data-brand="1"] a{color:var(--brand-primary-safe,var(--price))!important}
+html[data-brand="1"] .btn:not(.ghost):not(.danger),
+html[data-brand="1"] button.active,
+html[data-brand="1"] .sw-pos-tabs button.active,
+html[data-brand="1"] .sw49-tabs button.active,
+html[data-brand="1"] .sw49-range-active{
+  background:var(--brand-button-safe,var(--brand-button))!important;
+  color:var(--brand-on-button-safe,#fff)!important;
+  border-color:var(--brand-button-safe,var(--brand-button))!important}
+html[data-brand="1"] .sw-pos-tabs button:not(.active),
+html[data-brand="1"] .sw49-tabs button:not(.active){
+  background:var(--surface)!important;color:var(--text)!important;
+  border-color:var(--line)!important}
+/* sidebar: dark brand-tinted in dark theme, white + brand active in light */
+html[data-theme="dark"] #nav,html[data-theme="dark"] .sidebar,
+html[data-theme="dark"] aside{
+  background:var(--brand-sidebar-safe,#0b1424)!important;color:#eef4ff!important}
+html[data-theme="dark"] nav button{color:#c7d5ec!important}
+html[data-theme="dark"] nav button:hover{color:#ffffff!important;
+  background:rgba(255,255,255,.08)!important}
+html[data-theme="dark"] nav button.active{
+  background:var(--brand-button-safe,var(--brand-primary))!important;
+  color:var(--brand-on-button-safe,#fff)!important}
+html[data-theme="light"] #nav,html[data-theme="light"] .sidebar,
+html[data-theme="light"] aside{background:#ffffff!important;color:#12233d!important}
+html[data-theme="light"] nav button{color:#33496b!important}
+html[data-theme="light"] nav button.active{
+  background:var(--brand-active-tint,#e6f7f1)!important;
+  color:var(--brand-primary-on-tint,#065f46)!important}
+/* sidebar business card + identity + theme button + badge readable */
+aside .card,aside [class*="biz"],aside [class*="business"]{
+  background:var(--surface2)!important;color:var(--text)!important}
+html[data-theme="dark"] aside .card,html[data-theme="dark"] aside [class*="biz"]{
+  background:rgba(255,255,255,.07)!important;color:#eef4ff!important}
+aside small,aside .muted{color:var(--muted)!important}
+html[data-theme="dark"] aside small,html[data-theme="dark"] aside .muted{
+  color:#a9bcd8!important}
+.sw55-theme-btn{background:var(--surface2)!important;color:var(--text)!important;
+  border-color:var(--line)!important}
+#swVersionBadge{color:var(--muted)!important;opacity:1!important}
+/* topbar/search/bell */
+input,select,textarea{background:var(--surface)!important;
+  color:var(--text)!important;border-color:var(--line)!important}
+input::placeholder,textarea::placeholder{color:var(--muted)!important;opacity:1}
+.sw-notif-bell{background:var(--surface)!important;color:var(--text)!important;
+  border-color:var(--line)!important}
+.sw62-preview{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+@media(max-width:640px){.sw62-preview{grid-template-columns:1fr}}
+.sw62-pv{border-radius:14px;padding:12px;border:1px solid #d5deeb}
+.sw62-pv .kpi2{border-radius:10px;padding:10px;margin:8px 0}
+.sw62-warn{color:#b45309;font-weight:700}
+</style>
+<script>
+/* ===== ServeWisely v62: safe brand derivation + exact preview ===== */
+(function(){
+"use strict";
+function $(id){return document.getElementById(id);}
+function rgb(hex){var m=/^#([0-9a-f]{6})$/i.exec(hex||'');if(!m)return null;
+  var n=parseInt(m[1],16);return[(n>>16)&255,(n>>8)&255,n&255];}
+function hex(r,g,b){function c(v){return Math.max(0,Math.min(255,
+  Math.round(v))).toString(16).padStart(2,'0');}return '#'+c(r)+c(g)+c(b);}
+function lum(h){var c=rgb(h)||[0,0,0];function f(v){v/=255;
+  return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4);}
+  return .2126*f(c[0])+.7152*f(c[1])+.0722*f(c[2]);}
+function contrast(a,b){var x=lum(a),y=lum(b);
+  return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);}
+function hsl(h){var c=(rgb(h)||[20,211,162]).map(function(v){return v/255;});
+  var mx=Math.max.apply(null,c),mn=Math.min.apply(null,c),l=(mx+mn)/2,
+  d=mx-mn,s=d===0?0:(l>.5?d/(2-mx-mn):d/(mx+mn)),hh=0;
+  if(d){if(mx===c[0])hh=((c[1]-c[2])/d+(c[1]<c[2]?6:0));
+    else if(mx===c[1])hh=(c[2]-c[0])/d+2;else hh=(c[0]-c[1])/d+4;hh/=6;}
+  return[h=hh,s,l];}
+function fromHsl(h,s,l){function f(p,q,t){if(t<0)t+=1;if(t>1)t-=1;
+    if(t<1/6)return p+(q-p)*6*t;if(t<1/2)return q;
+    if(t<2/3)return p+(q-p)*(2/3-t)*6;return p;}
+  if(s===0)return hex(l*255,l*255,l*255);
+  var q=l<.5?l*(1+s):l+s-l*s,p=2*l-q;
+  return hex(f(p,q,h+1/3)*255,f(p,q,h)*255,f(p,q,h-1/3)*255);}
+function onColor(bg){return contrast(bg,'#ffffff')>=contrast(bg,'#0b1424')
+  ?'#ffffff':'#0b1424';}
+function fit(color,bg,target){target=target||4.5;
+  if(!rgb(color))color='#14d3a2';
+  if(contrast(color,bg)>=target)return color.toLowerCase();
+  var x=hsl(color),h=x[0],s=Math.max(.45,Math.min(.95,x[1]>.08?x[1]:.65)),
+  l=x[2],darken=lum(bg)>.18;
+  for(var i=1;i<=40;i++){var nl=darken?l-i*.02:l+i*.02;
+    if(nl<.04||nl>.96)break;
+    var cand=fromHsl(h,s,nl);
+    if(contrast(cand,bg)>=target)return cand;}
+  return fromHsl(h,s,darken?.18:.82);}
+function sanitize(pal){pal=pal||{};
+  function pick(k,d){return rgb(pal[k])?pal[k].toLowerCase():d;}
+  var primary=pick('primary','#14d3a2'),accent=pick('accent',primary),
+  button=pick('button',primary),side=pick('sidebar',primary);
+  var btn=button;
+  if(contrast(btn,onColor(btn))<4.5)btn=fit(btn,onColor(btn),4.5);
+  var sh=hsl(side);
+  return{primary:primary,accent:accent,button:btn,
+    sidebar:fromHsl(sh[1]<.08?hsl(primary)[0]:sh[0],Math.min(.55,Math.max(.25,sh[1]<.08?hsl(primary)[1]:sh[1])),.10),
+    background:'#0b1220',text:'#f2f6ff',
+    primary_on_light:fit(primary,'#ffffff'),
+    primary_on_dark:fit(primary,'#111c30'),
+    accent_on_light:fit(accent,'#ffffff'),
+    accent_on_dark:fit(accent,'#111c30'),
+    on_button:onColor(btn),
+    active_tint:fromHsl(hsl(primary)[0],
+      Math.min(.85,Math.max(.4,hsl(primary)[1])),.92),
+    primary_on_tint:fit(primary,fromHsl(hsl(primary)[0],
+      Math.min(.85,Math.max(.4,hsl(primary)[1])),.92))};}
+var lastSig='';
+function applySafe(){
+  var root=document.documentElement;
+  var cs=getComputedStyle(root);
+  var primary=(root.style.getPropertyValue('--brand-primary')||'').trim()
+    ||cs.getPropertyValue('--brand-primary').trim();
+  if(!rgb(primary))return;
+  var accent=(root.style.getPropertyValue('--brand-accent')||'').trim()||primary;
+  var button=(root.style.getPropertyValue('--brand-button')||'').trim()||primary;
+  var sidebar=(root.style.getPropertyValue('--brand-sidebar')||'').trim()||primary;
+  var theme=root.dataset.theme==='light'?'light':'dark';
+  var sig=[primary,accent,button,sidebar,theme].join('|');
+  if(sig===lastSig)return;lastSig=sig;
+  var s=sanitize({primary:primary,accent:accent,button:button,sidebar:sidebar});
+  root.dataset.brand='1';
+  root.style.setProperty('--brand-primary-safe',
+    theme==='light'?s.primary_on_light:s.primary_on_dark);
+  root.style.setProperty('--brand-accent-safe',
+    theme==='light'?s.accent_on_light:s.accent_on_dark);
+  root.style.setProperty('--brand-button-safe',s.button);
+  root.style.setProperty('--brand-on-button-safe',s.on_button);
+  root.style.setProperty('--brand-sidebar-safe',s.sidebar);
+  root.style.setProperty('--brand-active-tint',s.active_tint);
+  root.style.setProperty('--brand-primary-on-tint',s.primary_on_tint);
+  root.style.setProperty('--price',
+    theme==='light'?s.primary_on_light:s.primary_on_dark);
+  root.style.setProperty('--link',
+    theme==='light'?s.accent_on_light:s.accent_on_dark);
+  root.style.setProperty('--accent',
+    theme==='light'?s.accent_on_light:s.accent_on_dark);
+  root.style.setProperty('--teal',
+    theme==='light'?s.primary_on_light:s.primary_on_dark);
+  window.__sw62palette=s;
+}
+/* exact admin preview: dark + light mini portal, ratios, auto-fix */
+function inputsPal(){var pal={};
+  ['primary','accent','sidebar','background','button','text'].forEach(
+    function(k){var el=$('sw60Pal_'+k);pal[k]=el?el.value:'#14d3a2';});
+  return pal;}
+function pvHtml(mode,s){
+  var dark=mode==='dark';
+  var bg=dark?'#0b1220':'#f4f7fb',card=dark?'#111c30':'#ffffff',
+  text=dark?'#f2f6ff':'#12233d',muted=dark?'#a9bcd8':'#46597a',
+  price=dark?s.primary_on_dark:s.primary_on_light,
+  side=dark?s.sidebar:'#ffffff',sideText=dark?'#eef4ff':'#12233d';
+  return '<div class="sw62-pv" style="background:'+bg+';color:'+text+'">'+
+  '<b>'+(dark?'🌙 Dark portal':'☀️ Light portal')+'</b>'+
+  '<div style="display:flex;gap:8px;margin-top:8px">'+
+  '<div style="background:'+side+';color:'+sideText+';border-radius:10px;'+
+  'padding:8px 10px;font-size:12px">Sidebar<br><span style="background:'+
+  s.button+';color:'+s.on_button+';border-radius:8px;padding:2px 8px;'+
+  'font-weight:800">Active</span></div>'+
+  '<div style="flex:1"><div class="kpi2" style="background:'+card+
+  ';color:'+text+'"><small style="color:'+muted+
+  ';font-weight:800">TODAY SALES</small><div style="font-size:22px;'+
+  'font-weight:850">AED 1,250.00</div><small style="color:'+muted+
+  '">42 completed orders</small></div>'+
+  '<b style="color:'+price+'">Chicken Shawarma · AED 8.00</b><br>'+
+  '<button type="button" style="margin-top:8px;background:'+s.button+
+  ';color:'+s.on_button+';border:0;border-radius:999px;padding:8px 16px;'+
+  'font-weight:800">Primary button</button></div></div>'+
+  '<small>Text '+contrast(card,text).toFixed(2)+':1 · Muted '+
+  contrast(card,muted).toFixed(2)+':1 · Price '+
+  contrast(card,price).toFixed(2)+':1 · Button '+
+  contrast(s.button,s.on_button).toFixed(2)+':1</small></div>';}
+var pvSig='';
+function preview(){
+  var pv=$('sw60BrandPreview');if(!pv)return;
+  var raw=inputsPal(),sig=JSON.stringify(raw);
+  if(sig===pvSig&&pv.dataset.sw62)return;pvSig=sig;pv.dataset.sw62='1';
+  var s=sanitize(raw);
+  var warn=[];
+  if(contrast(raw.background||'#000',raw.text||'#fff')<4.5)
+    warn.push('Saved background/text was unreadable — auto-corrected: '+
+      'theme now owns surfaces/text, brand keeps its hue.');
+  if(s.button!==String(raw.button||'').toLowerCase())
+    warn.push('Button deepened to '+s.button+' so its text passes 4.5:1.');
+  pv.innerHTML='<div class="sw62-preview">'+pvHtml('dark',s)+
+    pvHtml('light',s)+'</div>'+
+    (warn.length?'<p class="sw62-warn">⚠️ '+warn.join(' ')+'</p>':'')+
+    '<button type="button" class="btn ghost sm" '+
+    'onclick="__sw62.autoFix()">✨ Auto-fix colors</button>';
+}
+function autoFix(){
+  var s=sanitize(inputsPal());
+  var vals={primary:s.primary,accent:s.accent,sidebar:s.sidebar,
+    background:s.background,button:s.button,text:s.text};
+  Object.keys(vals).forEach(function(k){
+    var el=$('sw60Pal_'+k);if(el)el.value=vals[k];});
+  pvSig='';preview();
+  if(window.toast)toast('✨ Brand colors auto-fixed for clear reading');
+}
+var queued=false;
+function tick(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{applySafe();preview();
+      var b=$('swVersionBadge');
+      if(b&&b.textContent!=='ServeWisely v62 · Brand Contrast'){
+        var d=Object.getOwnPropertyDescriptor(Node.prototype,'textContent');
+        if(d&&d.set)d.set.call(b,'ServeWisely v62 · Brand Contrast');}
+    }catch(_){}});}
+try{new MutationObserver(tick).observe(document.documentElement,
+  {attributes:true,attributeFilter:['style','data-theme','data-brand']});}catch(_){}
+try{new MutationObserver(tick).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+tick();
+window.__sw62={version:'62.0',sanitize:sanitize,contrast:contrast,
+  fit:fit,applySafe:applySafe,preview:preview,autoFix:autoFix};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V62_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V62_OVERLAY + "</body>"
+
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -30350,7 +30739,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V61_OVERLAY + "</body>"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "61.0"
+APP_VERSION = "62.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
