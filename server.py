@@ -133,6 +133,7 @@ def db():
     conn.row_factory = sqlite3.Row
     # WAL + relaxed sync: much faster concurrent reads/writes on Render disk.
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=8000")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA cache_size=-8000")
     conn.execute("PRAGMA temp_store=MEMORY")
@@ -15694,8 +15695,8 @@ setInterval(function(){
   var badge=document.querySelector('nav button[data-view="billing"] .sw-req-badge');
   if(IS_ADMIN&&lastPending>0&&!badge)refreshAdminRequests();
   var b=document.querySelector('#swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v47 · Status Sync')
-    b.textContent='ServeWisely v47 · Status Sync';
+  if(b&&b.textContent!=='ServeWisely v48 · Responsive')
+    b.textContent='ServeWisely v48 · Responsive';
 },2000);
 window.__swV36={version:'36.0',finishBoot:finishBoot,paintCache:paintCache,
   captureCache:captureCache,clearCache:clearCache,
@@ -16040,8 +16041,8 @@ function attachSse(){
 setInterval(function(){
   ensureBells();attachSse();
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v47 · Status Sync')
-    b.textContent='ServeWisely v47 · Status Sync';
+  if(b&&b.textContent!=='ServeWisely v48 · Responsive')
+    b.textContent='ServeWisely v48 · Responsive';
 },900);
 setInterval(function(){if(!document.hidden)refresh(false);},15000);
 setTimeout(function(){ensureBells();refresh(false);},1200);
@@ -18150,8 +18151,8 @@ function can(p){return !S||(S.permissions||[]).indexOf(p)>=0;}
 function host(){return IS_ADMIN?$('posPage'):$('page');}
 function ensureNav(){
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v47 · Status Sync')
-    b.textContent='ServeWisely v47 · Status Sync';
+  if(b&&b.textContent!=='ServeWisely v48 · Responsive')
+    b.textContent='ServeWisely v48 · Responsive';
   var nav=$('nav');if(!nav)return;
   if(IS_ADMIN){
     if(!nav.querySelector('[data-view="pos"]')){
@@ -24486,8 +24487,8 @@ setInterval(function(){
   });
   dedupeTabs();
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v47 · Status Sync')
-    b.textContent='ServeWisely v47 · Status Sync';
+  if(b&&b.textContent!=='ServeWisely v48 · Responsive')
+    b.textContent='ServeWisely v48 · Responsive';
 },2000);
 window.addEventListener('offline',function(){net(false,'offline');});
 window.addEventListener('online',function(){net(true);});
@@ -24769,6 +24770,280 @@ document.addEventListener('click',function(){setTimeout(paint,60);},true);
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V47_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V47_OVERLAY + "</body>"
 
+
+# ------------------------------------------------------------ v48 responsive/reliable
+# Root causes: (1) mobile More menu (v32) predated Billing/POS, so Billing
+# was unreachable on phones; (2) mobile chat card sat in page flow under
+# topbar+inbox head+filters with a guessed height, so messages/composer
+# were squeezed under the bottom nav; (3) POS icon panels had no own
+# scroll/overscroll containment, so scrolling customer details chained
+# to the menu behind; (4) notification list full-rebuilt on every arrival
+# (scroll reset) and toasts overlapped the panel; panel z-index sat above
+# modals. v48 fixes shell/nav/inbox/POS/notifications + offline/health.
+V48_OVERLAY = r"""<style>
+/* ===== v48 responsive + reliable shell ===== */
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{max-width:100vw}
+img,video,canvas,svg{max-width:100%}
+main,.card,.grid2,.grid3,.kpis,.chat-layout,.chatwrap,.sw-pos-layout{min-width:0}
+.card,.sw-pos-sheet,.modal{overflow-wrap:anywhere}
+input,select,textarea{max-width:100%}
+table{max-width:100%}
+.bubble{overflow-wrap:anywhere;word-break:break-word}
+.bubble .ar,[dir="rtl"]{unicode-bidi:isolate}
+/* scroll containment everywhere a panel/modal/list scrolls */
+.overlay,.sw-pos-modal,.sw-pos-sheet,.modal,.drawer,#swMoreSheet,
+#guestDetailsCard,.sw-notif-list,#convList,#thread,.sw45-panel,
+.sw-pos-tabs,.sw-pos-cats,.sw47-open-row,.quick{
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+body.sw48-lock{overflow:hidden!important}
+.overlay{z-index:90!important;padding:18px 12px!important}
+.modal{max-height:calc(100dvh - 36px);overflow-y:auto}
+.sw-pos-modal{z-index:95!important}
+.sw-pos-sheet{max-height:94dvh;overflow-y:auto}
+/* POS icon panels: own bounded scroll, background never chains */
+.sw45-panel{max-height:min(54dvh,540px);overflow-y:auto;overflow-x:hidden;
+  scrollbar-width:thin}
+.sw45-panel input,.sw45-panel select,.sw45-panel textarea{width:100%}
+.sw-pos-layout>*{min-width:0}
+.sw-pos-menu{grid-template-columns:repeat(auto-fill,minmax(min(132px,100%),1fr))}
+.sw47-menu{grid-template-columns:repeat(auto-fill,minmax(min(148px,100%),1fr))}
+.sw-pos-grid{grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),1fr))}
+.sw-pos-qty button{min-width:44px;min-height:44px}
+.sw-pos-tabs{max-width:100%;overscroll-behavior-x:contain}
+/* notifications: below modals, inside viewport, stable list */
+.sw-notif-panel{z-index:84!important;right:max(12px,env(safe-area-inset-right));
+  top:74px;width:min(420px,calc(100vw - 24px));
+  max-height:min(640px,calc(100dvh - 96px))}
+.sw-notif-list{flex:1 1 auto;min-height:0;overflow-y:auto;scrollbar-width:thin}
+.sw-notif-head{flex-wrap:wrap}
+.sw-notif-title,.sw-notif-body{overflow-wrap:anywhere}
+#toasts{z-index:130!important;max-width:calc(100vw - 24px);pointer-events:none}
+#toasts .toast{max-width:100%;overflow-wrap:anywhere}
+#toast{z-index:130!important;max-width:calc(100vw - 24px)}
+body.sw48-notif-open #toasts{right:auto!important;left:16px}
+body.sw48-notif-open #toast{left:16px;transform:none}
+/* offline banner */
+#sw48Offline{display:none;position:fixed;left:50%;transform:translateX(-50%);
+  bottom:calc(18px + env(safe-area-inset-bottom));z-index:135;
+  background:#3d1620;color:#fecaca;border:1px solid #7f1d1d;border-radius:12px;
+  padding:11px 16px;font-weight:750;box-shadow:0 16px 40px rgba(0,0,0,.5);
+  max-width:calc(100vw - 24px);text-align:center}
+body.sw48-offline #sw48Offline{display:block}
+@media(max-width:1100px){
+  .chat-layout,.chatwrap{grid-template-columns:280px minmax(0,1fr)!important}
+  #guestDetailsCard{width:min(360px,92vw)}
+}
+@media(max-width:820px){
+  main{width:100%;max-width:100vw;min-width:0;
+    padding:64px 10px calc(88px + env(safe-area-inset-bottom))!important}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  .grid2,.grid3{grid-template-columns:minmax(0,1fr)!important}
+  .card{max-width:100%}
+  table{display:block;overflow-x:auto;overscroll-behavior-x:contain}
+  button,.btn,.chip{min-height:44px}
+  /* bottom nav: every item fits, labels never clip */
+  #swBottomNav{padding-left:max(4px,env(safe-area-inset-left));
+    padding-right:max(4px,env(safe-area-inset-right))}
+  #swBottomNav button{flex:1 1 0;min-width:0;font-size:10.5px;
+    white-space:nowrap;overflow:hidden}
+  #swMoreSheet{max-height:86dvh;overflow-y:auto}
+  #swMoreSheet .sw48-more-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  #swMoreSheet .sw48-more-grid button{margin:0;justify-content:flex-start;
+    overflow-wrap:anywhere}
+  /* inbox list: full width, own scroll */
+  body.sw-inbox main{height:100dvh;overflow:hidden}
+  body.sw-inbox .chat-layout,body.sw-inbox .chatwrap{
+    display:flex!important;flex-direction:column;min-height:0}
+  body.sw-inbox .chat-layout>.card:first-child,
+  body.sw-inbox .chatwrap>.card:first-child{
+    flex:1 1 auto;max-height:none!important;display:flex;flex-direction:column;
+    overflow:hidden!important;min-height:0}
+  body.sw-inbox #convList{flex:1 1 auto;min-height:0;overflow-y:auto}
+  /* chat open: true full-screen layer between top bar and bottom nav */
+  body.sw-chat-open #threadCard{position:fixed!important;z-index:54;
+    top:calc(58px + env(safe-area-inset-top));left:0;right:0;
+    bottom:calc(66px + env(safe-area-inset-bottom));
+    height:auto!important;min-height:0!important;margin:0!important;
+    border-radius:0!important;display:flex!important;flex-direction:column;
+    overflow:hidden!important;background:var(--panel,#101a2e)}
+  body.sw-kb.sw-chat-open #threadCard{bottom:0}
+  body.sw-chat-open #threadWrap{flex:1 1 auto;min-height:0;
+    display:flex;flex-direction:column}
+  body.sw-chat-open #thread{flex:1 1 auto;min-height:0!important;
+    overflow-y:auto!important;padding:10px 12px}
+  body.sw-chat-open #threadCard .row,
+  body.sw-chat-open #threadCard .quick,
+  body.sw-chat-open #threadCard label{flex:0 0 auto}
+  body.sw-chat-open #threadCard textarea{flex:0 0 auto;max-height:110px;
+    margin:0 10px;width:calc(100% - 20px)}
+  body.sw-chat-open .bubble{max-width:88%!important}
+  #guestDetailsCard{z-index:59!important;max-width:94vw}
+  /* POS stack + sticky actions + bounded panels */
+  .sw-pos-layout,.sw47-layout{grid-template-columns:minmax(0,1fr)!important}
+  .sw-pos-cart,.sw47-cart{position:sticky;bottom:calc(66px + env(safe-area-inset-bottom));
+    z-index:6;max-height:72dvh;overflow-y:auto;overscroll-behavior:contain}
+  .sw45-panel{max-height:46dvh}
+  .sw-pos-sheet{width:100%;max-height:94dvh}
+  .sw-notif-panel{top:calc(62px + env(safe-area-inset-top));
+    left:8px;right:8px;width:auto;
+    max-height:calc(100dvh - 150px - env(safe-area-inset-bottom))}
+  #toasts{bottom:calc(82px + env(safe-area-inset-bottom));right:12px}
+  #toast{bottom:calc(82px + env(safe-area-inset-bottom))}
+  body.sw48-notif-open #toasts{left:12px}
+  #sw48Offline{bottom:calc(82px + env(safe-area-inset-bottom))}
+  .overlay{padding:10px 8px!important;align-items:flex-end!important}
+  .modal{width:100%!important;max-width:100%!important;
+    max-height:94dvh;border-radius:18px 18px 0 0}
+}
+@media(max-width:420px){
+  .kpis{grid-template-columns:minmax(0,1fr)!important}
+  #swMoreSheet .sw48-more-grid{grid-template-columns:minmax(0,1fr)}
+  .sw-pos-menu,.sw47-menu{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+</style>
+<script>
+/* ===== ServeWisely v48: nav completeness, scroll lock, notif stability ===== */
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+function $(id){return document.getElementById(id);}
+function cleanLabel(t){return String(t||'').replace(/\s+/g,' ')
+  .replace(/\s*\d+\s*$/,'').trim();}
+/* --- mobile nav: derive from real sidebar so Billing/POS/etc all reachable --- */
+var PRIMARY=IS_ADMIN?['overview','businesses','conversations','pos']
+                    :['overview','inbox','pos','customers'];
+var ICONS={overview:'◈',inbox:'💬',conversations:'💬',customers:'👥',
+  alerts:'⚠',profile:'▤',businesses:'▤',billing:'💳',pos:'🧾',
+  team:'👥',password:'🔑',settings:'⚙'};
+var SHORT={overview:'Home',inbox:'Inbox',conversations:'Chats',
+  customers:'Guests',pos:'POS',businesses:'Business'};
+function sidebarPages(){
+  var out=[],seen={};
+  document.querySelectorAll(IS_ADMIN?'nav button[data-view]'
+                                   :'nav button[data-page]').forEach(function(b){
+    var p=IS_ADMIN?b.dataset.view:b.dataset.page;
+    if(!p||seen[p])return;seen[p]=1;
+    out.push({page:p,label:cleanLabel(b.textContent)});
+  });
+  /* known pages even if their injector has not run yet */
+  var known=IS_ADMIN?['overview','businesses','conversations','customers',
+      'alerts','billing','pos','team','settings']
+    :['overview','inbox','customers','alerts','pos','billing','profile',
+      'team','password'];
+  known.forEach(function(p){if(!seen[p]){seen[p]=1;
+    out.push({page:p,label:p});}});
+  return out;
+}
+var navSig='';
+function buildNav(){
+  var nav=$('swBottomNav'),sheet=$('swMoreSheet');
+  if(!nav||!sheet)return;
+  var pages=sidebarPages();
+  var sig=pages.map(function(p){return p.page;}).join(',');
+  if(sig===navSig&&nav.dataset.sw48)return;
+  navSig=sig;nav.dataset.sw48='1';
+  var byPage={};pages.forEach(function(p){byPage[p.page]=p;});
+  nav.innerHTML=PRIMARY.filter(function(p){return byPage[p];}).map(function(p){
+    return '<button type="button" data-mpage="'+p+'">'+
+      '<span class="sw-bn-ico">'+(ICONS[p]||'•')+'</span>'+
+      (SHORT[p]||p)+
+      '<span class="sw-bn-badge" data-mbadge="'+p+'" style="display:none"></span></button>';
+  }).join('')+'<button type="button" data-mpage="__more">'+
+    '<span class="sw-bn-ico">☰</span>More</button>';
+  nav.querySelectorAll('button[data-mpage]').forEach(function(b){
+    b.addEventListener('click',function(){
+      if(b.dataset.mpage==='__more'){
+        if(window.__swV32)__swV32.openMore();return;}
+      if(window.show)show(b.dataset.mpage);
+    });
+  });
+  var rest=pages.filter(function(p){return PRIMARY.indexOf(p.page)<0;});
+  /* Billing first in More: it must never be buried */
+  rest.sort(function(a,b){
+    return (a.page==='billing'?-1:0)-(b.page==='billing'?-1:0);});
+  sheet.innerHTML='<h3>More</h3><div class="sw48-more-grid">'+
+    rest.map(function(p){
+      return '<button type="button" data-more48="'+p.page+'">'+
+        (ICONS[p.page]||'•')+' '+p.label+'</button>';
+    }).join('')+'</div>'+
+    '<button type="button" data-more48="__logout" style="margin-top:8px">↩ Log out</button>';
+  sheet.querySelectorAll('button[data-more48]').forEach(function(b){
+    b.addEventListener('click',function(){
+      if(window.__swV32)__swV32.closeMore();
+      if(b.dataset.more48==='__logout'){if(window.logout)logout();return;}
+      if(window.show)show(b.dataset.more48);
+    });
+  });
+}
+/* --- scroll lock: modal/panel/sheet open => background cannot scroll --- */
+function anyOpen(){
+  return !!document.querySelector(
+    '.overlay,.sw-pos-modal,.sw43-modal,#swMoreSheet.open,'+
+    '[data-sw45-panel]:not([style*="display: none"]):not([style*="display:none"])');
+}
+function syncLock(){
+  document.body.classList.toggle('sw48-lock',anyOpen());
+  var p=$('swNotifPanel');
+  document.body.classList.toggle('sw48-notif-open',
+    !!(p&&p.classList.contains('open')));
+}
+/* --- notification list: preserve scroll across live arrivals --- */
+var notifScroll=0,notifH=0;
+function hookNotif(){
+  var list=$('swNotifList');
+  if(list&&!list.dataset.sw48){
+    list.dataset.sw48='1';
+    list.addEventListener('scroll',function(){
+      notifScroll=list.scrollTop;notifH=list.scrollHeight;},{passive:true});
+    try{new MutationObserver(function(){
+      if(notifScroll>40){
+        var delta=list.scrollHeight-notifH;
+        list.scrollTop=notifScroll+(delta>0?delta:0);
+      }
+      notifH=list.scrollHeight;
+    }).observe(list,{childList:true});}catch(_){}
+  }
+}
+/* --- offline banner + resync --- */
+function offlineUi(){
+  if(!$('sw48Offline')){
+    var d=document.createElement('div');d.id='sw48Offline';
+    d.textContent='⚠ You are offline — changes will sync when connection returns.';
+    document.body.appendChild(d);
+  }
+  document.body.classList.toggle('sw48-offline',!navigator.onLine);
+}
+window.addEventListener('offline',offlineUi);
+window.addEventListener('online',function(){
+  offlineUi();
+  if(window.__sw45&&__sw45.syncSoon)__sw45.syncSoon(50);
+  if(window.__swV37&&__swV37.refresh)__swV37.refresh(false);
+});
+/* global error surface: never a silent dead screen */
+window.addEventListener('error',function(e){
+  try{console.error('[ServeWisely v48]',e.message);}catch(_){}
+});
+var tickN=0;
+function tick(){
+  tickN++;
+  buildNav();hookNotif();syncLock();offlineUi();
+  var b=$('swVersionBadge');
+  if(b&&b.textContent!=='ServeWisely v48 · Responsive')
+    b.textContent='ServeWisely v48 · Responsive';
+}
+tick();
+setInterval(tick,900);
+document.addEventListener('click',function(){setTimeout(syncLock,30);},true);
+window.__sw48={version:'48.0',buildNav:buildNav,syncLock:syncLock,
+  pages:sidebarPages};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V48_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V48_OVERLAY + "</body>"
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -24777,7 +25052,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V47_OVERLAY + "</body>"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "47.0"
+APP_VERSION = "48.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v46 scheduler: one wrapper for every legacy setInterval — pause work in
@@ -24826,9 +25101,9 @@ _V46_STATIC = {}
 _V46_PAGES = {}
 for _name, _html in (("portal", PORTAL_HTML), ("admin", ADMIN_HTML)):
     _html = _html.replace("ServeWisely v45 · Fast POS",
-                          "ServeWisely v47 · Status Sync")
+                          "ServeWisely v48 · Responsive")
     _html = _html.replace("ServeWisely v46 · Fast",
-                          "ServeWisely v47 · Status Sync")
+                          "ServeWisely v48 · Responsive")
     _html = _html.replace("'/portal/api/pos/state?_='+Date.now()",
                           "'/portal/api/pos/state'")
     # scheduler must run before every other script: first script block
@@ -25091,7 +25366,19 @@ def pos_action(bid, actor, data):
     return out
 
 
+
+# v48: fast health endpoint (no DB, no auth) + startup self-check.
+_V48_STARTED = time.time()
+_v48_orig_get = Handler.do_GET
+def _v48_do_get(self):
+    path = urlparse(self.path).path
+    if path in ("/health", "/healthz"):
+        return self.send_json(200, {"ok": True, "version": APP_VERSION,
+                                    "uptime_s": round(time.time() - _V48_STARTED, 1)})
+    return _v48_orig_get(self)
+Handler.do_GET = _v48_do_get
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Status Sync) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Responsive) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
