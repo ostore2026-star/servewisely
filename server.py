@@ -3182,7 +3182,7 @@ def retry_message(biz, msg):
                 "error_code": err.code, "error": str(err)}
 
 
-APP_VERSION = "43.0"
+APP_VERSION = "44.0"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -12216,7 +12216,7 @@ function paintDebug(resp){
 function ensureBadge(){
   if($('swVersionBadge'))return;
   var b=document.createElement('div');b.id='swVersionBadge';
-  b.textContent='ServeWisely v43 · Complete POS';
+  b.textContent='ServeWisely v44 · Stable POS';
   b.title='If you do not see v32, the old version is still deployed or cached.';
   document.body.appendChild(b);
 }
@@ -15059,7 +15059,7 @@ async function requestPlan(){
 
 /* ---------------- wiring ---------------- */
 function ensureNav(){ensureAdminNav();ensurePortalNav();
-  var b=$('swVersionBadge');if(b)b.textContent='ServeWisely v43 · Complete POS';}
+  var b=$('swVersionBadge');if(b)b.textContent='ServeWisely v44 · Stable POS';}
 try{
   var _show33=show;
   show=function(p){
@@ -15152,8 +15152,8 @@ function paint(){
   var sig=[IS_ADMIN?'admin':'portal',roleLine(),bizName,logo,
     prof?(prof.owner_name||''):''].join('|');
   var badge=$('swVersionBadge');
-  if(badge&&badge.textContent!=='ServeWisely v43 · Complete POS')
-    badge.textContent='ServeWisely v43 · Complete POS';
+  if(badge&&badge.textContent!=='ServeWisely v44 · Stable POS')
+    badge.textContent='ServeWisely v44 · Stable POS';
   if(sig===lastSig&&foot&&foot.querySelector('.sw-foot-role'))return;
   lastSig=sig;
   if(foot){
@@ -15274,8 +15274,8 @@ function tag(el,key){
 }
 function paint(){
   var badge=$('swVersionBadge');
-  if(badge&&badge.textContent!=='ServeWisely v43 · Complete POS')
-    badge.textContent='ServeWisely v43 · Complete POS';
+  if(badge&&badge.textContent!=='ServeWisely v44 · Stable POS')
+    badge.textContent='ServeWisely v44 · Stable POS';
   if(IS_ADMIN||!ENT)return;
   /* nav locks (sidebar + mobile bottom nav + More sheet) */
   document.querySelectorAll('#nav button[data-page]').forEach(function(b){
@@ -15692,8 +15692,8 @@ setInterval(function(){
   var badge=document.querySelector('nav button[data-view="billing"] .sw-req-badge');
   if(IS_ADMIN&&lastPending>0&&!badge)refreshAdminRequests();
   var b=document.querySelector('#swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v43 · Complete POS')
-    b.textContent='ServeWisely v43 · Complete POS';
+  if(b&&b.textContent!=='ServeWisely v44 · Stable POS')
+    b.textContent='ServeWisely v44 · Stable POS';
 },2000);
 window.__swV36={version:'36.0',finishBoot:finishBoot,paintCache:paintCache,
   captureCache:captureCache,clearCache:clearCache,
@@ -16038,8 +16038,8 @@ function attachSse(){
 setInterval(function(){
   ensureBells();attachSse();
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v43 · Complete POS')
-    b.textContent='ServeWisely v43 · Complete POS';
+  if(b&&b.textContent!=='ServeWisely v44 · Stable POS')
+    b.textContent='ServeWisely v44 · Stable POS';
 },900);
 setInterval(function(){if(!document.hidden)refresh(false);},15000);
 setTimeout(function(){ensureBells();refresh(false);},1200);
@@ -18056,7 +18056,14 @@ Handler.do_POST = _pos_do_post
 # ------------------------------------------------------------ v38 POS overlay
 V38_OVERLAY = r"""<style>
 /* ===== v38 POS Reception ===== */
-.sw-pos-tabs{display:flex;gap:8px;overflow-x:auto;padding:4px 0 12px;scrollbar-width:none}
+.sw-pos-tabs{display:flex;gap:8px;overflow-x:auto;overflow-y:hidden;padding:4px 0 12px;scrollbar-width:none;flex-wrap:nowrap;min-height:60px;align-items:center;scroll-behavior:smooth}
+.sw-pos-tabs button{white-space:nowrap;flex:0 0 auto}
+.sw44-main-tabs{position:sticky;top:0;z-index:30;background:var(--bg,#0b1424);padding-top:8px}
+.sw-pos-subtabs{min-height:52px}
+#sw44Crumb{color:var(--muted,#93a4c4);font-size:13px;margin:2px 0 12px;min-height:18px}
+#sw44Net{display:none;background:#3d1620;color:#fca5a5;border:1px solid #7f1d1d;border-radius:10px;padding:9px 12px;margin-bottom:10px;font-weight:700}
+.sw44-step.active{background:#14d3a2!important;color:#04241a!important;border-color:#14d3a2!important;font-weight:900}
+.sw44-step.next{border:2px solid #14d3a2!important;font-weight:900}
 .sw-pos-tabs button{flex:none;border:1px solid var(--line,#24344f);background:#0f1a2e;color:var(--text,#e8eefc);border-radius:999px;padding:10px 16px;font-weight:700;min-height:44px;cursor:pointer}
 .sw-pos-tabs button.active{background:#14d3a2;color:#04241a;border-color:#14d3a2}
 .sw-pos-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
@@ -18124,6 +18131,7 @@ function money(f){var cur=(S&&S.settings&&S.settings.currency)||'AED';
 var S=null, TAB='overview', CAT='all', SEARCH='', CART=null, ADMIN=null, REP=null;
 var BOARD='table', BOARD_Q='', HIST_Q='', HIST_TYPE='all', HIST_METHOD='all', HIST_STATUS='all';
 var REP_RANGE='today';
+var LOAD_SEQ=0,LOAD_AT=0,ACT_INFLIGHT={},BODY_SIG='',HEAD_SIG='',MENU_LIMIT=60,HIST_LIMIT=50,SEARCH_TIMER=null,STATE_VER=0,BODY_CACHE={},BODY_NODES={};
 function post(path,data){return api(path,{method:'POST',body:JSON.stringify(data||{})});}
 function modal(html){closeModal();var m=document.createElement('div');
   m.className='sw-pos-modal';m.id='swPosModal';
@@ -18137,8 +18145,8 @@ function can(p){return !S||(S.permissions||[]).indexOf(p)>=0;}
 function host(){return IS_ADMIN?$('posPage'):$('page');}
 function ensureNav(){
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v43 · Complete POS')
-    b.textContent='ServeWisely v43 · Complete POS';
+  if(b&&b.textContent!=='ServeWisely v44 · Stable POS')
+    b.textContent='ServeWisely v44 · Stable POS';
   var nav=$('nav');if(!nav)return;
   if(IS_ADMIN){
     if(!nav.querySelector('[data-view="pos"]')){
@@ -18179,28 +18187,58 @@ function ensureNav(){
     }
   }
 }
-async function load(){
+async function load(force){
   var h=host();if(!h)return;
+  /* v44: paint cached POS instantly, refresh in background if stale */
+  if(IS_ADMIN&&ADMIN)renderAdmin();
+  if(!IS_ADMIN&&S)render();
+  if(!force&&Date.now()-LOAD_AT<8000&&(S||ADMIN))return;
+  var seq=++LOAD_SEQ;
   try{
-    if(IS_ADMIN){ADMIN=await api('/admin/api/pos');renderAdmin();}
-    else{S=await api('/portal/api/pos/state');render();}
-  }catch(e){h.innerHTML='<div class="card empty">Could not load POS: '+E(e.message)+'</div>';}
+    if(IS_ADMIN){var a=await api('/admin/api/pos');
+      if(seq!==LOAD_SEQ)return;ADMIN=a;LOAD_AT=Date.now();renderAdmin();}
+    else{var st=await api('/portal/api/pos/state');
+      if(seq!==LOAD_SEQ)return;S=st;LOAD_AT=Date.now();STATE_VER++;BODY_CACHE={};
+      if(window.__sw44)__sw44.onState(S);
+      render();}
+  }catch(e){
+    if(S||ADMIN){if(window.__sw44)__sw44.net(false,e.message);}
+    else h.innerHTML='<div class="card empty">Could not load POS: '+E(e.message)+
+      ' <button class="btn sm" onclick="__swPos.load(true)">Retry</button></div>';
+  }
 }
 async function act(data,keepCart){
-  try{
-    var r=await post('/portal/api/pos/action',data);
-    if(r.state)S=r.state;
-    if(r.order&&r.order.id&&!keepCart)openOrder(r.order);
-    else render();
-    return r;
-  }catch(e){toast(e.message,true);throw e;}
+  var key=JSON.stringify(data);
+  if(ACT_INFLIGHT[key])return ACT_INFLIGHT[key]; /* one click = one action */
+  var payload=Object.assign({},data);
+  if(['order_settle','order_pay','order_create','order_cancel'].indexOf(payload.action)>=0
+     &&!payload.idempotency_key)
+    payload.idempotency_key=payload.action+':'+(payload.order_id||'new')+':'+
+      Math.random().toString(36).slice(2)+Date.now().toString(36);
+  var promise=(async function(){
+    try{
+      var r=await post('/portal/api/pos/action',payload);
+      if(r.state){S=r.state;LOAD_AT=Date.now();STATE_VER++;BODY_CACHE={};
+        if(window.__sw44)__sw44.onState(S);}
+      if(r.order&&r.order.id&&!keepCart)openOrder(r.order);
+      else render();
+      return r;
+    }catch(e){toast(e.message,true);throw e;}
+    finally{delete ACT_INFLIGHT[key];}
+  })();
+  ACT_INFLIGHT[key]=promise;
+  return promise;
 }
+var POS_TABS=[['overview','◈ Overview'],['tables','▦ T / D / T'],
+  ['orders','🧾 Orders / Billing'],['menu','🍽 Menu'],
+  ['day','☀ Day Open/Close'],['reports','📊 Reports'],
+  ['reportcenter','📈 Report Center'],['kds','👨‍🍳 KDS Kitchen'],
+  ['advanced','⚙ Advanced POS']];
 function tabsHtml(){
-  var tabs=[['overview','◈ Overview'],['tables','▦ T / D / T'],
-    ['orders','🧾 Orders / Billing'],['menu','🍽 Menu'],
-    ['day','☀ Day Open/Close'],['reports','📊 Reports']];
-  return '<div class="sw-pos-tabs">'+tabs.map(function(t){
-    return '<button class="'+(TAB===t[0]?'active':'')+'" onclick="__swPos.tab(\''+t[0]+'\')">'+t[1]+'</button>';
+  return '<div class="sw-pos-tabs sw44-main-tabs" id="sw44Tabs" role="tablist">'+
+    POS_TABS.map(function(t){
+    return '<button type="button" role="tab" data-pos-tab="'+t[0]+'" class="'+
+      (TAB===t[0]?'active':'')+'" onclick="__sw44.tab(\''+t[0]+'\')">'+t[1]+'</button>';
   }).join('')+'</div>';
 }
 function render(){
@@ -18209,21 +18247,58 @@ function render(){
     h.innerHTML='<div class="card sw-pos-lock"><div class="big">🧾🔒</div>'+
       '<h3>POS Reception is locked</h3><p style="color:var(--muted);line-height:1.6">'+
       E(S.reason)+'</p><button class="btn" onclick="show(\'billing\')">💳 View Billing / Upgrade</button></div>';
-    return;
+    BODY_SIG='';HEAD_SIG='';return;
+  }
+  /* v44 shell: tab bar created ONCE, never rebuilt/moved; only body updates */
+  var shell=h.querySelector('#sw44Shell');
+  if(!shell){
+    h.innerHTML='<div id="sw44Shell"><div id="sw44Net"></div><div id="sw44Head"></div>'+
+      tabsHtml()+'<div id="sw44Crumb"></div><div id="sw44Body"></div></div>';
+    shell=h.querySelector('#sw44Shell');BODY_SIG='';HEAD_SIG='';
   }
   var day=S.day;
   var head='<div class="sw-pos-bar"><span class="sw-pos-pill '+(day?'':'cancelled')+'">'+
     (day?'☀ Day open · '+E(day.business_date):'🌙 Day closed')+'</span>'+
-    (day?'':'<button class="btn sm" onclick="__swPos.tab(\'day\')">Open day</button>')+
+    (day?'':'<button class="btn sm" onclick="__sw44.tab(\'day\')">Open day</button>')+
     '<span style="color:var(--muted)">'+E(S.settings.business_name)+' · '+E(S.plan_name||'')+' plan</span></div>';
-  var body='';
-  if(TAB==='overview')body=viewOverview();
-  else if(TAB==='tables')body=viewTables();
-  else if(TAB==='orders')body=viewOrders();
-  else if(TAB==='menu')body=viewMenu();
-  else if(TAB==='day')body=viewDay();
-  else if(TAB==='reports')body=viewReports();
-  h.innerHTML=head+tabsHtml()+body;
+  if(head!==HEAD_SIG){shell.querySelector('#sw44Head').innerHTML=head;HEAD_SIG=head;}
+  var label=(POS_TABS.filter(function(t){return t[0]===TAB;})[0]||[])[1]||TAB;
+  var crumb='POS Reception › '+label;
+  var crumbEl=shell.querySelector('#sw44Crumb');
+  if(crumbEl.textContent!==crumb)crumbEl.textContent=crumb;
+  shell.querySelectorAll('[data-pos-tab]').forEach(function(b){
+    var on=b.dataset.posTab===TAB;
+    if(b.classList.contains('active')!==on)b.classList.toggle('active',on);
+    b.setAttribute('aria-selected',on?'true':'false');
+  });
+  if(TAB==='reportcenter'||TAB==='kds'||TAB==='advanced')return; /* v42 owns body */
+  var cacheKey=TAB+'|'+BOARD+'|'+CAT+'|'+STATE_VER+'|'+MENU_LIMIT+'|'+HIST_LIMIT+
+    '|'+SEARCH+'|'+BOARD_Q+'|'+HIST_Q+HIST_TYPE+HIST_METHOD+HIST_STATUS+'|'+
+    (CART?JSON.stringify(CART).length+':'+(CART.items||[]).map(function(l){
+      return l.item_id+'x'+l.qty;}).join(','):'nocart');
+  var body=BODY_CACHE[cacheKey];
+  if(body==null){
+    if(TAB==='overview')body=viewOverview();
+    else if(TAB==='tables')body=viewTables();
+    else if(TAB==='orders')body=viewOrders();
+    else if(TAB==='menu')body=viewMenu();
+    else if(TAB==='day')body=viewDay();
+    else if(TAB==='reports')body=viewReports();
+    if(Object.keys(BODY_CACHE).length>14)BODY_CACHE={};
+    BODY_CACHE[cacheKey]=body;
+  }
+  var sig=cacheKey+'|'+body.length;
+  if(sig===BODY_SIG)return; /* idle: zero DOM mutation */
+  BODY_SIG=sig;
+  var bodyEl=shell.querySelector('#sw44Body');
+  var node=BODY_NODES[cacheKey];
+  if(!node){
+    node=document.createElement('div');node.className='sw44-tabpane';
+    node.innerHTML=body;
+    if(Object.keys(BODY_NODES).length>14)BODY_NODES={};
+    BODY_NODES[cacheKey]=node;
+  }
+  if(bodyEl.firstChild!==node)bodyEl.replaceChildren(node);
 }
 function kpi(label,value,sub){
   return '<div class="kpi"><div class="label">'+label+'</div><div class="value" style="font-size:25px">'+
@@ -18267,8 +18342,8 @@ function tableOrder(tid){
 function ageLabel(o){var m=o.age_minutes||0;
   return m<60?m+'m':Math.floor(m/60)+'h '+(m%60)+'m';}
 function boardOrders(board){
-  var list=((S.boards||{})[board]||{}).orders||
-    (S.orders||[]).filter(function(o){return (o.board||o.channel)===board;});
+  var list=(S.orders||[]).filter(function(o){
+    return (o.board||o.channel)===board;}); /* v44 single source: orders */
   if(BOARD_Q)list=list.filter(function(o){
     return ((o.token_code||'')+' '+(o.guest_name||'')+' '+(o.guest_phone||'')+
       ' '+(o.table_name||'')+' #'+o.order_no).toLowerCase().indexOf(BOARD_Q)>=0;});
@@ -18276,14 +18351,25 @@ function boardOrders(board){
 }
 function orderBox(o){
   var due=o.due_fils!=null?o.due_fils:Math.max(0,(o.total_fils||0)-(o.paid_fils||0));
-  var kbtns=['preparing','ready','served'].map(function(k){
-    return '<button class="btn ghost sm" onclick="event.stopPropagation();__swPos.boardKitchen('+o.id+',\''+k+'\')">'+k+'</button>';
+  var steps=(o.board==='delivery'||o.order_type==='delivery')?
+    ['preparing','ready','out_for_delivery','delivered']:
+    ['preparing','ready','served'];
+  var cur=o.kitchen_status||'new';
+  var nextIdx=steps.indexOf(cur)+1;
+  var kbtns=steps.map(function(k,i){
+    var lbl={preparing:'👨‍🍳 Preparing',ready:'✅ Ready',served:'🍽 Served',
+      out_for_delivery:'🛵 Out for delivery',delivered:'📦 Delivered'}[k];
+    return '<button class="btn ghost sm sw44-step'+(cur===k?' active':'')+
+      (i===nextIdx?' next':'')+'" data-kitchen-btn="'+o.id+':'+k+
+      '" onclick="event.stopPropagation();__swPos.boardKitchen('+o.id+',\''+k+'\')">'+lbl+'</button>';
   }).join(' ');
-  return '<div class="sw-pos-table '+(o.overdue?'billing':'occupied')+'" style="text-align:left;cursor:pointer" '+
+  return '<div class="sw-pos-table '+(o.overdue?'billing':'occupied')+'" data-order-box="'+o.id+
+    '" style="text-align:left;cursor:pointer" '+
     'onclick="__swPos.openOrderById('+o.id+')">'+
     '<b style="font-size:18px">'+E(o.token_code||('#'+o.order_no))+'</b> '+
     '<span class="sw-pos-pill '+E(o.status)+'">'+E(o.status)+'</span> '+
-    '<span class="sw-pos-pill">'+E(o.kitchen_status||'new')+'</span>'+
+    '<span class="sw-pos-pill '+E(o.kitchen_status||'new')+'" data-kitchen-pill="'+o.id+'">'+
+    E((o.kitchen_status||'new').replace(/_/g,' '))+'</span>'+
     '<small>'+(o.guest_name?'👤 '+E(o.guest_name)+' · ':'')+
     (o.guest_phone?'📱 '+E(o.guest_phone)+' · ':'')+
     (o.customer_address?'📍 '+E(o.customer_address)+(o.area?' ('+E(o.area)+')':'')+'<br>':'')+
@@ -18291,7 +18377,7 @@ function orderBox(o){
     (o.promised_at?'🕐 '+E(o.promised_at)+' · ':'')+
     (o.pickup_at?'🕐 Pickup '+E(o.pickup_at)+' · ':'')+
     (o.guest_count?o.guest_count+' guests · ':'')+
-    '⏱ '+ageLabel(o)+(o.overdue?' ⚠ overdue':'')+'<br>'+
+    '⏱ <span data-age-min="'+(o.age_minutes||0)+'">'+ageLabel(o)+'</span>'+(o.overdue?' ⚠ overdue':'')+'<br>'+
     'Total '+E(o.total_fmt)+' · <b style="color:#ffb020">Due '+money(due)+'</b>'+
     (o.paid_fils?' · Paid '+money(o.paid_fils):'')+'</small>'+
     '<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:10px">'+
@@ -18301,7 +18387,7 @@ function orderBox(o){
 }
 function viewTables(){
   var boards=[['table','🍽 Table'],['delivery','🛵 Delivery'],['takeaway','🛍 Takeaway']];
-  var head='<div class="sw-pos-tabs" style="margin-bottom:10px">'+boards.map(function(b){
+  var head='<div class="sw-pos-tabs sw-pos-subtabs" style="margin-bottom:10px">'+boards.map(function(b){
     var info=(S.boards||{})[b[0]]||{};
     return '<button class="'+(BOARD===b[0]?'active':'')+'" onclick="__swPos.board(\''+b[0]+'\')">'+
       b[1]+' ('+(info.count||0)+' · '+E(info.due_fmt||money(0))+' due)</button>';
@@ -18382,7 +18468,8 @@ function viewOrders(){
       return '<button class="'+(String(CAT)===String(c.id)?'active':'')+
         '" onclick="__swPos.cat(\''+c.id+'\')">'+E(c.name)+(c.name_ar?' '+E(c.name_ar):'')+'</button>';
     }).join('');
-  var items=menuItems().map(function(i){
+  var _allItems=menuItems();
+  var items=_allItems.slice(0,MENU_LIMIT).map(function(i){
     return '<button class="sw-pos-item'+(i.is_available?'':' unavail')+'" onclick="__swPos.addItem('+i.id+')">'+
       (i.image?'<img src="'+E(i.image)+'" alt="">':
         '<div class="sw-pos-thumb">'+E(i.name.split(/\s+/).slice(0,2).map(function(w){return w[0]||'';}).join('').toUpperCase())+'</div>')+
@@ -18397,7 +18484,8 @@ function viewOrders(){
     '<input placeholder="🔍 Search menu…" value="'+E(SEARCH)+'" oninput="__swPos.search(this.value)" style="flex:1;min-width:180px">'+
     '<button class="btn" onclick="__swPos.newOrder()">+ New order</button></div>'+
     '<div class="sw-pos-cats">'+cats+'</div>'+
-    '<div class="sw-pos-menu">'+(items||'<div class="card empty">No menu items match.</div>')+'</div></div>'+
+    '<div class="sw-pos-menu">'+(items||'<div class="card empty">No menu items match.</div>')+'</div>'+
+    (_allItems.length>MENU_LIMIT?'<button class="btn ghost" style="margin-top:10px" onclick="__swPos.moreMenu()">Show more items ('+(_allItems.length-MENU_LIMIT)+' more)</button>':'')+'</div>'+
     '<div class="card sw-pos-cart" id="swPosCart">'+cartHtml()+'</div></div>'+
     '<div class="card" style="margin-top:14px"><h3>🧾 Today order history</h3>'+historyHtml()+'</div>';
 }
@@ -18412,7 +18500,8 @@ function historyRows(){
   });
 }
 function historyHtml(){
-  var rows=historyRows().map(function(o){
+  var _allRows=historyRows();
+  var rows=_allRows.slice(0,HIST_LIMIT).map(function(o){
     var due=o.due_fils!=null?o.due_fils:Math.max(0,(o.total_fils||0)-(o.paid_fils||0));
     var unpaid=['open','held','preparing','ready','served','billing'].indexOf(o.status)>=0;
     return '<div class="sw-pos-total" style="flex-wrap:wrap;gap:8px"><span><b>'+
@@ -18427,7 +18516,11 @@ function historyHtml(){
       '<span class="row" style="gap:6px;flex-wrap:wrap">'+
       '<button class="btn ghost sm" onclick="__swPos.receipt('+o.id+')">🧾 Receipt</button>'+
       '<button class="btn ghost sm" onclick="__swPos.kotById('+o.id+')">🍳 KOT</button>'+
-      (unpaid?'<button class="btn sm" onclick="__swPos.settleOrder('+o.id+')">💳 Settle</button>'+
+      (unpaid?['preparing','ready','served'].map(function(k){
+        return '<button class="btn ghost sm sw44-step'+((o.kitchen_status||'new')===k?' active':'')+
+          '" data-kitchen-btn="'+o.id+':'+k+'" onclick="__swPos.boardKitchen('+o.id+',\''+k+'\')">'+
+          {preparing:'👨‍🍳 Preparing',ready:'✅ Ready',served:'🍽 Served'}[k]+'</button>';}).join(' ')+
+        '<button class="btn sm" onclick="__swPos.settleOrder('+o.id+')">💳 Settle</button>'+
         '<button class="btn ghost sm" onclick="__swPos.openOrderById('+o.id+')">✏ Amend items</button>':'')+
       (can('pos.refund')&&o.status!=='cancelled'&&o.status!=='void'?
         '<button class="btn ghost sm" onclick="__swPos.amendPay('+o.id+')">⇄ Amend payment</button>'+
@@ -18447,7 +18540,8 @@ function historyHtml(){
      ['cancelled','Cancelled'],['refunded','Refunded']]
       .map(function(x){return '<option value="'+x[0]+'"'+(HIST_STATUS===x[0]?' selected':'')+'>'+x[1]+'</option>';}).join('')+'</select>'+
     '<button class="btn ghost sm" onclick="__swPos.exportHistory()">⬇ CSV</button></div>'+
-    (rows||'<div class="empty">No orders match.</div>');
+    (rows||'<div class="empty">No orders match.</div>')+
+    (_allRows.length>HIST_LIMIT?'<button class="btn ghost" style="margin-top:10px" onclick="__swPos.moreHistory()">Show more history ('+(_allRows.length-HIST_LIMIT)+' more)</button>':'');
 }
 function cartHtml(){
   if(!CART)return '<h3>Current order</h3><p style="color:var(--muted);line-height:1.6">'+
@@ -18526,13 +18620,15 @@ function cartHtml(){
       '</div>':'');
 }
 function viewMenu(){
+  var budget=MENU_LIMIT; /* v44 total render budget across categories */
   var cats=(S.categories||[]).map(function(c){
     var items=(S.items||[]).filter(function(i){return i.category_id===c.id;});
+    var shown=items.slice(0,Math.max(0,budget));budget-=shown.length;
     return '<div class="card" style="margin-bottom:12px"><div class="row" style="justify-content:space-between">'+
       '<h3>'+E(c.name)+' <small style="color:var(--muted)">('+items.length+')</small></h3>'+
       '<span><button class="btn ghost sm" onclick="__swPos.catEdit('+c.id+')">Edit</button> '+
       '<button class="btn ghost sm" onclick="__swPos.catDelete('+c.id+')">Delete</button></span></div>'+
-      items.map(function(i){
+      shown.map(function(i){
         return '<div class="sw-pos-line">'+(i.image?'<img src="'+E(i.image)+'" style="width:46px;height:46px;object-fit:cover;border-radius:9px">':'')+
           '<div class="grow"><b>'+E(i.name)+'</b>'+(i.name_ar?' <span dir="rtl" lang="ar">'+E(i.name_ar)+'</span>':'')+' <span style="color:#14d3a2;font-weight:800">'+E(i.price_fmt)+'</span>'+
           (i.description?'<div><small style="color:var(--muted)">'+E(i.description)+'</small></div>':'')+
@@ -18542,10 +18638,10 @@ function viewMenu(){
           ' onchange="__swPos.avail('+i.id+',this.checked)"> Available</label>'+
           '<button class="btn ghost sm" onclick="__swPos.itemEdit('+i.id+')">Edit</button>'+
           '<button class="btn ghost sm" onclick="__swPos.itemDelete('+i.id+')">Delete</button></div>';
-      }).join('')+'</div>';
+      }).join('')+(items.length>shown.length?'<button class="btn ghost" style="margin-top:8px" onclick="__swPos.moreMenu()">Show more items ('+(items.length-shown.length)+' more in '+E(c.name)+')</button>':'')+'</div>';
   }).join('');
   var uncat=(S.items||[]).filter(function(i){return !i.category_id;});
-  var mods=(S.modifiers||[]).map(function(m){
+  var mods=(S.modifiers||[]).slice(0,40).map(function(m){
     return '<div class="sw-pos-total"><span>'+E(m.group_name)+' · '+E(m.name)+
       (m.item_id?'':' (all items)')+'</span><b>+'+money(m.price_fils)+'</b>'+
       '<button class="btn ghost sm" onclick="__swPos.modEdit('+m.id+')">Edit</button>'+
@@ -18841,14 +18937,24 @@ function renderAdmin(){
     }).join('');
 }
 window.__swPos={
-  tab:function(t){TAB=t;if(t==='reports'&&!REP){var d=new Date().toISOString().slice(0,10);
+  tab:function(t){if(window.__sw44)return __sw44.tab(t);return this._tabCore(t);},
+  _tabCore:function(t){TAB=t;MENU_LIMIT=30;HIST_LIMIT=50;
+    if(t==='reports'&&!REP){var d=new Date().toISOString().slice(0,10);
       REP={from:d,to:d,totals:{}};loadReports(d,d);}render();},
-  cat:function(c){CAT=c;render();},
-  search:function(v){SEARCH=String(v||'').toLowerCase();
-    var menu=document.querySelector('.sw-pos-menu');
-    if(menu){var tmp=document.createElement('div');tmp.innerHTML=viewOrders();
-      var nm=tmp.querySelector('.sw-pos-menu');if(nm)menu.innerHTML=nm.innerHTML;}
-    else render();},
+  _getTab:function(){return TAB;},
+  _setTab:function(t){TAB=t;},
+  _render:render,_state:function(){return S;},
+  _setState:function(st){S=st;LOAD_AT=Date.now();STATE_VER++;BODY_CACHE={};},
+  moreMenu:function(){MENU_LIMIT+=60;BODY_SIG='';render();},
+  moreHistory:function(){HIST_LIMIT+=50;BODY_SIG='';render();},
+  cat:function(c){CAT=c;MENU_LIMIT=30;render();},
+  search:function(v){SEARCH=String(v||'').toLowerCase();MENU_LIMIT=30;
+    clearTimeout(SEARCH_TIMER);
+    SEARCH_TIMER=setTimeout(function(){
+      var menu=document.querySelector('.sw-pos-menu');
+      if(menu){var tmp=document.createElement('div');tmp.innerHTML=viewOrders();
+        var nm=tmp.querySelector('.sw-pos-menu');if(nm)menu.innerHTML=nm.innerHTML;}
+      else render();},120);},
   newOrder:function(type){CART={order_type:type||'dine_in',items:[],guest_count:0,
       delivery_fee:(type==='delivery'?(S.settings.delivery_fee||0):0)};TAB='orders';render();},
   board:function(b){BOARD=b;render();},
@@ -18863,9 +18969,33 @@ window.__swPos={
       'New takeaway — add items, then Save bill');
   },
   boardKitchen:async function(id,k){
-    try{await act({action:'order_status',order_id:id,
-      status:k==='served'?'served':k,kitchen_status:k},true);render();
-      toast('Kitchen: '+k);}catch(e){}
+    /* v44 optimistic: paint status instantly, server confirms, rollback on error */
+    var prev=null;
+    var local=[];
+    if(S){(S.orders||[]).concat(S.history||[]).forEach(function(o){
+        if(o.id===id)local.push(o);});
+      Object.keys(S.boards||{}).forEach(function(b){
+        ((S.boards[b]||{}).orders||[]).forEach(function(o){
+          if(o.id===id&&local.indexOf(o)<0)local.push(o);});});}
+    var prevK=local.length?local[0].kitchen_status:null;
+    local.forEach(function(o){o.kitchen_status=k;});
+    document.querySelectorAll('[data-kitchen-pill="'+id+'"]').forEach(function(el){
+      prev=el.textContent;el.textContent=k.replace(/_/g,' ');
+      el.className='sw-pos-pill '+k;});
+    document.querySelectorAll('[data-kitchen-btn^="'+id+':"]').forEach(function(b){
+      b.classList.toggle('active',b.dataset.kitchenBtn===id+':'+k);b.disabled=true;});
+    try{
+      await act({action:'kds_bump',order_id:id,kitchen_status:k},true);
+      toast('Status: '+k.replace(/_/g,' '));
+    }catch(e){
+      local.forEach(function(o){o.kitchen_status=prevK;});
+      document.querySelectorAll('[data-kitchen-pill="'+id+'"]').forEach(function(el){
+        if(prev!==null)el.textContent=prev;});
+      BODY_SIG='';BODY_CACHE={};render();
+    }finally{
+      document.querySelectorAll('[data-kitchen-btn^="'+id+':"]').forEach(function(b){
+        b.disabled=false;});
+    }
   },
   kotById:async function(id){
     try{var r=await api('/portal/api/pos/order?id='+id);
@@ -19543,7 +19673,7 @@ setInterval(function(){
     var cur=IS_ADMIN?((typeof view!=='undefined')?view:''):((typeof page!=='undefined')?page:'');
     if(cur==='pos'&&!$('swPosModal')&&!document.hidden){
       var h=host();
-      if(h&&!h.querySelector('.sw-pos-tabs')&&!IS_ADMIN)render();
+      if(h&&!h.querySelector('#sw44Tabs')&&!IS_ADMIN&&S)render();
       if(h&&IS_ADMIN&&!h.querySelector('.card'))load();
     }
   }catch(_){}
@@ -19662,7 +19792,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V39_OVERLAY + "</body>"
 # Report center, WhatsApp opening/closing reports, promotions, loyalty/
 # credit, inventory, shifts, KDS, reservations, scheduled orders.
 import datetime as _dtmod
-APP_VERSION = "43.0"
+APP_VERSION = "44.0"
 POS42_PERMS = {
     "promo_save": "pos.promotions", "promo_delete": "pos.promotions",
     "promo_apply": "pos.order", "loyalty_redeem": "pos.order",
@@ -20743,7 +20873,8 @@ def pos42_action(bid, actor, data):
             result = {"reservation_id": row["id"], "status": status}
         elif action == "kds_bump":
             status = data.get("kitchen_status") if data.get("kitchen_status") in (
-                "new", "preparing", "ready", "served") else None
+                "new", "preparing", "ready", "served",
+                "out_for_delivery", "delivered") else None
             if not status:
                 return _pos_err("Invalid kitchen status")
             order = conn.execute("SELECT * FROM pos_orders WHERE id=? AND business_id=?",
@@ -21001,7 +21132,7 @@ Handler.do_GET = _pos42_do_get
 # =====================================================================
 import difflib as _difflib
 import html as _htmlmod
-APP_VERSION = "43.0"
+APP_VERSION = "44.0"
 
 POS43_AGGREGATORS = [("talabat", "Talabat"), ("noon_food", "Noon Food"),
                      ("deliveroo", "Deliveroo"), ("eateasy", "Eateasy"),
@@ -22755,6 +22886,39 @@ _pos43_orig_action = pos_action
 def pos_action(bid, actor, data):
     data = dict(data or {})
     action = str(data.get("action") or "")
+    _idem = str(data.get("idempotency_key") or "")[:120]
+    if _idem and action in ("order_settle", "order_pay", "order_create",
+                            "order_cancel"):
+        try:
+            with _db_lock, db() as conn:
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS pos_idempotency ("
+                    "business_id INTEGER, idem_key TEXT, code INTEGER, "
+                    "response TEXT, created_at TEXT, "
+                    "PRIMARY KEY (business_id, idem_key))")
+                row = conn.execute(
+                    "SELECT code,response FROM pos_idempotency "
+                    "WHERE business_id=? AND idem_key=?",
+                    (bid, _idem)).fetchone()
+                if row:
+                    return row["code"], json.loads(row["response"])
+        except Exception:
+            pass
+        code, obj = _pos44_dispatch(bid, actor, data)
+        try:
+            with _db_lock, db() as conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO pos_idempotency VALUES (?,?,?,?,?)",
+                    (bid, _idem, code, json.dumps(obj), now_iso()))
+        except Exception:
+            pass
+        return code, obj
+    return _pos44_dispatch(bid, actor, data)
+
+
+def _pos44_dispatch(bid, actor, data):
+    data = dict(data or {})
+    action = str(data.get("action") or "")
     if action in POS43_PERMS:
         return pos43_action(bid, actor, data)
     actor_name = (actor or {}).get("name") or "staff"
@@ -23062,23 +23226,28 @@ function E(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
 function money(f){return 'AED '+(Number(f||0)/100).toFixed(2);}
 function val(id){var e=$(id);return e?e.value.trim():'';}
 function num(id){var v=parseFloat(val(id));return isNaN(v)?0:v;}
-var ST=null,REP=null,RTAB='sales',COMPARE='previous',STATION='all',ADMIN_BID=null;
+var ST=null,REP=null,RTAB='sales',COMPARE='previous',STATION='all',ADMIN_BID=null,ST_AT=0,REP_SEQ=0,SCREEN_SEQ=0;
 function post(data){if(IS_ADMIN){data=Object.assign({},data,{business_id:ADMIN_BID});return api('/admin/api/pos/action',{method:'POST',body:JSON.stringify(data)});}return api('/portal/api/pos/action',{method:'POST',body:JSON.stringify(data)});}
-async function loadState(){
+async function loadState(force){
+  if(ST&&!force&&Date.now()-ST_AT<8000)return ST; /* v44 cache */
   if(IS_ADMIN){var a=await api('/admin/api/pos');
     if(!ADMIN_BID&&a.businesses&&a.businesses.length)ADMIN_BID=a.businesses[0].business_id;
     window.__sw42Admin=a;
     if(ADMIN_BID)ST=await api('/admin/api/pos/state?business_id='+ADMIN_BID);
   }else ST=await api('/portal/api/pos/state');
+  ST_AT=Date.now();
+  if(window.__swPos&&__swPos._setState&&ST&&ST.allowed)__swPos._setState(ST);
   return ST;
 }
-function host(){return IS_ADMIN?$('posPage'):$('page');}
-function tabs(active){
+function host(){return document.getElementById('sw44Body')||(IS_ADMIN?$('posPage'):$('page'));}
+function tabs(active){return ''; /* v44: single fixed main tab bar owns navigation */
+  if(false){
   return '<div class="sw-pos-tabs">'+
    '<button onclick="__sw42.back()">◈ POS</button>'+
    '<button class="'+(active==='reports'?'active':'')+'" onclick="__sw42.reports()">📈 Report Center</button>'+
    '<button class="'+(active==='kds'?'active':'')+'" onclick="__sw42.kds()">👨‍🍳 KDS Kitchen</button>'+
    '<button class="'+(active==='ops'?'active':'')+'" onclick="__sw42.ops()">⚙ Advanced POS</button></div>';
+  }
 }
 function kpi(l,v,s){return '<div class="kpi"><div class="label">'+l+'</div><div class="value" style="font-size:24px">'+v+'</div><div class="delta">'+(s||'')+'</div></div>';}
 function tbl(title,rows,cols){
@@ -23094,10 +23263,13 @@ function rangeDates(r){
   return [iso(d),iso(d)];
 }
 async function fetchReports(from,to){
+  var seq=++REP_SEQ;
   var base=IS_ADMIN?'/admin/api/pos/advanced-reports?business_id='+ADMIN_BID+'&':
     '/portal/api/pos/advanced-reports?';
-  REP=await api(base+'from='+from+'&to='+to+'&compare='+COMPARE);
-  renderReports();
+  var r=await api(base+'from='+from+'&to='+to+'&compare='+COMPARE);
+  if(seq!==REP_SEQ)return; /* stale response never overwrites newer screen */
+  if(window.__sw44&&__sw44.current()!=='reportcenter')return;
+  REP=r;renderReports();
 }
 function renderReports(){
   var h=host();if(!h)return;
@@ -23117,7 +23289,7 @@ function renderReports(){
     '<button class="btn sm" onclick="__sw42.sendReport(\'daily\')">📲 WhatsApp summary</button></div>';
   var rtabs=[['sales','Sales'],['profit','Profit'],['items','Items'],['staff','Staff'],
     ['customers','Customers'],['delivery','Delivery'],['tax','Tax & Audit'],['comparison','Comparison']];
-  head+='<div class="sw-pos-tabs">'+rtabs.map(function(x){
+  head+='<div class="sw-pos-tabs sw-pos-subtabs">'+rtabs.map(function(x){
     return '<button class="'+(RTAB===x[0]?'active':'')+'" onclick="__sw42.rtab(\''+x[0]+'\')">'+x[1]+'</button>';}).join('')+'</div>';
   var body='';
   if(RTAB==='sales'){
@@ -23207,10 +23379,16 @@ function renderKds(){
           (i.notes?' <small>📝 '+E(i.notes)+'</small>':'')+'</span><span>'+E(i.station||'')+'</span></div>';}).join('');
       return '<div class="card '+(o.kitchen_status==='ready'?'ready':'')+'"><h3>'+E(o.token_code||o.order_label)+
         ' · '+E(o.order_type.replace('_',' '))+'</h3><p style="color:var(--muted)">⏱ '+(o.age_minutes||0)+' min · '+
-        E(o.kitchen_status||'new')+(o.guest_name?' · '+E(o.guest_name):'')+'</p>'+items+
+        '<span class="sw-pos-pill '+E(o.kitchen_status||'new')+'" data-kitchen-pill="'+o.id+'">'+
+        E((o.kitchen_status||'new').replace(/_/g,' '))+'</span>'+
+        (o.guest_name?' · '+E(o.guest_name):'')+'</p>'+items+
         '<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:10px">'+
-        ['preparing','ready','served'].map(function(k){
-          return '<button class="btn '+(k==='ready'?'':'ghost')+' sm" onclick="__sw42.bump('+o.id+',\''+k+'\')">'+k+'</button>';}).join('')+
+        ((o.order_type==='delivery')?['preparing','ready','out_for_delivery','delivered']:
+          ['preparing','ready','served']).map(function(k){
+          return '<button class="btn ghost sm sw44-step'+((o.kitchen_status||'new')===k?' active':'')+
+            '" data-kitchen-btn="'+o.id+':'+k+'" onclick="__sw42.bump('+o.id+',\''+k+'\')">'+
+            {preparing:'👨‍🍳 Preparing',ready:'✅ Ready',served:'🍽 Served',
+             out_for_delivery:'🛵 Out for delivery',delivered:'📦 Delivered'}[k]+'</button>';}).join('')+
         '</div></div>';}).join('')||'<div class="card empty">No open kitchen orders. 🎉</div>')+'</div>';
 }
 function opts(rows,value,label){
@@ -23343,8 +23521,12 @@ async function doAct(data,msg){
 }
 window.__sw42={
   back:function(){if(window.__swPos)__swPos.tab('overview');},
-  reports:async function(){try{await loadState();REP=null;renderReports();
-    var d=rangeDates('today');await fetchReports(d[0],d[1]);}catch(e){toast(e.message,true);}},
+  reports:async function(){var seq=++SCREEN_SEQ;
+    try{if(REP)renderReports(); /* instant cached paint */
+      await loadState();if(seq!==SCREEN_SEQ)return;
+      if(!REP)renderReports();
+      var d=rangeDates('today');await fetchReports(d[0],d[1]);
+    }catch(e){toast(e.message,true);}},
   range:async function(r){var d=rangeDates(r);await fetchReports(d[0],d[1]);},
   custom:async function(){await fetchReports(val('r42From'),val('r42To'));},
   compare:async function(v){COMPARE=v;await fetchReports(REP.from,REP.to);},
@@ -23359,11 +23541,16 @@ window.__sw42={
         a.download='servewisely-pos-report.csv';a.click();})
       .catch(function(e){toast(e.message,true);});
   },
-  kds:async function(){await loadState();renderKds();},
+  kds:async function(){var seq=++SCREEN_SEQ;if(ST)renderKds();
+    await loadState();if(seq!==SCREEN_SEQ)return;renderKds();},
   station:function(s){STATION=s;renderKds();},
-  bump:async function(id,k){await doAct({action:'kds_bump',order_id:id,kitchen_status:k},'Kitchen: '+k);
-    await loadState();renderKds();},
-  ops:async function(){await loadState();renderOps();},
+  bump:async function(id,k){
+    document.querySelectorAll('[data-kitchen-pill="'+id+'"]').forEach(function(el){
+      el.textContent=k.replace(/_/g,' ');el.className='sw-pos-pill '+k;});
+    await doAct({action:'kds_bump',order_id:id,kitchen_status:k},'Status: '+k.replace(/_/g,' '));
+    await loadState(true);renderKds();},
+  ops:async function(){var seq=++SCREEN_SEQ;if(ST)renderOps();
+    await loadState();if(seq!==SCREEN_SEQ)return;renderOps();},
   promoSave:function(){
     var bg=val('prBuy').split('/').map(function(x){return parseFloat(x)||0;});
     var tm=val('prTime').split('-');
@@ -23417,20 +23604,14 @@ window.__sw42={
         'Report not sent — check recipients / 24h window in Advanced POS history',!(r.result&&r.result.ok));
       if($('rpRecips'))await refreshOps();
     }catch(e){toast(e.message,true);}},
-  resend:function(id){doAct({action:'report_resend',id:id},'Report resent');}
+  resend:function(id){doAct({action:'report_resend',id:id},'Report resent');},
+  _invalidate:function(){ST_AT=0;},_state:function(){return ST;}
 };
 function inject(){
   try{
     var b=$('swVersionBadge');
-    if(b)b.textContent='ServeWisely v43 · Complete POS';
-    var tabs=document.querySelector('.sw-pos-tabs');
-    if(tabs&&!tabs.querySelector('[data-sw42]')&&!IS_ADMIN){
-      [['reports','📈 Report Center'],['kds','👨‍🍳 KDS'],['ops','⚙ Advanced']].forEach(function(x){
-        var btn=document.createElement('button');btn.dataset.sw42=x[0];
-        btn.textContent=x[1];
-        btn.onclick=function(){__sw42[x[0]]();};
-        tabs.appendChild(btn);});
-    }
+    if(b)b.textContent='ServeWisely v44 · Stable POS';
+    /* v44: tabs are rendered once in the fixed shell — never appended here */
     if(IS_ADMIN){
       var h=host();
       if(h&&h.querySelector('.card')&&!$('sw42AdminBar')){
@@ -24054,8 +24235,8 @@ function injectSettings(){
 function inject(){
   try{
     var b=$('swVersionBadge');
-    if(b&&b.textContent!=='ServeWisely v43 · Complete POS')
-      b.textContent='ServeWisely v43 · Complete POS';
+    if(b&&b.textContent!=='ServeWisely v44 · Stable POS')
+      b.textContent='ServeWisely v44 · Stable POS';
     injectCart();injectPay();injectExpense();injectDay();
     injectHistory();injectSettings();
   }catch(e){console.error('[ServeWisely v43]',e);}
@@ -24065,10 +24246,140 @@ setInterval(inject,700);inject();
 </script>
 """
 
-ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V42_OVERLAY + V43_OVERLAY + "</body>"
-PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V42_OVERLAY + V43_OVERLAY + "</body>"
+
+# ------------------------------------------------------------ v44 stable POS shell
+V44_OVERLAY = r"""<style>
+.sw44-skel{padding:28px;text-align:center;color:var(--muted,#93a4c4)}
+</style>
+<script>
+/* ===== ServeWisely v44: stable POS shell — one tab bar, instant switching ===== */
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var ORDER=['overview','tables','orders','menu','day','reports',
+  'reportcenter','kds','advanced'];
+var ADV={reportcenter:'reports',kds:'kds',advanced:'ops'};
+var seq=0,currentTab='overview',bodyCache={},stateSig='',pollSeq=0;
+function $(id){return document.getElementById(id);}
+function sigOf(st){
+  if(!st)return '';
+  return (st.orders||[]).map(function(o){
+    return o.id+':'+o.status+':'+(o.kitchen_status||'')+':'+o.due_fils+':'+o.total_fils;
+  }).join(',')+'|'+JSON.stringify((st.overview||{}).unpaid||{})+'|'+
+    (st.day?st.day.id:'closed');
+}
+function net(ok,msg){
+  var el=$('sw44Net');if(!el)return;
+  if(ok){el.style.display='none';el.innerHTML='';return;}
+  el.style.display='block';
+  el.innerHTML='⚠ Connection problem'+(msg?': '+String(msg).replace(/[<>&"]/g,''):'')+
+    ' — your screen is kept as-is. <button class="btn sm" onclick="__sw44.retry()">Retry</button>';
+}
+function dedupeTabs(){
+  var bar=$('sw44Tabs');if(!bar)return;
+  bar.querySelectorAll('[data-sw42]').forEach(function(b){b.remove();});
+  var seen={};
+  bar.querySelectorAll('[data-pos-tab]').forEach(function(b){
+    if(seen[b.dataset.posTab])b.remove();else seen[b.dataset.posTab]=b;});
+  var cur=Array.prototype.map.call(
+    bar.querySelectorAll('[data-pos-tab]'),function(b){return b.dataset.posTab;});
+  if(cur.join(',')!==ORDER.filter(function(t){return seen[t];}).join(','))
+    ORDER.forEach(function(t){if(seen[t])bar.appendChild(seen[t]);});
+}
+function paintActive(){
+  dedupeTabs();
+  var bar=$('sw44Tabs');if(!bar)return;
+  bar.querySelectorAll('[data-pos-tab]').forEach(function(b){
+    var on=b.dataset.posTab===currentTab;
+    if(b.classList.contains('active')!==on)b.classList.toggle('active',on);
+    b.setAttribute('aria-selected',on?'true':'false');
+    if(on&&b.scrollIntoView){
+      var r=b.getBoundingClientRect(),br=bar.getBoundingClientRect();
+      if(r.left<br.left||r.right>br.right)
+        b.scrollIntoView({block:'nearest',inline:'nearest'});
+    }
+  });
+}
+window.__sw44={
+  current:function(){return currentTab;},
+  net:net,
+  onState:function(st){stateSig=sigOf(st);net(true);},
+  retry:function(){net(true);if(window.__swPos)__swPos.load(true);},
+  tab:function(t){
+    if(ORDER.indexOf(t)<0)t='overview';
+    var my=++seq;
+    var body=$('sw44Body');
+    if(body&&ADV[currentTab]&&body.innerHTML)bodyCache[currentTab]=body.innerHTML;
+    currentTab=t;
+    if(window.__swPos&&__swPos._setTab)__swPos._setTab(t);
+    paintActive();
+    if(ADV[t]){
+      if(window.__swPos&&__swPos._render)__swPos._render(); /* shell+crumb only */
+      body=$('sw44Body');
+      if(body&&bodyCache[t]&&!body.innerHTML)body.innerHTML=bodyCache[t];
+      else if(body&&bodyCache[t])body.innerHTML=bodyCache[t]; /* instant cached paint */
+      else if(body&&!body.innerHTML)
+        body.innerHTML='<div class="card sw44-skel">Loading…</div>';
+      if(window.__sw42&&__sw42[ADV[t]]){
+        var p=__sw42[ADV[t]]();
+        if(p&&p.catch)p.catch(function(e){
+          if(my===seq)net(false,e&&e.message);});
+      }
+      return;
+    }
+    if(window.__swPos&&__swPos._tabCore)__swPos._tabCore(t); /* synchronous paint */
+    paintActive();
+  }
+};
+/* real-time poll: patch body only, never tab bar / inputs / modals / scroll */
+setInterval(function(){
+  try{
+    if(IS_ADMIN||document.hidden||!$('sw44Tabs'))return;
+    if(document.querySelector('.sw-pos-modal,.sw43-modal'))return;
+    var ae=document.activeElement;
+    if(ae&&/INPUT|TEXTAREA|SELECT/.test(ae.tagName)&&$('sw44Body')&&
+       $('sw44Body').contains(ae))return;
+    var my=++pollSeq,tabAt=currentTab;
+    api('/portal/api/pos/state').then(function(st){
+      if(my!==pollSeq||tabAt!==currentTab)return;
+      net(true);
+      var sig=sigOf(st);
+      if(sig===stateSig)return; /* nothing changed: zero DOM mutation */
+      stateSig=sig;
+      if(window.__swPos&&__swPos._setState)__swPos._setState(st);
+      var y=window.scrollY;
+      if(ADV[currentTab]==='kds'&&window.__sw42){
+        __sw42._invalidate();__sw42.kds();
+      }else if(!ADV[currentTab]&&window.__swPos){
+        __swPos._render();
+      }
+      if(window.scrollY!==y)window.scrollTo(0,y);
+    }).catch(function(e){net(false,e&&e.message);});
+  }catch(_){}
+},6000);
+/* age timers tick as text only — no rerender */
+setInterval(function(){
+  document.querySelectorAll('[data-age-min]').forEach(function(el){
+    if(!el.dataset.at)el.dataset.at=Date.now();
+    var m=parseInt(el.dataset.ageMin,10)+
+      Math.floor((Date.now()-parseInt(el.dataset.at,10))/60000);
+    var txt=m<60?m+'m':Math.floor(m/60)+'h '+(m%60)+'m';
+    if(el.textContent!==txt)el.textContent=txt;
+  });
+  dedupeTabs();
+  var b=$('swVersionBadge');
+  if(b&&b.textContent!=='ServeWisely v44 · Stable POS')
+    b.textContent='ServeWisely v44 · Stable POS';
+},2000);
+window.addEventListener('offline',function(){net(false,'offline');});
+window.addEventListener('online',function(){net(true);});
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V42_OVERLAY + V43_OVERLAY + V44_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V42_OVERLAY + V43_OVERLAY + V44_OVERLAY + "</body>"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Complete POS) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Stable POS) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
