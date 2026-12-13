@@ -76,15 +76,23 @@ _sub_lock = threading.Lock()
 _event_seq = [0]
 _req_times = []  # recent API response ms for diagnostics
 
-def publish(event_type, business_id, data=None):
-    """Push a real-time event to matching dashboard subscribers. Never blocks."""
+def publish(event_type, business_id, data=None, audience=None):
+    """Push a real-time event to matching dashboard subscribers. Never blocks.
+    audience='admin' -> admins only; 'business' -> that business's portal
+    only (v37 notifications must not leak across audiences)."""
     with _sub_lock:
         _event_seq[0] += 1
         evt = {"id": _event_seq[0], "type": event_type, "business_id": business_id,
                "ts": now_iso(), "data": data or {}}
         dead = []
         for sub in _subscribers:
-            if sub["role"] == "admin" or sub["business_id"] == business_id:
+            if audience == "admin":
+                match = sub["role"] == "admin"
+            elif audience == "business":
+                match = sub["role"] != "admin" and sub["business_id"] == business_id
+            else:
+                match = sub["role"] == "admin" or sub["business_id"] == business_id
+            if match:
                 try:
                     sub["q"].put_nowait(evt)
                 except queue.Full:
@@ -1343,6 +1351,13 @@ def process_guest_analysis(ctx):
               f"risk={risk} issue={issue}", flush=True)
 
     if _radar_on and (alert_manager or risk >= 60):
+        notify_admin(biz["id"], "radar_alert",
+                     f"Radar alert {risk}% risk · {biz['name']}",
+                     f"{issue} — guest +{guest}: \u201c{text[:140]}\u201d",
+                     link_page="alerts",
+                     link_params={"business_id": biz["id"], "guest": guest},
+                     entity_type="message", entity_id=mid,
+                     dedupe_key=f"radar:{mid}", category="radar")
         publish("radar_alert", biz["id"], {"guest": guest, "text": text, "reply": reply if not manual_mode else "",
                 "message_id": mid, "risk": risk, "issue": issue,
                 "severity": "critical" if risk >= 85 else "high",
@@ -3154,7 +3169,7 @@ def retry_message(biz, msg):
                 "error_code": err.code, "error": str(err)}
 
 
-APP_VERSION = "36.0"
+APP_VERSION = "37.0"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -3469,6 +3484,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200 if inv else 404, inv or {"error": "invoice not found"})
         if path == "/admin/api/billing/daily-check":
             return self.send_json(200, billing_daily_check())
+        if path == "/admin/api/notifications":
+            return self.send_json(200, notifications_list(
+                "admin", None, "admin", True, q.get("limit", ["50"])[0]))
         return self.send_json(404, {"error": "not found"})
 
     # POST / PUT / DELETE --------------------------------------------------
@@ -3565,6 +3583,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             _actor = {"type":"admin","id":None,"key":"admin","name":"ServeWisely Admin",
                       "username":"admin","role":"admin","permissions":list(ALL_PERMISSIONS)}
+            if path.startswith("/admin/api/notifications/"):
+                code, obj = notifications_post("admin", None, "admin", True,
+                                               path, data)
+                return self.send_json(code, obj)
             if path.startswith("/admin/api/billing/"):
                 code, obj = billing_admin_post(path, data)
                 return self.send_json(code, obj)
@@ -3630,6 +3652,13 @@ class Handler(BaseHTTPRequestHandler):
                         (*vals, now_iso()))
                     bid = cur.lastrowid
                 publish("profile_changed", bid, dict(biz_identity(bid), by="admin"))
+                notify_admin(bid, "business_created", "New business created",
+                             f"{data.get('name') or 'A business'} was added to ServeWisely.",
+                             link_page="businesses",
+                             link_params={"business_id": bid},
+                             entity_type="business", entity_id=bid,
+                             dedupe_key=f"business:{bid}:created",
+                             category="system")
                 return self.send_json(200, {"ok": True, "id": bid,
                                             "profile": biz_identity(bid).get("business")})
             if path == "/admin/api/businesses/update":
@@ -3673,6 +3702,13 @@ class Handler(BaseHTTPRequestHandler):
                         f"INSERT INTO businesses ({','.join(BIZ_FIELDS)},created_at) VALUES ({','.join('?' * len(BIZ_FIELDS))},?)",
                         (*vals, now_iso()))
                     nid = cur.lastrowid
+                notify_admin(nid, "business_created", "Business duplicated",
+                             f"{src['name']} (copy) was created.",
+                             link_page="businesses",
+                             link_params={"business_id": nid},
+                             entity_type="business", entity_id=nid,
+                             dedupe_key=f"business:{nid}:created",
+                             category="system")
                 return self.send_json(200, {"ok": True, "id": nid})
             if path == "/admin/api/businesses/toggle":
                 with _db_lock, db() as conn:
@@ -3929,6 +3965,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_bytes(200, customers_csv(custs), "text/csv; charset=utf-8")
         if path == "/portal/api/billing":
             return self.send_json(200, billing_for_business(bid))
+        if path == "/portal/api/notifications":
+            return self.send_json(200, notifications_list(
+                "business", bid, actor["key"],
+                has_perm(actor, "billing.view"), q.get("limit", ["50"])[0]))
         if path == "/portal/api/billing/invoice":
             inv = billing_invoice(bid, q.get("id", [""])[0])
             if inv == "forbidden":
@@ -3957,6 +3997,11 @@ class Handler(BaseHTTPRequestHandler):
             if _gate:
                 return self.send_json(_gate[0], _gate[1])
         try:
+            if path.startswith("/portal/api/notifications/"):
+                code, obj = notifications_post(
+                    "business", bid, actor["key"],
+                    has_perm(actor, "billing.view"), path, data)
+                return self.send_json(code, obj)
             if path.startswith("/portal/api/billing/"):
                 code, obj = billing_portal_post(bid, path, data, actor)
                 return self.send_json(code, obj)
@@ -13357,6 +13402,17 @@ def current_sub_row(conn, business_id):
         _billing_event(conn, business_id, _row["id"], "pending_plan_applied",
                        "Approved plan change took effect at renewal", actor="system")
         invalidate_entitlements(business_id)
+        _pend_plan = conn.execute("SELECT name FROM plans WHERE id=?",
+                                  (_row["pending_plan_id"],)).fetchone()
+        conn.commit()
+        notify_business(business_id, "plan_changed",
+                        "Your new plan is now active",
+                        f"The {_pend_plan['name'] if _pend_plan else 'new'} plan "
+                        f"took effect at renewal. Features are updated.",
+                        link_page="billing", entity_type="subscription",
+                        entity_id=_row["id"],
+                        dedupe_key=f"pendingplan:{_row['id']}:"
+                                   f"{_row['pending_effective_date']}")
     return conn.execute(
         "SELECT * FROM subscriptions WHERE business_id=? AND is_current=1 "
         "ORDER BY id DESC LIMIT 1", (business_id,)).fetchone()
@@ -13609,6 +13665,17 @@ def billing_admin_post(path, data):
                 (pid,)).fetchall()]
             conn.commit()
             invalidate_entitlements()
+            if ent_list is not None and affected:
+                _fh = hashlib.sha256(
+                    (ent_json or "").encode()).hexdigest()[:12]
+                for _bid in affected:
+                    notify_business(
+                        _bid, "features_updated", "Plan features updated",
+                        f"Your {name} plan features were updated by "
+                        f"ServeWisely. Open Billing to see what is included.",
+                        link_page="billing", entity_type="plan",
+                        entity_id=int(pid),
+                        dedupe_key=f"plan:{pid}:features:{_fh}:{_bid}")
             for _bid in affected:
                 publish_entitlements(_bid)
             return 200, {"ok": True, "plan": plan_view(row),
@@ -13649,6 +13716,8 @@ def billing_admin_post(path, data):
             renewal = _bdate(data.get("renewal_date"))
             if not renewal:
                 renewal = trial_end or billing_add_cycle(start, cycle, custom_days)
+            _old_sub = current_sub_row(conn, bid)
+            _had_plan = bool(_old_sub and _old_sub["plan_id"])
             grace = max(0, min(90, int(data.get("grace_days")
                                         if data.get("grace_days") not in (None, "") else 7)))
             conn.execute("UPDATE subscriptions SET is_current=0,updated_at=? "
@@ -13667,6 +13736,16 @@ def billing_admin_post(path, data):
                            f"{plan['name'] if plan else 'No plan'} · {cycle} · "
                            f"{_bfmt(amount_fils)} · renewal {renewal.isoformat()}")
             conn.commit()
+            if plan:
+                notify_business(
+                    bid, "plan_changed" if _had_plan else "plan_assigned",
+                    "Plan updated" if _had_plan else "Plan assigned 🎉",
+                    f"You are on the {plan['name']} plan ({cycle}, "
+                    f"{_bfmt(amount_fils)}). Renewal date: "
+                    f"{renewal.isoformat()}.",
+                    link_page="billing", entity_type="subscription",
+                    entity_id=cur.lastrowid,
+                    dedupe_key=f"subassign:{cur.lastrowid}")
             publish_entitlements(bid)
             return 200, {"ok": True, "billing": billing_for_business(bid)}
         if not sub_row:
@@ -13712,7 +13791,25 @@ def billing_admin_post(path, data):
                            + (f" · renewal extended to {period_end.isoformat()}" if extend and period_end else ""))
             invalidate_entitlements(bid)
             pay = conn.execute("SELECT * FROM payments WHERE id=?", (cur.lastrowid,)).fetchone()
+            _biz_nm = _biz_name(conn, bid)
             conn.commit()
+            notify_business(
+                bid, "payment_received", "Payment received 💰",
+                f"{_bfmt(amount_fils)} received. Invoice {inv} is ready"
+                + (f"; renewal extended to {period_end.isoformat()}."
+                   if extend and period_end else "."),
+                link_page="billing",
+                link_params={"invoice_id": cur.lastrowid},
+                entity_type="payment", entity_id=cur.lastrowid,
+                dedupe_key=f"payment:{cur.lastrowid}:portal")
+            notify_admin(
+                bid, "payment_recorded", f"Payment recorded: {_biz_nm}",
+                f"{_bfmt(amount_fils)} · invoice {inv}"
+                + (f" · renewal {period_end.isoformat()}"
+                   if extend and period_end else ""),
+                link_page="billing", link_params={"business_id": bid},
+                entity_type="payment", entity_id=cur.lastrowid,
+                dedupe_key=f"payment:{cur.lastrowid}:admin")
             publish_entitlements(bid)
             return 200, {"ok": True, "payment": payment_view(pay),
                          "billing": billing_for_business(bid)}
@@ -13798,7 +13895,39 @@ def billing_admin_post(path, data):
             else:
                 return 400, {"error": "unknown billing action"}
             _billing_event(conn, bid, sub["id"], f"action_{action}", detail)
+            _biz_nm = _biz_name(conn, bid)
             conn.commit()
+            _act_notif = {
+                "suspend": ("subscription_suspended", "Subscription suspended",
+                            "Your ServeWisely subscription is suspended. "
+                            "Premium features are locked; open Billing to renew."),
+                "reactivate": ("subscription_reactivated",
+                               "Subscription reactivated ▶️",
+                               "Your subscription is active again and plan "
+                               "features are unlocked."),
+                "cancel": ("subscription_cancelled", "Subscription cancelled",
+                           detail + ". Open Billing or contact ServeWisely "
+                           "to restart."),
+                "change_plan": ("plan_changed", "Plan changed",
+                                detail),
+                "extend": ("subscription_extended", "Renewal extended",
+                           detail + "."),
+            }.get(action)
+            if _act_notif:
+                _ts = int(time.time())
+                notify_business(bid, _act_notif[0], _act_notif[1],
+                                _act_notif[2], link_page="billing",
+                                entity_type="subscription",
+                                entity_id=sub["id"],
+                                dedupe_key=f"subaction:{sub['id']}:{action}:{_ts}")
+                if action in ("suspend", "cancel"):
+                    notify_admin(bid, _act_notif[0],
+                                 f"{_act_notif[1]}: {_biz_nm}", detail,
+                                 link_page="billing",
+                                 link_params={"business_id": bid},
+                                 entity_type="subscription",
+                                 entity_id=sub["id"],
+                                 dedupe_key=f"subaction:{sub['id']}:{action}:{_ts}:admin")
             publish_entitlements(bid)
             return 200, {"ok": True, "detail": detail, "billing": billing_for_business(bid)}
         if path in ("/admin/api/billing/request/resolve",
@@ -13886,7 +14015,54 @@ def billing_admin_post(path, data):
                              (now_iso(), now_iso(), rid))
                 detail = f"Plan request #{rid} marked done"
             _billing_event(conn, bid, sub.get("id"), f"plan_request_{action}", detail)
+            _req_plan = conn.execute("SELECT name FROM plans WHERE id=?",
+                                     (req.get("requested_plan_id"),)).fetchone()
+            _req_plan_nm = _req_plan["name"] if _req_plan else "requested"
             conn.commit()
+            if action == "approve":
+                notify_business(
+                    bid, "plan_request_approved", "Plan change approved ✅",
+                    f"Your {_req_plan_nm} plan request was approved"
+                    + (" from your renewal date." if effective == "renewal"
+                       else " and is active now.")
+                    + (f" Note: {note}" if note else ""),
+                    link_page="billing", entity_type="plan_change_request",
+                    entity_id=int(rid),
+                    dedupe_key=f"planreq:{rid}:approved")
+                if invoice_id:
+                    notify_business(
+                        bid, "invoice_due", "Invoice due 🧾",
+                        f"An amount is due for your approved plan change. "
+                        f"Open Billing to view the invoice and pay.",
+                        link_page="billing",
+                        link_params={"invoice_id": invoice_id},
+                        entity_type="payment", entity_id=invoice_id,
+                        dedupe_key=f"invoice:{invoice_id}:due:portal")
+                    notify_admin(
+                        bid, "invoice_due_created",
+                        f"Invoice due created: {_biz_name_from_id(bid)}",
+                        detail, link_page="billing",
+                        link_params={"business_id": bid},
+                        entity_type="payment", entity_id=invoice_id,
+                        dedupe_key=f"invoice:{invoice_id}:due:admin")
+            elif action == "reject":
+                notify_business(
+                    bid, "plan_request_rejected", "Plan change not approved",
+                    f"Your {_req_plan_nm} plan request was not approved."
+                    + (f" Reason: {note}" if note else
+                       " Contact ServeWisely for details."),
+                    link_page="billing", entity_type="plan_change_request",
+                    entity_id=int(rid),
+                    dedupe_key=f"planreq:{rid}:rejected")
+            elif action == "contacted":
+                notify_business(
+                    bid, "plan_request_contacted",
+                    "ServeWisely replied to your plan request 📞",
+                    note or "We are reviewing your plan-change request "
+                            "and will update you soon.",
+                    link_page="billing", entity_type="plan_change_request",
+                    entity_id=int(rid),
+                    dedupe_key=f"planreq:{rid}:contacted:{billing_today().isoformat()}")
             publish("plan_request_updated", bid,
                     {"business_id": bid, "request_id": rid, "action": action})
             publish_entitlements(bid)
@@ -13914,6 +14090,15 @@ def billing_portal_post(business_id, path, data, actor):
                            "plan_request_cancelled", f"Request #{rid} cancelled by customer",
                            actor=actor.get("name", "owner"))
             conn.commit()
+        notify_admin(business_id, "plan_request_cancelled",
+                     "Plan-change request cancelled",
+                     f"{_biz_name_from_id(business_id)} cancelled plan "
+                     f"request #{rid}.",
+                     link_page="billing",
+                     link_params={"request_id": rid,
+                                  "business_id": business_id},
+                     entity_type="plan_change_request", entity_id=int(rid),
+                     dedupe_key=f"planreq:{rid}:cancelled")
         publish("plan_request_updated", business_id,
                 {"business_id": business_id, "request_id": rid, "action": "cancelled"})
         return 200, {"ok": True, "billing": billing_for_business(business_id)}
@@ -13948,6 +14133,15 @@ def billing_portal_post(business_id, path, data, actor):
                        f"Requested {plan['name']} · {cycle}", actor=actor.get("name", "owner"))
         conn.commit()
         request_id = cur.lastrowid
+    notify_admin(business_id, "plan_request_submitted",
+                 "New plan-change request",
+                 f"{billing_for_business(business_id)['business']['name']} "
+                 f"requested the {plan['name']} plan ({cycle}).",
+                 link_page="billing",
+                 link_params={"request_id": request_id,
+                              "business_id": business_id},
+                 entity_type="plan_change_request", entity_id=request_id,
+                 dedupe_key=f"planreq:{request_id}:submitted")
     publish("plan_request_created", business_id,
             {"business_id": business_id, "request_id": request_id,
              "requested_plan": plan["name"], "requested_cycle": cycle})
@@ -14009,6 +14203,8 @@ def billing_daily_check():
     Safe to call repeatedly; also invoked opportunistically by admin billing load."""
     today = billing_today()
     created = 0
+    _threshold_jobs = []
+    _threshold_all = []
     with _db_lock, db() as conn:
         billing_init(conn)
         for b in conn.execute("SELECT id,name FROM businesses").fetchall():
@@ -14016,6 +14212,10 @@ def billing_daily_check():
             if not sub_row:
                 continue
             status, days = billing_status(dict(sub_row), today)
+            if status in ("trial", "active", "due_soon", "past_due",
+                          "expired"):
+                _threshold_all.append((b["id"], b["name"], dict(sub_row),
+                                       status, days))
             if status not in ("trial", "due_soon", "past_due", "expired"):
                 continue
             marker = f"auto-reminder {today.isoformat()} {status}"
@@ -14028,7 +14228,359 @@ def billing_daily_check():
                            f"{marker}: {b['name']} status {status}, days_remaining {days}, "
                            f"renewal {sub_row['renewal_date']}", actor="system")
             created += 1
+            _threshold_jobs.append((b["id"], b["name"], dict(sub_row),
+                                    status, days))
+    # Threshold bells fire even if today's auto-reminder was already logged
+    # (dedupe keys make them once-per-cycle); commit first so the notify
+    # writer never contends with this connection's write transaction.
+    for _bid, _nm, _sub, _st, _days in _threshold_all:
+        with _db_lock, db() as _c2:
+            notifications_init(_c2)
+            created += _notify_renewal_thresholds(
+                _c2, _bid, _nm, _sub, _st, _days, today)
     return {"date": today.isoformat(), "reminders_logged": created}
+
+
+
+# ------------------------------------------------------------ v37 notifications
+# Notification center (bell) for admin + portal, real-SaaS practice:
+# persistent rows, per-reader read/cleared state, dedupe keys so redeploys
+# and daily checks never spam, audience-scoped SSE delivery, preferences
+# (sound / browser / admin radar+billing type toggles), 200-row retention.
+NOTIF_ICONS = {
+    "plan_request_submitted": "📩", "plan_request_cancelled": "↩️",
+    "plan_request_approved": "✅", "plan_request_rejected": "❌",
+    "plan_request_contacted": "📞", "payment_received": "💰",
+    "payment_recorded": "💰", "invoice_due": "🧾",
+    "invoice_due_created": "🧾", "plan_assigned": "🎉",
+    "plan_changed": "🔄", "features_updated": "✨",
+    "renewal_due_7d": "⏰", "renewal_due_1d": "⏰",
+    "trial_ending": "⏳", "past_due": "⚠️", "expired": "⛔",
+    "subscription_suspended": "⏸️", "subscription_reactivated": "▶️",
+    "subscription_cancelled": "🚫", "subscription_extended": "📅",
+    "business_created": "🏢", "radar_alert": "🚨",
+}
+# Portal types that are billing-category: only owner / billing.view sees them.
+NOTIF_BILLING_CATEGORIES = ("billing", "plan", "payment", "subscription")
+
+def notifications_init(conn):
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS notifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            audience TEXT NOT NULL,               -- 'admin' | 'business'
+            business_id INTEGER,
+            user_key TEXT,                        -- NULL = broadcast to audience
+            type TEXT NOT NULL,
+            category TEXT DEFAULT 'system',
+            title TEXT NOT NULL,
+            body TEXT DEFAULT '',
+            icon TEXT DEFAULT '🔔',
+            link_page TEXT DEFAULT '',
+            link_params TEXT DEFAULT '{}',
+            entity_type TEXT DEFAULT '',
+            entity_id INTEGER,
+            dedupe_key TEXT UNIQUE,
+            is_read INTEGER DEFAULT 0,
+            read_at TEXT,
+            created_at TEXT);
+        CREATE INDEX IF NOT EXISTS idx_notif_aud
+            ON notifications(audience,business_id,id);
+        CREATE TABLE IF NOT EXISTS notification_reads (
+            notification_id INTEGER NOT NULL,
+            reader_key TEXT NOT NULL,
+            state TEXT DEFAULT 'read',            -- 'read' | 'cleared'
+            read_at TEXT,
+            PRIMARY KEY (notification_id, reader_key));
+        CREATE TABLE IF NOT EXISTS notification_prefs (
+            reader_key TEXT PRIMARY KEY,
+            sound INTEGER DEFAULT 1,
+            browser INTEGER DEFAULT 1,
+            radar INTEGER DEFAULT 1,
+            billing INTEGER DEFAULT 1,
+            updated_at TEXT);
+    """)
+def notifications_backfill(conn):
+    # Backfill: pending plan requests get their admin bell notification.
+    # Same dedupe key as the live submit hook, so no duplicates on redeploy.
+    # Called at list time only, so the live submit hook still publishes SSE.
+    try:
+        billing_init(conn)
+        for r in conn.execute(
+                "SELECT r.id, r.business_id, r.requested_cycle, "
+                "b.name AS biz_name, p.name AS plan_name "
+                "FROM plan_change_requests r "
+                "LEFT JOIN businesses b ON b.id=r.business_id "
+                "LEFT JOIN plans p ON p.id=r.requested_plan_id "
+                "WHERE r.status IN ('pending','open')").fetchall():
+            conn.execute(
+                "INSERT OR IGNORE INTO notifications (audience,business_id,type,"
+                "category,title,body,icon,link_page,link_params,entity_type,"
+                "entity_id,dedupe_key,created_at) VALUES "
+                "('admin',?,'plan_request_submitted','plan',?,?,?,'billing',?,"
+                "'plan_change_request',?,?,?)",
+                (r["business_id"], "New plan-change request",
+                 f"{r['biz_name'] or 'A business'} requested the "
+                 f"{r['plan_name'] or 'new'} plan ({r['requested_cycle']}).",
+                 NOTIF_ICONS["plan_request_submitted"],
+                 json.dumps({"request_id": r["id"],
+                             "business_id": r["business_id"]}),
+                 r["id"], f"planreq:{r['id']}:submitted", now_iso()))
+    except Exception as exc:
+        print("NOTIF BACKFILL ERROR", repr(exc), flush=True)
+
+def _notif_prefs(conn, reader_key):
+    row = conn.execute("SELECT * FROM notification_prefs WHERE reader_key=?",
+                       (reader_key,)).fetchone()
+    if not row:
+        return {"sound": True, "browser": True, "radar": True, "billing": True}
+    return {k: bool(row[k]) for k in ("sound", "browser", "radar", "billing")}
+
+def _biz_name(conn, business_id):
+    try:
+        row = conn.execute("SELECT name FROM businesses WHERE id=?",
+                           (business_id,)).fetchone()
+        return row["name"] if row else "Business"
+    except Exception:
+        return "Business"
+
+def notify(audience, business_id, ntype, title, body="", icon=None,
+           link_page="", link_params=None, entity_type="", entity_id=None,
+           dedupe_key=None, user_key=None, category=None):
+    """Create one notification (deduped), prune retention, push live via
+    audience-scoped SSE. Returns the row dict, or None if deduped/filtered
+    by admin type preferences. Never raises into the caller."""
+    try:
+        category = category or {
+            "radar_alert": "radar",
+        }.get(ntype, "billing" if ntype.startswith(
+            ("plan_", "payment_", "invoice_", "renewal_", "trial_",
+             "past_due", "expired", "subscription_", "features_"))
+            else "system")
+        with _db_lock, db() as conn:
+            notifications_init(conn)
+            if audience == "admin":
+                prefs = _notif_prefs(conn, "admin")
+                if category == "radar" and not prefs["radar"]:
+                    return None
+                if category in NOTIF_BILLING_CATEGORIES and not prefs["billing"]:
+                    return None
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO notifications (audience,business_id,"
+                "user_key,type,category,title,body,icon,link_page,link_params,"
+                "entity_type,entity_id,dedupe_key,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (audience, business_id, user_key, ntype, category,
+                 str(title)[:160], str(body)[:600],
+                 icon or NOTIF_ICONS.get(ntype, "🔔"), link_page or "",
+                 json.dumps(link_params or {}), entity_type or "",
+                 entity_id, dedupe_key, now_iso()))
+            if cur.rowcount == 0:
+                return None  # dedupe: already notified for this event
+            nid = cur.lastrowid
+            # Retention: latest 200 per audience/business; prune read first.
+            conn.execute(
+                "DELETE FROM notifications WHERE audience=? AND "
+                "COALESCE(business_id,0)=COALESCE(?,0) AND id NOT IN "
+                "(SELECT id FROM notifications WHERE audience=? AND "
+                "COALESCE(business_id,0)=COALESCE(?,0) "
+                "ORDER BY is_read ASC, id DESC LIMIT 200)",
+                (audience, business_id, audience, business_id))
+            conn.execute(
+                "DELETE FROM notification_reads WHERE notification_id NOT IN "
+                "(SELECT id FROM notifications)")
+            row = conn.execute("SELECT * FROM notifications WHERE id=?",
+                               (nid,)).fetchone()
+            conn.commit()
+        data = _notif_view(row, is_read=False)
+        publish("notification_created", business_id,
+                {"audience": audience, "notification": data},
+                audience=audience)
+        return data
+    except Exception as exc:
+        print("NOTIFY ERROR", ntype, repr(exc), flush=True)
+        return None
+
+def _biz_name_from_id(business_id):
+    try:
+        with _db_lock, db() as conn:
+            return _biz_name(conn, business_id)
+    except Exception:
+        return "Business"
+
+def notify_admin(business_id, ntype, title, body="", **kw):
+    return notify("admin", business_id, ntype, title, body, **kw)
+
+def notify_business(business_id, ntype, title, body="", **kw):
+    return notify("business", business_id, ntype, title, body, **kw)
+
+def _notif_view(row, is_read=None):
+    d = dict(row)
+    try:
+        d["link_params"] = json.loads(d.get("link_params") or "{}")
+    except Exception:
+        d["link_params"] = {}
+    d["is_read"] = bool(d.get("is_read")) if is_read is None else bool(is_read)
+    return d
+
+def _notif_visibility(audience, business_id, reader_key, can_billing=True):
+    """(where_sql, params) for rows this reader may see."""
+    if audience == "admin":
+        return "n.audience='admin'", []
+    where = ("n.audience='business' AND n.business_id=? AND "
+             "(n.user_key IS NULL OR n.user_key=?)")
+    params = [business_id, reader_key]
+    if not can_billing:
+        where += " AND n.category NOT IN (%s)" % ",".join(
+            "?" * len(NOTIF_BILLING_CATEGORIES))
+        params += list(NOTIF_BILLING_CATEGORIES)
+    return where, params
+
+def notifications_list(audience, business_id, reader_key, can_billing=True,
+                       limit=50):
+    limit = max(1, min(200, int(limit or 50)))
+    # Opportunistic renewal-threshold check so bells fire without a cron.
+    try:
+        billing_daily_check()
+    except Exception:
+        pass
+    where, params = _notif_visibility(audience, business_id, reader_key,
+                                      can_billing)
+    with _db_lock, db() as conn:
+        notifications_init(conn)
+        if audience == "admin":
+            notifications_backfill(conn)
+            conn.commit()
+        rows = conn.execute(
+            "SELECT n.*, r.state AS read_state FROM notifications n "
+            "LEFT JOIN notification_reads r ON r.notification_id=n.id "
+            "AND r.reader_key=? WHERE " + where +
+            " AND COALESCE(r.state,'')<>'cleared' "
+            "ORDER BY n.id DESC LIMIT ?",
+            [reader_key] + params + [limit]).fetchall()
+        unread = conn.execute(
+            "SELECT COUNT(*) c FROM notifications n "
+            "LEFT JOIN notification_reads r ON r.notification_id=n.id "
+            "AND r.reader_key=? WHERE " + where +
+            " AND r.notification_id IS NULL",
+            [reader_key] + params).fetchone()["c"]
+        prefs = _notif_prefs(conn, reader_key)
+    return {"notifications": [_notif_view(r, is_read=bool(r["read_state"]))
+                              for r in rows],
+            "unread_count": unread, "prefs": prefs, "version": APP_VERSION}
+
+def notifications_post(audience, business_id, reader_key, can_billing,
+                       path, data):
+    """Shared admin/portal notification mutations. Returns (code, obj)."""
+    where, params = _notif_visibility(audience, business_id, reader_key,
+                                      can_billing)
+    with _db_lock, db() as conn:
+        notifications_init(conn)
+        if path.endswith("/notifications/prefs"):
+            cur = _notif_prefs(conn, reader_key)
+            for k in ("sound", "browser", "radar", "billing"):
+                if k in data:
+                    cur[k] = bool(data[k])
+            conn.execute(
+                "INSERT INTO notification_prefs (reader_key,sound,browser,"
+                "radar,billing,updated_at) VALUES (?,?,?,?,?,?) "
+                "ON CONFLICT(reader_key) DO UPDATE SET sound=excluded.sound,"
+                "browser=excluded.browser,radar=excluded.radar,"
+                "billing=excluded.billing,updated_at=excluded.updated_at",
+                (reader_key, int(cur["sound"]), int(cur["browser"]),
+                 int(cur["radar"]), int(cur["billing"]), now_iso()))
+            conn.commit()
+            return 200, {"ok": True, "prefs": cur}
+        if path.endswith("/notifications/read-all"):
+            conn.execute(
+                "INSERT OR REPLACE INTO notification_reads "
+                "(notification_id,reader_key,state,read_at) "
+                "SELECT n.id,?,'read',? FROM notifications n WHERE " + where,
+                [reader_key, now_iso()] + params)
+            if audience == "admin":
+                conn.execute("UPDATE notifications SET is_read=1,read_at=? "
+                             "WHERE audience='admin' AND is_read=0",
+                             (now_iso(),))
+            conn.commit()
+            return 200, {"ok": True, "unread_count": 0}
+        if path.endswith("/notifications/clear-read"):
+            conn.execute(
+                "UPDATE notification_reads SET state='cleared' "
+                "WHERE reader_key=? AND state='read'", (reader_key,))
+            conn.commit()
+            return 200, {"ok": True}
+        if path.endswith("/notifications/read"):
+            nid = data.get("id")
+            row = conn.execute(
+                "SELECT n.* FROM notifications n WHERE n.id=? AND " + where,
+                [nid] + params).fetchone()
+            if not row:
+                return 404, {"error": "notification not found"}
+            conn.execute(
+                "INSERT OR REPLACE INTO notification_reads "
+                "(notification_id,reader_key,state,read_at) VALUES (?,?,"
+                "'read',?)", (nid, reader_key, now_iso()))
+            if audience == "admin" or row["user_key"] == reader_key:
+                conn.execute("UPDATE notifications SET is_read=1,read_at=? "
+                             "WHERE id=?", (now_iso(), nid))
+            conn.commit()
+            return 200, {"ok": True, "id": nid}
+    return 404, {"error": "not found"}
+
+def _notify_renewal_thresholds(conn, bid, biz_name, sub_row, status, days,
+                               today):
+    """Once-per-cycle renewal/trial/past-due/expired bells, both sides."""
+    sub = dict(sub_row)
+    renewal = sub.get("renewal_date") or ""
+    plan_row = conn.execute("SELECT name FROM plans WHERE id=?",
+                            (sub.get("plan_id"),)).fetchone() \
+        if sub.get("plan_id") else None
+    plan_name = plan_row["name"] if plan_row else "ServeWisely"
+    amount = _bfmt(sub.get("amount_fils"))
+    events = []  # (threshold, type, admin_title, portal_title, body)
+    if status == "trial" and days is not None and days <= 3:
+        events.append(("trial3", "trial_ending",
+                       f"Trial ending: {biz_name}",
+                       "Your trial is ending soon",
+                       f"The {plan_name} trial ends in {max(days,0)} day(s). "
+                       f"Renew to keep AI guest replies running."))
+    if status in ("active", "due_soon") and days is not None and days <= 7:
+        events.append(("7d", "renewal_due_7d",
+                       f"Renewal in {max(days,0)} day(s): {biz_name}",
+                       "Renewal coming up",
+                       f"Your {plan_name} plan ({amount}) renews on "
+                       f"{renewal} — {max(days,0)} day(s) left."))
+    if status in ("active", "due_soon") and days is not None and days <= 1:
+        events.append(("1d", "renewal_due_1d",
+                       f"Renewal tomorrow/today: {biz_name}",
+                       "Renewal due now",
+                       f"Your {plan_name} plan ({amount}) renews on "
+                       f"{renewal}. Please renew to avoid interruption."))
+    if status == "past_due":
+        events.append(("pastdue", "past_due",
+                       f"Past due: {biz_name}",
+                       "Payment past due",
+                       f"Your {plan_name} renewal ({amount}, due {renewal}) "
+                       f"is past due. You are in the grace period — please "
+                       f"renew now to keep features on."))
+    if status == "expired":
+        events.append(("expired", "expired",
+                       f"Subscription expired: {biz_name}",
+                       "Subscription expired",
+                       f"Your {plan_name} subscription expired on {renewal}. "
+                       f"Premium features are locked until you renew."))
+    created = 0
+    for threshold, ntype, atitle, ptitle, body in events:
+        base = f"renewal:{sub['id']}:{renewal}:{threshold}"
+        if notify_admin(bid, ntype, atitle, body, link_page="billing",
+                        link_params={"business_id": bid},
+                        entity_type="subscription", entity_id=sub["id"],
+                        dedupe_key=base + ":admin"):
+            created += 1
+        if notify_business(bid, ntype, ptitle, body, link_page="billing",
+                           entity_type="subscription", entity_id=sub["id"],
+                           dedupe_key=base + ":portal"):
+            created += 1
+    return created
 
 
 V33_OVERLAY = r"""<style>
@@ -15116,7 +15668,353 @@ window.__swV36={version:'36.0',finishBoot:finishBoot,paintCache:paintCache,
 ADMIN_HTML = ADMIN_HTML.replace("</body>", V36_OVERLAY + "</body>")
 PORTAL_HTML = PORTAL_HTML.replace("</body>", V36_OVERLAY + "</body>")
 
+
+# ------------------------------------------------------------ v37 bell UI
+V37_OVERLAY = r"""
+<style>
+/* ===== v37 notification bell ===== */
+.sw-notif-wrap{position:relative;display:inline-flex;margin-left:auto}
+.topbar .sw-notif-wrap{order:90}
+.sw-notif-bell{position:relative;width:44px;height:44px;border-radius:13px;
+  border:1px solid var(--line,#22304d);background:var(--panel2,#16223c);
+  color:var(--text,#e8eefc);font-size:19px;cursor:pointer;flex:none;
+  display:inline-flex;align-items:center;justify-content:center}
+.sw-notif-bell:hover{border-color:#14d3a2}
+.sw-notif-bell:focus-visible{outline:2px solid #14d3a2;outline-offset:2px}
+.sw-notif-badge{position:absolute;top:-6px;right:-6px;min-width:20px;height:20px;
+  border-radius:99px;background:#ef4444;color:#fff;font-size:11px;font-weight:800;
+  display:none;align-items:center;justify-content:center;padding:0 5px;
+  border:2px solid #0b1220}
+.sw-notif-badge.on{display:flex}
+@keyframes swBellRing{0%{transform:rotate(0)}25%{transform:rotate(14deg)}
+  50%{transform:rotate(-11deg)}75%{transform:rotate(6deg)}100%{transform:rotate(0)}}
+.sw-notif-bell.ring{animation:swBellRing .7s ease}
+.sw-notif-panel{position:fixed;top:74px;right:18px;z-index:120;
+  width:min(420px,calc(100vw - 24px));max-height:min(640px,calc(100dvh - 96px));
+  display:none;flex-direction:column;background:var(--panel,#101a2e);
+  color:var(--text,#e8eefc);border:1px solid var(--line,#22304d);
+  border-radius:18px;box-shadow:0 28px 70px rgba(0,0,0,.6);overflow:hidden}
+.sw-notif-panel.open{display:flex}
+.sw-notif-head{display:flex;align-items:center;gap:8px;padding:14px 16px 10px;
+  border-bottom:1px solid var(--line,#22304d)}
+.sw-notif-head b{font-size:16px;flex:1}
+.sw-notif-head button{background:none;border:0;color:#5eead4;font-size:12.5px;
+  font-weight:700;cursor:pointer;min-height:36px;padding:4px 6px}
+.sw-notif-list{overflow-y:auto;-webkit-overflow-scrolling:touch}
+.sw-notif-item{display:flex;gap:11px;width:100%;text-align:left;background:none;
+  border:0;border-bottom:1px solid rgba(148,163,184,.13);color:inherit;
+  padding:13px 16px;cursor:pointer;min-height:44px;box-sizing:border-box}
+.sw-notif-item:hover{background:rgba(20,211,162,.07)}
+.sw-notif-item:focus-visible{outline:2px solid #14d3a2;outline-offset:-2px}
+.sw-notif-ico{font-size:20px;flex:none;width:34px;height:34px;border-radius:11px;
+  background:var(--panel2,#16223c);display:flex;align-items:center;justify-content:center}
+.sw-notif-main{flex:1;min-width:0}
+.sw-notif-title{font-weight:750;font-size:14px;line-height:1.35}
+.sw-notif-body{color:var(--muted,#93a4c4);font-size:13px;line-height:1.45;margin-top:2px}
+.sw-notif-time{color:var(--muted,#93a4c4);font-size:11.5px;margin-top:4px}
+.sw-notif-dot{width:9px;height:9px;border-radius:99px;background:#14d3a2;
+  flex:none;margin-top:7px;visibility:hidden}
+.sw-notif-item.unread .sw-notif-dot{visibility:visible}
+.sw-notif-item.unread{background:rgba(20,211,162,.05)}
+.sw-notif-empty{padding:34px 20px;text-align:center;color:var(--muted,#93a4c4)}
+.sw-notif-empty .big{font-size:34px;margin-bottom:8px}
+.sw-notif-skel{padding:14px 16px}
+.sw-notif-skel i{display:block;height:14px;border-radius:7px;margin:10px 0;
+  background:linear-gradient(90deg,#16223c,#22304d,#16223c);
+  background-size:200% 100%;animation:swSkel 1.2s infinite}
+@keyframes swSkel{to{background-position:-200% 0}}
+.sw-notif-prefs{border-top:1px solid var(--line,#22304d);padding:10px 16px 14px;
+  display:flex;flex-wrap:wrap;gap:8px 16px;font-size:12.5px;
+  color:var(--muted,#93a4c4)}
+.sw-notif-prefs label{display:inline-flex;align-items:center;gap:6px;cursor:pointer;
+  min-height:32px}
+.sw-notif-prefs input{width:17px;height:17px;accent-color:#14d3a2}
+@media(max-width:820px){
+  .sw-notif-panel{top:calc(62px + env(safe-area-inset-top));left:8px;right:8px;
+    width:auto;max-height:calc(100dvh - 150px);border-radius:18px}
+  .topbar .sw-notif-wrap{display:none} /* bell lives in mobile top bar */
+  #swMobileTop .sw-notif-wrap{margin-left:0}
+  #swMobileTop .sw-notif-bell{width:44px;height:44px}
+}
+</style>
+<script>
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var API=IS_ADMIN?'/admin/api':'/portal/api';
+var AUD=IS_ADMIN?'admin':'business';
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s==null?'':s).replace(/[&<>\"']/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function token(){return localStorage.getItem(
+  IS_ADMIN?'sw_admin_token':'sw_portal_token')||'';}
+function loggedIn(){var s=$('shell');
+  return !!(s&&!s.classList.contains('hidden'))&&(!!token()||IS_ADMIN&&
+    !!localStorage.getItem('sw_pw'));}
+function headers(){var h={'Content-Type':'application/json',
+  'Authorization':'Bearer '+token()};
+  if(IS_ADMIN)h['X-Admin-Password']=localStorage.getItem('sw_pw')||'';
+  return h;}
+var state={items:[],unread:0,prefs:{sound:true,browser:true,radar:true,
+  billing:true},loaded:false,open:false,seenIds:{},firstLoad:true};
+
+function timeAgo(iso){
+  var t=Date.parse(iso||'');if(!t)return '';
+  var s=Math.max(0,(Date.now()-t)/1000);
+  if(s<60)return 'just now';
+  if(s<3600)return Math.floor(s/60)+'m ago';
+  if(s<86400)return Math.floor(s/3600)+'h ago';
+  if(s<604800)return Math.floor(s/86400)+'d ago';
+  return new Date(t).toLocaleDateString([],{day:'numeric',month:'short'});
+}
+function badgeText(n){return n>99?'99+':String(n);}
+function paintBadges(){
+  document.querySelectorAll('.sw-notif-badge').forEach(function(b){
+    b.textContent=badgeText(state.unread);
+    b.classList.toggle('on',state.unread>0);});
+  document.querySelectorAll('.sw-notif-bell').forEach(function(b){
+    b.setAttribute('aria-label','Notifications'+
+      (state.unread?' ('+state.unread+' unread)':''));});
+}
+function ring(){
+  document.querySelectorAll('.sw-notif-bell').forEach(function(b){
+    b.classList.remove('ring');void b.offsetWidth;b.classList.add('ring');
+    setTimeout(function(){b.classList.remove('ring');},750);});
+}
+function makeBell(id){
+  var wrap=document.createElement('span');wrap.className='sw-notif-wrap';
+  wrap.innerHTML='<button type="button" class="sw-notif-bell" id="'+id+'" '+
+    'aria-haspopup="true" aria-expanded="false" title="Notifications">🔔'+
+    '<span class="sw-notif-badge" aria-hidden="true"></span></button>';
+  wrap.querySelector('button').addEventListener('click',function(e){
+    e.stopPropagation();togglePanel();});
+  return wrap;
+}
+function ensureBells(){
+  if(!loggedIn())return;
+  var top=document.querySelector('main .topbar');
+  if(top&&!$('swNotifBell'))top.appendChild(makeBell('swNotifBell'));
+  var mt=$('swMobileTop');
+  if(mt&&!$('swNotifBellM')){
+    var search=$('swMobileSearch');
+    var bell=makeBell('swNotifBellM');
+    if(search)mt.insertBefore(bell,search);else mt.appendChild(bell);
+  }
+  paintBadges();
+}
+function ensurePanel(){
+  var p=$('swNotifPanel');if(p)return p;
+  p=document.createElement('div');p.id='swNotifPanel';
+  p.className='sw-notif-panel';p.setAttribute('role','dialog');
+  p.setAttribute('aria-label','Notifications');
+  p.innerHTML='<div class="sw-notif-head"><b>🔔 Notifications</b>'+
+    '<button type="button" id="swNotifReadAll">Mark all read</button>'+
+    '<button type="button" id="swNotifClear">Clear read</button></div>'+
+    '<div class="sw-notif-list" id="swNotifList"></div>'+
+    '<div class="sw-notif-prefs" id="swNotifPrefs"></div>';
+  document.body.appendChild(p);
+  $('swNotifReadAll').addEventListener('click',markAll);
+  $('swNotifClear').addEventListener('click',clearRead);
+  p.addEventListener('click',function(e){e.stopPropagation();});
+  return p;
+}
+function prefHtml(){
+  var p=state.prefs;
+  var h='<label><input type="checkbox" data-pref="sound"'+
+    (p.sound?' checked':'')+'> Sound</label>'+
+    '<label><input type="checkbox" data-pref="browser"'+
+    (p.browser?' checked':'')+'> Browser alerts</label>';
+  if(IS_ADMIN)h+='<label><input type="checkbox" data-pref="radar"'+
+    (p.radar?' checked':'')+'> Radar alerts</label>'+
+    '<label><input type="checkbox" data-pref="billing"'+
+    (p.billing?' checked':'')+'> Billing &amp; plans</label>';
+  return h;
+}
+function renderPanel(){
+  var list=$('swNotifList');if(!list)return;
+  if(!state.loaded){
+    list.innerHTML='<div class="sw-notif-skel" aria-label="Loading notifications">'+
+      '<i style="width:72%"></i><i style="width:92%"></i><i style="width:60%"></i></div>';
+  }else if(!state.items.length){
+    list.innerHTML='<div class="sw-notif-empty"><div class="big">🔔</div>'+
+      '<b>No notifications yet</b><div>Plan requests, payments, renewals '+
+      'and important updates will appear here.</div></div>';
+  }else{
+    list.innerHTML=state.items.map(function(n){
+      return '<button type="button" class="sw-notif-item'+
+        (n.is_read?'':' unread')+'" data-nid="'+n.id+'">'+
+        '<span class="sw-notif-ico">'+esc(n.icon||'🔔')+'</span>'+
+        '<span class="sw-notif-main"><span class="sw-notif-title">'+
+        esc(n.title)+'</span><div class="sw-notif-body">'+esc(n.body)+
+        '</div><div class="sw-notif-time">'+esc(timeAgo(n.created_at))+
+        '</div></span><span class="sw-notif-dot"></span></button>';
+    }).join('');
+    list.querySelectorAll('.sw-notif-item').forEach(function(el){
+      el.addEventListener('click',function(){
+        openItem(+el.dataset.nid);});});
+  }
+  var pf=$('swNotifPrefs');
+  if(pf){pf.innerHTML=prefHtml();
+    pf.querySelectorAll('input[data-pref]').forEach(function(inp){
+      inp.addEventListener('change',function(){
+        savePref(inp.dataset.pref,inp.checked);});});}
+}
+function togglePanel(force){
+  ensureBells();var p=ensurePanel();
+  state.open=(typeof force==='boolean')?force:!state.open;
+  p.classList.toggle('open',state.open);
+  document.querySelectorAll('.sw-notif-bell').forEach(function(b){
+    b.setAttribute('aria-expanded',state.open?'true':'false');});
+  if(state.open){renderPanel();refresh(true);}
+}
+document.addEventListener('click',function(e){
+  if(state.open&&!e.target.closest('#swNotifPanel')&&
+     !e.target.closest('.sw-notif-bell'))togglePanel(false);});
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape'&&state.open)togglePanel(false);});
+
+async function api(path,opts){
+  opts=opts||{};opts.headers=headers();
+  var r=await fetch(API+path,opts);
+  var d=await r.json().catch(function(){return {};});
+  if(!r.ok)throw new Error(d.error||('HTTP '+r.status));
+  return d;
+}
+var refreshing=false;
+async function refresh(manual){
+  if(!loggedIn()||refreshing)return;
+  refreshing=true;
+  try{
+    var d=await api('/notifications?limit=50');
+    var fresh=(d.notifications||[]).filter(function(n){
+      return !n.is_read&&!state.seenIds[n.id];});
+    state.items=d.notifications||[];
+    state.unread=d.unread_count||0;
+    if(d.prefs)state.prefs=d.prefs;
+    state.loaded=true;
+    state.items.forEach(function(n){state.seenIds[n.id]=1;});
+    paintBadges();
+    if(state.open)renderPanel();
+    if(!state.firstLoad&&fresh.length&&!manual)announce(fresh[0]);
+    state.firstLoad=false;
+  }catch(_){/* bell stays quiet on auth/network errors */}
+  refreshing=false;
+}
+function announce(n){
+  ring();
+  if(typeof toast==='function')toast((n.icon||'🔔')+' '+n.title);
+  var soundOn=state.prefs.sound&&
+    !(window.RT&&RT.sound===false)&&
+    localStorage.getItem('sw_sound')!=='0';
+  if(soundOn&&typeof rtBeep==='function'){try{rtBeep(false);}catch(_){}}
+  if(state.prefs.browser&&'Notification' in window&&
+     Notification.permission==='granted'){
+    try{var bn=new Notification(n.title,{body:n.body||'',
+      tag:'servewisely-notif-'+n.id});
+      bn.onclick=function(){window.focus();openItem(n.id);};}catch(_){}
+  }
+}
+async function markRead(id){
+  var n=state.items.filter(function(x){return x.id===id;})[0];
+  if(n&&!n.is_read){n.is_read=true;
+    state.unread=Math.max(0,state.unread-1);paintBadges();
+    if(state.open)renderPanel();}
+  try{await api('/notifications/read',{method:'POST',
+    body:JSON.stringify({id:id})});}catch(_){}
+}
+async function markAll(){
+  state.items.forEach(function(n){n.is_read=true;});
+  state.unread=0;paintBadges();renderPanel();
+  try{await api('/notifications/read-all',{method:'POST',body:'{}'});
+    if(typeof toast==='function')toast('All notifications marked read');
+  }catch(e){if(typeof toast==='function')toast(e.message,true);}
+}
+async function clearRead(){
+  state.items=state.items.filter(function(n){return !n.is_read;});
+  renderPanel();
+  try{await api('/notifications/clear-read',{method:'POST',body:'{}'});}
+  catch(e){if(typeof toast==='function')toast(e.message,true);}
+}
+async function savePref(key,val){
+  state.prefs[key]=val;
+  if(key==='browser'&&val&&'Notification' in window&&
+     Notification.permission==='default'){
+    try{await Notification.requestPermission();}catch(_){}
+  }
+  try{var d=await api('/notifications/prefs',{method:'POST',
+    body:JSON.stringify(state.prefs)});
+    if(d.prefs)state.prefs=d.prefs;
+  }catch(e){if(typeof toast==='function')toast(e.message,true);}
+}
+function navigate(n){
+  var page=n.link_page||'',params=n.link_params||{};
+  var map=IS_ADMIN?{billing:'billing',businesses:'businesses',
+      conversations:'conversations',inbox:'conversations',
+      alerts:'alerts',overview:'overview',customers:'customers'}
+    :{billing:'billing',inbox:'inbox',conversations:'inbox',
+      alerts:'alerts',overview:'overview',customers:'customers',
+      profile:'profile'};
+  var target=map[page];
+  if(IS_ADMIN&&params.business_id){
+    var sel=$('bizFilter');
+    if(sel){sel.value=String(params.business_id);
+      if(typeof loadAll==='function')loadAll();}
+  }
+  if(target&&typeof show==='function')show(target);
+  if(params.guest&&window.rtAdapter&&rtAdapter.openGuest){
+    setTimeout(function(){
+      rtAdapter.openGuest(params.business_id||null,params.guest);},350);
+  }
+}
+function openItem(id){
+  var n=state.items.filter(function(x){return x.id===id;})[0];
+  markRead(id);togglePanel(false);
+  if(n)navigate(n);
+}
+
+/* Live delivery: attach to the existing RT EventSource (re-attaches on
+   reconnect) + 15s poll backup. Audience-filtered client-side too. */
+var attachedEs=null;
+function attachSse(){
+  var es=window.RT&&RT.es;
+  if(!es||es===attachedEs)return;
+  attachedEs=es;
+  es.addEventListener('notification_created',function(e){
+    try{
+      var evt=JSON.parse(e.data),d=evt.data||{};
+      if(d.audience&&d.audience!==AUD)return;
+      var n=d.notification;
+      if(n&&!state.seenIds[n.id]){
+        state.seenIds[n.id]=1;
+        state.items.unshift(n);
+        if(!n.is_read)state.unread+=1;
+        state.loaded=true;paintBadges();
+        if(state.open)renderPanel();
+        announce(n);
+      }else refresh(false);
+    }catch(_){refresh(false);}
+  });
+}
+setInterval(function(){
+  ensureBells();attachSse();
+  var b=$('swVersionBadge');
+  if(b&&b.textContent!=='ServeWisely v37 · notifications')
+    b.textContent='ServeWisely v37 · notifications';
+},900);
+setInterval(function(){if(!document.hidden)refresh(false);},15000);
+setTimeout(function(){ensureBells();refresh(false);},1200);
+document.addEventListener('visibilitychange',function(){
+  if(!document.hidden)refresh(false);});
+window.__swV37={version:'37.0',refresh:refresh,toggle:togglePanel,
+  state:function(){return state;},openItem:openItem};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V37_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V37_OVERLAY + "</body>")
+
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v36 (no-flash boot + plan requests) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v37 (notification bell) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
