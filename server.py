@@ -2171,7 +2171,8 @@ ALL_PERMISSIONS = ["inbox.view","inbox.reply","inbox.assign","inbox.pause_ai",
     "customers.view","customers.edit","customers.import","customers.export",
     "customers.delete","alerts.view","alerts.resolve","profile.view",
     "profile.edit","team.view","team.manage","stats.view","settings.view","billing.view",
-    "pos.view","pos.order","pos.manage_menu","pos.day_close","pos.reports","pos.refund"]
+    "pos.view","pos.order","pos.manage_menu","pos.day_close","pos.reports","pos.refund",
+    "pos.promotions","pos.inventory","pos.shift"]
 PERMISSION_LABELS = {
     "inbox.view":"View inbox chats","inbox.reply":"Reply to guests",
     "inbox.assign":"Assign chats","inbox.pause_ai":"Pause / resume AI",
@@ -2184,14 +2185,16 @@ PERMISSION_LABELS = {
     "settings.view":"View settings","billing.view":"View billing & plan",
     "pos.view":"View POS Reception","pos.order":"Create / edit POS orders & take payment",
     "pos.manage_menu":"Manage POS menu & tables","pos.day_close":"Open / close POS day",
-    "pos.reports":"View POS reports","pos.refund":"Refund / void POS orders"}
+    "pos.reports":"View POS reports","pos.refund":"Refund / void POS orders",
+    "pos.promotions":"Manage POS promotions & coupons","pos.inventory":"Manage POS inventory & wastage",
+    "pos.shift":"POS shifts & cash drawer"}
 ROLE_PRESETS = {
     "owner": ALL_PERMISSIONS,
     "manager": [p for p in ALL_PERMISSIONS if p not in ("customers.delete","billing.view")],
     "agent": ["inbox.view","inbox.reply","inbox.assign","customers.view",
               "customers.edit","alerts.view","alerts.resolve","stats.view","profile.view",
               "pos.view","pos.order"],
-    "cashier": ["inbox.view","pos.view","pos.order","pos.day_close","customers.view"],
+    "cashier": ["inbox.view","pos.view","pos.order","pos.day_close","customers.view","pos.shift"],
     "waiter": ["pos.view","pos.order"],
     "viewer": ["inbox.view","customers.view","alerts.view","stats.view","profile.view","pos.view"],
     "custom": ["inbox.view"]}
@@ -3179,7 +3182,7 @@ def retry_message(biz, msg):
                 "error_code": err.code, "error": str(err)}
 
 
-APP_VERSION = "41.0"
+APP_VERSION = "42.0"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -12213,7 +12216,7 @@ function paintDebug(resp){
 function ensureBadge(){
   if($('swVersionBadge'))return;
   var b=document.createElement('div');b.id='swVersionBadge';
-  b.textContent='ServeWisely v41 · T/D/T POS';
+  b.textContent='ServeWisely v42 · Advanced POS';
   b.title='If you do not see v32, the old version is still deployed or cached.';
   document.body.appendChild(b);
 }
@@ -13000,6 +13003,7 @@ FEATURE_CATALOG = [
     ("guest_memory", "Guest memory", "Guest tags, VIP flags, notes and photo"),
     ("billing_view", "Billing & invoices", "Plan, renewal, payments and invoices in the portal"),
     ("pos", "POS Reception", "Tables, orders, billing, menu, day open/close and POS reports"),
+    ("pos_advanced_reports", "POS advanced reports", "Report center: profit, menu engineering, staff, delivery, tax, comparison and WhatsApp day reports"),
 ]
 FEATURE_KEYS = [k for k, _, _ in FEATURE_CATALOG]
 FEATURE_LABELS = {k: label for k, label, _ in FEATURE_CATALOG}
@@ -13009,7 +13013,7 @@ PLAN_TIER_FEATURES = {
     "growth": ["ai_replies", "radar_alerts", "customers_crm", "team_members",
                "chat_assignment", "attachments", "voice_notes", "quick_replies",
                "templates", "search", "internal_notes", "guest_memory",
-               "billing_view", "pos"],
+               "billing_view", "pos", "pos_advanced_reports"],
     "pro": list(FEATURE_KEYS),
 }
 PLAN_TIER_SEATS = {"starter": 2, "growth": 5, "pro": 999}
@@ -15055,7 +15059,7 @@ async function requestPlan(){
 
 /* ---------------- wiring ---------------- */
 function ensureNav(){ensureAdminNav();ensurePortalNav();
-  var b=$('swVersionBadge');if(b)b.textContent='ServeWisely v41 · T/D/T POS';}
+  var b=$('swVersionBadge');if(b)b.textContent='ServeWisely v42 · Advanced POS';}
 try{
   var _show33=show;
   show=function(p){
@@ -15148,8 +15152,8 @@ function paint(){
   var sig=[IS_ADMIN?'admin':'portal',roleLine(),bizName,logo,
     prof?(prof.owner_name||''):''].join('|');
   var badge=$('swVersionBadge');
-  if(badge&&badge.textContent!=='ServeWisely v41 · T/D/T POS')
-    badge.textContent='ServeWisely v41 · T/D/T POS';
+  if(badge&&badge.textContent!=='ServeWisely v42 · Advanced POS')
+    badge.textContent='ServeWisely v42 · Advanced POS';
   if(sig===lastSig&&foot&&foot.querySelector('.sw-foot-role'))return;
   lastSig=sig;
   if(foot){
@@ -15270,8 +15274,8 @@ function tag(el,key){
 }
 function paint(){
   var badge=$('swVersionBadge');
-  if(badge&&badge.textContent!=='ServeWisely v41 · T/D/T POS')
-    badge.textContent='ServeWisely v41 · T/D/T POS';
+  if(badge&&badge.textContent!=='ServeWisely v42 · Advanced POS')
+    badge.textContent='ServeWisely v42 · Advanced POS';
   if(IS_ADMIN||!ENT)return;
   /* nav locks (sidebar + mobile bottom nav + More sheet) */
   document.querySelectorAll('#nav button[data-page]').forEach(function(b){
@@ -15688,8 +15692,8 @@ setInterval(function(){
   var badge=document.querySelector('nav button[data-view="billing"] .sw-req-badge');
   if(IS_ADMIN&&lastPending>0&&!badge)refreshAdminRequests();
   var b=document.querySelector('#swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v41 · T/D/T POS')
-    b.textContent='ServeWisely v41 · T/D/T POS';
+  if(b&&b.textContent!=='ServeWisely v42 · Advanced POS')
+    b.textContent='ServeWisely v42 · Advanced POS';
 },2000);
 window.__swV36={version:'36.0',finishBoot:finishBoot,paintCache:paintCache,
   captureCache:captureCache,clearCache:clearCache,
@@ -16034,8 +16038,8 @@ function attachSse(){
 setInterval(function(){
   ensureBells();attachSse();
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v41 · T/D/T POS')
-    b.textContent='ServeWisely v41 · T/D/T POS';
+  if(b&&b.textContent!=='ServeWisely v42 · Advanced POS')
+    b.textContent='ServeWisely v42 · Advanced POS';
 },900);
 setInterval(function(){if(!document.hidden)refresh(false);},15000);
 setTimeout(function(){ensureBells();refresh(false);},1200);
@@ -16062,7 +16066,7 @@ POS_ORDER_TYPES = ("dine_in", "takeaway", "delivery")
 POS_ORDER_STATUSES = ("open", "held", "preparing", "ready", "served",
                       "billing", "completed", "cancelled", "void", "refunded")
 POS_TABLE_STATUSES = ("available", "occupied", "reserved", "billing", "cleaning")
-POS_PAY_METHODS = ("cash", "card", "online", "other")
+POS_PAY_METHODS = ("cash", "card", "online", "other", "credit")
 
 def pos_init(conn):
     bcols = {r[1] for r in conn.execute("PRAGMA table_info(businesses)").fetchall()}
@@ -18133,8 +18137,8 @@ function can(p){return !S||(S.permissions||[]).indexOf(p)>=0;}
 function host(){return IS_ADMIN?$('posPage'):$('page');}
 function ensureNav(){
   var b=$('swVersionBadge');
-  if(b&&b.textContent!=='ServeWisely v41 · T/D/T POS')
-    b.textContent='ServeWisely v41 · T/D/T POS';
+  if(b&&b.textContent!=='ServeWisely v42 · Advanced POS')
+    b.textContent='ServeWisely v42 · Advanced POS';
   var nav=$('nav');if(!nav)return;
   if(IS_ADMIN){
     if(!nav.querySelector('[data-view="pos"]')){
@@ -19653,7 +19657,1754 @@ setInterval(inject,700);inject();
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V39_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V39_OVERLAY + "</body>"
 
+
+# ------------------------------------------------------------ v42 advanced POS
+# Report center, WhatsApp opening/closing reports, promotions, loyalty/
+# credit, inventory, shifts, KDS, reservations, scheduled orders.
+import datetime as _dtmod
+APP_VERSION = "42.0"
+POS42_PERMS = {
+    "promo_save": "pos.promotions", "promo_delete": "pos.promotions",
+    "promo_apply": "pos.order", "loyalty_redeem": "pos.order",
+    "credit_pay": "pos.order", "credit_adjust": "pos.refund",
+    "stock_move": "pos.inventory", "shift_open": "pos.shift",
+    "shift_close": "pos.shift", "cash_move": "pos.shift",
+    "reservation_save": "pos.order", "reservation_status": "pos.order",
+    "kds_bump": "pos.order", "item_flags": "pos.manage_menu",
+    "category_station": "pos.manage_menu", "adv_settings_save": "pos.manage_menu",
+    "report_send": "pos.reports", "report_resend": "pos.reports",
+    "scheduled_run": "pos.reports",
+}
+POS42_DEFAULT_SETTINGS = {
+    "report_recipients": [], "auto_opening_report": True,
+    "auto_closing_report": True, "daily_summary_time": "23:30",
+    "daily_summary_enabled": False, "weekly_summary_day": "monday",
+    "weekly_summary_enabled": False, "report_template": "",
+    "loyalty_earn_per_aed": 1, "loyalty_redeem_fils_per_point": 10,
+    "loyalty_enabled": True, "credit_enabled": True,
+    "kot_auto_print": False, "bill_auto_print": False,
+    "kot_copies": 1, "bill_copies": 1,
+    "station_routing": {"Food kitchen": [], "Drinks": ["Shakes", "Hot"],
+                        "Dessert": ["Waffles", "Ice Cream"]},
+}
+
+def pos42_init(conn):
+    pos_init(conn)
+    bcols = {r[1] for r in conn.execute("PRAGMA table_info(businesses)").fetchall()}
+    if "pos42_settings" not in bcols:
+        conn.execute("ALTER TABLE businesses ADD COLUMN pos42_settings TEXT DEFAULT ''")
+    for tbl, col, ddl in (
+            ("pos_items", "sku", "TEXT DEFAULT ''"),
+            ("pos_items", "is_favorite", "INTEGER DEFAULT 0"),
+            ("pos_items", "station", "TEXT DEFAULT ''"),
+            ("pos_categories", "station", "TEXT DEFAULT ''"),
+            ("pos_orders", "coupon_code", "TEXT DEFAULT ''"),
+            ("pos_orders", "promo_id", "INTEGER"),
+            ("pos_orders", "promo_name", "TEXT DEFAULT ''"),
+            ("pos_orders", "promo_discount_fils", "INTEGER DEFAULT 0"),
+            ("pos_orders", "loyalty_points_redeemed", "INTEGER DEFAULT 0"),
+            ("pos_orders", "loyalty_points_earned", "INTEGER DEFAULT 0"),
+            ("pos_orders", "loyalty_discount_fils", "INTEGER DEFAULT 0"),
+            ("pos_orders", "credit_fils", "INTEGER DEFAULT 0"),
+            ("pos_orders", "scheduled_at", "TEXT DEFAULT ''"),
+            ("pos_orders", "station", "TEXT DEFAULT ''")):
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+        if cols and col not in cols:
+            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS pos42_meta (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE IF NOT EXISTS pos_promotions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL,
+            name TEXT NOT NULL, kind TEXT DEFAULT 'coupon', code TEXT DEFAULT '',
+            pct REAL DEFAULT 0, amount_fils INTEGER DEFAULT 0,
+            min_subtotal_fils INTEGER DEFAULT 0, buy_qty REAL DEFAULT 0,
+            get_qty REAL DEFAULT 0, category TEXT DEFAULT '',
+            item_name TEXT DEFAULT '', days TEXT DEFAULT '',
+            start_time TEXT DEFAULT '', end_time TEXT DEFAULT '',
+            starts_on TEXT DEFAULT '', ends_on TEXT DEFAULT '',
+            max_uses INTEGER DEFAULT 0, uses INTEGER DEFAULT 0,
+            is_active INTEGER DEFAULT 1, created_by TEXT DEFAULT '',
+            created_at TEXT, updated_at TEXT);
+        CREATE TABLE IF NOT EXISTS pos_customer_accounts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL,
+            phone TEXT NOT NULL, name TEXT DEFAULT '',
+            loyalty_points INTEGER DEFAULT 0, credit_balance_fils INTEGER DEFAULT 0,
+            total_spent_fils INTEGER DEFAULT 0, orders_count INTEGER DEFAULT 0,
+            created_at TEXT, updated_at TEXT, UNIQUE(business_id, phone));
+        CREATE TABLE IF NOT EXISTS pos_loyalty_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL,
+            phone TEXT NOT NULL, order_id INTEGER, points INTEGER DEFAULT 0,
+            kind TEXT DEFAULT 'earn', note TEXT DEFAULT '',
+            created_by TEXT DEFAULT '', created_at TEXT);
+        CREATE TABLE IF NOT EXISTS pos_credit_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL,
+            phone TEXT NOT NULL, order_id INTEGER, amount_fils INTEGER DEFAULT 0,
+            kind TEXT DEFAULT 'charge', note TEXT DEFAULT '',
+            created_by TEXT DEFAULT '', created_at TEXT);
+        CREATE TABLE IF NOT EXISTS pos_stock_movements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL,
+            item_id INTEGER, item_name TEXT DEFAULT '', kind TEXT DEFAULT 'purchase',
+            qty REAL DEFAULT 0, unit_cost_fils INTEGER DEFAULT 0,
+            reason TEXT DEFAULT '', supplier TEXT DEFAULT '',
+            created_by TEXT DEFAULT '', created_at TEXT);
+        CREATE TABLE IF NOT EXISTS pos_shifts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL,
+            day_id INTEGER, cashier TEXT DEFAULT '', status TEXT DEFAULT 'open',
+            opening_cash_fils INTEGER DEFAULT 0, counted_cash_fils INTEGER,
+            expected_cash_fils INTEGER, variance_fils INTEGER,
+            handover_note TEXT DEFAULT '', opened_at TEXT, closed_at TEXT);
+        CREATE TABLE IF NOT EXISTS pos_cash_movements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL,
+            shift_id INTEGER, day_id INTEGER, kind TEXT DEFAULT 'in',
+            amount_fils INTEGER DEFAULT 0, reason TEXT DEFAULT '',
+            created_by TEXT DEFAULT '', created_at TEXT);
+        CREATE TABLE IF NOT EXISTS pos_reservations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL,
+            table_id INTEGER, table_name TEXT DEFAULT '', guest_name TEXT DEFAULT '',
+            guest_phone TEXT DEFAULT '', party_size INTEGER DEFAULT 2,
+            reserved_at TEXT DEFAULT '', status TEXT DEFAULT 'booked',
+            notes TEXT DEFAULT '', order_id INTEGER,
+            created_by TEXT DEFAULT '', created_at TEXT, updated_at TEXT);
+        CREATE TABLE IF NOT EXISTS pos_report_sends (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL,
+            kind TEXT DEFAULT 'closing', recipient TEXT DEFAULT '',
+            status TEXT DEFAULT 'pending', error TEXT DEFAULT '',
+            message TEXT DEFAULT '', wa_link TEXT DEFAULT '',
+            day_id INTEGER, created_by TEXT DEFAULT '', created_at TEXT);
+        CREATE INDEX IF NOT EXISTS idx_pos42_promo ON pos_promotions(business_id,is_active);
+        CREATE INDEX IF NOT EXISTS idx_pos42_stock ON pos_stock_movements(business_id,created_at);
+        CREATE INDEX IF NOT EXISTS idx_pos42_res ON pos_reservations(business_id,reserved_at);
+    """)
+    # One-time grandfather: plans that already include POS gain advanced
+    # reports; afterwards the plan editor checkbox is authoritative.
+    try:
+        done = conn.execute("SELECT value FROM pos42_meta WHERE key='adv_reports_grandfather'").fetchone()
+        if not done:
+            billing_init(conn)
+            for r in conn.execute("SELECT id,entitlements FROM plans").fetchall():
+                raw = r["entitlements"]
+                if raw:
+                    try:
+                        feats = json.loads(raw or "[]")
+                    except Exception:
+                        feats = []
+                    if "pos" in feats and "pos_advanced_reports" not in feats:
+                        feats.append("pos_advanced_reports")
+                        conn.execute("UPDATE plans SET entitlements=? WHERE id=?",
+                                     (json.dumps(feats), r["id"]))
+            conn.execute("INSERT OR REPLACE INTO pos42_meta(key,value) VALUES('adv_reports_grandfather','1')")
+            invalidate_entitlements()
+    except Exception:
+        pass
+
+def pos42_settings(conn, bid):
+    pos42_init(conn)
+    row = conn.execute("SELECT pos42_settings FROM businesses WHERE id=?", (bid,)).fetchone()
+    out = dict(POS42_DEFAULT_SETTINGS)
+    try:
+        saved = json.loads((row["pos42_settings"] if row else "") or "{}")
+        if isinstance(saved, dict):
+            out.update(saved)
+    except Exception:
+        pass
+    out["report_recipients"] = [str(x) for x in (out.get("report_recipients") or [])][:10]
+    return out
+
+def pos42_save_settings(conn, bid, data):
+    cur = pos42_settings(conn, bid)
+    for k in POS42_DEFAULT_SETTINGS:
+        if k in data:
+            cur[k] = data[k]
+    recips = cur.get("report_recipients") or []
+    if isinstance(recips, str):
+        recips = [x.strip() for x in recips.replace("\n", ",").split(",")]
+    cur["report_recipients"] = [re.sub(r"\D", "", str(x)) for x in recips
+                                if len(re.sub(r"\D", "", str(x))) >= 9][:10]
+    for k in ("auto_opening_report", "auto_closing_report", "daily_summary_enabled",
+              "weekly_summary_enabled", "loyalty_enabled", "credit_enabled",
+              "kot_auto_print", "bill_auto_print"):
+        cur[k] = bool(cur.get(k))
+    cur["kot_copies"] = max(1, min(5, int(cur.get("kot_copies") or 1)))
+    cur["bill_copies"] = max(1, min(5, int(cur.get("bill_copies") or 1)))
+    conn.execute("UPDATE businesses SET pos42_settings=? WHERE id=?",
+                 (json.dumps(cur), bid))
+    return cur
+
+def _p42_d(s):
+    try:
+        return _dtmod.date.fromisoformat(str(s)[:10])
+    except Exception:
+        return billing_today()
+
+def _p42_orders(conn, bid, dfrom, dto, statuses=None):
+    q = ("SELECT * FROM pos_orders WHERE business_id=? "
+         "AND substr(created_at,1,10) BETWEEN ? AND ?")
+    args = [bid, dfrom, dto]
+    if statuses:
+        q += " AND status IN (%s)" % ",".join("?" * len(statuses))
+        args += list(statuses)
+    return [dict(r) for r in conn.execute(q + " ORDER BY id", args).fetchall()]
+
+def _p42_summary(conn, bid, dfrom, dto):
+    orders = _p42_orders(conn, bid, dfrom, dto, ("completed",))
+    all_orders = _p42_orders(conn, bid, dfrom, dto)
+    pays = {}
+    for p in conn.execute(
+            "SELECT method,kind,COALESCE(SUM(amount_fils),0) s,COUNT(*) c "
+            "FROM pos_payments WHERE business_id=? AND substr(created_at,1,10) "
+            "BETWEEN ? AND ? GROUP BY method,kind", (bid, dfrom, dto)).fetchall():
+        pays.setdefault(p["method"], {})[p["kind"]] = int(p["s"])
+        pays[p["method"]]["count"] = pays[p["method"]].get("count", 0) + int(p["c"])
+    sales = sum(int(o["total_fils"] or 0) for o in orders)
+    guests = sum(int(o["guest_count"] or 0) for o in orders)
+    return {"orders": orders, "all_orders": all_orders, "payments": pays,
+            "sales_fils": sales, "orders_count": len(orders),
+            "gross_fils": sum(int(o["subtotal_fils"] or 0) for o in orders),
+            "discount_fils": sum(int(o["discount_fils"] or 0) for o in orders),
+            "promo_discount_fils": sum(int(o.get("promo_discount_fils") or 0) for o in orders),
+            "service_fils": sum(int(o["service_fils"] or 0) for o in orders),
+            "tax_fils": sum(int(o["tax_fils"] or 0) for o in orders),
+            "delivery_fee_fils": sum(int(o.get("delivery_fee_fils") or 0) for o in orders),
+            "refunded_fils": sum(int(o["refunded_fils"] or 0) for o in orders),
+            "cancelled": len([o for o in all_orders if o["status"] in ("cancelled", "void")]),
+            "amended": len([o for o in all_orders if o.get("amended")]),
+            "guests": guests,
+            "avg_ticket_fils": int(sales / len(orders)) if orders else 0}
+
+def _p42_fmt_all(d):
+    for k in list(d):
+        if k.endswith("_fils") and isinstance(d[k], (int, float)):
+            d[k.replace("_fils", "_fmt")] = _pos_fmt(d[k])
+    return d
+
+def pos42_reports(bid, date_from, date_to, compare="previous"):
+    dfrom, dto = _p42_d(date_from), _p42_d(date_to)
+    if dto < dfrom:
+        dfrom, dto = dto, dfrom
+    span = (dto - dfrom).days + 1
+    if compare == "week":
+        p_to, p_from = dfrom - _dtmod.timedelta(days=7), dfrom - _dtmod.timedelta(days=7 + span - 1)
+    elif compare == "day":
+        p_to = p_from = dfrom - _dtmod.timedelta(days=1)
+    else:
+        p_to, p_from = dfrom - _dtmod.timedelta(days=1), dfrom - _dtmod.timedelta(days=span)
+    with _db_lock, db() as conn:
+        pos42_init(conn)
+        cur = _p42_summary(conn, bid, dfrom.isoformat(), dto.isoformat())
+        prev = _p42_summary(conn, bid, p_from.isoformat(), p_to.isoformat())
+        orders, all_orders = cur.pop("orders"), cur.pop("all_orders")
+        prev.pop("orders"); prev.pop("all_orders")
+        # items + profit + menu engineering
+        item_rows = [dict(r) for r in conn.execute(
+            "SELECT oi.name, COALESCE(c.name,'Uncategorised') cat, "
+            "COALESCE(i.cost_fils,0) cost, SUM(oi.qty) qty, "
+            "SUM(oi.line_total_fils) amt FROM pos_order_items oi "
+            "JOIN pos_orders o ON o.id=oi.order_id "
+            "LEFT JOIN pos_items i ON i.id=oi.item_id "
+            "LEFT JOIN pos_categories c ON c.id=i.category_id "
+            "WHERE oi.business_id=? AND o.status='completed' "
+            "AND substr(o.created_at,1,10) BETWEEN ? AND ? "
+            "GROUP BY oi.name ORDER BY qty DESC",
+            (bid, dfrom.isoformat(), dto.isoformat())).fetchall()]
+        items = []
+        for r in item_rows:
+            qty = float(r["qty"] or 0); amt = int(r["amt"] or 0)
+            cost_total = int(round(qty * int(r["cost"] or 0)))
+            profit = amt - cost_total
+            items.append({"name": r["name"], "category": r["cat"], "qty": qty,
+                          "sales_fils": amt, "cost_fils": cost_total,
+                          "profit_fils": profit,
+                          "margin_pct": round(profit * 100 / amt, 1) if amt else 0,
+                          "food_cost_pct": round(cost_total * 100 / amt, 1) if amt else 0})
+        med_qty = sorted([i["qty"] for i in items])[len(items)//2] if items else 0
+        med_margin = sorted([i["margin_pct"] for i in items])[len(items)//2] if items else 0
+        for i in items:
+            hi_q, hi_m = i["qty"] >= med_qty, i["margin_pct"] >= med_margin
+            i["engineering"] = ("⭐ Star" if hi_q and hi_m else
+                                "🐴 Plowhorse" if hi_q else
+                                "🧩 Puzzle" if hi_m else "🐶 Dog")
+            _p42_fmt_all(i)
+        total_cost = sum(i["cost_fils"] for i in items)
+        gross_profit = cur["gross_fils"] - cur["discount_fils"] - total_cost
+        cats = {}
+        for i in items:
+            a = cats.setdefault(i["category"], {"key": i["category"], "qty": 0,
+                                                "sales_fils": 0, "profit_fils": 0})
+            a["qty"] += i["qty"]; a["sales_fils"] += i["sales_fils"]
+            a["profit_fils"] += i["profit_fils"]
+        # daily/hourly/heatmap/peak
+        daily, hourly, heat = {}, [0]*24, [[0]*24 for _ in range(7)]
+        for o in orders:
+            d = str(o["created_at"])[:10]
+            daily[d] = daily.get(d, 0) + int(o["total_fils"] or 0)
+            try:
+                h = int(str(o["created_at"])[11:13])
+                hourly[h] += int(o["total_fils"] or 0)
+                heat[_p42_d(d).weekday()][h] += int(o["total_fils"] or 0)
+            except Exception:
+                pass
+        peak_h = max(range(24), key=lambda h: hourly[h]) if orders else None
+        # staff / waiter / audit
+        def agg_orders(keyfn, src=None):
+            out = {}
+            for o in (src if src is not None else orders):
+                k = keyfn(o) or "—"
+                a = out.setdefault(k, {"key": k, "orders": 0, "sales_fils": 0,
+                                       "discount_fils": 0, "refunded_fils": 0,
+                                       "cancelled": 0, "amended": 0})
+                a["orders"] += 1; a["sales_fils"] += int(o["total_fils"] or 0)
+                a["discount_fils"] += int(o["discount_fils"] or 0)
+                a["refunded_fils"] += int(o["refunded_fils"] or 0)
+                a["cancelled"] += 1 if o["status"] in ("cancelled", "void") else 0
+                a["amended"] += 1 if o.get("amended") else 0
+            return [_p42_fmt_all(a) for a in sorted(out.values(), key=lambda x: -x["sales_fils"])]
+        audit = [dict(r) for r in conn.execute(
+            "SELECT actor,action,COUNT(*) c FROM pos_audit WHERE business_id=? "
+            "AND substr(created_at,1,10) BETWEEN ? AND ? GROUP BY actor,action "
+            "ORDER BY c DESC LIMIT 100", (bid, dfrom.isoformat(), dto.isoformat())).fetchall()]
+        amendments = [dict(r) for r in conn.execute(
+            "SELECT * FROM pos_payment_amendments WHERE business_id=? "
+            "AND substr(created_at,1,10) BETWEEN ? AND ? ORDER BY id DESC LIMIT 50",
+            (bid, dfrom.isoformat(), dto.isoformat())).fetchall()]
+        # customers
+        cust = {}
+        for o in orders:
+            phone = re.sub(r"\D", "", str(o.get("guest_phone") or ""))
+            if not phone:
+                continue
+            a = cust.setdefault(phone, {"phone": phone, "name": o.get("guest_name") or "",
+                                        "orders": 0, "spent_fils": 0, "last": ""})
+            a["orders"] += 1; a["spent_fils"] += int(o["total_fils"] or 0)
+            a["last"] = max(a["last"], str(o["created_at"])[:10])
+            if o.get("guest_name"):
+                a["name"] = o["guest_name"]
+        prior_phones = {re.sub(r"\D", "", str(r["guest_phone"] or "")) for r in conn.execute(
+            "SELECT DISTINCT guest_phone FROM pos_orders WHERE business_id=? "
+            "AND status='completed' AND substr(created_at,1,10)<?",
+            (bid, dfrom.isoformat())).fetchall()}
+        for a in cust.values():
+            a["type"] = "returning" if a["phone"] in prior_phones else "new"
+            _p42_fmt_all(a)
+        accounts = [dict(r) for r in conn.execute(
+            "SELECT * FROM pos_customer_accounts WHERE business_id=? "
+            "ORDER BY total_spent_fils DESC LIMIT 50", (bid,)).fetchall()]
+        # delivery
+        deliveries = [o for o in orders if o["order_type"] == "delivery"]
+        def minutes(o):
+            try:
+                a = _dtmod.datetime.fromisoformat(str(o["created_at"]).replace("Z", "+00:00"))
+                b = _dtmod.datetime.fromisoformat(str(o.get("completed_at") or o.get("settled_at") or "").replace("Z", "+00:00"))
+                return max(0, (b - a).total_seconds() / 60)
+            except Exception:
+                return None
+        dmins = [m for m in (minutes(o) for o in deliveries) if m is not None]
+        riders = agg_orders(lambda o: o.get("rider"), deliveries)
+        # tax by rate (line tax scaled by order discount ratio)
+        tax_rates = {}
+        for r in conn.execute(
+                "SELECT oi.tax_pct rate, SUM(oi.line_total_fils) amt FROM pos_order_items oi "
+                "JOIN pos_orders o ON o.id=oi.order_id WHERE oi.business_id=? "
+                "AND o.status='completed' AND substr(o.created_at,1,10) BETWEEN ? AND ? "
+                "GROUP BY oi.tax_pct", (bid, dfrom.isoformat(), dto.isoformat())).fetchall():
+            rate = float(r["rate"] or 0); amt = int(r["amt"] or 0)
+            tax = int(round(amt * rate / (100 + rate))) if rate else 0
+            tax_rates[str(rate)] = {"rate": rate, "taxable_fils": amt - tax,
+                                    "tax_fils": tax, "gross_fils": amt}
+        # payment reconciliation vs day counts in range
+        days = [dict(r) for r in conn.execute(
+            "SELECT * FROM pos_days WHERE business_id=? AND business_date BETWEEN ? AND ? "
+            "ORDER BY business_date", (bid, dfrom.isoformat(), dto.isoformat())).fetchall()]
+        expenses = int(conn.execute(
+            "SELECT COALESCE(SUM(amount_fils),0) s FROM pos_expenses WHERE business_id=? "
+            "AND substr(created_at,1,10) BETWEEN ? AND ?",
+            (bid, dfrom.isoformat(), dto.isoformat())).fetchone()["s"])
+        stock = [dict(r) for r in conn.execute(
+            "SELECT kind,COUNT(*) c,COALESCE(SUM(qty),0) qty,"
+            "COALESCE(SUM(qty*unit_cost_fils),0) value_fils FROM pos_stock_movements "
+            "WHERE business_id=? AND substr(created_at,1,10) BETWEEN ? AND ? GROUP BY kind",
+            (bid, dfrom.isoformat(), dto.isoformat())).fetchall()]
+        promos = agg_orders(lambda o: o.get("promo_name") or o.get("coupon_code"),
+                            [o for o in orders if o.get("promo_name") or o.get("coupon_code")])
+        tables_total = conn.execute(
+            "SELECT COUNT(*) c FROM pos_tables WHERE business_id=? AND is_active=1",
+            (bid,)).fetchone()["c"]
+        dine = [o for o in orders if o["order_type"] == "dine_in"]
+        comparison = {}
+        for k in ("sales_fils", "orders_count", "discount_fils", "tax_fils",
+                  "refunded_fils", "avg_ticket_fils", "guests"):
+            c, p = cur.get(k, 0), prev.get(k, 0)
+            comparison[k] = {"current": c, "previous": p, "diff": c - p,
+                             "pct": round((c - p) * 100 / p, 1) if p else (100.0 if c else 0)}
+        totals = _p42_fmt_all(dict(cur))
+        totals.update({"cost_fils": total_cost, "gross_profit_fils": gross_profit,
+                       "net_sales_fils": cur["sales_fils"] - cur["refunded_fils"],
+                       "food_cost_pct": round(total_cost * 100 / max(1, cur["gross_fils"] - cur["discount_fils"]), 1),
+                       "gross_margin_pct": round(gross_profit * 100 / max(1, cur["gross_fils"] - cur["discount_fils"]), 1),
+                       "expenses_fils": expenses,
+                       "net_profit_fils": gross_profit - expenses,
+                       "covers": cur["guests"],
+                       "spend_per_cover_fils": int(cur["sales_fils"] / cur["guests"]) if cur["guests"] else 0,
+                       "table_turnover": round(len(dine) / tables_total, 2) if tables_total else 0,
+                       "peak_hour": peak_h})
+        _p42_fmt_all(totals)
+        return {"from": dfrom.isoformat(), "to": dto.isoformat(),
+                "compare": compare, "previous_from": p_from.isoformat(),
+                "previous_to": p_to.isoformat(), "totals": totals,
+                "previous": _p42_fmt_all(prev), "comparison": comparison,
+                "daily": [{"date": d, "sales_fils": v, "sales_fmt": _pos_fmt(v)}
+                          for d, v in sorted(daily.items())],
+                "hourly_fils": hourly, "heatmap": heat,
+                "by_type": agg_orders(lambda o: o["order_type"]),
+                "by_table": agg_orders(lambda o: o["table_name"], dine),
+                "by_waiter": agg_orders(lambda o: o["waiter"]),
+                "by_staff": agg_orders(lambda o: o["created_by"], all_orders),
+                "by_payment": [{"key": k, **{kk: vv for kk, vv in v.items()},
+                                "sales_fils": v.get("payment", 0),
+                                "sales_fmt": _pos_fmt(v.get("payment", 0)),
+                                "refunded_fmt": _pos_fmt(v.get("refund", 0))}
+                               for k, v in sorted(cur["payments"].items())],
+                "by_category": [_p42_fmt_all(a) for a in sorted(
+                    cats.values(), key=lambda x: -x["sales_fils"])],
+                "items": items, "top_items": items[:10],
+                "bottom_items": list(reversed(items[-5:])),
+                "customers": sorted(cust.values(), key=lambda x: -x["spent_fils"])[:50],
+                "customer_mix": {"new": len([a for a in cust.values() if a["type"] == "new"]),
+                                 "returning": len([a for a in cust.values() if a["type"] == "returning"]),
+                                 "accounts": accounts},
+                "delivery": {"orders": len(deliveries),
+                             "sales_fils": sum(int(o["total_fils"] or 0) for o in deliveries),
+                             "fees_fils": sum(int(o.get("delivery_fee_fils") or 0) for o in deliveries),
+                             "avg_minutes": round(sum(dmins) / len(dmins), 1) if dmins else None,
+                             "riders": riders},
+                "tax_by_rate": [_p42_fmt_all(v) for v in tax_rates.values()],
+                "promotions": promos, "stock_movements": stock,
+                "audit": audit, "amendments": amendments,
+                "days": [pos_day_view(r) for r in days],
+                "reconciliation": {
+                    "expected_cash_fils": sum(int(d.get("expected_cash_fils") or 0) for d in days),
+                    "counted_cash_fils": sum(int(d.get("counted_cash_fils") or 0) for d in days),
+                    "variance_fils": sum(int(d.get("variance_fils") or 0) for d in days),
+                    "card_fils": cur["payments"].get("card", {}).get("payment", 0),
+                    "online_fils": cur["payments"].get("online", {}).get("payment", 0),
+                    "cash_fils": cur["payments"].get("cash", {}).get("payment", 0)},
+                "version": APP_VERSION}
+
+def pos42_report_csv(rep):
+    lines = ["section,key,orders,qty,sales_aed,extra"]
+    def esc(v):
+        return '"' + str(v if v is not None else "").replace('"', '""') + '"'
+    t = rep["totals"]
+    lines.append(f"totals,sales,{t['orders_count']},,{t['sales_fils']/100:.2f},avg {t['avg_ticket_fils']/100:.2f}")
+    lines.append(f"profit,gross_profit,,,,{t['gross_profit_fils']/100:.2f}")
+    lines.append(f"tax,vat,,,,{t['tax_fils']/100:.2f}")
+    for sec in ("by_type", "by_payment", "by_category", "by_waiter", "by_staff", "by_table"):
+        for r in rep.get(sec, []):
+            lines.append(",".join([sec, esc(r.get("key")), str(r.get("orders", "")),
+                                   str(r.get("qty", "")), f"{int(r.get('sales_fils') or 0)/100:.2f}", ""]))
+    for i in rep.get("items", []):
+        lines.append(",".join(["item", esc(i["name"]), "", str(i["qty"]),
+                               f"{i['sales_fils']/100:.2f}",
+                               esc(f"profit {i['profit_fils']/100:.2f} margin {i['margin_pct']}% {i['engineering']}")]))
+    for d in rep.get("daily", []):
+        lines.append(f"daily,{d['date']},,,{d['sales_fils']/100:.2f},")
+    return "\n".join(lines) + "\n"
+
+# ---- WhatsApp opening / closing / daily reports ----
+def pos42_day_report_text(conn, bid, kind, day=None):
+    st = pos_settings(conn, bid)
+    name = st["business_name"] or "Restaurant"
+    today = billing_today()
+    if kind == "opening":
+        day = day or pos_open_day(conn, bid)
+        y = today - _dtmod.timedelta(days=1)
+        yrep = _p42_summary(conn, bid, y.isoformat(), y.isoformat())
+        unpaid = _pos_unpaid_summary(conn, bid)
+        low = conn.execute(
+            "SELECT name,stock_qty FROM pos_items WHERE business_id=? AND is_active=1 "
+            "AND stock_qty IS NOT NULL AND low_stock IS NOT NULL AND stock_qty<=low_stock "
+            "ORDER BY stock_qty LIMIT 8", (bid,)).fetchall()
+        avail = conn.execute(
+            "SELECT SUM(is_available) a,COUNT(*) c FROM pos_items WHERE business_id=? AND is_active=1",
+            (bid,)).fetchone()
+        tables = conn.execute(
+            "SELECT COUNT(*) c FROM pos_tables WHERE business_id=? AND is_active=1",
+            (bid,)).fetchone()["c"]
+        lines = [f"☀️ *{name} — Day Opening Report*",
+                 f"Date: {day['business_date'] if day else today.isoformat()}",
+                 f"Opened by: {day['opened_by'] if day else ''} at {str(day['opened_at'])[11:16] if day else ''}",
+                 f"Opening float: {_pos_fmt(day['opening_float_fils'] if day else 0)}",
+                 f"Yesterday sales: {_pos_fmt(yrep['sales_fils'])} ({yrep['orders_count']} orders)",
+                 f"Unpaid bills carried: {unpaid['count']} ({unpaid['due_fmt']})",
+                 f"Tables: {tables} · Menu available: {avail['a'] or 0}/{avail['c'] or 0} items"]
+        if low:
+            lines.append("⚠ Low stock: " + ", ".join(
+                f"{r['name']} ({r['stock_qty']})" for r in low))
+        lines.append("Have a great service! — ServeWisely")
+        return "\n".join(lines)
+    # closing / daily
+    if not day:
+        day = conn.execute("SELECT * FROM pos_days WHERE business_id=? ORDER BY id DESC LIMIT 1",
+                           (bid,)).fetchone()
+    if day:
+        z = pos_day_summary(conn, bid, day)
+        dfrom = dto = day["business_date"]
+        orders = _p42_orders(conn, bid, dfrom, dto, ("completed",))
+        # day summary is authoritative for the business day
+        sales, count = z["sales_fils"], z["orders"]
+    else:
+        dfrom = dto = today.isoformat()
+        s = _p42_summary(conn, bid, dfrom, dto)
+        z = {"sales_fils": s["sales_fils"], "orders": s["orders_count"],
+             "discount_fils": s["discount_fils"], "service_fils": s["service_fils"],
+             "tax_fils": s["tax_fils"], "refunded_fils": s["refunded_fils"],
+             "payments": s["payments"], "expenses_fils": 0,
+             "expected_cash_fils": 0, "opening_float_fils": 0}
+        sales, count = s["sales_fils"], s["orders_count"]
+    top = conn.execute(
+        "SELECT oi.name,SUM(oi.qty) q,SUM(oi.line_total_fils) amt FROM pos_order_items oi "
+        "JOIN pos_orders o ON o.id=oi.order_id WHERE oi.business_id=? AND o.status='completed' "
+        "AND substr(o.created_at,1,10)=? GROUP BY oi.name ORDER BY q DESC LIMIT 5",
+        (bid, dfrom)).fetchall()
+    unpaid = _pos_unpaid_summary(conn, bid)
+    all_day = _p42_orders(conn, bid, dfrom, dto)
+    pays = z.get("payments") or {}
+    def pay(m):
+        return _pos_fmt((pays.get(m) or {}).get("payment", 0))
+    title = "🌙 *%s — Day Closing Report (Z)*" % name if kind == "closing" \
+        else "📊 *%s — Daily Sales Summary*" % name
+    lines = [title, f"Date: {dfrom}",
+             f"Gross sales: {_pos_fmt(sales)} · Orders: {count} · "
+             f"Avg ticket: {_pos_fmt(int(sales/count) if count else 0)}",
+             f"Cash: {pay('cash')} · Card: {pay('card')} · Online: {pay('online')}",
+             f"Discounts: {_pos_fmt(z['discount_fils'])} · Service: {_pos_fmt(z['service_fils'])} · "
+             f"VAT: {_pos_fmt(z['tax_fils'])}",
+             f"Refunds: {_pos_fmt(z['refunded_fils'])} · Expenses: {_pos_fmt(z.get('expenses_fils') or 0)}"]
+    if day:
+        counted = day["counted_cash_fils"]
+        lines.append(f"Opening float: {_pos_fmt(day['opening_float_fils'])} · "
+                     f"Expected cash: {_pos_fmt(z['expected_cash_fils'])}" +
+                     (f" · Counted: {_pos_fmt(counted)} · Variance: {_pos_fmt(day['variance_fils'])}"
+                      if counted is not None else ""))
+        lines.append(f"Opened by {day['opened_by']} {str(day['opened_at'])[11:16]}" +
+                     (f" · Closed by {day['closed_by']} {str(day['closed_at'] or '')[11:16]}"
+                      if day["closed_at"] else " · Day still open"))
+    if top:
+        lines.append("Top items: " + ", ".join(
+            f"{r['name']} ×{int(r['q']) if float(r['q']).is_integer() else r['q']}" for r in top))
+    lines.append(f"Unpaid bills: {unpaid['count']} ({unpaid['due_fmt']}) · "
+                 f"Cancelled: {len([o for o in all_day if o['status'] in ('cancelled','void')])} · "
+                 f"Amended: {len([o for o in all_day if o.get('amended')])}")
+    lines.append("— ServeWisely POS")
+    return "\n".join(lines)
+
+def pos42_send_report(bid, kind, actor_name="staff", day_id=None, recipients=None):
+    """Send opening/closing/daily report to configured WhatsApp recipients.
+    Honest log per recipient; wa.me fallback link always stored."""
+    with _db_lock, db() as conn:
+        pos42_init(conn)
+        st = pos_settings(conn, bid)
+        cfg = pos42_settings(conn, bid)
+        day = None
+        if day_id:
+            day = conn.execute("SELECT * FROM pos_days WHERE id=? AND business_id=?",
+                               (day_id, bid)).fetchone()
+        text = pos42_day_report_text(conn, bid, kind, day)
+        recips = recipients or cfg.get("report_recipients") or []
+        recips = [re.sub(r"\D", "", str(x)) for x in recips]
+        recips = [x for x in recips if len(x) >= 9]
+        results = []
+        if not recips:
+            conn.execute(
+                "INSERT INTO pos_report_sends (business_id,kind,recipient,status,error,"
+                "message,day_id,created_by,created_at) VALUES (?,?,?,'failed',?,?,?,?,?)",
+                (bid, kind, "", "No report recipients configured in POS advanced settings.",
+                 text, day["id"] if day else None, actor_name, now_iso()))
+            conn.commit()
+            return {"ok": False, "kind": kind, "message": text, "results": [],
+                    "error": "No report recipients configured. Add owner/manager WhatsApp numbers in POS → Advanced → Report settings."}
+        for to in recips:
+            status, error = "sent", ""
+            try:
+                send_whatsapp(st["phone_number_id"], to, text)
+            except Exception as exc:
+                status, error = "failed", str(exc)[:400]
+                tmpl = str(cfg.get("report_template") or "").strip()
+                if tmpl:
+                    try:
+                        send_whatsapp_template(st["phone_number_id"], to, tmpl)
+                        error += " | Template ping sent; full report needs the 24-hour window or wa.me link."
+                    except Exception as exc2:
+                        error += f" | Template also failed: {exc2}"[:200]
+            from urllib.parse import quote as _q
+            wa = f"https://wa.me/{to}?text={_q(text)}"
+            cur = conn.execute(
+                "INSERT INTO pos_report_sends (business_id,kind,recipient,status,error,"
+                "message,wa_link,day_id,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (bid, kind, to, status, error, text, wa,
+                 day["id"] if day else None, actor_name, now_iso()))
+            results.append({"id": cur.lastrowid, "recipient": to, "status": status,
+                            "error": error, "wa_link": wa})
+        conn.commit()
+        _pos_audit(conn, bid, actor_name, f"report_send_{kind}",
+                   ",".join(r["recipient"] + ":" + r["status"] for r in results))
+        conn.commit()
+    ok = any(r["status"] == "sent" for r in results)
+    return {"ok": ok, "kind": kind, "message": text, "results": results}
+
+def pos42_maybe_scheduled(bid, actor_name="system"):
+    """Opportunistic daily/weekly summary (no cron assumed). Called on POS
+    state load; deduped by report_sends history for the day."""
+    try:
+        with _db_lock, db() as conn:
+            cfg = pos42_settings(conn, bid)
+            if not cfg.get("report_recipients"):
+                return None
+            now = _dtmod.datetime.now()
+            today = billing_today().isoformat()
+            sent_today = conn.execute(
+                "SELECT COUNT(*) c FROM pos_report_sends WHERE business_id=? AND kind='daily' "
+                "AND substr(created_at,1,10)=?", (bid, today)).fetchone()["c"]
+            due_time = str(cfg.get("daily_summary_time") or "23:30")[:5]
+            if cfg.get("daily_summary_enabled") and not sent_today and \
+                    now.strftime("%H:%M") >= due_time:
+                return pos42_send_report(bid, "daily", actor_name)
+            if cfg.get("weekly_summary_enabled") and \
+                    now.strftime("%A").lower() == str(cfg.get("weekly_summary_day") or "monday").lower() and \
+                    not conn.execute(
+                        "SELECT COUNT(*) c FROM pos_report_sends WHERE business_id=? AND kind='weekly' "
+                        "AND substr(created_at,1,10)=?", (bid, today)).fetchone()["c"]:
+                return pos42_send_report(bid, "daily", actor_name)
+    except Exception:
+        pass
+    return None
+
+# ---- promotions / loyalty / credit helpers ----
+def _p42_promo_discount(conn, bid, order, promo):
+    items = [dict(r) for r in conn.execute(
+        "SELECT * FROM pos_order_items WHERE order_id=?", (order["id"],)).fetchall()]
+    subtotal = sum(int(i["line_total_fils"] or 0) for i in items)
+    if subtotal < int(promo["min_subtotal_fils"] or 0):
+        return None, f"Minimum subtotal {_pos_fmt(promo['min_subtotal_fils'])} not reached."
+    kind = promo["kind"]
+    if kind == "coupon":
+        if promo["pct"]:
+            return int(round(subtotal * float(promo["pct"]) / 100)), ""
+        return min(subtotal, int(promo["amount_fils"] or 0)), ""
+    if kind == "happy_hour":
+        now = _dtmod.datetime.now()
+        days = [d.strip().lower() for d in str(promo["days"] or "").split(",") if d.strip()]
+        if days and now.strftime("%A").lower() not in days and \
+                now.strftime("%a").lower() not in days:
+            return None, "Happy hour is not active today."
+        t = now.strftime("%H:%M")
+        if promo["start_time"] and t < promo["start_time"]:
+            return None, f"Happy hour starts {promo['start_time']}."
+        if promo["end_time"] and t > promo["end_time"]:
+            return None, f"Happy hour ended {promo['end_time']}."
+        if promo["pct"]:
+            return int(round(subtotal * float(promo["pct"]) / 100)), ""
+        return min(subtotal, int(promo["amount_fils"] or 0)), ""
+    if kind == "bogo":
+        buy, get = float(promo["buy_qty"] or 0), float(promo["get_qty"] or 0)
+        if buy <= 0 or get <= 0:
+            return None, "Buy-X-get-Y quantities are not set."
+        eligible = []
+        for i in items:
+            if promo["item_name"] and promo["item_name"].lower() not in i["name"].lower():
+                continue
+            if promo["category"]:
+                row = conn.execute(
+                    "SELECT c.name FROM pos_items it LEFT JOIN pos_categories c "
+                    "ON c.id=it.category_id WHERE it.id=?", (i["item_id"],)).fetchone()
+                if not row or (row["name"] or "").lower() != promo["category"].lower():
+                    continue
+            unit = int(i["line_total_fils"] or 0) / max(1, float(i["qty"] or 1))
+            eligible += [unit] * int(float(i["qty"] or 0))
+        groups = int(len(eligible) // (buy + get))
+        if not groups:
+            return None, f"Add {int(buy + get)} eligible item(s) for this deal."
+        eligible.sort()
+        return int(round(sum(eligible[:int(groups * get)]))), ""
+    if kind == "combo":
+        if promo["amount_fils"]:
+            return min(subtotal, int(promo["amount_fils"])), ""
+        return int(round(subtotal * float(promo["pct"] or 0) / 100)), ""
+    return None, "Unknown promotion type."
+
+def _p42_account(conn, bid, phone, name=""):
+    phone = re.sub(r"\D", "", str(phone or ""))
+    if not phone:
+        return None
+    conn.execute(
+        "INSERT OR IGNORE INTO pos_customer_accounts (business_id,phone,name,created_at,updated_at) "
+        "VALUES (?,?,?,?,?)", (bid, phone, name[:80], now_iso(), now_iso()))
+    if name:
+        conn.execute("UPDATE pos_customer_accounts SET name=?,updated_at=? "
+                     "WHERE business_id=? AND phone=? AND (name='' OR name IS NULL)",
+                     (name[:80], now_iso(), bid, phone))
+    return conn.execute("SELECT * FROM pos_customer_accounts WHERE business_id=? AND phone=?",
+                        (bid, phone)).fetchone()
+
+def _p42_loyalty_on_complete(conn, bid, order_id, actor_name):
+    cfg = pos42_settings(conn, bid)
+    if not cfg.get("loyalty_enabled"):
+        return
+    o = conn.execute("SELECT * FROM pos_orders WHERE id=? AND business_id=?",
+                     (order_id, bid)).fetchone()
+    if not o or o["status"] != "completed" or int(o["loyalty_points_earned"] or 0):
+        return
+    phone = re.sub(r"\D", "", str(o["guest_phone"] or ""))
+    if not phone:
+        return
+    points = int((int(o["total_fils"] or 0) / 100) * float(cfg.get("loyalty_earn_per_aed") or 1))
+    acc = _p42_account(conn, bid, phone, o["guest_name"] or "")
+    conn.execute("UPDATE pos_customer_accounts SET loyalty_points=loyalty_points+?,"
+                 "total_spent_fils=total_spent_fils+?,orders_count=orders_count+1,updated_at=? "
+                 "WHERE id=?", (points, int(o["total_fils"] or 0), now_iso(), acc["id"]))
+    conn.execute("UPDATE pos_orders SET loyalty_points_earned=? WHERE id=?",
+                 (points, order_id))
+    if points:
+        conn.execute("INSERT INTO pos_loyalty_ledger (business_id,phone,order_id,points,kind,note,created_by,created_at) "
+                     "VALUES (?,?,?,?,'earn','Order completed',?,?)",
+                     (bid, phone, order_id, points, actor_name, now_iso()))
+
+def pos42_state_extra(conn, bid):
+    pos42_init(conn)
+    cfg = pos42_settings(conn, bid)
+    promos = [dict(r) for r in conn.execute(
+        "SELECT * FROM pos_promotions WHERE business_id=? ORDER BY is_active DESC,id DESC",
+        (bid,)).fetchall()]
+    accounts = [dict(r) for r in conn.execute(
+        "SELECT * FROM pos_customer_accounts WHERE business_id=? "
+        "ORDER BY total_spent_fils DESC LIMIT 50", (bid,)).fetchall()]
+    for a in accounts:
+        a["credit_balance_fmt"] = _pos_fmt(a["credit_balance_fils"])
+        a["total_spent_fmt"] = _pos_fmt(a["total_spent_fils"])
+    movements = [dict(r) for r in conn.execute(
+        "SELECT * FROM pos_stock_movements WHERE business_id=? ORDER BY id DESC LIMIT 50",
+        (bid,)).fetchall()]
+    shifts = [dict(r) for r in conn.execute(
+        "SELECT * FROM pos_shifts WHERE business_id=? ORDER BY id DESC LIMIT 20",
+        (bid,)).fetchall()]
+    for s in shifts:
+        for k in ("opening_cash_fils", "counted_cash_fils", "expected_cash_fils", "variance_fils"):
+            s[k.replace("_fils", "_fmt")] = _pos_fmt(s.get(k))
+    reservations = [dict(r) for r in conn.execute(
+        "SELECT * FROM pos_reservations WHERE business_id=? AND status IN ('booked','seated') "
+        "ORDER BY reserved_at,id LIMIT 100", (bid,)).fetchall()]
+    sends = [dict(r) for r in conn.execute(
+        "SELECT id,kind,recipient,status,error,wa_link,day_id,created_by,created_at "
+        "FROM pos_report_sends WHERE business_id=? ORDER BY id DESC LIMIT 30",
+        (bid,)).fetchall()]
+    # KDS queue with station mapping
+    routing = cfg.get("station_routing") or {}
+    cat_station = {}
+    for c in conn.execute("SELECT * FROM pos_categories WHERE business_id=?", (bid,)).fetchall():
+        station = (c["station"] if "station" in c.keys() else "") or ""
+        if not station:
+            for st_name, cats in routing.items():
+                if c["name"] in (cats or []):
+                    station = st_name
+                    break
+        cat_station[c["id"]] = station or "Food kitchen"
+    item_station = {}
+    for it in conn.execute("SELECT id,category_id,station FROM pos_items WHERE business_id=?",
+                           (bid,)).fetchall():
+        item_station[it["id"]] = it["station"] or cat_station.get(it["category_id"], "Food kitchen")
+    kds = []
+    for r in conn.execute(
+            "SELECT * FROM pos_orders WHERE business_id=? AND status IN "
+            "('open','held','preparing','ready','served','billing') ORDER BY id",
+            (bid,)).fetchall():
+        o = pos_order_view(conn, r)
+        o["stations"] = sorted({item_station.get(i.get("item_id"), "Food kitchen")
+                                for i in o["items"]})
+        for i in o["items"]:
+            i["station"] = item_station.get(i.get("item_id"), "Food kitchen")
+        kds.append(o)
+    scheduled = [pos_order_view(conn, r, with_items=False) for r in conn.execute(
+        "SELECT * FROM pos_orders WHERE business_id=? AND scheduled_at!='' "
+        "AND status IN ('open','held','preparing') ORDER BY scheduled_at LIMIT 50",
+        (bid,)).fetchall()]
+    favorites = [dict(r) for r in conn.execute(
+        "SELECT id,name,price_fils,sku FROM pos_items WHERE business_id=? AND is_active=1 "
+        "AND is_favorite=1 ORDER BY sort_order,id LIMIT 24", (bid,)).fetchall()]
+    recent_items = [dict(r) for r in conn.execute(
+        "SELECT oi.name,COUNT(*) c FROM pos_order_items oi JOIN pos_orders o ON o.id=oi.order_id "
+        "WHERE oi.business_id=? AND o.status='completed' GROUP BY oi.name ORDER BY c DESC LIMIT 12",
+        (bid,)).fetchall()]
+    return {"settings42": cfg, "promotions": promos, "accounts": accounts,
+            "stock_movements": movements, "shifts": shifts,
+            "reservations": reservations, "report_sends": sends,
+            "kds": kds, "scheduled": scheduled, "favorites": favorites,
+            "recent_items": recent_items,
+            "advanced_reports": bool(has_feature(bid, "pos_advanced_reports"))}
+
+def pos42_action(bid, actor, data):
+    action = str(data.get("action") or "")
+    if action not in POS42_PERMS:
+        return None
+    allowed, reason, st, ent = pos_access(bid)
+    if not allowed:
+        return 403, {"error": reason, "code": "pos_locked"}
+    perm = POS42_PERMS[action]
+    if not has_perm(actor, perm):
+        return 403, {"error": f"You need the '{perm}' permission for this POS action.",
+                     "code": "permission_denied"}
+    actor_name = (actor or {}).get("name") or "staff"
+    with _db_lock, db() as conn:
+        pos42_init(conn); pos_seed(conn, bid)
+        day = pos_open_day(conn, bid)
+        result = {}
+        if action == "adv_settings_save":
+            result = {"settings42": pos42_save_settings(conn, bid, data)}
+        elif action == "promo_save":
+            name = str(data.get("name") or "").strip()[:80]
+            if not name:
+                return _pos_err("Promotion name is required")
+            kind = data.get("kind") if data.get("kind") in (
+                "coupon", "happy_hour", "bogo", "combo") else "coupon"
+            vals = (name, kind, str(data.get("code") or "").strip().upper()[:30],
+                    float(data.get("pct") or 0), _pos_money(data.get("amount")),
+                    _pos_money(data.get("min_subtotal")),
+                    float(data.get("buy_qty") or 0), float(data.get("get_qty") or 0),
+                    str(data.get("category") or "")[:60],
+                    str(data.get("item_name") or "")[:100],
+                    str(data.get("days") or "")[:120],
+                    str(data.get("start_time") or "")[:5],
+                    str(data.get("end_time") or "")[:5],
+                    str(data.get("starts_on") or "")[:10],
+                    str(data.get("ends_on") or "")[:10],
+                    int(data.get("max_uses") or 0),
+                    1 if data.get("is_active", True) else 0, now_iso())
+            if data.get("id"):
+                conn.execute(
+                    "UPDATE pos_promotions SET name=?,kind=?,code=?,pct=?,amount_fils=?,"
+                    "min_subtotal_fils=?,buy_qty=?,get_qty=?,category=?,item_name=?,days=?,"
+                    "start_time=?,end_time=?,starts_on=?,ends_on=?,max_uses=?,is_active=?,"
+                    "updated_at=? WHERE id=? AND business_id=?", vals + (data["id"], bid))
+            else:
+                conn.execute(
+                    "INSERT INTO pos_promotions (business_id,name,kind,code,pct,amount_fils,"
+                    "min_subtotal_fils,buy_qty,get_qty,category,item_name,days,start_time,"
+                    "end_time,starts_on,ends_on,max_uses,is_active,created_by,created_at,updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (bid,) + vals + (actor_name, now_iso()))
+        elif action == "promo_delete":
+            conn.execute("UPDATE pos_promotions SET is_active=0 WHERE id=? AND business_id=?",
+                         (data.get("id"), bid))
+        elif action == "promo_apply":
+            oid = data.get("order_id")
+            order = conn.execute("SELECT * FROM pos_orders WHERE id=? AND business_id=?",
+                                 (oid, bid)).fetchone()
+            if not order:
+                return _pos_err("Order not found", 404)
+            if order["status"] in ("completed", "cancelled", "void", "refunded"):
+                return _pos_err("Promotion cannot be applied to a closed bill.", 409)
+            code = str(data.get("code") or "").strip().upper()
+            if data.get("promo_id"):
+                promo = conn.execute("SELECT * FROM pos_promotions WHERE id=? AND business_id=? AND is_active=1",
+                                     (data["promo_id"], bid)).fetchone()
+            elif code:
+                promo = conn.execute("SELECT * FROM pos_promotions WHERE business_id=? AND UPPER(code)=? AND is_active=1",
+                                     (bid, code)).fetchone()
+            else:
+                # auto happy-hour / best active promo without code
+                promo = None
+                for cand in conn.execute(
+                        "SELECT * FROM pos_promotions WHERE business_id=? AND is_active=1 "
+                        "AND kind IN ('happy_hour','bogo','combo') ORDER BY id", (bid,)).fetchall():
+                    disc, err = _p42_promo_discount(conn, bid, dict(order), cand)
+                    if disc:
+                        promo = cand
+                        break
+                if not promo:
+                    return _pos_err("No active happy-hour/deal promotion applies to this bill.")
+            if not promo:
+                return _pos_err("Coupon/promotion not found or inactive.", 404)
+            today = billing_today().isoformat()
+            if promo["starts_on"] and today < promo["starts_on"]:
+                return _pos_err("Promotion has not started yet.")
+            if promo["ends_on"] and today > promo["ends_on"]:
+                return _pos_err("Promotion has expired.")
+            if promo["max_uses"] and int(promo["uses"] or 0) >= int(promo["max_uses"]):
+                return _pos_err("Promotion usage limit reached.")
+            disc, err = _p42_promo_discount(conn, bid, dict(order), promo)
+            if disc is None:
+                return _pos_err(err)
+            base_disc = int(order["discount_fils"] or 0) - int(order["promo_discount_fils"] or 0) \
+                - int(order["loyalty_discount_fils"] or 0)
+            conn.execute(
+                "UPDATE pos_orders SET discount_pct=0,discount_fils=?,promo_id=?,"
+                "promo_name=?,coupon_code=?,promo_discount_fils=?,amended=1,updated_at=? WHERE id=?",
+                (max(0, base_disc) + disc, promo["id"], promo["name"],
+                 promo["code"] or code, disc, now_iso(), oid))
+            conn.execute("UPDATE pos_promotions SET uses=uses+1 WHERE id=?", (promo["id"],))
+            pos_recalc_order(conn, bid, oid)
+            result = {"order_id": oid, "promo_discount_fils": disc,
+                      "promo_discount_fmt": _pos_fmt(disc), "promo": promo["name"]}
+        elif action == "loyalty_redeem":
+            cfg = pos42_settings(conn, bid)
+            if not cfg.get("loyalty_enabled"):
+                return _pos_err("Loyalty is disabled in POS advanced settings.")
+            oid = data.get("order_id")
+            order = conn.execute("SELECT * FROM pos_orders WHERE id=? AND business_id=?",
+                                 (oid, bid)).fetchone()
+            if not order:
+                return _pos_err("Order not found", 404)
+            phone = re.sub(r"\D", "", str(data.get("phone") or order["guest_phone"] or ""))
+            acc = _p42_account(conn, bid, phone, order["guest_name"] or "")
+            if not acc:
+                return _pos_err("Customer phone is required for loyalty redemption.")
+            points = int(data.get("points") or 0)
+            if points <= 0 or points > int(acc["loyalty_points"] or 0):
+                return _pos_err(f"Customer has {acc['loyalty_points']} points available.")
+            disc = points * int(cfg.get("loyalty_redeem_fils_per_point") or 10)
+            disc = min(disc, int(order["total_fils"] or 0))
+            conn.execute("UPDATE pos_customer_accounts SET loyalty_points=loyalty_points-?,updated_at=? WHERE id=?",
+                         (points, now_iso(), acc["id"]))
+            conn.execute(
+                "UPDATE pos_orders SET discount_pct=0,discount_fils=discount_fils+?,"
+                "loyalty_points_redeemed=loyalty_points_redeemed+?,"
+                "loyalty_discount_fils=loyalty_discount_fils+?,guest_phone=?,updated_at=? WHERE id=?",
+                (disc, points, disc, phone, now_iso(), oid))
+            conn.execute("INSERT INTO pos_loyalty_ledger (business_id,phone,order_id,points,kind,note,created_by,created_at) "
+                         "VALUES (?,?,?,?,'redeem','Redeemed on bill',?,?)",
+                         (bid, phone, oid, -points, actor_name, now_iso()))
+            pos_recalc_order(conn, bid, oid)
+            result = {"points": points, "discount_fils": disc,
+                      "discount_fmt": _pos_fmt(disc)}
+        elif action in ("credit_pay", "credit_adjust"):
+            cfg = pos42_settings(conn, bid)
+            if not cfg.get("credit_enabled"):
+                return _pos_err("Customer credit/khata is disabled.")
+            phone = re.sub(r"\D", "", str(data.get("phone") or ""))
+            acc = _p42_account(conn, bid, phone, str(data.get("name") or ""))
+            if not acc:
+                return _pos_err("Customer phone is required.")
+            amount = _pos_money(data.get("amount"))
+            if amount <= 0:
+                return _pos_err("Enter a valid amount.")
+            if action == "credit_pay":
+                amount = min(amount, int(acc["credit_balance_fils"] or 0))
+                if amount <= 0:
+                    return _pos_err("Customer has no credit balance due.")
+                conn.execute("UPDATE pos_customer_accounts SET credit_balance_fils=credit_balance_fils-?,updated_at=? WHERE id=?",
+                             (amount, now_iso(), acc["id"]))
+                kind = "payment"
+            else:
+                direction = -1 if data.get("direction") == "reduce" else 1
+                conn.execute("UPDATE pos_customer_accounts SET credit_balance_fils=MAX(0,credit_balance_fils+?),updated_at=? WHERE id=?",
+                             (direction * amount, now_iso(), acc["id"]))
+                kind = "adjustment"
+                amount = direction * amount
+            conn.execute("INSERT INTO pos_credit_ledger (business_id,phone,order_id,amount_fils,kind,note,created_by,created_at) "
+                         "VALUES (?,?,?,?,?,?,?,?)",
+                         (bid, phone, data.get("order_id"), amount, kind,
+                          str(data.get("note") or "")[:200], actor_name, now_iso()))
+            result = {"phone": phone, "amount_fils": amount}
+        elif action == "stock_move":
+            item = conn.execute("SELECT * FROM pos_items WHERE id=? AND business_id=?",
+                                (data.get("item_id"), bid)).fetchone()
+            if not item:
+                return _pos_err("Menu item not found", 404)
+            kind = data.get("kind") if data.get("kind") in (
+                "purchase", "wastage", "adjustment", "opening") else "purchase"
+            qty = float(data.get("qty") or 0)
+            if qty == 0:
+                return _pos_err("Enter a quantity.")
+            delta = -abs(qty) if kind == "wastage" else qty
+            if kind in ("purchase", "opening"):
+                delta = abs(qty)
+            conn.execute("UPDATE pos_items SET stock_qty=COALESCE(stock_qty,0)+?,"
+                         "cost_fils=CASE WHEN ? >0 THEN ? ELSE cost_fils END,updated_at=? WHERE id=?",
+                         (delta, _pos_money(data.get("unit_cost")),
+                          _pos_money(data.get("unit_cost")), now_iso(), item["id"]))
+            conn.execute(
+                "INSERT INTO pos_stock_movements (business_id,item_id,item_name,kind,qty,"
+                "unit_cost_fils,reason,supplier,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (bid, item["id"], item["name"], kind, delta,
+                 _pos_money(data.get("unit_cost")), str(data.get("reason") or "")[:200],
+                 str(data.get("supplier") or "")[:80], actor_name, now_iso()))
+            new_stock = conn.execute("SELECT stock_qty,low_stock FROM pos_items WHERE id=?",
+                                     (item["id"],)).fetchone()
+            if new_stock["low_stock"] is not None and \
+                    float(new_stock["stock_qty"] or 0) <= float(new_stock["low_stock"]):
+                notify_business(bid, "pos_low_stock", f"⚠ Low stock — {item['name']}",
+                                f"{new_stock['stock_qty']} left after {kind}.",
+                                icon="⚠", link_page="pos",
+                                dedupe_key=f"lowstock:{item['id']}:{billing_today().isoformat()}")
+            result = {"item": item["name"], "stock_qty": new_stock["stock_qty"]}
+        elif action == "shift_open":
+            cashier = str(data.get("cashier") or actor_name)[:60]
+            existing = conn.execute(
+                "SELECT * FROM pos_shifts WHERE business_id=? AND cashier=? AND status='open'",
+                (bid, cashier)).fetchone()
+            if existing:
+                return _pos_err(f"{cashier} already has an open shift.", 409)
+            cur = conn.execute(
+                "INSERT INTO pos_shifts (business_id,day_id,cashier,opening_cash_fils,opened_at) "
+                "VALUES (?,?,?,?,?)", (bid, day["id"] if day else None, cashier,
+                                       _pos_money(data.get("opening_cash")), now_iso()))
+            result = {"shift_id": cur.lastrowid, "cashier": cashier}
+        elif action == "cash_move":
+            shift = conn.execute("SELECT * FROM pos_shifts WHERE id=? AND business_id=? AND status='open'",
+                                 (data.get("shift_id"), bid)).fetchone()
+            if not shift:
+                return _pos_err("Open shift not found", 404)
+            kind = "out" if data.get("kind") == "out" else "in"
+            amount = _pos_money(data.get("amount"))
+            if amount <= 0 or not str(data.get("reason") or "").strip():
+                return _pos_err("Amount and reason are required for cash in/out.")
+            conn.execute("INSERT INTO pos_cash_movements (business_id,shift_id,day_id,kind,amount_fils,reason,created_by,created_at) "
+                         "VALUES (?,?,?,?,?,?,?,?)",
+                         (bid, shift["id"], day["id"] if day else shift["day_id"], kind,
+                          amount, str(data["reason"])[:200], actor_name, now_iso()))
+            result = {"shift_id": shift["id"], "kind": kind, "amount_fils": amount}
+        elif action == "shift_close":
+            shift = conn.execute("SELECT * FROM pos_shifts WHERE id=? AND business_id=? AND status='open'",
+                                 (data.get("shift_id"), bid)).fetchone()
+            if not shift:
+                return _pos_err("Open shift not found", 404)
+            cash_sales = conn.execute(
+                "SELECT COALESCE(SUM(amount_fils),0) s FROM pos_payments WHERE business_id=? "
+                "AND kind='payment' AND method='cash' AND created_by=? AND created_at>=?",
+                (bid, shift["cashier"], shift["opened_at"])).fetchone()["s"]
+            cash_refunds = conn.execute(
+                "SELECT COALESCE(SUM(amount_fils),0) s FROM pos_payments WHERE business_id=? "
+                "AND kind='refund' AND method='cash' AND created_by=? AND created_at>=?",
+                (bid, shift["cashier"], shift["opened_at"])).fetchone()["s"]
+            moves = conn.execute(
+                "SELECT kind,COALESCE(SUM(amount_fils),0) s FROM pos_cash_movements "
+                "WHERE shift_id=? GROUP BY kind", (shift["id"],)).fetchall()
+            mv = {r["kind"]: int(r["s"]) for r in moves}
+            expected = (int(shift["opening_cash_fils"] or 0) + int(cash_sales)
+                        - int(cash_refunds) + mv.get("in", 0) - mv.get("out", 0))
+            counted = _pos_money(data.get("counted_cash"))
+            conn.execute(
+                "UPDATE pos_shifts SET status='closed',counted_cash_fils=?,expected_cash_fils=?,"
+                "variance_fils=?,handover_note=?,closed_at=? WHERE id=?",
+                (counted, expected, counted - expected,
+                 str(data.get("handover_note") or "")[:500], now_iso(), shift["id"]))
+            result = {"shift_id": shift["id"], "expected_cash_fils": expected,
+                      "expected_cash_fmt": _pos_fmt(expected),
+                      "variance_fils": counted - expected,
+                      "variance_fmt": _pos_fmt(counted - expected)}
+        elif action == "reservation_save":
+            name = str(data.get("guest_name") or "").strip()[:80]
+            when = str(data.get("reserved_at") or "").strip()[:40]
+            if not name or not when:
+                return _pos_err("Guest name and reservation date/time are required.")
+            table_name = str(data.get("table_name") or "")[:40]
+            if data.get("table_id") and not table_name:
+                t = conn.execute("SELECT name FROM pos_tables WHERE id=? AND business_id=?",
+                                 (data["table_id"], bid)).fetchone()
+                table_name = t["name"] if t else ""
+            vals = (data.get("table_id") or None, table_name, name,
+                    re.sub(r"\D", "", str(data.get("guest_phone") or "")),
+                    max(1, int(data.get("party_size") or 2)), when,
+                    str(data.get("notes") or "")[:300], now_iso())
+            if data.get("id"):
+                conn.execute("UPDATE pos_reservations SET table_id=?,table_name=?,guest_name=?,"
+                             "guest_phone=?,party_size=?,reserved_at=?,notes=?,updated_at=? "
+                             "WHERE id=? AND business_id=?", vals + (data["id"], bid))
+                rid = data["id"]
+            else:
+                cur = conn.execute(
+                    "INSERT INTO pos_reservations (business_id,table_id,table_name,guest_name,"
+                    "guest_phone,party_size,reserved_at,notes,created_by,created_at,updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (bid,) + vals + (actor_name, now_iso()))
+                rid = cur.lastrowid
+            if data.get("table_id"):
+                conn.execute("UPDATE pos_tables SET status='reserved',reservation_time=?,"
+                             "reservation_note=?,guest_count=?,updated_at=? WHERE id=? AND business_id=?",
+                             (when, f"{name} · {vals[4]} guests", vals[4], now_iso(),
+                              data["table_id"], bid))
+            result = {"reservation_id": rid}
+        elif action == "reservation_status":
+            status = data.get("status") if data.get("status") in (
+                "booked", "seated", "completed", "cancelled", "no_show") else None
+            if not status:
+                return _pos_err("Invalid reservation status")
+            row = conn.execute("SELECT * FROM pos_reservations WHERE id=? AND business_id=?",
+                               (data.get("id"), bid)).fetchone()
+            if not row:
+                return _pos_err("Reservation not found", 404)
+            conn.execute("UPDATE pos_reservations SET status=?,order_id=?,updated_at=? WHERE id=?",
+                         (status, data.get("order_id") or row["order_id"], now_iso(), row["id"]))
+            if row["table_id"] and status in ("cancelled", "no_show", "completed"):
+                conn.execute("UPDATE pos_tables SET status='available',reservation_time='',"
+                             "reservation_note='',updated_at=? WHERE id=? AND status='reserved'",
+                             (now_iso(), row["table_id"]))
+            if row["table_id"] and status == "seated":
+                conn.execute("UPDATE pos_tables SET status='occupied',guest_count=?,updated_at=? WHERE id=?",
+                             (row["party_size"], now_iso(), row["table_id"]))
+            result = {"reservation_id": row["id"], "status": status}
+        elif action == "kds_bump":
+            status = data.get("kitchen_status") if data.get("kitchen_status") in (
+                "new", "preparing", "ready", "served") else None
+            if not status:
+                return _pos_err("Invalid kitchen status")
+            order = conn.execute("SELECT * FROM pos_orders WHERE id=? AND business_id=?",
+                                 (data.get("order_id"), bid)).fetchone()
+            if not order:
+                return _pos_err("Order not found", 404)
+            conn.execute("UPDATE pos_orders SET kitchen_status=?,status=CASE WHEN status IN "
+                         "('open','held') AND ? IN ('preparing','ready','served') THEN ? ELSE status END,"
+                         "updated_at=? WHERE id=?",
+                         (status, status, status, now_iso(), order["id"]))
+            result = {"order_id": order["id"], "kitchen_status": status}
+        elif action == "item_flags":
+            item = conn.execute("SELECT * FROM pos_items WHERE id=? AND business_id=?",
+                                (data.get("item_id"), bid)).fetchone()
+            if not item:
+                return _pos_err("Menu item not found", 404)
+            conn.execute("UPDATE pos_items SET sku=?,is_favorite=?,station=?,updated_at=? WHERE id=?",
+                         (str(data.get("sku") or item["sku"] or "")[:40],
+                          1 if data.get("is_favorite", item["is_favorite"]) else 0,
+                          str(data.get("station") or "")[:60], now_iso(), item["id"]))
+            result = {"item_id": item["id"]}
+        elif action == "category_station":
+            conn.execute("UPDATE pos_categories SET station=? WHERE id=? AND business_id=?",
+                         (str(data.get("station") or "")[:60], data.get("category_id"), bid))
+            result = {"category_id": data.get("category_id")}
+        elif action == "report_send":
+            kind = data.get("kind") if data.get("kind") in ("opening", "closing", "daily") else "closing"
+            conn.commit()
+            result = pos42_send_report(bid, kind, actor_name,
+                                       day_id=data.get("day_id"),
+                                       recipients=data.get("recipients"))
+            publish("pos_updated", bid, {"business_id": bid, "action": action})
+            return 200, {"ok": result.get("ok", True), "result": result,
+                         "state": pos_state(bid, actor)}
+        elif action == "report_resend":
+            row = conn.execute("SELECT * FROM pos_report_sends WHERE id=? AND business_id=?",
+                               (data.get("id"), bid)).fetchone()
+            if not row:
+                return _pos_err("Report send record not found", 404)
+            conn.commit()
+            result = pos42_send_report(bid, row["kind"], actor_name,
+                                       day_id=row["day_id"],
+                                       recipients=[row["recipient"]] if row["recipient"] else None)
+            publish("pos_updated", bid, {"business_id": bid, "action": action})
+            return 200, {"ok": result.get("ok", True), "result": result,
+                         "state": pos_state(bid, actor)}
+        elif action == "scheduled_run":
+            conn.commit()
+            result = pos42_maybe_scheduled(bid, actor_name) or {"ok": True, "skipped": True,
+                    "message": "No scheduled report is due right now."}
+            return 200, {"ok": True, "result": result, "state": pos_state(bid, actor)}
+        conn.commit()
+        _pos_audit(conn, bid, actor_name, action, json.dumps(result)[:300])
+        conn.commit()
+    publish("pos_updated", bid, {"business_id": bid, "action": action})
+    return 200, {"ok": True, "result": result, "state": pos_state(bid, actor)}
+
+# ---- wrappers: state, action hooks, admin, routes ----
+_pos42_orig_state = pos_state
+def pos_state(bid, actor):
+    base = _pos42_orig_state(bid, actor)
+    if base.get("allowed"):
+        try:
+            pos42_maybe_scheduled(bid)
+            with _db_lock, db() as conn:
+                base["advanced"] = pos42_state_extra(conn, bid)
+        except Exception as exc:
+            base["advanced"] = {"error": str(exc)[:200]}
+    return base
+
+_pos42_orig_action = pos_action
+def pos_action(bid, actor, data):
+    action = str((data or {}).get("action") or "")
+    if action in POS42_PERMS:
+        return pos42_action(bid, actor, data)
+    code, obj = _pos42_orig_action(bid, actor, data)
+    if code != 200:
+        return code, obj
+    actor_name = (actor or {}).get("name") or "staff"
+    try:
+        with _db_lock, db() as conn:
+            pos42_init(conn)
+            cfg = pos42_settings(conn, bid)
+            order = obj.get("order") if isinstance(obj, dict) else None
+            oid = (order or {}).get("id") or data.get("order_id")
+            # scheduled/future order stamp
+            if action == "order_create" and oid and data.get("scheduled_at"):
+                conn.execute("UPDATE pos_orders SET scheduled_at=?,status='held',updated_at=? WHERE id=?",
+                             (str(data["scheduled_at"])[:40], now_iso(), oid))
+            # credit (khata) payment method recorded as balance due to customer
+            if action in ("order_pay", "order_settle") and oid:
+                credit_amt = 0
+                for p in data.get("payments") or []:
+                    if isinstance(p, dict) and p.get("method") == "credit":
+                        credit_amt += _pos_money(p.get("amount"))
+                if data.get("method") == "credit":
+                    credit_amt += _pos_money(data.get("amount"))
+                o = conn.execute("SELECT * FROM pos_orders WHERE id=?", (oid,)).fetchone()
+                if credit_amt and o and cfg.get("credit_enabled"):
+                    phone = re.sub(r"\D", "", str(data.get("phone") or o["guest_phone"] or ""))
+                    acc = _p42_account(conn, bid, phone, o["guest_name"] or "")
+                    if acc:
+                        conn.execute("UPDATE pos_customer_accounts SET credit_balance_fils=credit_balance_fils+?,updated_at=? WHERE id=?",
+                                     (credit_amt, now_iso(), acc["id"]))
+                        conn.execute("UPDATE pos_orders SET credit_fils=credit_fils+? WHERE id=?",
+                                     (credit_amt, oid))
+                        conn.execute("INSERT INTO pos_credit_ledger (business_id,phone,order_id,amount_fils,kind,note,created_by,created_at) "
+                                     "VALUES (?,?,?,?,'charge','Credit on bill',?,?)",
+                                     (bid, phone, oid, credit_amt, actor_name, now_iso()))
+                if o:
+                    _p42_loyalty_on_complete(conn, bid, oid, actor_name)
+            # auto happy-hour/deal on create/update when no promo yet
+            if action in ("order_create", "order_update", "order_items", "order_amend_items") and oid:
+                o = conn.execute("SELECT * FROM pos_orders WHERE id=?", (oid,)).fetchone()
+                if o and not o["promo_id"] and o["status"] not in ("completed", "cancelled", "void"):
+                    for cand in conn.execute(
+                            "SELECT * FROM pos_promotions WHERE business_id=? AND is_active=1 "
+                            "AND kind='happy_hour' ORDER BY id", (bid,)).fetchall():
+                        disc, err = _p42_promo_discount(conn, bid, dict(o), cand)
+                        if disc:
+                            conn.execute(
+                                "UPDATE pos_orders SET discount_pct=0,discount_fils=discount_fils+?,"
+                                "promo_id=?,promo_name=?,promo_discount_fils=?,updated_at=? WHERE id=?",
+                                (disc, cand["id"], cand["name"], disc, now_iso(), oid))
+                            conn.execute("UPDATE pos_promotions SET uses=uses+1 WHERE id=?",
+                                         (cand["id"],))
+                            pos_recalc_order(conn, bid, oid)
+                            break
+            conn.commit()
+        # WhatsApp day reports after open/close
+        if action == "day_open" and cfg.get("auto_opening_report"):
+            obj["report_send"] = pos42_send_report(bid, "opening", actor_name)
+        if action == "day_close" and cfg.get("auto_closing_report"):
+            obj["report_send"] = pos42_send_report(bid, "closing", actor_name)
+        if isinstance(obj, dict) and obj.get("state"):
+            obj["state"] = pos_state(bid, actor)
+        if isinstance(obj, dict) and oid:
+            with _db_lock, db() as conn:
+                row = conn.execute("SELECT * FROM pos_orders WHERE id=? AND business_id=?",
+                                   (oid, bid)).fetchone()
+                if row:
+                    obj["order"] = pos_order_view(conn, row)
+    except Exception as exc:
+        if isinstance(obj, dict):
+            obj["advanced_warning"] = str(exc)[:300]
+    return code, obj
+
+_pos42_orig_admin_action = pos_admin_action
+def pos_admin_action(data):
+    if str(data.get("action") or "") in POS42_ACTION_PERMS:
+        bid = data.get("business_id")
+        if not bid:
+            return _pos_err("Choose a business first")
+        actor = {"type": "admin", "name": "ServeWisely admin",
+                 "permissions": list(ALL_PERMISSIONS), "business_id": int(bid)}
+        return pos_action(int(bid), actor, data)
+    return _pos42_orig_admin_action(data)
+
+_pos42_orig_admin_overview = pos_admin_overview
+def pos_admin_overview():
+    out = _pos42_orig_admin_overview()
+    try:
+        with _db_lock, db() as conn:
+            pos42_init(conn)
+            for b in out.get("businesses", []):
+                bid = b["business_id"]
+                cfg = pos42_settings(conn, bid)
+                today = billing_today().isoformat()
+                rep = _p42_summary(conn, bid, today, today)
+                b["advanced"] = {
+                    "advanced_reports": bool(has_feature(bid, "pos_advanced_reports")),
+                    "report_recipients": cfg.get("report_recipients") or [],
+                    "auto_opening_report": cfg.get("auto_opening_report"),
+                    "auto_closing_report": cfg.get("auto_closing_report"),
+                    "today_profit_hint_fils": rep["sales_fils"] - rep["refunded_fils"],
+                    "promotions_active": conn.execute(
+                        "SELECT COUNT(*) c FROM pos_promotions WHERE business_id=? AND is_active=1",
+                        (bid,)).fetchone()["c"],
+                    "open_shifts": conn.execute(
+                        "SELECT COUNT(*) c FROM pos_shifts WHERE business_id=? AND status='open'",
+                        (bid,)).fetchone()["c"],
+                    "reservations_today": conn.execute(
+                        "SELECT COUNT(*) c FROM pos_reservations WHERE business_id=? "
+                        "AND substr(reserved_at,1,10)=? AND status='booked'",
+                        (bid, today)).fetchone()["c"],
+                    "last_report_send": (lambda r: dict(r) if r else None)(conn.execute(
+                        "SELECT kind,recipient,status,created_at FROM pos_report_sends "
+                        "WHERE business_id=? ORDER BY id DESC LIMIT 1", (bid,)).fetchone()),
+                }
+    except Exception:
+        pass
+    out["version"] = APP_VERSION
+    return out
+
+_pos42_orig_get = Handler.do_GET
+def _pos42_do_get(self):
+    parsed = urlparse(self.path)
+    path, q = parsed.path, parse_qs(parsed.query)
+    if path in ("/portal/api/pos/advanced-reports", "/admin/api/pos/advanced-reports",
+                "/portal/api/pos/advanced-reports.csv", "/admin/api/pos/advanced-reports.csv"):
+        is_admin = path.startswith("/admin/")
+        if is_admin:
+            if not self.authed():
+                return self.send_json(401, {"error": "unauthorized"})
+            bid = q.get("business_id", [""])[0]
+            if not str(bid).isdigit():
+                return self.send_json(400, {"error": "Choose a business first"})
+            bid = int(bid)
+        else:
+            sess = self.portal_session()
+            if not sess:
+                return self.send_json(401, {"error": "unauthorized"})
+            actor = actor_from_session(sess)
+            if not actor:
+                return self.send_json(401, {"error": "unauthorized"})
+            if not has_perm(actor, "pos.reports"):
+                return self.send_json(403, {"error": "You need the 'pos.reports' permission."})
+            bid = actor["business_id"]
+            allowed, reason, st, ent = pos_access(bid)
+            if not allowed:
+                return self.send_json(403, {"error": reason, "code": "pos_locked"})
+            if not has_feature(bid, "pos_advanced_reports"):
+                return self.send_json(403, {
+                    "error": "Advanced POS reports are not included in your plan. "
+                             "Upgrade to Growth/Pro or ask ServeWisely to enable them.",
+                    "code": "feature_not_in_plan", "feature": "pos_advanced_reports"})
+        today = billing_today().isoformat()
+        rep = pos42_reports(bid, q.get("from", [today])[0][:10],
+                            q.get("to", [today])[0][:10],
+                            q.get("compare", ["previous"])[0])
+        if path.endswith(".csv"):
+            return self.send_bytes(200, pos42_report_csv(rep),
+                                   "text/csv; charset=utf-8")
+        return self.send_json(200, rep)
+    return _pos42_orig_get(self)
+Handler.do_GET = _pos42_do_get
+
+
+V42_OVERLAY = r"""<style>
+.sw42-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.sw42-heat{display:grid;grid-template-columns:44px repeat(24,1fr);gap:2px;font-size:10px;overflow-x:auto}
+.sw42-heat i{display:block;height:16px;border-radius:3px;background:#12233d}
+.sw42-kds{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+.sw42-kds .card{border-top:5px solid #f59e0b}.sw42-kds .ready{border-top-color:#14d3a2}
+.sw42-bar{height:10px;background:#12233d;border-radius:99px;overflow:hidden}.sw42-bar i{display:block;height:100%;background:#14d3a2}
+@media(max-width:640px){.sw42-grid{grid-template-columns:1fr}}
+</style>
+<script>
+/* ===== ServeWisely v42: advanced POS reports + operations ===== */
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+function $(id){return document.getElementById(id);}
+function E(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function money(f){return 'AED '+(Number(f||0)/100).toFixed(2);}
+function val(id){var e=$(id);return e?e.value.trim():'';}
+function num(id){var v=parseFloat(val(id));return isNaN(v)?0:v;}
+var ST=null,REP=null,RTAB='sales',COMPARE='previous',STATION='all',ADMIN_BID=null;
+function post(data){if(IS_ADMIN){data=Object.assign({},data,{business_id:ADMIN_BID});return api('/admin/api/pos/action',{method:'POST',body:JSON.stringify(data)});}return api('/portal/api/pos/action',{method:'POST',body:JSON.stringify(data)});}
+async function loadState(){
+  if(IS_ADMIN){var a=await api('/admin/api/pos');
+    if(!ADMIN_BID&&a.businesses&&a.businesses.length)ADMIN_BID=a.businesses[0].business_id;
+    window.__sw42Admin=a;
+    if(ADMIN_BID)ST=await api('/admin/api/pos/state?business_id='+ADMIN_BID);
+  }else ST=await api('/portal/api/pos/state');
+  return ST;
+}
+function host(){return IS_ADMIN?$('posPage'):$('page');}
+function tabs(active){
+  return '<div class="sw-pos-tabs">'+
+   '<button onclick="__sw42.back()">◈ POS</button>'+
+   '<button class="'+(active==='reports'?'active':'')+'" onclick="__sw42.reports()">📈 Report Center</button>'+
+   '<button class="'+(active==='kds'?'active':'')+'" onclick="__sw42.kds()">👨‍🍳 KDS Kitchen</button>'+
+   '<button class="'+(active==='ops'?'active':'')+'" onclick="__sw42.ops()">⚙ Advanced POS</button></div>';
+}
+function kpi(l,v,s){return '<div class="kpi"><div class="label">'+l+'</div><div class="value" style="font-size:24px">'+v+'</div><div class="delta">'+(s||'')+'</div></div>';}
+function tbl(title,rows,cols){
+  var body=(rows||[]).map(function(r){
+    return '<div class="sw-pos-total">'+cols.map(function(c){
+      return '<span>'+E(c(r))+'</span>';}).join('')+'</div>';}).join('');
+  return '<div class="card"><h3>'+title+'</h3>'+(body||'<div class="empty">No data in this range.</div>')+'</div>';
+}
+function rangeDates(r){
+  var d=new Date(),iso=function(x){return x.toISOString().slice(0,10);};
+  if(r==='week'){var a=new Date(d);a.setDate(a.getDate()-6);return [iso(a),iso(d)];}
+  if(r==='month'){var b=new Date(d);b.setDate(b.getDate()-29);return [iso(b),iso(d)];}
+  return [iso(d),iso(d)];
+}
+async function fetchReports(from,to){
+  var base=IS_ADMIN?'/admin/api/pos/advanced-reports?business_id='+ADMIN_BID+'&':
+    '/portal/api/pos/advanced-reports?';
+  REP=await api(base+'from='+from+'&to='+to+'&compare='+COMPARE);
+  renderReports();
+}
+function renderReports(){
+  var h=host();if(!h)return;
+  if(!REP){h.innerHTML=tabs('reports')+'<div class="card empty">Loading report center…</div>';return;}
+  var t=REP.totals||{},c=REP.comparison||{};
+  function delta(k){var x=c[k];if(!x)return '';return (x.pct>=0?'▲ ':'▼ ')+Math.abs(x.pct)+'% vs previous';}
+  var head=tabs('reports')+'<div class="sw-pos-bar">'+
+    ['today','week','month'].map(function(r){
+      return '<button class="btn ghost sm" onclick="__sw42.range(\''+r+'\')">'+r+'</button>';}).join('')+
+    '<input type="date" id="r42From" value="'+E(REP.from)+'"><input type="date" id="r42To" value="'+E(REP.to)+'">'+
+    '<select id="r42Compare" onchange="__sw42.compare(this.value)">'+
+    ['previous','week','day'].map(function(x){
+      return '<option value="'+x+'"'+(COMPARE===x?' selected':'')+'>Compare: '+x+'</option>';}).join('')+'</select>'+
+    '<button class="btn ghost sm" onclick="__sw42.custom()">Apply</button>'+
+    '<button class="btn ghost sm" onclick="__sw42.csv()">⬇ CSV</button>'+
+    '<button class="btn ghost sm" onclick="window.print()">🖨 Print / PDF</button>'+
+    '<button class="btn sm" onclick="__sw42.sendReport(\'daily\')">📲 WhatsApp summary</button></div>';
+  var rtabs=[['sales','Sales'],['profit','Profit'],['items','Items'],['staff','Staff'],
+    ['customers','Customers'],['delivery','Delivery'],['tax','Tax & Audit'],['comparison','Comparison']];
+  head+='<div class="sw-pos-tabs">'+rtabs.map(function(x){
+    return '<button class="'+(RTAB===x[0]?'active':'')+'" onclick="__sw42.rtab(\''+x[0]+'\')">'+x[1]+'</button>';}).join('')+'</div>';
+  var body='';
+  if(RTAB==='sales'){
+    var maxD=Math.max.apply(null,(REP.daily||[]).map(function(d){return d.sales_fils;}).concat([1]));
+    var chart=(REP.daily||[]).map(function(d){
+      return '<i title="'+E(d.date)+' '+E(d.sales_fmt)+'" style="height:'+Math.max(2,Math.round(d.sales_fils/maxD*100))+'%"></i>';}).join('');
+    var maxH=Math.max.apply(null,(REP.hourly_fils||[]).concat([1]));
+    var heat='<div class="sw42-heat"><span></span>'+Array.from({length:24},function(_,i){return '<span>'+i+'</span>';}).join('')+
+      (REP.heatmap||[]).map(function(row,di){
+        return '<b>'+['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][di]+'</b>'+row.map(function(v){
+          var a=v?Math.max(.15,v/maxH):0;
+          return '<i title="'+money(v)+'" style="background:rgba(20,211,162,'+a+')"></i>';}).join('');}).join('')+'</div>';
+    body='<div class="kpis">'+kpi('Net sales',E(t.sales_fmt),delta('sales_fils'))+
+      kpi('Orders',t.orders_count,delta('orders_count'))+kpi('Avg ticket',E(t.avg_ticket_fmt),delta('avg_ticket_fils'))+
+      kpi('Gross',E(t.gross_fmt),'before discounts')+kpi('Discounts',E(t.discount_fmt),'promo '+E(t.promo_discount_fmt||money(0)))+
+      kpi('Refunds',E(t.refunded_fmt),'')+kpi('Covers / guests',t.covers||0,'spend/cover '+E(t.spend_per_cover_fmt||money(0)))+
+      kpi('Peak hour',t.peak_hour==null?'—':t.peak_hour+':00','table turnover '+(t.table_turnover||0))+'</div>'+
+      '<div class="card"><h3>Daily sales</h3><div class="sw-pos-chart">'+chart+'</div></div>'+
+      '<div class="card"><h3>Peak-hours heatmap</h3>'+heat+'</div><div class="cols">'+
+      tbl('Order type mix',REP.by_type,function(r){return [r.key,r.orders+' orders',r.sales_fmt];})+
+      tbl('Payment reconciliation',REP.by_payment,function(r){return [r.key,r.count+' payments',r.sales_fmt+' · refunds '+r.refunded_fmt];})+'</div>'+
+      '<div class="card"><h3>Cash reconciliation (closed/open days in range)</h3>'+
+      '<div class="sw-pos-total"><span>Expected cash</span><b>'+money((REP.reconciliation||{}).expected_cash_fils)+'</b></div>'+
+      '<div class="sw-pos-total"><span>Counted cash</span><b>'+money((REP.reconciliation||{}).counted_cash_fils)+'</b></div>'+
+      '<div class="sw-pos-total"><span>Variance</span><b>'+money((REP.reconciliation||{}).variance_fils)+'</b></div></div>';
+  }else if(RTAB==='profit'){
+    body='<div class="kpis">'+kpi('Gross profit',E(t.gross_profit_fmt),'margin '+(t.gross_margin_pct||0)+'%')+
+      kpi('Food cost',E(t.cost_fmt),(t.food_cost_pct||0)+'% of net item sales')+
+      kpi('Expenses',E(t.expenses_fmt),'')+kpi('Net profit est.',E(t.net_profit_fmt),'after expenses')+
+      kpi('VAT collected',E(t.tax_fmt),'')+kpi('Service',E(t.service_fmt),'')+'</div><div class="cols">'+
+      tbl('Category profit',REP.by_category,function(r){return [r.key,'×'+r.qty,r.sales_fmt+' · profit '+r.profit_fmt];})+
+      tbl('Menu engineering',REP.items,function(r){return [r.engineering+' '+r.name,'×'+r.qty+' · margin '+r.margin_pct+'%',r.profit_fmt];})+'</div>';
+  }else if(RTAB==='items'){
+    body='<div class="cols">'+tbl('Top items',REP.top_items,function(r){return [r.name,'×'+r.qty,r.sales_fmt];})+
+      tbl('Bottom items',REP.bottom_items,function(r){return [r.name,'×'+r.qty,r.sales_fmt];})+'</div>'+
+      tbl('All items — margin & engineering',REP.items,function(r){
+        return [r.engineering+' '+r.name,r.category+' · ×'+r.qty+' · food cost '+r.food_cost_pct+'%',r.sales_fmt+' · profit '+r.profit_fmt];});
+  }else if(RTAB==='staff'){
+    body='<div class="cols">'+tbl('Staff / cashier sales',REP.by_staff,function(r){
+        return [r.key,r.orders+' orders · disc '+r.discount_fmt+' · refunds '+r.refunded_fmt,r.sales_fmt];})+
+      tbl('Waiter performance',REP.by_waiter,function(r){return [r.key,r.orders+' orders',r.sales_fmt];})+'</div>'+
+      '<div class="cols">'+tbl('Cancel / amend by staff',REP.by_staff,function(r){
+        return [r.key,'cancelled '+r.cancelled,'amended '+r.amended];})+
+      tbl('Audit actions',REP.audit,function(r){return [r.actor,r.action,r.c+'×'];})+'</div>';
+  }else if(RTAB==='customers'){
+    var mix=REP.customer_mix||{};
+    body='<div class="kpis">'+kpi('New customers',mix.new||0,'first POS order in range')+
+      kpi('Returning',mix.returning||0,'')+kpi('Loyalty accounts',(mix.accounts||[]).length,'')+'</div><div class="cols">'+
+      tbl('Top spenders',REP.customers,function(r){return [(r.name||r.phone)+' · '+r.type,r.orders+' orders · last '+r.last,r.spent_fmt];})+
+      tbl('Loyalty / credit accounts',mix.accounts,function(r){
+        return [(r.name||r.phone),'⭐ '+r.loyalty_points+' pts · credit due '+r.credit_balance_fmt,r.total_spent_fmt];})+'</div>';
+  }else if(RTAB==='delivery'){
+    var d=REP.delivery||{};
+    body='<div class="kpis">'+kpi('Delivery orders',d.orders||0,'')+kpi('Delivery sales',money(d.sales_fils),'')+
+      kpi('Delivery fees',money(d.fees_fils),'')+kpi('Avg delivery time',d.avg_minutes==null?'—':d.avg_minutes+' min','order to complete')+'</div>'+
+      tbl('Rider performance',d.riders,function(r){return [r.key,r.orders+' deliveries',r.sales_fmt];});
+  }else if(RTAB==='tax'){
+    body='<div class="cols">'+tbl('VAT by rate',REP.tax_by_rate,function(r){
+        return [r.rate+'%','taxable '+r.taxable_fmt,'VAT '+r.tax_fmt];})+
+      tbl('Promotions / coupons',REP.promotions,function(r){return [r.key,r.orders+' orders',r.sales_fmt];})+'</div>'+
+      '<div class="cols">'+tbl('Stock movements / wastage',REP.stock_movements,function(r){
+        return [r.kind,r.c+' entries · qty '+r.qty,money(r.value_fils)];})+
+      tbl('Payment amendments',REP.amendments,function(r){
+        return ['Order #'+r.order_id,r.reason,r.amended_by+' · '+String(r.created_at).slice(0,16)];})+'</div>';
+  }else{
+    body='<p style="color:var(--muted)">'+E(REP.from)+' → '+E(REP.to)+' vs '+E(REP.previous_from)+' → '+E(REP.previous_to)+'</p>'+
+      tbl('Comparison',Object.keys(REP.comparison||{}).map(function(k){
+        var x=REP.comparison[k];return {key:k,orders:x.current,sales_fmt:(x.pct>=0?'+':'')+x.pct+'%'};}),
+        function(r){return [r.key,'current '+r.orders,r.sales_fmt];});
+  }
+  h.innerHTML=head+body;
+}
+function renderKds(){
+  var h=host();if(!h||!ST)return;
+  var adv=ST.advanced||{},orders=adv.kds||[];
+  var stations=['all'];orders.forEach(function(o){(o.stations||[]).forEach(function(s){
+    if(stations.indexOf(s)<0)stations.push(s);});});
+  var list=orders.filter(function(o){return STATION==='all'||(o.stations||[]).indexOf(STATION)>=0;});
+  h.innerHTML=tabs('kds')+'<div class="sw-pos-bar"><b>👨‍🍳 Kitchen Display</b>'+
+    stations.map(function(s){return '<button class="btn '+(STATION===s?'':'ghost')+' sm" onclick="__sw42.station(\''+E(s)+'\')">'+E(s)+'</button>';}).join('')+
+    '<button class="btn ghost sm" onclick="__sw42.kds()">↻ Refresh</button>'+
+    '<button class="btn ghost sm" onclick="document.documentElement.requestFullscreen&&document.documentElement.requestFullscreen()">⛶ Full screen</button></div>'+
+    '<div class="sw42-kds">'+(list.map(function(o){
+      var items=(o.items||[]).filter(function(i){return STATION==='all'||i.station===STATION;})
+        .map(function(i){return '<div class="sw-pos-total"><span><b>'+i.qty+' ×</b> '+E(i.name)+
+          ((i.modifiers||[]).length?' <small>'+E(i.modifiers.map(function(m){return m.name;}).join(', '))+'</small>':'')+
+          (i.notes?' <small>📝 '+E(i.notes)+'</small>':'')+'</span><span>'+E(i.station||'')+'</span></div>';}).join('');
+      return '<div class="card '+(o.kitchen_status==='ready'?'ready':'')+'"><h3>'+E(o.token_code||o.order_label)+
+        ' · '+E(o.order_type.replace('_',' '))+'</h3><p style="color:var(--muted)">⏱ '+(o.age_minutes||0)+' min · '+
+        E(o.kitchen_status||'new')+(o.guest_name?' · '+E(o.guest_name):'')+'</p>'+items+
+        '<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:10px">'+
+        ['preparing','ready','served'].map(function(k){
+          return '<button class="btn '+(k==='ready'?'':'ghost')+' sm" onclick="__sw42.bump('+o.id+',\''+k+'\')">'+k+'</button>';}).join('')+
+        '</div></div>';}).join('')||'<div class="card empty">No open kitchen orders. 🎉</div>')+'</div>';
+}
+function opts(rows,value,label){
+  return (rows||[]).map(function(r){
+    return '<option value="'+E(value(r))+'">'+E(label(r))+'</option>';}).join('');
+}
+function renderOps(){
+  var h=host();if(!h||!ST)return;
+  var adv=ST.advanced||{},cfg=adv.settings42||{};
+  var unpaid=(ST.orders||[]);
+  var items=ST.items||[];
+  h.innerHTML=tabs('ops')+
+  '<div class="cols"><div class="card"><h3>🎟 Promotions & coupons</h3>'+
+    (adv.promotions||[]).map(function(p){
+      return '<div class="sw-pos-total"><span>'+E(p.name)+' <small>'+E(p.kind)+(p.code?' · '+E(p.code):'')+
+        ' · used '+p.uses+'</small></span><span>'+(p.pct?p.pct+'%':money(p.amount_fils))+'</span>'+
+        '<button class="btn ghost sm" onclick="__sw42.promoDelete('+p.id+')">Disable</button></div>';}).join('')+
+    '<div class="sw-pos-form"><div class="sw-pos-2"><div><label>Name</label><input id="prName" placeholder="Happy Hour 20%"></div>'+
+    '<div><label>Type</label><select id="prKind"><option value="coupon">Coupon</option><option value="happy_hour">Happy hour</option>'+
+    '<option value="bogo">Buy X get Y</option><option value="combo">Combo deal</option></select></div></div>'+
+    '<div class="sw-pos-2"><div><label>Coupon code</label><input id="prCode" placeholder="SAVE20"></div>'+
+    '<div><label>Discount %</label><input id="prPct" type="number" step="0.1"></div></div>'+
+    '<div class="sw-pos-2"><div><label>Or amount AED</label><input id="prAmt" type="number" step="0.01"></div>'+
+    '<div><label>Min subtotal AED</label><input id="prMin" type="number" step="0.01"></div></div>'+
+    '<div class="sw-pos-2"><div><label>Buy qty / Get qty</label><input id="prBuy" placeholder="2 / 1"></div>'+
+    '<div><label>Category / item contains</label><input id="prCat" placeholder="Sandwiches"></div></div>'+
+    '<div class="sw-pos-2"><div><label>Days (happy hour)</label><input id="prDays" placeholder="monday,tuesday"></div>'+
+    '<div><label>Time HH:MM-HH:MM</label><input id="prTime" placeholder="15:00-18:00"></div></div></div>'+
+    '<button class="btn" style="margin-top:10px" onclick="__sw42.promoSave()">Save promotion</button>'+
+    '<h4>Apply to open bill</h4><div class="sw-pos-2"><select id="prOrder">'+
+    opts(unpaid,function(o){return o.id;},function(o){return (o.token_code||o.order_label)+' · '+o.total_fmt;})+'</select>'+
+    '<input id="prApplyCode" placeholder="Coupon code (blank = auto deal)"></div>'+
+    '<button class="btn ghost" style="margin-top:8px" onclick="__sw42.promoApply()">Apply promotion</button></div>'+
+  '<div class="card"><h3>⭐ Loyalty & customer credit (khata)</h3>'+
+    (adv.accounts||[]).slice(0,12).map(function(a){
+      return '<div class="sw-pos-total"><span>'+E(a.name||a.phone)+'<small> '+E(a.phone)+'</small></span>'+
+      '<span>⭐ '+a.loyalty_points+' · due '+E(a.credit_balance_fmt)+'</span></div>';}).join('')+
+    '<div class="sw-pos-form"><div class="sw-pos-2"><div><label>Customer phone</label><input id="loyPhone"></div>'+
+    '<div><label>Points to redeem</label><input id="loyPts" type="number"></div></div>'+
+    '<label>Open bill</label><select id="loyOrder">'+
+    opts(unpaid,function(o){return o.id;},function(o){return (o.token_code||o.order_label)+' · '+o.total_fmt;})+'</select></div>'+
+    '<button class="btn" style="margin-top:8px" onclick="__sw42.loyaltyRedeem()">Redeem points on bill</button>'+
+    '<h4>Credit payment / adjustment</h4><div class="sw-pos-2"><input id="crPhone" placeholder="Phone">'+
+    '<input id="crAmt" type="number" step="0.01" placeholder="Amount AED"></div>'+
+    '<div class="row" style="gap:8px;margin-top:8px"><button class="btn ghost" onclick="__sw42.creditPay()">Record credit payment</button>'+
+    '<button class="btn ghost" onclick="__sw42.creditAdjust()">Add credit balance</button></div>'+
+    '<p style="color:var(--muted)">Earn '+(cfg.loyalty_earn_per_aed||1)+' pt/AED · redeem '+
+    (cfg.loyalty_redeem_fils_per_point||10)+' fils/pt. Settle with method “credit” in cart data or adjust here.</p></div></div>'+
+  '<div class="cols"><div class="card"><h3>📦 Inventory</h3>'+
+    '<div class="sw-pos-form"><label>Item</label><select id="stItem">'+
+    opts(items,function(i){return i.id;},function(i){return i.name+' · stock '+(i.stock_qty==null?'—':i.stock_qty);})+'</select>'+
+    '<div class="sw-pos-2"><div><label>Type</label><select id="stKind"><option value="purchase">Purchase / stock in</option>'+
+    '<option value="wastage">Wastage</option><option value="adjustment">Adjustment (+/-)</option><option value="opening">Opening</option></select></div>'+
+    '<div><label>Qty</label><input id="stQty" type="number" step="0.01"></div></div>'+
+    '<div class="sw-pos-2"><div><label>Unit cost AED</label><input id="stCost" type="number" step="0.01"></div>'+
+    '<div><label>Supplier / reason</label><input id="stReason"></div></div></div>'+
+    '<button class="btn" style="margin-top:8px" onclick="__sw42.stockMove()">Save stock movement</button>'+
+    (adv.stock_movements||[]).slice(0,8).map(function(m){
+      return '<div class="sw-pos-total"><span>'+E(m.item_name)+' · '+E(m.kind)+'</span><span>'+m.qty+'</span><small>'+E(m.reason||m.supplier||'')+'</small></div>';}).join('')+
+    '<h4>⭐ Favorites / SKU / station</h4><div class="sw-pos-2"><select id="flagItem">'+
+    opts(items,function(i){return i.id;},function(i){return i.name;})+'</select>'+
+    '<input id="flagSku" placeholder="SKU / barcode"></div>'+
+    '<div class="sw-pos-2"><input id="flagStation" placeholder="Station (Food kitchen/Drinks/Dessert)">'+
+    '<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="flagFav" style="width:auto"> Favorite fast key</label></div>'+
+    '<button class="btn ghost" style="margin-top:8px" onclick="__sw42.itemFlags()">Save item flags</button>'+
+    '<p style="color:var(--muted)">Favorites: '+E((adv.favorites||[]).map(function(f){return f.name;}).join(', ')||'none yet')+
+    '<br>Recent: '+E((adv.recent_items||[]).map(function(f){return f.name;}).join(', '))+'</p></div>'+
+  '<div class="card"><h3>🕐 Shifts & cash drawer</h3>'+
+    (adv.shifts||[]).slice(0,8).map(function(s){
+      return '<div class="sw-pos-total"><span>'+E(s.cashier)+' · '+E(s.status)+'</span>'+
+      '<span>open '+E(s.opening_cash_fmt)+(s.status==='closed'?' · variance '+E(s.variance_fmt):'')+'</span></div>';}).join('')+
+    '<div class="sw-pos-2"><input id="shCashier" placeholder="Cashier name"><input id="shFloat" type="number" step="0.01" placeholder="Opening cash"></div>'+
+    '<button class="btn" style="margin-top:8px" onclick="__sw42.shiftOpen()">Start shift</button>'+
+    '<h4>Cash in/out & close</h4><select id="shId">'+
+    opts((adv.shifts||[]).filter(function(s){return s.status==='open';}),
+      function(s){return s.id;},function(s){return s.cashier+' shift #'+s.id;})+'</select>'+
+    '<div class="sw-pos-2"><input id="shAmt" type="number" step="0.01" placeholder="Amount"><input id="shReason" placeholder="Reason"></div>'+
+    '<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">'+
+    '<button class="btn ghost" onclick="__sw42.cashMove(\'in\')">Cash in</button>'+
+    '<button class="btn ghost" onclick="__sw42.cashMove(\'out\')">Cash out</button></div>'+
+    '<div class="sw-pos-2"><input id="shCounted" type="number" step="0.01" placeholder="Counted cash"><input id="shNote" placeholder="Handover note"></div>'+
+    '<button class="btn" style="margin-top:8px" onclick="__sw42.shiftClose()">Close shift</button></div></div>'+
+  '<div class="cols"><div class="card"><h3>📅 Reservations & scheduled orders</h3>'+
+    (adv.reservations||[]).map(function(r){
+      return '<div class="sw-pos-total"><span>'+E(r.guest_name)+' · '+r.party_size+' guests<small> '+E(r.reserved_at)+
+      (r.table_name?' · '+E(r.table_name):'')+'</small></span><span>'+E(r.status)+'</span>'+
+      '<span><button class="btn ghost sm" onclick="__sw42.resStatus('+r.id+',\'seated\')">Seat</button> '+
+      '<button class="btn ghost sm" onclick="__sw42.resStatus('+r.id+',\'cancelled\')">Cancel</button></span></div>';}).join('')+
+    '<div class="sw-pos-form"><div class="sw-pos-2"><input id="rsName" placeholder="Guest name"><input id="rsPhone" placeholder="Phone"></div>'+
+    '<div class="sw-pos-2"><input id="rsWhen" type="datetime-local"><input id="rsParty" type="number" placeholder="Party size"></div>'+
+    '<select id="rsTable"><option value="">No table yet</option>'+
+    opts(ST.tables,function(t){return t.id;},function(t){return t.name+' · '+t.seats+' seats';})+'</select></div>'+
+    '<button class="btn" style="margin-top:8px" onclick="__sw42.resSave()">Save reservation</button>'+
+    '<h4>Scheduled / future orders</h4>'+((adv.scheduled||[]).map(function(o){
+      return '<div class="sw-pos-total"><span>'+E(o.token_code||o.order_label)+'</span><span>'+E(o.scheduled_at)+'</span><b>'+E(o.total_fmt)+'</b></div>';}).join('')||'<div class="empty">None scheduled. Add scheduled_at when creating an order via API/cart notes.</div>')+'</div>'+
+  '<div class="card"><h3>📲 WhatsApp reports & printer settings</h3>'+
+    '<div class="sw-pos-form"><label>Report recipients (owner/manager WhatsApp, comma separated)</label>'+
+    '<input id="rpRecips" value="'+E((cfg.report_recipients||[]).join(', '))+'" placeholder="9715…, 9715…">'+
+    '<div class="sw-pos-2"><label style="display:flex;gap:6px"><input type="checkbox" id="rpOpen" '+(cfg.auto_opening_report?'checked':'')+' style="width:auto"> Auto opening report</label>'+
+    '<label style="display:flex;gap:6px"><input type="checkbox" id="rpClose" '+(cfg.auto_closing_report?'checked':'')+' style="width:auto"> Auto closing Z-report</label></div>'+
+    '<div class="sw-pos-2"><div><label>Daily summary time</label><input id="rpTime" type="time" value="'+E(cfg.daily_summary_time||'23:30')+'"></div>'+
+    '<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="rpDaily" '+(cfg.daily_summary_enabled?'checked':'')+' style="width:auto"> Daily summary</label></div>'+
+    '<div class="sw-pos-2"><div><label>Weekly day</label><select id="rpWeekDay">'+
+    ['monday','tuesday','wednesday','thursday','friday','saturday','sunday'].map(function(d){
+      return '<option '+(cfg.weekly_summary_day===d?'selected':'')+'>'+d+'</option>';}).join('')+'</select></div>'+
+    '<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="rpWeekly" '+(cfg.weekly_summary_enabled?'checked':'')+' style="width:auto"> Weekly summary</label></div>'+
+    '<label>Approved template name (outside 24h window, optional)</label><input id="rpTemplate" value="'+E(cfg.report_template||'')+'">'+
+    '<div class="sw-pos-2"><div><label>Loyalty pts per AED</label><input id="rpEarn" type="number" step="0.1" value="'+E(cfg.loyalty_earn_per_aed||1)+'"></div>'+
+    '<div><label>Redeem fils per point</label><input id="rpRedeem" type="number" value="'+E(cfg.loyalty_redeem_fils_per_point||10)+'"></div></div>'+
+    '<div class="sw-pos-2"><label style="display:flex;gap:6px"><input type="checkbox" id="rpKotAuto" '+(cfg.kot_auto_print?'checked':'')+' style="width:auto"> KOT auto-print on save</label>'+
+    '<label style="display:flex;gap:6px"><input type="checkbox" id="rpBillAuto" '+(cfg.bill_auto_print?'checked':'')+' style="width:auto"> Bill auto-print on settle</label></div>'+
+    '<div class="sw-pos-2"><div><label>KOT copies</label><input id="rpKotCopies" type="number" value="'+E(cfg.kot_copies||1)+'"></div>'+
+    '<div><label>Bill copies</label><input id="rpBillCopies" type="number" value="'+E(cfg.bill_copies||1)+'"></div></div></div>'+
+    '<button class="btn" style="margin-top:8px" onclick="__sw42.saveSettings()">Save advanced settings</button>'+
+    '<div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">'+
+    '<button class="btn ghost" onclick="__sw42.sendReport(\'opening\')">📲 Send opening now</button>'+
+    '<button class="btn ghost" onclick="__sw42.sendReport(\'closing\')">📲 Send closing now</button></div>'+
+    '<h4>Report send history</h4>'+((adv.report_sends||[]).map(function(s){
+      return '<div class="sw-pos-total"><span>'+E(s.kind)+' → '+E(s.recipient||'—')+'<small> '+E(String(s.created_at).slice(0,16))+
+      (s.error?' · '+E(s.error):'')+'</small></span><span>'+E(s.status)+'</span>'+
+      '<span>'+(s.wa_link?'<a href="'+E(s.wa_link)+'" target="_blank" rel="noopener">wa.me</a> ':'')+
+      '<button class="btn ghost sm" onclick="__sw42.resend('+s.id+')">Resend</button></span></div>';}).join('')||
+      '<div class="empty">No reports sent yet.</div>')+'</div></div>';
+}
+async function refreshOps(){await loadState();renderOps();}
+async function doAct(data,msg){
+  try{var r=await post(data);if(r.state)ST=r.state;
+    toast(msg||'Saved');await refreshOps();return r;
+  }catch(e){toast(e.message,true);}
+}
+window.__sw42={
+  back:function(){if(window.__swPos)__swPos.tab('overview');},
+  reports:async function(){try{await loadState();REP=null;renderReports();
+    var d=rangeDates('today');await fetchReports(d[0],d[1]);}catch(e){toast(e.message,true);}},
+  range:async function(r){var d=rangeDates(r);await fetchReports(d[0],d[1]);},
+  custom:async function(){await fetchReports(val('r42From'),val('r42To'));},
+  compare:async function(v){COMPARE=v;await fetchReports(REP.from,REP.to);},
+  rtab:function(t){RTAB=t;renderReports();},
+  csv:function(){
+    var base=IS_ADMIN?'/admin/api/pos/advanced-reports.csv?business_id='+ADMIN_BID+'&':
+      '/portal/api/pos/advanced-reports.csv?';
+    fetch(base+'from='+REP.from+'&to='+REP.to+'&compare='+COMPARE,
+      {headers:{Authorization:'Bearer '+(localStorage.getItem(IS_ADMIN?'sw_admin_token':'sw_portal_token')||''),'X-Admin-Password':localStorage.getItem('sw_pw')||''}})
+      .then(function(r){return r.blob();}).then(function(b){
+        var a=document.createElement('a');a.href=URL.createObjectURL(b);
+        a.download='servewisely-pos-report.csv';a.click();})
+      .catch(function(e){toast(e.message,true);});
+  },
+  kds:async function(){await loadState();renderKds();},
+  station:function(s){STATION=s;renderKds();},
+  bump:async function(id,k){await doAct({action:'kds_bump',order_id:id,kitchen_status:k},'Kitchen: '+k);
+    await loadState();renderKds();},
+  ops:async function(){await loadState();renderOps();},
+  promoSave:function(){
+    var bg=val('prBuy').split('/').map(function(x){return parseFloat(x)||0;});
+    var tm=val('prTime').split('-');
+    doAct({action:'promo_save',name:val('prName'),kind:val('prKind'),code:val('prCode'),
+      pct:num('prPct'),amount:num('prAmt'),min_subtotal:num('prMin'),
+      buy_qty:bg[0]||0,get_qty:bg[1]||0,category:val('prCat'),
+      days:val('prDays'),start_time:(tm[0]||'').trim(),end_time:(tm[1]||'').trim()},'Promotion saved');},
+  promoDelete:function(id){doAct({action:'promo_delete',id:id},'Promotion disabled');},
+  promoApply:function(){doAct({action:'promo_apply',order_id:parseInt(val('prOrder'),10),
+    code:val('prApplyCode')},'Promotion applied');},
+  loyaltyRedeem:function(){doAct({action:'loyalty_redeem',order_id:parseInt(val('loyOrder'),10),
+    phone:val('loyPhone'),points:parseInt(val('loyPts'),10)||0},'Points redeemed');},
+  creditPay:function(){doAct({action:'credit_pay',phone:val('crPhone'),amount:num('crAmt')},'Credit payment recorded');},
+  creditAdjust:function(){doAct({action:'credit_adjust',phone:val('crPhone'),amount:num('crAmt')},'Credit balance updated');},
+  stockMove:function(){doAct({action:'stock_move',item_id:parseInt(val('stItem'),10),
+    kind:val('stKind'),qty:num('stQty'),unit_cost:num('stCost'),
+    reason:val('stReason'),supplier:val('stReason')},'Stock movement saved');},
+  itemFlags:function(){doAct({action:'item_flags',item_id:parseInt(val('flagItem'),10),
+    sku:val('flagSku'),station:val('flagStation'),
+    is_favorite:!!($('flagFav')&&$('flagFav').checked)},'Item flags saved');},
+  shiftOpen:function(){doAct({action:'shift_open',cashier:val('shCashier'),
+    opening_cash:num('shFloat')},'Shift started');},
+  cashMove:function(kind){doAct({action:'cash_move',shift_id:parseInt(val('shId'),10),
+    kind:kind,amount:num('shAmt'),reason:val('shReason')},'Cash '+kind+' recorded');},
+  shiftClose:function(){doAct({action:'shift_close',shift_id:parseInt(val('shId'),10),
+    counted_cash:num('shCounted'),handover_note:val('shNote')},'Shift closed');},
+  resSave:function(){doAct({action:'reservation_save',guest_name:val('rsName'),
+    guest_phone:val('rsPhone'),reserved_at:val('rsWhen').replace('T',' '),
+    party_size:parseInt(val('rsParty'),10)||2,
+    table_id:parseInt(val('rsTable'),10)||null},'Reservation saved');},
+  resStatus:function(id,s){doAct({action:'reservation_status',id:id,status:s},'Reservation '+s);},
+  saveSettings:function(){
+    doAct({action:'adv_settings_save',report_recipients:val('rpRecips'),
+      auto_opening_report:!!($('rpOpen')&&$('rpOpen').checked),
+      auto_closing_report:!!($('rpClose')&&$('rpClose').checked),
+      daily_summary_time:val('rpTime')||'23:30',
+      daily_summary_enabled:!!($('rpDaily')&&$('rpDaily').checked),
+      weekly_summary_day:val('rpWeekDay'),
+      weekly_summary_enabled:!!($('rpWeekly')&&$('rpWeekly').checked),
+      report_template:val('rpTemplate'),
+      loyalty_earn_per_aed:num('rpEarn')||1,
+      loyalty_redeem_fils_per_point:parseInt(val('rpRedeem'),10)||10,
+      kot_auto_print:!!($('rpKotAuto')&&$('rpKotAuto').checked),
+      bill_auto_print:!!($('rpBillAuto')&&$('rpBillAuto').checked),
+      kot_copies:parseInt(val('rpKotCopies'),10)||1,
+      bill_copies:parseInt(val('rpBillCopies'),10)||1},'Advanced settings saved');},
+  sendReport:async function(kind){
+    try{var r=await post({action:'report_send',kind:kind});
+      var res=(r.result&&r.result.results)||[];
+      toast(r.result&&r.result.ok?'📲 Report sent on WhatsApp':
+        'Report not sent — check recipients / 24h window in Advanced POS history',!(r.result&&r.result.ok));
+      if($('rpRecips'))await refreshOps();
+    }catch(e){toast(e.message,true);}},
+  resend:function(id){doAct({action:'report_resend',id:id},'Report resent');}
+};
+function inject(){
+  try{
+    var b=$('swVersionBadge');
+    if(b)b.textContent='ServeWisely v42 · Advanced POS';
+    var tabs=document.querySelector('.sw-pos-tabs');
+    if(tabs&&!tabs.querySelector('[data-sw42]')&&!IS_ADMIN){
+      [['reports','📈 Report Center'],['kds','👨‍🍳 KDS'],['ops','⚙ Advanced']].forEach(function(x){
+        var btn=document.createElement('button');btn.dataset.sw42=x[0];
+        btn.textContent=x[1];
+        btn.onclick=function(){__sw42[x[0]]();};
+        tabs.appendChild(btn);});
+    }
+    if(IS_ADMIN){
+      var h=host();
+      if(h&&h.querySelector('.card')&&!$('sw42AdminBar')){
+        var bar=document.createElement('div');bar.id='sw42AdminBar';
+        bar.className='card';bar.style.marginBottom='12px';
+        bar.innerHTML='<h3>📈 Advanced POS oversight</h3><p style="color:var(--muted)">'+
+          'Report Center, WhatsApp day-report recipients, promotions, shifts and reservations '+
+          'are in each business portal POS. Advanced reports are a plan feature '+
+          '(Growth/Pro by default; existing POS businesses grandfathered).</p>'+
+          '<button class="btn" onclick="__sw42.reports()">📈 Open Report Center</button>';
+        h.insertBefore(bar,h.firstChild);
+      }
+    }
+    // Day tab: manual WhatsApp report buttons
+    var dayBtns=document.querySelectorAll('button');
+    dayBtns.forEach(function(btn){
+      if(/Close day/.test(btn.textContent)&&!$('sw42DayReports')){
+        var wrap=document.createElement('div');wrap.id='sw42DayReports';
+        wrap.className='row';wrap.style.cssText='gap:8px;margin-top:12px;flex-wrap:wrap';
+        wrap.innerHTML='<button class="btn ghost" onclick="__sw42.sendReport(\'opening\')">📲 Send opening report</button>'+
+          '<button class="btn ghost" onclick="__sw42.sendReport(\'closing\')">📲 Send closing report</button>';
+        btn.parentNode.appendChild(wrap);
+      }
+    });
+  }catch(e){console.error('[ServeWisely v42]',e);}
+}
+setInterval(inject,900);inject();
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V42_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V42_OVERLAY + "</body>"
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (GrandPa menu) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Advanced POS) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
