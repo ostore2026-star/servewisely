@@ -16931,7 +16931,7 @@ def pos_reports(bid, date_from, date_to):
         pos_init(conn)
         rows = conn.execute(
             "SELECT * FROM pos_orders WHERE business_id=? AND status='completed' "
-            "AND substr(created_at,1,10) BETWEEN ? AND ? ORDER BY id",
+            "AND COALESCE(NULLIF(business_date,''),substr(created_at,1,10)) BETWEEN ? AND ? ORDER BY id",
             (bid, date_from, date_to)).fetchall()
         orders = [dict(r) for r in rows]
         def agg(keyfn):
@@ -16950,12 +16950,12 @@ def pos_reports(bid, date_from, date_to):
             "LEFT JOIN pos_items i ON i.id=oi.item_id "
             "LEFT JOIN pos_categories c ON c.id=i.category_id "
             "WHERE oi.business_id=? AND o.status='completed' "
-            "AND substr(o.created_at,1,10) BETWEEN ? AND ? "
+            "AND COALESCE(NULLIF(o.business_date,''),substr(o.created_at,1,10)) BETWEEN ? AND ? "
             "GROUP BY oi.name ORDER BY qty DESC", (bid, date_from, date_to)).fetchall()
         pays = conn.execute(
             "SELECT method, COALESCE(SUM(amount_fils),0) s, COUNT(*) c "
             "FROM pos_payments WHERE business_id=? AND kind='payment' "
-            "AND substr(created_at,1,10) BETWEEN ? AND ? GROUP BY method",
+            "AND COALESCE(NULLIF(business_date,''),substr(created_at,1,10)) BETWEEN ? AND ? GROUP BY method",
             (bid, date_from, date_to)).fetchall()
         daily = {}
         hourly = [0] * 24
@@ -20115,7 +20115,7 @@ def _p42_d(s):
 
 def _p42_orders(conn, bid, dfrom, dto, statuses=None):
     q = ("SELECT * FROM pos_orders WHERE business_id=? "
-         "AND substr(created_at,1,10) BETWEEN ? AND ?")
+         "AND COALESCE(NULLIF(business_date,''),substr(created_at,1,10)) BETWEEN ? AND ?")
     args = [bid, dfrom, dto]
     if statuses:
         q += " AND status IN (%s)" % ",".join("?" * len(statuses))
@@ -20128,7 +20128,7 @@ def _p42_summary(conn, bid, dfrom, dto):
     pays = {}
     for p in conn.execute(
             "SELECT method,kind,COALESCE(SUM(amount_fils),0) s,COUNT(*) c "
-            "FROM pos_payments WHERE business_id=? AND substr(created_at,1,10) "
+            "FROM pos_payments WHERE business_id=? AND COALESCE(NULLIF(business_date,''),substr(created_at,1,10)) "
             "BETWEEN ? AND ? GROUP BY method,kind", (bid, dfrom, dto)).fetchall():
         pays.setdefault(p["method"], {})[p["kind"]] = int(p["s"])
         pays[p["method"]]["count"] = pays[p["method"]].get("count", 0) + int(p["c"])
@@ -20180,7 +20180,7 @@ def pos42_reports(bid, date_from, date_to, compare="previous"):
             "LEFT JOIN pos_items i ON i.id=oi.item_id "
             "LEFT JOIN pos_categories c ON c.id=i.category_id "
             "WHERE oi.business_id=? AND o.status='completed' "
-            "AND substr(o.created_at,1,10) BETWEEN ? AND ? "
+            "AND COALESCE(NULLIF(o.business_date,''),substr(o.created_at,1,10)) BETWEEN ? AND ? "
             "GROUP BY oi.name ORDER BY qty DESC",
             (bid, dfrom.isoformat(), dto.isoformat())).fetchall()]
         items = []
@@ -20281,7 +20281,7 @@ def pos42_reports(bid, date_from, date_to, compare="previous"):
         for r in conn.execute(
                 "SELECT oi.tax_pct rate, SUM(oi.line_total_fils) amt FROM pos_order_items oi "
                 "JOIN pos_orders o ON o.id=oi.order_id WHERE oi.business_id=? "
-                "AND o.status='completed' AND substr(o.created_at,1,10) BETWEEN ? AND ? "
+                "AND o.status='completed' AND COALESCE(NULLIF(o.business_date,''),substr(o.created_at,1,10)) BETWEEN ? AND ? "
                 "GROUP BY oi.tax_pct", (bid, dfrom.isoformat(), dto.isoformat())).fetchall():
             rate = float(r["rate"] or 0); amt = int(r["amt"] or 0)
             tax = int(round(amt * rate / (100 + rate))) if rate else 0
@@ -27773,6 +27773,956 @@ window.__sw54={version:'54.0',parseRoute:parseRoute54,hashOf:hashOf,
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V54_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V54_OVERLAY + "</body>"
 
+
+# ------------------------------------------------------------ v55 features
+# 1. Dark/light theme switch (portal+admin, persisted, no flash).
+# 2. KDS Active | Completed: Mark done moves order to Completed tab.
+# 3. Branch opening/closing timings, business-day report period
+#    (cross-midnight accurate), closing extension 15/30/45/60/custom.
+APP_VERSION = "55.0"
+try:
+    from zoneinfo import ZoneInfo as _V55ZoneInfo
+except Exception:  # pragma: no cover
+    _V55ZoneInfo = None
+
+POS42_DEFAULT_SETTINGS.update({
+    "branch_open_time": "10:00", "branch_close_time": "02:00",
+    "branch_timezone": "Asia/Dubai", "weekly_schedule": {},
+    "theme_default": "dark", "auto_daily_report": True,
+})
+
+def v55_init(conn):
+    for tbl, col, ddl in (
+            ("pos_orders", "business_date", "TEXT DEFAULT ''"),
+            ("pos_orders", "kds_completed_at", "TEXT"),
+            ("pos_orders", "kds_completed_by", "TEXT DEFAULT ''"),
+            ("pos_payments", "business_date", "TEXT DEFAULT ''"),
+            ("pos_days", "period_start", "TEXT"),
+            ("pos_days", "period_end", "TEXT"),
+            ("pos_days", "extension_minutes", "INTEGER DEFAULT 0"),
+            ("pos_days", "extensions_json", "TEXT DEFAULT '[]'"),
+            ("pos_days", "report_snapshot", "TEXT DEFAULT ''")):
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+        if cols and col not in cols:
+            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
+    # backfill business_date from the POS day the order belongs to
+    conn.execute(
+        "UPDATE pos_orders SET business_date=(SELECT d.business_date FROM "
+        "pos_days d WHERE d.id=pos_orders.day_id) WHERE "
+        "(business_date IS NULL OR business_date='') AND day_id IS NOT NULL")
+    conn.execute(
+        "UPDATE pos_payments SET business_date=(SELECT o.business_date FROM "
+        "pos_orders o WHERE o.id=pos_payments.order_id) WHERE "
+        "(business_date IS NULL OR business_date='') AND order_id IS NOT NULL")
+    # already-served orders belong in KDS Completed
+    conn.execute(
+        "UPDATE pos_orders SET kds_completed_at=COALESCE(completed_at,updated_at) "
+        "WHERE kitchen_status='served' AND kds_completed_at IS NULL")
+
+def _v55_tz(name):
+    if _V55ZoneInfo:
+        try:
+            return _V55ZoneInfo(str(name or "Asia/Dubai"))
+        except Exception:
+            pass
+    return timezone(timedelta(hours=4))  # Asia/Dubai fallback (no DST)
+
+def _v55_hm(v, default):
+    m = re.match(r"^(\d{1,2}):(\d{2})$", str(v or "").strip())
+    if not m:
+        return default
+    h, mi = int(m.group(1)), int(m.group(2))
+    if h > 23 or mi > 59:
+        return default
+    return (h, mi)
+
+def v55_timings(conn, bid):
+    cfg = pos42_settings(conn, bid)
+    weekly = cfg.get("weekly_schedule") or {}
+    if not isinstance(weekly, dict):
+        weekly = {}
+    return {
+        "open_time": "%02d:%02d" % _v55_hm(cfg.get("branch_open_time"), (10, 0)),
+        "close_time": "%02d:%02d" % _v55_hm(cfg.get("branch_close_time"), (2, 0)),
+        "timezone": str(cfg.get("branch_timezone") or "Asia/Dubai"),
+        "weekly_schedule": weekly,
+        "theme_default": cfg.get("theme_default") or "dark",
+        "auto_daily_report": bool(cfg.get("auto_daily_report", True)),
+    }
+
+def _v55_day_schedule(timings, bdate):
+    """(open_hm, close_hm, closed) for a business date."""
+    names = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+    entry = (timings.get("weekly_schedule") or {}).get(names[bdate.weekday()]) or {}
+    if entry.get("closed"):
+        return None, None, True
+    o = _v55_hm(entry.get("open"), _v55_hm(timings["open_time"], (10, 0)))
+    c = _v55_hm(entry.get("close"), _v55_hm(timings["close_time"], (2, 0)))
+    return o, c, False
+
+def v55_period(timings, bdate):
+    """Business period [start,end) aware datetimes; close<=open crosses
+    midnight into the next calendar day. Closed day -> None."""
+    o, c, closed = _v55_day_schedule(timings, bdate)
+    if closed:
+        return None
+    tz = _v55_tz(timings["timezone"])
+    start = datetime(bdate.year, bdate.month, bdate.day, o[0], o[1], tzinfo=tz)
+    end_date = bdate if c > o else bdate + timedelta(days=1)
+    end = datetime(end_date.year, end_date.month, end_date.day, c[0], c[1],
+                   tzinfo=tz)
+    return start, end
+
+def v55_business_date_at(timings, dt_utc):
+    """Business date containing dt; in the closed gap, the most recent
+    started period (so 03:00 after a 02:00 close still belongs to the
+    previous business day until the next opening)."""
+    tz = _v55_tz(timings["timezone"])
+    local = dt_utc.astimezone(tz)
+    for delta in (0, -1, -2):
+        bdate = local.date() + timedelta(days=delta)
+        per = v55_period(timings, bdate)
+        if per and per[0] <= local < per[1]:
+            return bdate
+    # closed gap: latest period that has started
+    best = None
+    for delta in range(0, -8, -1):
+        bdate = local.date() + timedelta(days=delta)
+        per = v55_period(timings, bdate)
+        if per and per[0] <= local:
+            best = bdate
+            break
+    return best or local.date()
+
+def v55_period_info(conn, bid, now_utc=None):
+    timings = v55_timings(conn, bid)
+    now_utc = now_utc or datetime.now(timezone.utc)
+    day = pos_open_day(conn, bid)
+    if day:
+        try:
+            bdate = _dtmod.date.fromisoformat(str(day["business_date"])[:10])
+        except Exception:
+            bdate = v55_business_date_at(timings, now_utc)
+    else:
+        bdate = v55_business_date_at(timings, now_utc)
+    per = v55_period(timings, bdate)
+    ext = 0
+    extensions = []
+    if day:
+        try:
+            ext = int(day["extension_minutes"] or 0)
+        except Exception:
+            ext = 0
+        try:
+            extensions = json.loads(day["extensions_json"] or "[]")
+        except Exception:
+            extensions = []
+    info = {"timings": timings, "business_date": bdate.isoformat(),
+            "extension_minutes": ext, "extensions": extensions,
+            "day_open": bool(day), "day_id": day["id"] if day else None}
+    if per:
+        start, end = per
+        eff_end = end + timedelta(minutes=ext)
+        info.update({
+            "period_start": start.isoformat(), "period_end": end.isoformat(),
+            "effective_end": eff_end.isoformat(),
+            "period_label": "%s %s → %s %s (%s)" % (
+                bdate.isoformat(), start.strftime("%H:%M"),
+                eff_end.strftime("%Y-%m-%d"), eff_end.strftime("%H:%M"),
+                timings["timezone"]),
+            "minutes_to_close": int((eff_end - now_utc).total_seconds() // 60),
+        })
+        mins = info["minutes_to_close"]
+        info["closing_state"] = ("overdue" if day and mins < 0 else
+                                 "near" if day and mins <= 30 else
+                                 "open" if day else "closed")
+    else:
+        info.update({"period_label": bdate.isoformat() + " (closed day)",
+                     "minutes_to_close": None, "closing_state": "closed_day"})
+    return info
+
+def _v55_completed(conn, bid, bdate=None):
+    q = ("SELECT * FROM pos_orders WHERE business_id=? "
+         "AND kds_completed_at IS NOT NULL")
+    args = [bid]
+    if bdate:
+        q += " AND business_date=?"
+        args.append(bdate)
+    rows = conn.execute(q + " ORDER BY kds_completed_at DESC LIMIT 200",
+                        args).fetchall()
+    out = []
+    for r in rows:
+        o = pos_order_view(conn, r)
+        out.append({
+            "id": o["id"], "token_code": o.get("token_code"),
+            "order_label": o.get("order_label"),
+            "order_type": o.get("order_type"),
+            "kitchen_status": o.get("kitchen_status"),
+            "status": o.get("status"), "total_fils": o.get("total_fils"),
+            "total_fmt": o.get("total_fmt"), "due_fils": o.get("due_fils"),
+            "guest_name": o.get("guest_name"),
+            "table_name": o.get("table_name"),
+            "business_date": r["business_date"],
+            "kds_completed_at": r["kds_completed_at"],
+            "kds_completed_by": r["kds_completed_by"],
+            "items": [{"qty": i.get("qty"), "name": i.get("name")}
+                      for i in (o.get("items") or [])]})
+    return out
+
+_v55_orig_state = pos_state
+def pos_state(bid, actor):
+    base = _v55_orig_state(bid, actor)
+    if not base.get("allowed"):
+        return base
+    try:
+        with _db_lock, db() as conn:
+            pos42_init(conn); v55_init(conn)
+            info = v55_period_info(conn, bid)
+            completed = _v55_completed(conn, bid, info["business_date"])
+            conn.commit()
+        adv = base.setdefault("advanced", {})
+        if isinstance(adv.get("kds"), list):
+            done_ids = {c["id"] for c in completed}
+            adv["kds"] = [o for o in adv["kds"]
+                          if o.get("id") not in done_ids
+                          and not o.get("kds_completed_at")]
+        adv["kds_completed"] = completed
+        base["v55"] = info
+        base["version"] = APP_VERSION
+    except Exception as exc:
+        base["v55"] = {"error": str(exc)[:200]}
+    return base
+
+def _v55_is_manager(actor):
+    return bool(actor and (actor.get("type") in ("owner", "admin")
+                           or has_perm(actor, "pos.day_close")))
+
+_v55_orig_action = pos_action
+def pos_action(bid, actor, data):
+    data = dict(data or {})
+    action = str(data.get("action") or "")
+    actor_name = (actor or {}).get("name") or "staff"
+    # ---- new v55 actions ----
+    if action in ("branch_timings_save", "theme_default_save",
+                  "closing_extend", "kds_done", "kds_reopen"):
+        allowed, reason, _st, _ent = pos_access(bid)
+        if not allowed:
+            return 403, {"error": reason, "code": "pos_locked"}
+        with _db_lock, db() as conn:
+            pos42_init(conn); v55_init(conn)
+            if action == "branch_timings_save":
+                if not _v55_is_manager(actor):
+                    return 403, {"error": "Only owner/manager can change "
+                                          "branch timings.",
+                                 "code": "permission_denied"}
+                tzname = str(data.get("branch_timezone") or "Asia/Dubai")
+                if _V55ZoneInfo:
+                    try:
+                        _V55ZoneInfo(tzname)
+                    except Exception:
+                        return 400, {"error": "Unknown timezone: " + tzname}
+                weekly = data.get("weekly_schedule") or {}
+                if not isinstance(weekly, dict):
+                    return 400, {"error": "weekly_schedule must be an object"}
+                clean = {}
+                for k, v in weekly.items():
+                    if k in ("mon", "tue", "wed", "thu", "fri", "sat", "sun") \
+                            and isinstance(v, dict):
+                        clean[k] = {
+                            "open": "%02d:%02d" % _v55_hm(v.get("open"), (10, 0)),
+                            "close": "%02d:%02d" % _v55_hm(v.get("close"), (2, 0)),
+                            "closed": bool(v.get("closed"))}
+                cfg = pos42_save_settings(conn, bid, {
+                    "branch_open_time": "%02d:%02d" % _v55_hm(
+                        data.get("branch_open_time"), (10, 0)),
+                    "branch_close_time": "%02d:%02d" % _v55_hm(
+                        data.get("branch_close_time"), (2, 0)),
+                    "branch_timezone": tzname, "weekly_schedule": clean,
+                    "auto_daily_report": bool(data.get("auto_daily_report", True))})
+                conn.commit()
+                _pos_audit(conn, bid, actor_name, action,
+                           f"{cfg['branch_open_time']}-{cfg['branch_close_time']} {tzname}")
+                conn.commit()
+                result = {"timings": v55_timings(conn, bid),
+                          "period": v55_period_info(conn, bid)}
+            elif action == "theme_default_save":
+                if not _v55_is_manager(actor):
+                    return 403, {"error": "Only owner/manager can set the "
+                                          "business theme default.",
+                                 "code": "permission_denied"}
+                theme = data.get("theme_default")
+                if theme not in ("dark", "light", "system"):
+                    return 400, {"error": "Theme must be dark, light or system"}
+                pos42_save_settings(conn, bid, {"theme_default": theme})
+                conn.commit()
+                result = {"theme_default": theme}
+            elif action == "closing_extend":
+                if not _v55_is_manager(actor):
+                    return 403, {"error": "Only owner/manager can extend "
+                                          "closing time.",
+                                 "code": "permission_denied"}
+                day = pos_open_day(conn, bid)
+                if not day:
+                    return 409, {"error": "Open your day first — there is no "
+                                          "open day to extend.",
+                                 "code": "day_closed", "day_closed": True}
+                try:
+                    minutes = int(data.get("minutes") or 0)
+                except Exception:
+                    minutes = 0
+                if minutes < 1 or minutes > 720:
+                    return 400, {"error": "Extension must be 1–720 minutes"}
+                try:
+                    exts = json.loads(day["extensions_json"] or "[]")
+                except Exception:
+                    exts = []
+                total = int(day["extension_minutes"] or 0) + minutes
+                info_before = v55_period_info(conn, bid)
+                exts.append({"minutes": minutes, "by": actor_name,
+                             "at": now_iso(), "total_minutes": total})
+                conn.execute(
+                    "UPDATE pos_days SET extension_minutes=?,extensions_json=? "
+                    "WHERE id=?", (total, json.dumps(exts), day["id"]))
+                conn.commit()
+                info = v55_period_info(conn, bid)
+                _pos_audit(conn, bid, actor_name, action,
+                           f"+{minutes}m total {total}m new close "
+                           f"{info.get('effective_end')}")
+                conn.commit()
+                result = {"extension_minutes": total, "added_minutes": minutes,
+                          "period": info}
+            elif action in ("kds_done", "kds_reopen"):
+                if action == "kds_done" and not has_perm(actor, "pos.order") \
+                        and not _v55_is_manager(actor):
+                    return 403, {"error": "You need the 'pos.order' permission.",
+                                 "code": "permission_denied"}
+                if action == "kds_reopen" and not (
+                        _v55_is_manager(actor) or has_perm(actor, "pos.refund")):
+                    return 403, {"error": "Only owner/manager can reopen a "
+                                          "completed KOT.",
+                                 "code": "permission_denied"}
+                order = conn.execute(
+                    "SELECT * FROM pos_orders WHERE id=? AND business_id=?",
+                    (data.get("order_id"), bid)).fetchone()
+                if not order:
+                    return 404, {"error": "Order not found"}
+                if order["status"] in ("cancelled", "void"):
+                    return 409, {"error": "Cancelled order cannot be "
+                                          "marked done/reopened."}
+                now = now_iso()
+                if action == "kds_done":
+                    ks = "delivered" if order["order_type"] == "delivery" \
+                        and order["kitchen_status"] in (
+                            "out_for_delivery", "delivered") else "served"
+                    conn.execute(
+                        "UPDATE pos_orders SET kitchen_status=?,"
+                        "status=CASE WHEN status IN ('open','held','new',"
+                        "'preparing','ready','served','billing',"
+                        "'out_for_delivery','delivered') THEN ? ELSE status END,"
+                        "kds_completed_at=?,kds_completed_by=?,updated_at=? "
+                        "WHERE id=?",
+                        (ks, ks, now, actor_name, now, order["id"]))
+                else:
+                    conn.execute(
+                        "UPDATE pos_orders SET kitchen_status='ready',"
+                        "status=CASE WHEN status IN ('served','delivered',"
+                        "'ready','preparing','billing') THEN 'ready' "
+                        "ELSE status END,kds_completed_at=NULL,"
+                        "kds_completed_by='',updated_at=? WHERE id=?",
+                        (now, order["id"]))
+                conn.commit()
+                _pos_audit(conn, bid, actor_name, action,
+                           f"order {order['id']}")
+                conn.commit()
+                row = conn.execute("SELECT status,kitchen_status,updated_at,"
+                                   "kds_completed_at FROM pos_orders WHERE id=?",
+                                   (order["id"],)).fetchone()
+                result = {"order_id": order["id"],
+                          "kitchen_status": row["kitchen_status"],
+                          "status": row["status"],
+                          "kds_completed_at": row["kds_completed_at"],
+                          "updated_at": row["updated_at"]}
+        publish("pos_updated", bid, {"business_id": bid, "action": action})
+        return 200, {"ok": True, "result": result,
+                     "state": pos_state(bid, actor)}
+    # ---- day open: business date + period from branch timings ----
+    if action == "day_open" and not data.get("business_date"):
+        try:
+            with _db_lock, db() as conn:
+                pos42_init(conn); v55_init(conn)
+                info = v55_period_info(conn, bid)
+                data["business_date"] = info["business_date"]
+                conn.commit()
+        except Exception:
+            pass
+    code, obj = _v55_orig_action(bid, actor, data)
+    # ---- post-process successful actions ----
+    try:
+        if code == 200:
+            with _db_lock, db() as conn:
+                pos42_init(conn); v55_init(conn)
+                if action == "day_open":
+                    day = pos_open_day(conn, bid)
+                    if day:
+                        info = v55_period_info(conn, bid)
+                        conn.execute(
+                            "UPDATE pos_days SET period_start=?,period_end=?,"
+                            "extension_minutes=0,extensions_json='[]' WHERE id=?",
+                            (info.get("period_start"), info.get("period_end"),
+                             day["id"]))
+                if action == "kds_bump":
+                    ks = str(data.get("kitchen_status") or "")
+                    if ks in ("served", "delivered"):
+                        conn.execute(
+                            "UPDATE pos_orders SET kds_completed_at="
+                            "COALESCE(kds_completed_at,?),kds_completed_by=? "
+                            "WHERE id=? AND business_id=?",
+                            (now_iso(), actor_name, data.get("order_id"), bid))
+                    elif ks in ("new", "preparing", "ready", "out_for_delivery"):
+                        conn.execute(
+                            "UPDATE pos_orders SET kds_completed_at=NULL,"
+                            "kds_completed_by='' WHERE id=? AND business_id=?",
+                            (data.get("order_id"), bid))
+                # orders/payments always carry the business date
+                conn.execute(
+                    "UPDATE pos_orders SET business_date=(SELECT d.business_date "
+                    "FROM pos_days d WHERE d.id=pos_orders.day_id) WHERE "
+                    "business_id=? AND (business_date IS NULL OR business_date='') "
+                    "AND day_id IS NOT NULL", (bid,))
+                if action == "order_create" and isinstance(obj, dict):
+                    oid = (obj.get("order") or {}).get("id")
+                    if oid:
+                        info = v55_period_info(conn, bid)
+                        conn.execute(
+                            "UPDATE pos_orders SET business_date=? WHERE id=? "
+                            "AND (business_date IS NULL OR business_date='')",
+                            (info["business_date"], oid))
+                conn.execute(
+                    "UPDATE pos_payments SET business_date=(SELECT o.business_date "
+                    "FROM pos_orders o WHERE o.id=pos_payments.order_id) WHERE "
+                    "business_id=? AND (business_date IS NULL OR business_date='') "
+                    "AND order_id IS NOT NULL", (bid,))
+                if action == "day_close":
+                    day = conn.execute(
+                        "SELECT * FROM pos_days WHERE business_id=? "
+                        "ORDER BY id DESC LIMIT 1", (bid,)).fetchone()
+                    if day and day["status"] == "closed":
+                        info = v55_period_info(conn, bid)
+                        try:
+                            z = pos_day_summary(conn, bid, day)
+                        except Exception:
+                            z = {}
+                        snapshot = {
+                            "business_date": day["business_date"],
+                            "period_label": info.get("period_label"),
+                            "period_start": day["period_start"],
+                            "period_end": day["period_end"],
+                            "extension_minutes": int(day["extension_minutes"] or 0),
+                            "extensions": json.loads(day["extensions_json"] or "[]"),
+                            "closed_at": day["closed_at"],
+                            "closed_by": day["closed_by"],
+                            "sales_fils": z.get("sales_fils"),
+                            "orders": z.get("orders"),
+                            "expected_cash_fils": z.get("expected_cash_fils"),
+                            "counted_cash_fils": day["counted_cash_fils"],
+                            "variance_fils": day["variance_fils"]}
+                        conn.execute(
+                            "UPDATE pos_days SET report_snapshot=? WHERE id=?",
+                            (json.dumps(snapshot), day["id"]))
+                        if isinstance(obj, dict):
+                            obj["daily_report"] = snapshot
+                conn.commit()
+            if isinstance(obj, dict) and obj.get("state"):
+                obj["state"] = pos_state(bid, actor)
+    except Exception as exc:
+        if isinstance(obj, dict):
+            obj["v55_warning"] = str(exc)[:300]
+    return code, obj
+
+# Reports filter by business_date (period-accurate), fallback created_at.
+_v55_orig_reports = pos_reports
+def pos_reports(bid, date_from, date_to):
+    out = _v55_orig_reports(bid, date_from, date_to)
+    try:
+        with _db_lock, db() as conn:
+            pos42_init(conn); v55_init(conn)
+            info = v55_period_info(conn, bid)
+            conn.commit()
+        out["business_period"] = {
+            "from": date_from, "to": date_to,
+            "current_business_date": info["business_date"],
+            "period_label": info.get("period_label"),
+            "timings": info["timings"]}
+    except Exception:
+        pass
+    return out
+
+_v55_orig_reports42 = pos42_reports
+def pos42_reports(bid, date_from, date_to, compare="previous"):
+    out = _v55_orig_reports42(bid, date_from, date_to, compare)
+    try:
+        with _db_lock, db() as conn:
+            pos42_init(conn); v55_init(conn)
+            info = v55_period_info(conn, bid)
+            conn.commit()
+        out["business_period"] = {
+            "from": date_from, "to": date_to,
+            "current_business_date": info["business_date"],
+            "period_label": info.get("period_label"),
+            "timings": info["timings"]}
+    except Exception:
+        pass
+    return out
+
+# Admin overview: branch timings per business
+try:
+    _v55_orig_admin_overview = pos_admin_overview
+    def pos_admin_overview():
+        out = _v55_orig_admin_overview()
+        try:
+            with _db_lock, db() as conn:
+                pos42_init(conn); v55_init(conn)
+                for b in out.get("businesses") or []:
+                    _bid = b.get("business_id") or b.get("id")
+                    if _bid:
+                        b["branch_timings"] = v55_timings(conn, _bid)
+                        b["period"] = v55_period_info(conn, _bid)
+                conn.commit()
+        except Exception:
+            pass
+        out["version"] = APP_VERSION
+        return out
+except Exception:
+    pass
+
+V55_OVERLAY = r"""
+<style>
+/* ===== v55 light theme: complete clear palette ===== */
+html[data-theme="light"]{--bg:#f4f7fb;--panel:#ffffff;--panel2:#eef3fa;
+  --line:#d5deeb;--text:#12233d;--muted:#4d617c;--teal:#087f5f;
+  --green:#15803d;--red:#c62828;--amber:#b45309;--blue:#1d4ed8;
+  color-scheme:light}
+html[data-theme="dark"]{color-scheme:dark}
+html[data-theme="light"] body{background:#f4f7fb!important;color:#12233d}
+html[data-theme="light"] aside{background:#ffffff!important;
+  border-right:1px solid #d5deeb;box-shadow:2px 0 14px rgba(18,35,61,.06)}
+html[data-theme="light"] nav button{color:#3d5170}
+html[data-theme="light"] nav button:hover{background:#eef3fa;color:#12233d}
+html[data-theme="light"] nav button.active{background:#d9f5ea;color:#065f46}
+html[data-theme="light"] .card,html[data-theme="light"] .sw49-card,
+html[data-theme="light"] .sw47-open-card,html[data-theme="light"] .sw-pos-table,
+html[data-theme="light"] .sw-pos-item,html[data-theme="light"] .sw43-sheet,
+html[data-theme="light"] .sw51-sheet,html[data-theme="light"] .sw50-confirm-box,
+html[data-theme="light"] .sw53-day-box,html[data-theme="light"] .sw-notif-panel,
+html[data-theme="light"] .sw-bill-sheet,html[data-theme="light"] #swSearchBox,
+html[data-theme="light"] #swEmojiPicker,html[data-theme="light"] .sw43-drop,
+html[data-theme="light"] .sw51-drop-list,html[data-theme="light"] #swMoreSheet,
+html[data-theme="light"] .sw-pos-sheet{
+  background:#ffffff!important;color:#12233d!important;
+  border-color:#d5deeb!important;box-shadow:0 6px 22px rgba(18,35,61,.08)}
+html[data-theme="light"] input,html[data-theme="light"] select,
+html[data-theme="light"] textarea{background:#ffffff!important;color:#12233d!important;
+  border-color:#b9c7dc!important}
+html[data-theme="light"] input::placeholder,html[data-theme="light"] textarea::placeholder{color:#7a8da8}
+html[data-theme="light"] .btn{background:linear-gradient(180deg,#0b7a5c,#067a57);
+  color:#ffffff}
+html[data-theme="light"] .btn.ghost{background:#ffffff!important;color:#173a5e!important;
+  border:1px solid #b9c7dc!important}
+html[data-theme="light"] .btn.ghost:hover{background:#eef3fa!important}
+html[data-theme="light"] .btn.danger{background:#c62828;color:#fff}
+html[data-theme="light"] .sw-pos-tabs button,html[data-theme="light"] .sw49-tabs button,
+html[data-theme="light"] .sw49-secnav button,html[data-theme="light"] .sw-pos-cats button,
+html[data-theme="light"] .sw44-main-tabs{background:#ffffff!important;color:#173a5e!important;
+  border-color:#b9c7dc!important}
+html[data-theme="light"] .sw-pos-tabs button.active,
+html[data-theme="light"] .sw49-tabs button.active,
+html[data-theme="light"] .sw-pos-cats button.active{
+  background:#067a57!important;color:#ffffff!important;border-color:#067a57!important}
+html[data-theme="light"] .sw45-chip,html[data-theme="light"] .sw43-chip,
+html[data-theme="light"] .badge,html[data-theme="light"] .pill{
+  background:#e3edf9!important;color:#173a5e!important;border-color:#b9c7dc!important}
+html[data-theme="light"] .sw45-icon{background:#eef3fa!important;color:#173a5e!important;
+  border-color:#b9c7dc!important}
+html[data-theme="light"] .bubble{background:#ffffff;color:#12233d;
+  border:1px solid #d5deeb}
+html[data-theme="light"] .bubble.me,html[data-theme="light"] .bubble.out{
+  background:#d9f5ea;color:#0b3d2c;border-color:#a7e3c8}
+html[data-theme="light"] .bubble.ai{background:#e3edf9;color:#173a5e}
+html[data-theme="light"] table th{color:#4d617c}
+html[data-theme="light"] table td{color:#12233d;border-color:#e2e9f4}
+html[data-theme="light"] .sw-pos-thumb{background:#e3edf9!important;color:#0a6e52!important}
+html[data-theme="light"] .sw-notif-bell{background:#ffffff!important;color:#173a5e!important;
+  border-color:#b9c7dc!important}
+html[data-theme="light"] .sw-notif-item:hover{background:#eef3fa}
+html[data-theme="light"] #swMobileTop{background:#ffffff!important;color:#12233d;
+  border-bottom:1px solid #d5deeb}
+html[data-theme="light"] #swMobileTop button,html[data-theme="light"] #swMoreSheet button,
+html[data-theme="light"] #swBackBtn{background:#eef3fa!important;color:#173a5e!important}
+html[data-theme="light"] .sw49-sum{background:#e8f8f1!important;border-color:#a7e3c8}
+html[data-theme="light"] .sw49-wa{background:#e9fbeF!important;border-color:#a7e3c8}
+html[data-theme="light"] .skel,html[data-theme="light"] .sw-skel,
+html[data-theme="light"] #swSplash{background:#e8eef7!important;color:#12233d}
+html[data-theme="light"] body.sw-fullscreen main,
+html[data-theme="light"] .sw51-fs,html[data-theme="light"] #sw44Shell:fullscreen,
+html[data-theme="light"] #page:fullscreen{background:#f4f7fb!important;color:#12233d}
+html[data-theme="light"] ::-webkit-scrollbar-thumb{background:#b9c7dc}
+html[data-theme="light"] a{color:#1d4ed8}
+/* status colours stay meaningful + readable in light */
+html[data-theme="light"] .sw47-new{background:#e2e8f0!important;color:#334155!important}
+html[data-theme="light"] .sw47-preparing{background:#fef3c7!important;color:#92400e!important}
+html[data-theme="light"] .sw47-ready{background:#dcfce7!important;color:#166534!important}
+html[data-theme="light"] .sw47-served,html[data-theme="light"] .sw47-delivered{
+  background:#dbeafe!important;color:#1e40af!important}
+html[data-theme="light"] .sw47-out_for_delivery{background:#ede9fe!important;color:#5b21b6!important}
+/* print/KOT/bill always white */
+@media print{html[data-theme="light"] body,html[data-theme="dark"] body{
+  background:#fff!important;color:#000!important}}
+/* theme toggle + v55 widgets */
+.sw55-theme-btn{display:flex;align-items:center;gap:8px;width:100%;
+  background:var(--panel2);color:var(--text);border:1px solid var(--line);
+  border-radius:12px;padding:10px 12px;font-weight:800;cursor:pointer;
+  min-height:44px;margin:10px 0}
+.sw55-theme-fab{position:fixed;right:14px;bottom:86px;z-index:230;width:auto;
+  border-radius:999px;box-shadow:0 10px 26px rgba(0,0,0,.35)}
+.sw55-kds-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px;align-items:center}
+.sw55-kds-tabs button{border:1px solid var(--line);background:var(--panel2);
+  color:var(--text);border-radius:999px;padding:10px 18px;font-weight:800;
+  cursor:pointer;min-height:44px}
+.sw55-kds-tabs button.active{background:#14d3a2;color:#04241a;border-color:#14d3a2}
+.sw55-kds-tabs input{flex:1;min-width:170px}
+.sw55-done-card{opacity:.92}
+.sw55-banner{border:1px solid #b45309;background:rgba(245,166,35,.14);
+  border-radius:16px;padding:14px 16px;margin:0 0 14px;color:var(--text)}
+.sw55-banner.overdue{border-color:#c62828;background:rgba(240,82,79,.14)}
+.sw55-banner .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.sw55-week{display:grid;grid-template-columns:64px 1fr 1fr auto;gap:8px;
+  align-items:center;margin:6px 0}
+@media(max-width:640px){.sw55-week{grid-template-columns:52px 1fr 1fr auto}}
+</style>
+<script>
+/* ===== ServeWisely v55: theme, KDS Completed, branch timings ===== */
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+function $(id){return document.getElementById(id);}
+function E(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function toast55(m,err){if(window.toast)toast(m,err);else alert(m);}
+/* ---------- theme ---------- */
+function storedTheme(){try{return localStorage.getItem('sw_theme');}catch(_){return null;}}
+function applyTheme(t){
+  var eff=t==='system'?(window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches?'light':'dark')
+    :(t==='light'?'light':'dark');
+  document.documentElement.dataset.theme=eff;
+  document.documentElement.dataset.themeChoice=t||'dark';
+  document.querySelectorAll('[data-sw55-theme]').forEach(function(b){
+    b.textContent=eff==='light'?'🌙 Dark mode':'☀️ Light mode';
+    b.setAttribute('aria-label','Switch to '+(eff==='light'?'dark':'light')+' mode');});
+  return eff;
+}
+function setTheme(t){
+  try{localStorage.setItem('sw_theme',t);}catch(_){}
+  applyTheme(t);
+}
+function toggleTheme(){
+  var cur=document.documentElement.dataset.theme==='light'?'light':'dark';
+  setTheme(cur==='light'?'dark':'light');
+  toast55(document.documentElement.dataset.theme==='light'?'☀️ Light mode on':'🌙 Dark mode on');
+}
+applyTheme(storedTheme()||document.documentElement.dataset.themeChoice||'dark');
+if(window.matchMedia){try{matchMedia('(prefers-color-scheme: light)')
+  .addEventListener('change',function(){
+    if((storedTheme()||'')==='system')applyTheme('system');});}catch(_){}}
+function ensureThemeButtons(){
+  var aside=document.querySelector('aside');
+  if(aside&&!aside.querySelector('[data-sw55-theme]')){
+    var b=document.createElement('button');b.type='button';
+    b.className='sw55-theme-btn';b.dataset.sw55Theme='1';
+    b.onclick=toggleTheme;aside.appendChild(b);applyTheme(storedTheme()||'dark');
+  }
+  if(!aside&&!document.querySelector('.sw55-theme-fab')){
+    var f=document.createElement('button');f.type='button';
+    f.className='sw55-theme-btn sw55-theme-fab';f.dataset.sw55Theme='1';
+    f.onclick=toggleTheme;document.body.appendChild(f);
+    applyTheme(storedTheme()||'dark');
+  }
+}
+/* ---------- api + state capture ---------- */
+var V55=null; /* period info from pos/state */
+function adminBid(){return window.ADMIN_BID||null;}
+function posUrl(){return IS_ADMIN?'/admin/api/pos/action':'/portal/api/pos/action';}
+async function act55(data){
+  if(IS_ADMIN&&adminBid())data=Object.assign({},data,{business_id:adminBid()});
+  var r=await api(posUrl(),{method:'POST',body:JSON.stringify(data)});
+  if(r&&r.state&&r.state.v55)V55=r.state.v55;
+  return r;
+}
+var origFetch=window.fetch.bind(window);
+window.fetch=async function(input,opts){
+  opts=opts||{};
+  var url=typeof input==='string'?input:(input&&input.url)||'';
+  /* business-period report ranges: Today/Yesterday follow business date */
+  try{
+    if(V55&&V55.business_date&&/\/pos\/(advanced-)?reports/.test(url)){
+      var u=new URL(url,location.origin);
+      var from=u.searchParams.get('from'),to=u.searchParams.get('to');
+      if(from&&to){
+        var iso=function(d){return d.toISOString().slice(0,10);};
+        var today=iso(new Date()),yest=iso(new Date(Date.now()-864e5));
+        var bd=V55.business_date;
+        var shift=function(dstr,days){var d=new Date(dstr+'T12:00:00Z');
+          d.setUTCDate(d.getUTCDate()+days);return iso(d);};
+        var bdYest=shift(bd,-1);
+        if(from===to&&from===today){from=to=bd;}
+        else if(from===to&&from===yest){from=to=bdYest;}
+        else if(to===today){var span=(new Date(to)-new Date(from))/864e5;
+          to=bd;from=shift(bd,-span);}
+        u.searchParams.set('from',from);u.searchParams.set('to',to);
+        url=u.pathname+u.search;input=url;
+      }
+    }
+  }catch(_){}
+  var res=await origFetch(input,opts);
+  try{
+    if(/\/pos\/state/.test(url)&&res.ok){
+      res.clone().json().then(function(j){
+        if(j&&j.v55){V55=j.v55;
+          if(!storedTheme()&&V55.timings&&V55.timings.theme_default)
+            applyTheme(V55.timings.theme_default);
+          renderBanner();
+        }}).catch(function(){});
+    }
+  }catch(_){}
+  return res;
+};
+/* ---------- KDS Active | Completed ---------- */
+var KDS_TAB='active',KDS_Q='';
+function kdsHost(){return document.querySelector('.sw42-kds');}
+async function refreshKds(){
+  try{
+    var url=IS_ADMIN?('/admin/api/pos/state?business_id='+adminBid())
+      :'/portal/api/pos/state';
+    var st=await api(url);if(st&&st.v55)V55=st.v55;
+    window.__sw55State=st;
+    if(window.__sw42&&__sw42.kds)await __sw42.kds();
+  }catch(e){toast55(e.message,true);}
+  setTimeout(enhanceKds,120);
+}
+function completedHtml(){
+  var st=window.__sw55State||{};
+  var list=((st.advanced||{}).kds_completed)||[];
+  var q=KDS_Q.toLowerCase();
+  list=list.filter(function(o){return !q||
+    JSON.stringify(o).toLowerCase().indexOf(q)>=0;});
+  if(!list.length)return '<div class="card empty">No completed KOTs '+
+    'for this business day yet. Mark an order done and it will appear here. ✅</div>';
+  return '<div class="sw42-kds">'+list.map(function(o){
+    var items=(o.items||[]).map(function(i){
+      return '<div class="sw-pos-total"><span><b>'+i.qty+' ×</b> '+
+        E(i.name)+'</span></div>';}).join('');
+    var when=o.kds_completed_at?String(o.kds_completed_at).slice(11,16)+' UTC':'';
+    return '<div class="card sw55-done-card"><h3>✅ '+E(o.token_code||o.order_label)+
+      ' · '+E(String(o.order_type||'').replace('_',' '))+'</h3>'+
+      '<p style="color:var(--muted)">Completed '+E(when)+
+      (o.kds_completed_by?' by '+E(o.kds_completed_by):'')+
+      (o.guest_name?' · '+E(o.guest_name):'')+
+      (o.table_name?' · '+E(o.table_name):'')+
+      ' · <b>'+E(o.total_fmt||'')+'</b>'+
+      (o.due_fils>0?' · Due AED '+(o.due_fils/100).toFixed(2):' · Paid')+'</p>'+
+      items+'<div class="row" style="margin-top:10px">'+
+      '<button type="button" class="btn ghost sm" onclick="__sw55.kdsReopen('+
+      o.id+')">↩ Undo — back to Ready</button></div></div>';
+  }).join('')+'</div>';
+}
+function enhanceKds(){
+  try{
+    var grid=kdsHost();if(!grid)return;
+    var bar=grid.parentElement.querySelector('[data-sw55-kds-tabs]');
+    if(!bar){
+      bar=document.createElement('div');bar.className='sw55-kds-tabs';
+      bar.dataset.sw55KdsTabs='1';
+      bar.innerHTML='<button type="button" data-kds-tab="active">👨‍🍳 Active</button>'+
+        '<button type="button" data-kds-tab="completed">✅ Completed</button>'+
+        '<input placeholder="Search completed token / guest…" '+
+        'oninput="__sw55.kdsSearch(this.value)">';
+      grid.parentElement.insertBefore(bar,grid);
+      bar.querySelectorAll('[data-kds-tab]').forEach(function(b){
+        b.onclick=function(){KDS_TAB=b.dataset.kdsTab;enhanceKds();
+          if(KDS_TAB==='completed')refreshKds();};});
+    }
+    bar.querySelectorAll('[data-kds-tab]').forEach(function(b){
+      b.classList.toggle('active',b.dataset.kdsTab===KDS_TAB);});
+    /* rename Served -> Mark done; delivery Delivered gets Mark done too */
+    grid.querySelectorAll('[data-kitchen-btn]').forEach(function(b){
+      var k=(b.dataset.kitchenBtn||'').split(':')[1];
+      if(k==='served')b.textContent='✔ Mark done';
+    });
+    var doneBox=grid.parentElement.querySelector('[data-sw55-completed]');
+    if(KDS_TAB==='completed'){
+      grid.style.display='none';
+      if(!doneBox){doneBox=document.createElement('div');
+        doneBox.dataset.sw55Completed='1';grid.after(doneBox);}
+      doneBox.style.display='';doneBox.innerHTML=completedHtml();
+    }else{
+      grid.style.display='';
+      if(doneBox)doneBox.style.display='none';
+    }
+  }catch(_){}
+}
+document.addEventListener('click',function(e){
+  var b=e.target.closest&&e.target.closest('[data-kitchen-btn]');
+  if(!b)return;
+  var parts=(b.dataset.kitchenBtn||'').split(':');
+  if(parts[1]==='served'){
+    e.preventDefault();e.stopPropagation();
+    act55({action:'kds_done',order_id:parseInt(parts[0],10)})
+      .then(function(){toast55('✔ KOT marked done — moved to Completed');
+        refreshKds();})
+      .catch(function(err){toast55(err.message,true);});
+  }
+},true);
+/* ---------- closing banner + extension ---------- */
+function renderBanner(){
+  try{
+    var page=$('page');if(!page||!V55)return;
+    var old=page.querySelector('[data-sw55-banner]');
+    var show=V55.day_open&&(V55.closing_state==='near'||V55.closing_state==='overdue');
+    if(!show){if(old)old.remove();return;}
+    var mins=V55.minutes_to_close;
+    var sig=V55.closing_state+':'+mins+':'+V55.extension_minutes;
+    if(old&&old.dataset.sig===sig)return;
+    if(old)old.remove();
+    var div=document.createElement('div');
+    div.className='sw55-banner'+(V55.closing_state==='overdue'?' overdue':'');
+    div.dataset.sw55Banner='1';div.dataset.sig=sig;
+    div.innerHTML='<b>'+(V55.closing_state==='overdue'
+      ?'⏰ Closing time passed by '+Math.abs(mins)+' min — please close the day or extend.'
+      :'🕐 Closing in '+mins+' min ('+E(V55.period_label||'')+'). Need more time?')+'</b>'+
+      (V55.extension_minutes?' <span>Already extended +'+V55.extension_minutes+' min.</span>':'')+
+      '<div class="row">'+[15,30,45,60].map(function(m){
+        return '<button type="button" class="btn ghost sm" '+
+          'onclick="__sw55.extend('+m+')">Extend +'+m+' min</button>';}).join('')+
+      '<button type="button" class="btn ghost sm" onclick="__sw55.extendCustom()">Custom…</button>'+
+      '<button type="button" class="btn sm" onclick="__sw55.goDay()">Close day</button></div>';
+    page.insertBefore(div,page.firstChild);
+  }catch(_){}
+}
+async function extend(minutes){
+  try{
+    var r=await act55({action:'closing_extend',minutes:minutes});
+    var p=(r.result||{}).period;if(p)V55=p;
+    toast55('🕐 Closing extended +'+minutes+' min');
+    renderBanner();
+  }catch(e){toast55(e.message,true);}
+}
+/* ---------- branch timings settings card (Advanced POS) ---------- */
+var DAYS=[['mon','Mon'],['tue','Tue'],['wed','Wed'],['thu','Thu'],
+          ['fri','Fri'],['sat','Sat'],['sun','Sun']];
+function timingsCardHtml(){
+  var t=(V55&&V55.timings)||{open_time:'10:00',close_time:'02:00',
+    timezone:'Asia/Dubai',weekly_schedule:{},theme_default:'dark',
+    auto_daily_report:true};
+  var week=DAYS.map(function(d){
+    var e=(t.weekly_schedule||{})[d[0]]||{};
+    return '<div class="sw55-week"><b>'+d[1]+'</b>'+
+      '<input type="time" id="sw55Open_'+d[0]+'" value="'+E(e.open||t.open_time)+'">'+
+      '<input type="time" id="sw55Close_'+d[0]+'" value="'+E(e.close||t.close_time)+'">'+
+      '<label><input type="checkbox" id="sw55Closed_'+d[0]+'" '+
+      (e.closed?'checked':'')+' style="width:auto"> Closed</label></div>';
+  }).join('');
+  return '<h3>🕐 Branch opening & closing timings</h3>'+
+    '<p class="sw49-explain">Daily reports and the Z report follow this '+
+    'business period. Closing after midnight (e.g. 02:00) belongs to the '+
+    'previous business day. Near closing you can extend 15/30/45/60 or '+
+    'custom minutes.</p>'+
+    (V55?'<p><b>Current business day:</b> '+E(V55.business_date||'')+
+      ' · '+E(V55.period_label||'')+
+      (V55.extension_minutes?' · extended +'+V55.extension_minutes+' min':'')+'</p>':'')+
+    '<div class="sw-pos-form"><div class="sw-pos-2">'+
+    '<div><label>Opening time</label><input type="time" id="sw55Open" value="'+E(t.open_time)+'"></div>'+
+    '<div><label>Closing time</label><input type="time" id="sw55Close" value="'+E(t.close_time)+'"></div></div>'+
+    '<div class="sw-pos-2"><div><label>Timezone</label>'+
+    '<input id="sw55Tz" value="'+E(t.timezone)+'" placeholder="Asia/Dubai"></div>'+
+    '<div><label>Business theme default</label><select id="sw55ThemeDefault">'+
+    ['dark','light','system'].map(function(x){
+      return '<option value="'+x+'"'+(t.theme_default===x?' selected':'')+'>'+
+        x[0].toUpperCase()+x.slice(1)+'</option>';}).join('')+'</select></div></div>'+
+    '<label><input type="checkbox" id="sw55AutoDaily" '+
+    (t.auto_daily_report?'checked':'')+' style="width:auto"> '+
+    'Auto daily closing report snapshot + WhatsApp flow on day close</label>'+
+    '<h4 style="margin:14px 0 6px">Weekly schedule (optional overrides)</h4>'+week+
+    '<div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">'+
+    '<button type="button" class="btn" onclick="__sw55.saveTimings()">Save branch timings</button>'+
+    [15,30,45,60].map(function(m){
+      return '<button type="button" class="btn ghost" onclick="__sw55.extend('+m+')">Extend closing +'+m+' min</button>';}).join('')+
+    '<button type="button" class="btn ghost" onclick="__sw55.extendCustom()">Custom extend…</button>'+
+    '</div></div>';
+}
+function injectTimings(){
+  try{
+    var hostEl=$('sw49BackendBody')||$('sw44Body')||$('page');
+    if(!hostEl||hostEl.querySelector('[data-sw55-timings]'))return;
+    if(!hostEl.querySelector('#rpRecips')&&
+       !/Advanced POS|WhatsApp reports/.test(hostEl.textContent||''))return;
+    var card=document.createElement('div');card.className='card';
+    card.dataset.sw55Timings='1';card.innerHTML=timingsCardHtml();
+    hostEl.appendChild(card);
+  }catch(_){}
+}
+async function saveTimings(){
+  var weekly={};
+  DAYS.forEach(function(d){
+    weekly[d[0]]={open:($('sw55Open_'+d[0])||{}).value,
+      close:($('sw55Close_'+d[0])||{}).value,
+      closed:!!($('sw55Closed_'+d[0])||{}).checked};});
+  try{
+    var r=await act55({action:'branch_timings_save',
+      branch_open_time:($('sw55Open')||{}).value,
+      branch_close_time:($('sw55Close')||{}).value,
+      branch_timezone:($('sw55Tz')||{}).value,
+      weekly_schedule:weekly,
+      auto_daily_report:!!($('sw55AutoDaily')||{}).checked});
+    if((r.result||{}).period)V55=r.result.period;
+    var td=($('sw55ThemeDefault')||{}).value;
+    if(td)await act55({action:'theme_default_save',theme_default:td});
+    toast55('🕐 Branch timings saved ✅');
+    renderBanner();
+  }catch(e){toast55(e.message,true);}
+}
+window.__sw55={version:'55.0',toggleTheme:toggleTheme,setTheme:setTheme,
+  applyTheme:applyTheme,extend:extend,
+  extendCustom:function(){
+    var v=prompt('Extend closing by how many minutes?','30');
+    var m=parseInt(v,10);if(m>0)extend(m);},
+  goDay:function(){try{if(window.__sw44)__sw44.tab('day');}catch(_){}},
+  kdsSearch:function(v){KDS_Q=v||'';enhanceKds();},
+  kdsTab:function(t){KDS_TAB=t;enhanceKds();},
+  kdsReopen:async function(id){
+    try{await act55({action:'kds_reopen',order_id:id});
+      toast55('↩ KOT back to Ready in Active');refreshKds();}
+    catch(e){toast55(e.message,true);}},
+  saveTimings:saveTimings,period:function(){return V55;}};
+function tick55(){
+  ensureThemeButtons();enhanceKds();injectTimings();renderBanner();
+  var b=$('swVersionBadge');
+  if(b&&b.textContent!=='ServeWisely v55 · Theme · KDS · Timings')
+    b.textContent='ServeWisely v55 · Theme · KDS · Timings';
+}
+tick55();setInterval(tick55,1200);
+/* badge: older overlays tick faster and rewrite v54; guard at 250ms */
+function badge55(){var b=$('swVersionBadge');
+  if(b&&b.textContent!=='ServeWisely v55 · Theme · KDS · Timings')
+    b.textContent='ServeWisely v55 · Theme · KDS · Timings';}
+setInterval(badge55,250);
+try{new MutationObserver(function(){badge55();}).observe(document.body,
+  {childList:true,subtree:true,characterData:true});}catch(_){}
+})();
+</script>
+"""
+
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V55_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V55_OVERLAY + "</body>"
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -27781,7 +28731,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V54_OVERLAY + "</body>"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "54.0"
+APP_VERSION = "55.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v46 scheduler: one wrapper for every legacy setInterval — pause work in
@@ -27830,9 +28780,9 @@ _V46_STATIC = {}
 _V46_PAGES = {}
 for _name, _html in (("portal", PORTAL_HTML), ("admin", ADMIN_HTML)):
     _html = _html.replace("ServeWisely v45 · Fast POS",
-                          "ServeWisely v54 · Stable System")
+                          "ServeWisely v55 · Theme · KDS · Timings")
     _html = _html.replace("ServeWisely v46 · Fast",
-                          "ServeWisely v54 · Stable System")
+                          "ServeWisely v55 · Theme · KDS · Timings")
     for _old_badge in ("ServeWisely v47 · Status Sync",
                        "ServeWisely v48 · Responsive",
                        "ServeWisely v49 · POS Backend",
@@ -27840,12 +28790,20 @@ for _name, _html in (("portal", PORTAL_HTML), ("admin", ADMIN_HTML)):
                        "ServeWisely v51 · Customer Popup",
                        "ServeWisely v52 · Smooth & Restore"):
         _html = _html.replace(_old_badge,
-                              "ServeWisely v54 · Stable System")
+                              "ServeWisely v55 · Theme · KDS · Timings")
     _html = _html.replace("'/portal/api/pos/state?_='+Date.now()",
                           "'/portal/api/pos/state'")
     # scheduler must run before every other script: first script block
     _html = _html.replace("<script>", _V46_SCHEDULER + "\n<script>", 1)
+    _theme_early = ("<script>try{var _t=localStorage.getItem('sw_theme');"
+                    "var _e=_t==='system'?(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark')"
+                    ":(_t==='light'?'light':'dark');"
+                    "document.documentElement.dataset.theme=_e;"
+                    "document.documentElement.dataset.themeChoice=_t||'dark';}catch(_){}</script>")
+    _html = _html.replace("</head>", _theme_early + "</head>", 1)
     _shell, _assets = _v46_split(_html, _name)
+    if _shell:
+        _shell = _shell.replace("</head>", _theme_early + "</head>", 1)
     _V46_STATIC.update(_assets)
     _V46_PAGES[_name] = {
         "shell": _v46_entry(_shell or _html, "text/html; charset=utf-8",
@@ -28117,5 +29075,5 @@ Handler.do_GET = _v48_do_get
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Stable System) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Theme/KDS/Timings) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
