@@ -32579,6 +32579,420 @@ window.__sw69={version:'69.0',stats:stats,recoverCart:recoverCart};
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V69_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V69_OVERLAY + "</body>"
 
+
+# ------------------------------------------------------------ v70 complete stability
+# Videos: (1) refresh redirected to Overview; (2) cart internal
+# scrollbar instead of expanding down; (3) Start Day Comment appeared
+# ~1s late, same in many places; (4) admin Advanced POS oversight card
+# delayed, breaking layout. Root delay architecture: v57 guard clamps
+# every enhancer interval to >=1500ms and delayed every
+# MutationObserver callback by 200ms, so interval-injected widgets
+# (day comment, oversight bar, timings, brand, tags) appeared up to
+# 1.5s after their host rendered. v70: scheduler coalesces observer
+# callbacks to requestAnimationFrame (before paint, CPU-budgeted),
+# registers enhancer intervals and runs them on DOM mutation
+# (throttled, round-robin, 40ms budget) instead of the clamp; named
+# late widgets inserted synchronously with legacy ids; cart natural
+# height (page scrolls, sticky head/foot); single route authority.
+APP_VERSION = "70.0"
+V70_OVERLAY = r"""<style>
+/* ===== v70: cart expands down naturally, page scrolls ===== */
+#swPosCart,.sw-pos-cart,.sw47-cart{max-height:none!important;
+  height:auto!important;overflow:visible!important}
+.sw50-cart-body{overflow:visible!important;max-height:none!important;
+  flex:none!important;min-height:0!important;overscroll-behavior:auto!important}
+.sw47-layout,.sw-pos-layout{align-items:start!important}
+.sw50-cart-head{position:sticky;top:0;z-index:8;
+  background:var(--card,#0f1a2e)}
+.sw50-cart-foot{position:sticky;bottom:0;z-index:8;
+  background:var(--card,#0f1a2e);
+  box-shadow:0 -10px 24px rgba(2,6,16,.35)}
+#swPosCart .sw67-line,#swPosCart .sw-pos-line{
+  content-visibility:visible!important;contain-intrinsic-size:none!important}
+@media(max-width:980px){
+  #swPosCart,.sw-pos-cart,.sw47-cart{max-height:none!important}
+  .sw50-cart-body{overflow:visible!important;max-height:none!important}}
+/* ===== v70: reserved space, no layout shift from late widgets ===== */
+#sw42AdminBar{min-height:118px;box-sizing:border-box}
+.sw49-tabs{min-height:58px}
+#sw49BackendBody{min-height:320px}
+#posPage>.card.empty{min-height:180px}
+[data-pos-tab]{min-height:44px}
+.sw70-day-field{min-height:66px}
+#sw42DayReports{min-height:44px}
+html{scrollbar-gutter:stable}
+</style>
+<script>
+/* ===== ServeWisely v70: complete stability =====
+   1. Route authority: hash/session route captured at load wins on
+      refresh for every page/tab; fresh login (no hash, no alive
+      session) lands Overview. Trusted navigation is recorded
+      synchronously; pagehide saves the exact route.
+   2. Synchronous widgets: day comments, admin Advanced POS oversight
+      bar and day-report buttons are inserted in the same frame the
+      host renders (observer coalesced to rAF by the scheduler), and
+      all legacy enhancer intervals are run on mutation (budgeted,
+      round-robin) instead of waiting for the 1.5s interval clamp.
+   3. Duplicate late-widget instances are removed. */
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+function $(id){return document.getElementById(id);}
+var stats={routeApplies:0,routeVerified:0,widgetsInserted:0,
+  duplicatesRemoved:0,enhancerRuns:0};
+window.__sw70stats=stats;
+
+/* ---------------- 1. route authority ---------------- */
+var PAGES=IS_ADMIN?['overview','businesses','conversations','customers',
+  'alerts','settings','team','billing','pos','posbackend']
+  :['overview','inbox','customers','alerts','profile','team','billing',
+    'password','pos','posbackend'];
+var POS_TABS=['overview','tables','orders','menu','day','reports','kds'];
+var BOARDS=['table','delivery','takeaway'];
+var RANGES=['today','yesterday','week','month','custom'];
+var PAGE_ALIAS={backend:'posbackend','pos-backend':'posbackend',
+  reception:'pos','pos-reception':'pos',guest:'customers',
+  guests:'customers',chat:'inbox',radar:'alerts',
+  'my-business':'profile',business:'profile',home:'overview'};
+var TAB_ALIAS={order:'orders',billing:'orders',table:'tables',
+  tdt:'tables',report:'reports',kitchen:'kds','day-open':'day',
+  'report-center':'reportcenter',adv:'advanced'};
+var ALIVE_KEY=IS_ADMIN?'sw_admin_alive':'sw_portal_alive';
+var ROUTE_KEY=IS_ADMIN?'sw52_route_admin':'sw52_route_portal';
+var PAGE_KEY=IS_ADMIN?'sw_admin_view':'sw_portal_page';
+function parseRoute(h){
+  h=String(h==null?location.hash:h||'').replace(/^#\/?/,'');
+  if(!h)return null;
+  var p=h.split('/').filter(Boolean).map(function(x){
+    try{return decodeURIComponent(x).toLowerCase();}catch(_){return x;}});
+  if(!p.length)return null;
+  var page=PAGE_ALIAS[p[0]]||p[0];
+  if(PAGES.indexOf(page)<0)return null;
+  var r={page:page};
+  if(page==='pos'){
+    var t=TAB_ALIAS[p[1]]||p[1];
+    if(t==='reportcenter'||t==='advanced'){
+      return {page:'posbackend',backendTab:t,
+        advRange:RANGES.indexOf(p[2])>=0?p[2]:undefined};}
+    if(POS_TABS.indexOf(t)>=0)r.posTab=t;
+    if(r.posTab==='tables'){
+      var b=p[2]==='pickup'?'takeaway':p[2];
+      if(BOARDS.indexOf(b)>=0)r.board=b;}
+    if(r.posTab==='reports'&&RANGES.indexOf(p[2])>=0)r.repRange=p[2];
+  }
+  if(page==='posbackend'){
+    r.backendTab=p[1]==='advanced'?'advanced':'reportcenter';
+    if(RANGES.indexOf(p[2])>=0)r.advRange=p[2];
+  }
+  return r;
+}
+function hashOf(r){
+  if(!r)return '#/overview';
+  if(r.page==='pos'){
+    var h='#/pos/'+(r.posTab||'overview');
+    if(r.posTab==='tables'&&r.board)h+='/'+r.board;
+    if(r.posTab==='reports'&&r.repRange)h+='/'+r.repRange;
+    return h;}
+  if(r.page==='posbackend'){
+    var b='#/posbackend/'+(r.backendTab||'reportcenter');
+    if(r.backendTab==='reportcenter'&&r.advRange)b+='/'+r.advRange;
+    return b;}
+  return '#/'+r.page;
+}
+function cleanSaved(r){
+  if(!r||PAGES.indexOf(r.page)<0)return null;
+  var out={page:r.page};
+  if(POS_TABS.indexOf(r.posTab)>=0)out.posTab=r.posTab;
+  if(BOARDS.indexOf(r.board)>=0)out.board=r.board;
+  if(r.backendTab==='advanced'||r.backendTab==='reportcenter')
+    out.backendTab=r.backendTab;
+  if(RANGES.indexOf(r.repRange)>=0)out.repRange=r.repRange;
+  if(RANGES.indexOf(r.advRange)>=0)out.advRange=r.advRange;
+  if(out.page==='pos'&&(r.posTab==='reportcenter'||
+      r.posTab==='advanced')){
+    out.page='posbackend';out.backendTab=r.posTab;delete out.posTab;}
+  return out;
+}
+var aliveAtLoad=false;
+try{aliveAtLoad=sessionStorage.getItem(ALIVE_KEY)==='1';}catch(_){}
+var desired=parseRoute();
+if(!desired&&aliveAtLoad){
+  try{desired=cleanSaved(JSON.parse(
+    sessionStorage.getItem(ROUTE_KEY)||'null'));}catch(_){}
+  if(!desired){
+    try{var lp=localStorage.getItem(PAGE_KEY);
+      if(lp&&PAGES.indexOf(lp)>=0)desired={page:lp};}catch(_){}}
+}
+/* fresh session, no hash: Overview only, nothing to enforce */
+var userNav=false,verified=false,bootUntil=Date.now()+15000,stableHits=0;
+function saveRoute(r){
+  if(!r)return;
+  try{sessionStorage.setItem(ROUTE_KEY,JSON.stringify(r));}catch(_){}
+  var h=hashOf(r);
+  if(location.hash!==h){
+    try{history.replaceState(null,'',h);}catch(_){}}
+}
+function shellVisible(){var sh=$('shell');
+  return !!(sh&&!sh.classList.contains('hidden'));}
+function activePage(){
+  var b=document.querySelector('#nav button.active[data-page],'+
+    'nav button.active[data-view]');
+  if(b)return b.dataset.page||b.dataset.view;
+  if(document.querySelector('[data-backend-tab]'))return 'posbackend';
+  return null;
+}
+function routeOk(r){
+  if(!r||!shellVisible())return false;
+  if(activePage()!==r.page)return false;
+  if(r.page==='pos'&&r.posTab){
+    var btn=document.querySelector(
+      '[data-pos-tab="'+r.posTab+'"].active');
+    var cur=window.__sw44&&__sw44.current?__sw44.current():null;
+    if(!btn&&cur!==r.posTab)return false;
+    if(document.querySelector('[data-backend-tab]'))return false;
+  }
+  if(r.page==='posbackend'){
+    var bt=document.querySelector('[data-backend-tab="'+
+      (r.backendTab||'reportcenter')+'"].active');
+    if(!bt)return false;
+  }
+  return true;
+}
+function applyRoute(){
+  if(!desired||userNav||verified)return true;
+  if(Date.now()>bootUntil)return true;
+  saveRoute(desired);
+  if(!shellVisible())return false;
+  if(routeOk(desired)){
+    if(++stableHits>=2){verified=true;stats.routeVerified++;}
+    return verified;
+  }
+  stableHits=0;stats.routeApplies++;
+  try{
+    if(desired.page==='posbackend'){
+      if(window.__sw49&&__sw49.backend)
+        __sw49.backend(desired.backendTab||'reportcenter');
+      return false;
+    }
+    if(activePage()!==desired.page){
+      var nav=document.querySelector(
+        '#nav button[data-page="'+desired.page+'"],'+
+        'nav button[data-view="'+desired.page+'"]');
+      if(nav)nav.click();
+      else if(window.show)show(desired.page);
+    }
+    if(desired.page==='pos'&&desired.posTab){
+      var pt=document.querySelector(
+        '[data-pos-tab="'+desired.posTab+'"]');
+      if(pt){if(!pt.classList.contains('active'))pt.click();}
+      else if(window.__sw44&&__sw44.tab)__sw44.tab(desired.posTab);
+      if(desired.posTab==='tables'&&desired.board){
+        document.querySelectorAll('.sw-pos-subtabs button')
+          .forEach(function(b){
+            var m=/board\('(\w+)'\)/.exec(
+              b.getAttribute('onclick')||'');
+            if(m&&m[1]===desired.board&&
+               !b.classList.contains('active'))b.click();});
+      }
+      if(desired.posTab==='reports'&&desired.repRange){
+        var rb=document.querySelector(
+          '[data-rep-range="'+desired.repRange+'"]');
+        if(rb&&rb.classList.contains('ghost'))rb.click();
+      }
+    }
+  }catch(_){}
+  return routeOk(desired);
+}
+var bootTimer=null;
+function bootLoop(){
+  if(applyRoute()){bootTimer=null;return;}
+  bootTimer=setTimeout(function(){
+    requestAnimationFrame(bootLoop);},120);
+}
+if(desired)requestAnimationFrame(bootLoop);
+/* trusted navigation: record synchronously, stop enforcing boot */
+document.addEventListener('click',function(e){
+  if(!e.isTrusted)return;
+  var b=e.target&&e.target.closest?e.target.closest('button'):null;
+  if(!b)return;
+  var oc=b.getAttribute('onclick')||'';
+  if(/logout\s*\(/.test(oc)){
+    desired=null;userNav=true;
+    try{sessionStorage.removeItem(ROUTE_KEY);}catch(_){}
+    return;
+  }
+  var r=null;
+  var page=b.dataset&&(b.dataset.page||b.dataset.view||
+    b.dataset.mpage||b.dataset.more);
+  if(b.dataset&&b.dataset.backendTab)
+    r={page:'posbackend',backendTab:b.dataset.backendTab};
+  else if(b.dataset&&b.dataset.posTab)
+    r={page:'pos',posTab:b.dataset.posTab};
+  else if(page&&PAGES.indexOf(page)>=0){
+    r={page:page};
+    if(page==='posbackend')
+      r.backendTab=(desired&&desired.backendTab)||'reportcenter';
+    if(page==='pos'&&desired&&desired.page==='pos'&&desired.posTab)
+      r.posTab=desired.posTab;
+  }
+  var bm=/__swPos\.board\('(\w+)'\)/.exec(oc);
+  if(bm)r={page:'pos',posTab:'tables',board:bm[1]};
+  if(b.dataset&&b.dataset.repRange&&desired&&desired.page==='pos')
+    r={page:'pos',posTab:'reports',repRange:b.dataset.repRange};
+  if(r){desired=r;userNav=true;verified=true;saveRoute(r);}
+},true);
+window.addEventListener('hashchange',function(){
+  var r=parseRoute();
+  if(r&&hashOf(r)!==hashOf(desired||{})){
+    desired=r;userNav=false;verified=false;stableHits=0;
+    bootUntil=Date.now()+15000;
+    requestAnimationFrame(bootLoop);
+  }
+});
+window.addEventListener('pagehide',function(){
+  /* save the exact route the user is leaving, synchronously */
+  try{
+    var p=activePage();if(!p||PAGES.indexOf(p)<0)return;
+    var r={page:p};
+    var pt=document.querySelector('[data-pos-tab].active');
+    if(p==='pos'&&pt)r.posTab=pt.dataset.posTab;
+    var bt=document.querySelector('[data-backend-tab].active');
+    if(p==='posbackend'&&bt)r.backendTab=bt.dataset.backendTab;
+    if(desired&&desired.page===p){
+      if(desired.board)r.board=desired.board;
+      if(desired.repRange)r.repRange=desired.repRange;
+      if(desired.advRange)r.advRange=desired.advRange;
+      if(p==='pos'&&!r.posTab)r.posTab=desired.posTab;
+    }
+    sessionStorage.setItem(ROUTE_KEY,JSON.stringify(r));
+  }catch(_){}
+});
+
+/* ---------------- 2. synchronous late widgets ---------------- */
+function dedupeIds(){
+  ['sw42AdminBar','sw43StartComment','sw43CloseComment',
+   'sw42DayReports','sw43DayExtra'].forEach(function(id){
+    var all=document.querySelectorAll('#'+id);
+    for(var i=1;i<all.length;i++){
+      var wrap=all[i].closest('.sw70-day-field')||all[i];
+      wrap.remove();stats.duplicatesRemoved++;}
+  });
+}
+function injectWidgets(){
+  /* Start/Close Day Comment: same ids the legacy injector used,
+     so it no-ops later; inserted the frame the Day tab renders. */
+  var dn=$('dayNotes');
+  if(dn&&!$('sw43StartComment')&&dn.parentNode){
+    var i=document.createElement('div');
+    i.className='sw70-day-field';
+    i.innerHTML='<label>Start Day Comment</label>'+
+      '<input id="sw43StartComment" '+
+      'placeholder="Opening comment for Z report">';
+    dn.parentNode.appendChild(i);stats.widgetsInserted++;
+  }
+  var dc=$('dayCounted');
+  if(dc&&!$('sw43DayExtra')){
+    var form=dc.closest('.sw-pos-form')||dc.parentNode;
+    if(form){
+      var d=document.createElement('div');d.id='sw43DayExtra';
+      d.innerHTML='<div class="sw70-day-field">'+
+       '<label>Close Day Comment</label>'+
+       '<input id="sw43CloseComment" '+
+       'placeholder="Closing comment for Z report"></div>'+
+       '<div class="row" style="gap:8px;flex-wrap:wrap;'+
+       'margin-top:12px">'+
+       '<button class="btn ghost" '+
+       'onclick="__sw43.zReport()">🌙 Closing Z Report</button>'+
+       '<button class="btn ghost" '+
+       'onclick="__sw43.openingReport()">'+
+       '☀ Opening Report</button>'+
+       '<button class="btn ghost" '+
+       'onclick="__sw43.cashMove(\'in\')">💵 Cash In</button>'+
+       '<button class="btn ghost" '+
+       'onclick="__sw43.cashMove(\'out\')">💸 Cash Out</button>'+
+       '</div>';
+      form.appendChild(d);stats.widgetsInserted++;
+    }
+  }
+  /* Admin Advanced POS oversight: static card, insert as soon as
+     the POS host exists (reserved min-height), never 1s later. */
+  if(IS_ADMIN&&!$('sw42AdminBar')){
+    var h=$('posPage');
+    if(h){
+      var bar=document.createElement('div');
+      bar.id='sw42AdminBar';bar.className='card';
+      bar.style.marginBottom='12px';
+      bar.innerHTML='<h3>📈 Advanced POS oversight</h3>'+
+        '<p style="color:var(--muted)">Report Center, WhatsApp '+
+        'day-report recipients, promotions, shifts and '+
+        'reservations are in each business portal POS. Advanced '+
+        'reports are a plan feature (Growth/Pro by default; '+
+        'existing POS businesses grandfathered).</p>'+
+        '<button class="btn" onclick="__sw42.reports()">'+
+        '📈 Open Report Center</button>';
+      h.insertBefore(bar,h.firstChild);
+      stats.widgetsInserted++;
+    }
+  }
+  /* Day tab WhatsApp report buttons */
+  if(!$('sw42DayReports')){
+    var btns=document.querySelectorAll('button');
+    for(var k=0;k<btns.length;k++){
+      if(/Close day/.test(btns[k].textContent)&&btns[k].parentNode){
+        var wrap=document.createElement('div');
+        wrap.id='sw42DayReports';wrap.className='row';
+        wrap.style.cssText='gap:8px;margin-top:12px;flex-wrap:wrap';
+        wrap.innerHTML=
+          '<button class="btn ghost" '+
+          'onclick="__sw42.sendReport(\'opening\')">'+
+          '📲 Send opening report</button>'+
+          '<button class="btn ghost" '+
+          'onclick="__sw42.sendReport(\'closing\')">'+
+          '📲 Send closing report</button>';
+        btns[k].parentNode.appendChild(wrap);
+        stats.widgetsInserted++;
+        break;
+      }
+    }
+  }
+  dedupeIds();
+}
+var queued=false;
+function tick(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){
+    queued=false;
+    try{injectWidgets();}catch(_){}
+    /* run legacy enhancers now (budgeted in scheduler) instead
+       of waiting for their clamped 1.5s interval */
+    try{
+      if(window.__swRunEnhancers){
+        stats.enhancerRuns++;
+        window.__swRunEnhancers();
+      }
+    }catch(_){}
+    if(desired&&!verified&&!userNav)applyRoute();
+  });
+}
+try{new MutationObserver(tick).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+document.addEventListener('click',function(){
+  setTimeout(tick,0);setTimeout(tick,60);},true);
+var scrollEnd=null;
+document.addEventListener('scroll',function(){
+  clearTimeout(scrollEnd);
+  scrollEnd=setTimeout(tick,160);
+},{passive:true,capture:true});
+tick();
+window.__sw70={version:'70.0',stats:stats,
+  route:function(){return desired;},
+  parseRoute:parseRoute,hashOf:hashOf,applyRoute:applyRoute,
+  injectWidgets:injectWidgets};
+})();
+</script>"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V70_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V70_OVERLAY + "</body>"
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -32587,7 +33001,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V69_OVERLAY + "</body>"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "69.0"
+APP_VERSION = "70.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
@@ -32633,6 +33047,25 @@ try{
 /* ---- setInterval: throttle, pause, budget circuit breaker ---- */
 var _si=window.setInterval,_ci=window.clearInterval;
 var winStart=now(),winMs=0;
+var enhancers=[],enhCursor=0,enhLastRun=0,enhRuns=0;
+window.__swRunEnhancers=function(){
+  var t=now();
+  if(t-enhLastRun<200||document.hidden)return 0;
+  enhLastRun=t;
+  if(!enhancers.length)return 0;
+  var start=performance.now(),ran=0,n=enhancers.length;
+  /* round-robin with a 40ms budget: every enhancer gets run soon,
+     none can freeze the frame; signature-guarded injectors no-op */
+  for(var i=0;i<n;i++){
+    var e=enhancers[(enhCursor+i)%n];
+    try{e.fn();}catch(_){}
+    ran++;
+    if(performance.now()-start>40)break;
+  }
+  enhCursor=(enhCursor+ran)%n;enhRuns++;
+  stats.enhancerBatches=enhRuns;
+  return ran;
+};
 window.setInterval=function(fn,delay){
   var d=+delay||0;stats.intervals++;
   var origDelay=d;
@@ -32656,6 +33089,8 @@ window.setInterval=function(fn,delay){
       }
     }
   };
+  if(origDelay>0&&origDelay<=1500)
+    enhancers.push({fn:wrapped,delay:origDelay});
   return _si.call(window,wrapped,d);
 };
 window.clearInterval=function(id){return _ci.call(window,id);};
@@ -32669,7 +33104,7 @@ if(_MO){
       var t=now();
       times=times.filter(function(x){return t-x<2000;});
       times.push(t);stats.observerCallbacks++;
-      if(times.length>40){ /* storm: disconnect 10s, then re-observe */
+      if(times.length>240){ /* storm: disconnect 10s, then re-observe */
         stats.observerTrips++;times=[];
         try{obs.disconnect();}catch(_){}
         toastOnce('A background watcher was paused to keep the page responsive');
@@ -32678,11 +33113,18 @@ if(_MO){
         },10000);
         return;
       }
+      var _t0=performance.now();
       try{cb(records,obs);}catch(_){}
+      stats.observerMs=(stats.observerMs||0)+
+        (performance.now()-_t0);
     }
     obs=new _MO(function(records){
       if(pending)return;pending=true;
-      timer=setTimeout(function(){pending=false;fire(records);},200);
+      /* v70: coalesce to the next animation frame (before paint)
+         instead of a fixed 200ms delay that made widgets stagger */
+      var raf=window.requestAnimationFrame||
+        function(f){return setTimeout(f,16);};
+      timer=raf(function(){pending=false;fire(records);});
     });
     var _observe=obs.observe.bind(obs),_disconnect=obs.disconnect.bind(obs);
     obs.observe=function(target,opts){args=[target,opts];dead=false;
