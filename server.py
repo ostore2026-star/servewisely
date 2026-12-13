@@ -31114,6 +31114,418 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V63_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V63_OVERLAY + "</body>"
 
 
+# ------------------------------------------------------------ v64 brand authority
+# Video: Reset to ServeWisely -> old custom color and teal blink together,
+# duplicate/ghost editor text overlap. Root causes: several palette
+# authorities (legacy brand_color profile render, v60 fetch applyPalette on
+# every pos/state, v62 applySafe observer, v63 applyLive/BroadcastChannel,
+# cached POS state) each re-applying inline CSS vars, plus legacy + shared
+# brand editors/previews coexisting. v64: ONE palette authority.
+# Server: saved brand_palette (incl. new Prices color) + monotonic
+# brand_palette_version is the single source; legacy brand_color is only a
+# fallback when no palette was ever saved and is synced atomically on
+# save/reset in the same transaction. Client: authoritative palette is
+# rendered into one !important stylesheet (legacy inline vars cannot win),
+# stale versions are ignored, identical signatures are no-ops, duplicate
+# editors/previews are removed. Theme surfaces/text stay theme-owned.
+APP_VERSION = "64.0"
+
+_V64_PALETTE_KEYS = ("primary", "accent", "sidebar", "background",
+                     "button", "text", "price")
+_V64_PALETTE_DEFAULT = {"primary": "#14d3a2", "accent": "#38bdf8",
+                        "sidebar": "#0b1424", "background": "#0a1120",
+                        "button": "#14d3a2", "text": "#e8eefc",
+                        "price": "#14d3a2"}
+
+def _v64_sanitize(raw):
+    raw = raw if isinstance(raw, dict) else {}
+    out = _v62_sanitize(raw)
+    price = str(raw.get("price") or "")
+    if not _v62_rgb(price):
+        price = out["primary"]
+    price = price.lower()
+    out["price"] = price
+    out.setdefault("derived", {})
+    out["derived"]["price_on_light"] = _v62_fit(price, "#ffffff")
+    out["derived"]["price_on_dark"] = _v62_fit(price, "#111c30")
+    return out
+
+def _v64_read(conn, bid):
+    """Single palette authority: saved palette wins; brand_color fallback."""
+    out = dict(_V64_PALETTE_DEFAULT)
+    version = 0
+    try:
+        pos42_init(conn)
+    except Exception:
+        pass
+    try:
+        row = conn.execute(
+            "SELECT brand_color,pos42_settings FROM businesses WHERE id=?",
+            (bid,)).fetchone()
+        if row:
+            saved = {}
+            try:
+                saved = json.loads(row["pos42_settings"] or "{}")
+                if not isinstance(saved, dict):
+                    saved = {}
+            except Exception:
+                saved = {}
+            pal = saved.get("brand_palette")
+            try:
+                version = int(saved.get("brand_palette_version") or 0)
+            except Exception:
+                version = 0
+            if isinstance(pal, dict) and pal:
+                for k in _V64_PALETTE_KEYS:
+                    v = str(pal.get(k) or "")
+                    if _v62_rgb(v):
+                        out[k] = v.lower()
+                if not _v62_rgb(str(pal.get("price") or "")):
+                    out["price"] = out["primary"]
+            elif row["brand_color"] and _v62_rgb(row["brand_color"]):
+                out["primary"] = row["brand_color"].lower()
+                out["button"] = row["brand_color"].lower()
+                out["price"] = row["brand_color"].lower()
+    except Exception:
+        pass
+    safe = _v64_sanitize(out)
+    safe["version"] = version
+    return safe
+
+# every legacy reader (pos_state, v63 action) now gets price + version
+def _v60_palette(conn, bid):  # noqa: F811 - v64 authority replaces v62 wrap
+    return _v64_read(conn, bid)
+
+_V64_BRAND_ACTIONS = ("brand_palette_get", "brand_palette_save",
+                      "brand_palette_reset")
+
+def _v64_brand_action(bid, actor, data):
+    action = str((data or {}).get("action") or "")
+    actor = actor or {}
+    can_edit = actor.get("type") in ("admin", "owner")
+    try:
+        bid = int(bid)
+    except Exception:
+        bid = 0
+    if not bid:
+        return 400, {"ok": False,
+                     "error": "Choose a business first, then edit brand colors."}
+    with _db_lock, db() as conn:
+        pos42_init(conn)
+        row = conn.execute(
+            "SELECT id,name,logo,brand_color,pos42_settings FROM businesses "
+            "WHERE id=?", (bid,)).fetchone()
+        if not row:
+            return 404, {"ok": False, "error": "Business not found."}
+        if action == "brand_palette_get":
+            return 200, {"ok": True, "result": {
+                "brand_palette": _v64_read(conn, bid),
+                "can_edit": can_edit, "business_id": bid,
+                "logo": row["logo"] or "",
+                "brand_color": row["brand_color"] or "#14d3a2"}}
+        if not can_edit:
+            return 403, {"ok": False,
+                         "error": "Only the owner can change brand colors. "
+                                  "You can preview them here."}
+        if action == "brand_palette_reset":
+            raw = dict(_V64_PALETTE_DEFAULT)
+        else:
+            raw = (data or {}).get("palette") or {}
+            if not isinstance(raw, dict):
+                return 400, {"ok": False,
+                             "error": "Brand colors were not sent correctly. "
+                                      "Please try again."}
+            raw = dict(raw)
+            if not _v62_rgb(str(raw.get("price") or "")):
+                raw["price"] = raw.get("primary")  # old clients: price=primary
+            for k in _V64_PALETTE_KEYS:
+                v = str(raw.get(k) or "")
+                if not _v62_rgb(v):
+                    return 400, {"ok": False,
+                                 "error": "The %s color is not a valid color. "
+                                          "Pick it again and save." % k}
+        safe = _v64_sanitize(raw)
+        pal = {k: safe[k] for k in _V64_PALETTE_KEYS}
+        try:
+            saved = json.loads(row["pos42_settings"] or "{}")
+            if not isinstance(saved, dict):
+                saved = {}
+        except Exception:
+            saved = {}
+        try:
+            version = int(saved.get("brand_palette_version") or 0) + 1
+        except Exception:
+            version = 1
+        saved["brand_palette"] = pal
+        saved["brand_palette_version"] = version
+        # atomic: palette + version + legacy brand_color in one UPDATE
+        conn.execute(
+            "UPDATE businesses SET pos42_settings=?,brand_color=? WHERE id=?",
+            (json.dumps(saved), pal["primary"], bid))
+        conn.commit()
+        result = {"brand_palette": _v64_read(conn, bid),
+                  "can_edit": True, "business_id": bid}
+    try:
+        publish("pos_updated", bid,
+                {"business_id": bid, "action": "brand_palette",
+                 "brand_palette_version": result["brand_palette"]["version"]})
+    except Exception:
+        pass
+    return 200, {"ok": True, "result": result}
+
+_v64_orig_pos_action = pos_action
+def pos_action(bid, actor, data):
+    if str((data or {}).get("action") or "") in _V64_BRAND_ACTIONS:
+        return _v64_brand_action(bid, actor, data)
+    return _v64_orig_pos_action(bid, actor, data)
+
+_v64_orig_admin_action = pos_admin_action
+def pos_admin_action(data):
+    data = data or {}
+    if str(data.get("action") or "") in _V64_BRAND_ACTIONS:
+        return _v64_brand_action(data.get("business_id"),
+                                 {"type": "admin", "name": "admin"}, data)
+    return _v64_orig_admin_action(data)
+
+V64_OVERLAY = r"""
+<style>
+/* v64: price color + one editor, no ghost preview */
+#sw60BrandPreview{display:none!important}
+html[data-brand="1"] .price,html[data-brand="1"] [class*="price"],
+html[data-brand="1"] .sw-pos-item .pr,html[data-brand="1"] .sw-pos-item b,
+html[data-brand="1"] .money,html[data-brand="1"] .sw-pos-total b,
+html[data-brand="1"] .sw60-opt b{
+  color:var(--brand-price-safe,var(--price))!important}
+</style>
+<script>
+/* ===== ServeWisely v64: single palette authority + Prices color ===== */
+(function(){
+"use strict";
+var IS_ADMIN=/\/admin/.test(location.pathname);
+function $(id){return document.getElementById(id);}
+var stats={transitions:0,ignoredStale:0,ignoredSame:0,duplicatesRemoved:0};
+window.__sw64stats=stats;
+function rgb(hex){var m=/^#([0-9a-f]{6})$/i.exec(hex||'');if(!m)return null;
+  var n=parseInt(m[1],16);return[(n>>16)&255,(n>>8)&255,n&255];}
+function hex(r,g,b){function c(v){return Math.max(0,Math.min(255,
+  Math.round(v))).toString(16).padStart(2,'0');}return '#'+c(r)+c(g)+c(b);}
+function lum(h){var c=rgb(h)||[0,0,0];function f(v){v/=255;
+  return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4);}
+  return .2126*f(c[0])+.7152*f(c[1])+.0722*f(c[2]);}
+function contrast(a,b){var x=lum(a),y=lum(b);
+  return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);}
+function hsl(h){var c=(rgb(h)||[20,211,162]).map(function(v){return v/255;});
+  var mx=Math.max.apply(null,c),mn=Math.min.apply(null,c),l=(mx+mn)/2,
+  d=mx-mn,s=d===0?0:(l>.5?d/(2-mx-mn):d/(mx+mn)),hh=0;
+  if(d){if(mx===c[0])hh=((c[1]-c[2])/d+(c[1]<c[2]?6:0));
+    else if(mx===c[1])hh=(c[2]-c[0])/d+2;else hh=(c[0]-c[1])/d+4;hh/=6;}
+  return[hh,s,l];}
+function fromHsl(h,s,l){function f(p,q,t){if(t<0)t+=1;if(t>1)t-=1;
+    if(t<1/6)return p+(q-p)*6*t;if(t<1/2)return q;
+    if(t<2/3)return p+(q-p)*(2/3-t)*6;return p;}
+  if(s===0)return hex(l*255,l*255,l*255);
+  var q=l<.5?l*(1+s):l+s-l*s,p=2*l-q;
+  return hex(f(p,q,h+1/3)*255,f(p,q,h)*255,f(p,q,h-1/3)*255);}
+function onColor(bg){return contrast(bg,'#ffffff')>=contrast(bg,'#0b1424')
+  ?'#ffffff':'#0b1424';}
+function fit(color,bg){if(!rgb(color))color='#14d3a2';
+  if(contrast(color,bg)>=4.5)return color.toLowerCase();
+  var x=hsl(color),s=Math.max(.45,Math.min(.95,x[1]>.08?x[1]:.65)),
+  darken=lum(bg)>.18;
+  for(var i=1;i<=40;i++){var nl=darken?x[2]-i*.02:x[2]+i*.02;
+    if(nl<.04||nl>.96)break;var cand=fromHsl(x[0],s,nl);
+    if(contrast(cand,bg)>=4.5)return cand;}
+  return fromHsl(x[0],s,darken?.18:.82);}
+var DEFAULT={primary:'#14d3a2',accent:'#38bdf8',sidebar:'#0b1424',
+  background:'#0a1120',button:'#14d3a2',text:'#e8eefc',price:'#14d3a2'};
+var PRESET_PRICE=['#14d3a2','#c084fc','#fb923c','#38bdf8','#fb7185','#4ade80'];
+function sanitize(pal){pal=pal||{};
+  function pick(k,d){return rgb(pal[k])?pal[k].toLowerCase():d;}
+  var primary=pick('primary',DEFAULT.primary),
+  accent=pick('accent',primary),button=pick('button',primary),
+  price=pick('price',primary),side=pick('sidebar',primary),btn=button;
+  if(contrast(btn,onColor(btn))<4.5)btn=fit(btn,onColor(btn));
+  var sh=hsl(side),usePrimary=sh[1]<.08;
+  return{primary:primary,accent:accent,button:btn,price:price,
+    sidebar:fromHsl(usePrimary?hsl(primary)[0]:sh[0],
+      Math.min(.55,Math.max(.25,usePrimary?hsl(primary)[1]:sh[1])),.10),
+    background:'#0b1220',text:'#f2f6ff',on_button:onColor(btn),
+    version:parseInt(pal.version||0,10)||0,
+    primary_on_light:fit(primary,'#ffffff'),
+    primary_on_dark:fit(primary,'#111c30'),
+    accent_on_light:fit(accent,'#ffffff'),
+    accent_on_dark:fit(accent,'#111c30'),
+    price_on_light:fit(price,'#ffffff'),
+    price_on_dark:fit(price,'#111c30'),
+    active_tint:fromHsl(hsl(primary)[0],
+      Math.min(.85,Math.max(.4,hsl(primary)[1])),.92),
+    primary_on_tint:fit(primary,fromHsl(hsl(primary)[0],
+      Math.min(.85,Math.max(.4,hsl(primary)[1])),.92))};}
+var current=null,currentSig='';
+function sigOf(s,theme){return [s.primary,s.accent,s.button,s.price,
+  s.sidebar,theme].join('|');}
+function styleEl(){var el=$('sw64BrandStyle');
+  if(!el){el=document.createElement('style');el.id='sw64BrandStyle';
+    document.head.appendChild(el);}return el;}
+function renderStyle(s){
+  var theme=document.documentElement.dataset.theme==='light'?'light':'dark';
+  var primarySafe=theme==='light'?s.primary_on_light:s.primary_on_dark;
+  var accentSafe=theme==='light'?s.accent_on_light:s.accent_on_dark;
+  var priceSafe=theme==='light'?s.price_on_light:s.price_on_dark;
+  /* one !important stylesheet: legacy inline vars cannot flip colors */
+  styleEl().textContent=
+   'html[data-brand="1"]{--brand-primary:'+s.primary+'!important;'+
+   '--brand-accent:'+s.accent+'!important;--brand-button:'+s.button+'!important;'+
+   '--brand-on-button:'+s.on_button+'!important;'+
+   '--brand-sidebar:'+s.sidebar+'!important;'+
+   '--brand-price:'+s.price+'!important;'+
+   '--brand-primary-safe:'+primarySafe+'!important;'+
+   '--brand-accent-safe:'+accentSafe+'!important;'+
+   '--brand-button-safe:'+s.button+'!important;'+
+   '--brand-on-button-safe:'+s.on_button+'!important;'+
+   '--brand-sidebar-safe:'+s.sidebar+'!important;'+
+   '--brand-price-safe:'+priceSafe+'!important;'+
+   '--brand-active-tint:'+s.active_tint+'!important;'+
+   '--brand-primary-on-tint:'+s.primary_on_tint+'!important;'+
+   '--teal:'+primarySafe+'!important;--accent:'+accentSafe+'!important;'+
+   '--price:'+priceSafe+'!important}';
+  document.documentElement.dataset.brand='1';
+  document.documentElement.dataset.brandVersion=String(s.version||0);
+}
+function apply(pal,source){
+  if(!pal||typeof pal!=='object')return false;
+  var s=sanitize(pal);
+  if(current&&s.version<current.version){stats.ignoredStale++;return false;}
+  var theme=document.documentElement.dataset.theme==='light'?'light':'dark';
+  var sig=sigOf(s,theme)+'|'+s.version;
+  if(sig===currentSig){stats.ignoredSame++;return false;}
+  var isThemeOnly=current&&s.version===current.version&&
+    sigOf(s,'x')===sigOf(current,'x');
+  current=s;currentSig=sig;
+  if(!IS_ADMIN)renderStyle(s); /* admin keeps own look; editor preview only */
+  if(!isThemeOnly)stats.transitions++;
+  window.__sw64palette=s;
+  return true;
+}
+function setEditorInputs(pal){
+  if(!pal)return;
+  ['primary','accent','sidebar','background','button','text','price']
+  .forEach(function(k){var el=$('sw63Pal_'+k);
+    if(el&&pal[k]&&el.value!==pal[k])el.value=pal[k];});
+  var bc=$('f_brand_color');
+  if(bc&&pal.primary&&bc.value!==pal.primary)bc.value=pal.primary;
+}
+function dedupeEditors(){
+  var eds=document.querySelectorAll('#sw60BrandEditor');
+  eds.forEach(function(ed,i){if(i>0){ed.remove();stats.duplicatesRemoved++;}});
+  document.querySelectorAll('#sw60BrandPreview').forEach(function(p){
+    p.remove();stats.duplicatesRemoved++;});
+  var pvs=document.querySelectorAll('#sw63BrandPreview');
+  pvs.forEach(function(p,i){if(i>0){p.remove();stats.duplicatesRemoved++;}});
+}
+function ensurePriceInput(){
+  var grid=document.querySelector('#sw60BrandEditor .sw63-brand-grid');
+  if(!grid||$('sw63Pal_price'))return;
+  var div=document.createElement('div');
+  div.innerHTML='<label>Prices</label><input type="color" id="sw63Pal_price" '+
+    'value="'+((current&&current.price)||DEFAULT.price)+'">';
+  grid.appendChild(div);
+  var inp=div.querySelector('input');
+  inp.addEventListener('input',function(){previewPrice();});
+  if(current)setEditorInputs(current);
+}
+function previewPrice(){
+  var pv=$('sw63BrandPreview');if(!pv)return;
+  var inp=$('sw63Pal_price');
+  var price=inp?inp.value:((current&&current.price)||DEFAULT.price);
+  pv.querySelectorAll('b').forEach(function(b){
+    if(/AED 8\.00/.test(b.textContent)){
+      var darkCard=b.closest('.sw62-pv');
+      var isLight=darkCard&&/Light portal/.test(darkCard.textContent);
+      b.style.color=fit(price,isLight?'#ffffff':'#111c30');}});
+  var note=$('sw64PriceNote');
+  if(!note){note=document.createElement('p');note.id='sw64PriceNote';
+    note.className='sw63-note';pv.after(note);}
+  var txt='Prices color '+price+' · on dark '+
+    contrast('#111c30',fit(price,'#111c30')).toFixed(2)+
+    ':1 · on light '+contrast('#ffffff',fit(price,'#ffffff')).toFixed(2)+
+    ':1 (auto-fitted for clear reading)';
+  if(note.textContent!==txt)note.textContent=txt;
+}
+var queued=false;
+function tick(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{dedupeEditors();ensurePriceInput();previewPrice();
+      if(current&&!IS_ADMIN)renderStyle(current);
+      var b=$('swVersionBadge');
+      if(b&&b.textContent!=='ServeWisely v64 · Brand Authority'){
+        var d=Object.getOwnPropertyDescriptor(Node.prototype,'textContent');
+        if(d&&d.set)d.set.call(b,'ServeWisely v64 · Brand Authority');}
+    }catch(_){}});}
+/* fetch authority: inject Prices on save; apply server palette once;
+   stale pos/state palettes lose to the version stamp */
+var origFetch=window.fetch.bind(window);
+window.fetch=async function(input,opts){
+  opts=opts||{};
+  var url=typeof input==='string'?input:(input&&input.url)||'';
+  var body=null;
+  if(opts.body&&typeof opts.body==='string'){
+    try{body=JSON.parse(opts.body);}catch(_){}}
+  if(body&&body.action==='brand_palette_save'){
+    body.palette=body.palette||{};
+    var inp=$('sw63Pal_price');
+    if(inp)body.palette.price=inp.value;
+    else if(!body.palette.price)body.palette.price=body.palette.primary;
+    opts=Object.assign({},opts,{body:JSON.stringify(body)});
+  }
+  var res=await origFetch(input,opts);
+  try{
+    if(res.ok&&(/\/pos\/state/.test(url)||
+        (body&&/^brand_palette_/.test(body.action||'')))){
+      res.clone().json().then(function(j){
+        var pal=(j&&j.brand_palette)||
+          (j&&j.result&&j.result.brand_palette)||
+          (j&&j.state&&j.state.brand_palette);
+        if(pal){if(apply(pal,'fetch'))setEditorInputs(pal);tick();}
+      }).catch(function(){});
+    }
+  }catch(_){}
+  return res;
+};
+/* one BroadcastChannel update, version-checked */
+try{var bc=new BroadcastChannel('sw-brand');
+  bc.onmessage=function(ev){
+    if(ev.data&&ev.data.type==='brand_palette'&&ev.data.palette){
+      if(apply(ev.data.palette,'broadcast'))
+        setEditorInputs(ev.data.palette);tick();}};
+}catch(_){}
+/* presets include Prices; wrap once */
+function wrapPresets(){
+  if(!window.__sw63||window.__sw63.__sw64)return;
+  var orig=__sw63.preset;
+  __sw63.preset=function(i){orig(i);
+    var inp=$('sw63Pal_price');
+    if(inp&&PRESET_PRICE[i])inp.value=PRESET_PRICE[i];
+    previewPrice();};
+  window.__sw63.__sw64=true;
+}
+try{new MutationObserver(function(){wrapPresets();tick();})
+  .observe(document.body,{childList:true,subtree:true});}catch(_){}
+try{new MutationObserver(function(){if(current)apply(current,'theme');})
+  .observe(document.documentElement,
+    {attributes:true,attributeFilter:['data-theme']});}catch(_){}
+wrapPresets();tick();
+window.__sw64={version:'64.0',apply:apply,sanitize:sanitize,
+  contrast:contrast,fit:fit,stats:stats,previewPrice:previewPrice,
+  current:function(){return current;}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V64_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V64_OVERLAY + "</body>"
+
+
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -31122,7 +31534,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V63_OVERLAY + "</body>"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "63.0"
+APP_VERSION = "64.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
