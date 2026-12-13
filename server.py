@@ -18609,18 +18609,35 @@ function cartHtml(){
   var lines=(CART.items||[]).map(function(l,idx){
     var item=(S.items||[]).filter(function(i){return i.id===l.item_id;})[0];
     var name=item?item.name:l.name;
+    var nameAr=(item&&item.name_ar)||l.name_ar||'';
     var unit=item?item.price_fils:(l.unit_price_fils||0);
     var mods=(l.modifiers||[]).reduce(function(a,m){return a+(m.price_fils||0);},0);
-    return '<div class="sw-pos-line"><div class="grow"><b>'+E(name)+'</b>'+
-      (l.modifiers&&l.modifiers.length?'<div><small style="color:var(--muted)">+ '+
-        l.modifiers.map(function(m){return E(m.name);}).join(', ')+'</small></div>':'')+
-      (l.notes?'<div><small>📝 '+E(l.notes)+'</small></div>':'')+
-      '<div><small>'+money(unit+mods)+' each</small> '+
-      '<button class="btn ghost sm" onclick="__swPos.lineNote('+idx+')">Note</button> '+
-      '<button class="btn ghost sm" onclick="__swPos.lineMods('+idx+')">Add-ons</button></div></div>'+
-      '<div class="sw-pos-qty"><button onclick="__swPos.qty('+idx+',-1)">−</button><b>'+l.qty+
-      '</b><button onclick="__swPos.qty('+idx+',1)">+</button></div>'+
-      '<b>'+money(Math.round((unit+mods)*l.qty))+'</b></div>';
+    var groups={};
+    (l.modifiers||[]).forEach(function(m){
+      var g=m.group_name||'Add-ons';(groups[g]=groups[g]||[]).push(m);});
+    var modHtml=Object.keys(groups).map(function(g){
+      var label=/variant/i.test(g)?'Variant':/spice/i.test(g)?'Spice':
+        /extra|add/i.test(g)?'Add-ons':g;
+      return '<div class="sw67-modrow"><span class="sw67-modlabel">'+E(label)+'</span>'+
+        '<span class="sw67-chips">'+groups[g].map(function(m){
+          return '<span class="sw67-chip">'+E(m.name)+
+            (m.name_ar?' <span dir="rtl" lang="ar">'+E(m.name_ar)+'</span>':'')+
+            (m.price_fils?' <b>+'+money(m.price_fils)+'</b>':'')+'</span>';
+        }).join('')+'</span></div>';
+    }).join('');
+    return '<div class="sw-pos-line sw67-line" data-cart-line="'+idx+'">'+
+      '<div class="grow sw67-line-main">'+
+      '<div class="sw67-line-name"><b>'+E(name)+'</b>'+
+      (nameAr?'<span class="sw67-line-ar" dir="rtl" lang="ar">'+E(nameAr)+'</span>':'')+'</div>'+
+      modHtml+
+      (l.notes?'<div class="sw67-note">📝 '+E(l.notes)+'</div>':'')+
+      '<div class="sw67-line-meta"><span class="sw67-unit">'+money(unit+mods)+' each</span>'+
+      '<button type="button" class="btn ghost sm" onclick="__swPos.lineNote('+idx+')">📝 Note</button>'+
+      '<button type="button" class="btn ghost sm" onclick="__swPos.lineMods('+idx+')">➕ Add-ons</button></div></div>'+
+      '<div class="sw67-line-side"><div class="sw-pos-qty">'+
+      '<button type="button" aria-label="Decrease" onclick="__swPos.qty('+idx+',-1)">−</button><b>'+l.qty+
+      '</b><button type="button" aria-label="Increase" onclick="__swPos.qty('+idx+',1)">+</button></div>'+
+      '<b class="sw67-line-total">'+money(Math.round((unit+mods)*l.qty))+'</b></div></div>';
   }).join('')||'<div class="empty">No items yet — tap menu items.</div>';
   var types=(S.settings.order_types||[]).map(function(x){
     return '<option value="'+x+'"'+(CART.order_type===x?' selected':'')+'>'+
@@ -18687,7 +18704,7 @@ function cartHtml(){
   return '<h3 class="sw47-cart-title">'+(CART.id?('Order #'+CART.order_no+(CART.token_code?' · '+E(CART.token_code):'')):'🆕 New order')+
     (CART.id?kitchenTag({id:CART.id,kitchen_status:CART.kitchen_status||CART.status}):'')+'</h3>'+
     '<div class="sw45-chips" id="sw45Chips">'+chips+'</div>'+toolbar+panels+
-    lines+
+    '<div id="swCartLines">'+lines+'</div><div id="swCartTotals">'+
     '<div class="sw-pos-total"><span>Subtotal</span><b>'+money(t.subtotal)+'</b></div>'+
     '<div class="sw-pos-total"><span>Discount</span><span>−'+money(t.discount)+
     ' <button class="btn ghost sm" onclick="__swPos.discount()">Set</button></span></div>'+
@@ -18715,7 +18732,27 @@ function cartHtml(){
       '<button class="btn ghost sm" onclick="__swPos.splitItems()">Split items</button>'+
       '<button class="btn ghost sm" onclick="__swPos.waReceipt()">WhatsApp receipt</button>'+
       (can('pos.refund')?'<button class="btn ghost sm" onclick="__swPos.voidRefund()">Void / Refund</button>':'')+
-      '</div></details>':'');
+      '</div></details>':'')+'</div>';
+}
+function patchCartOnly(){
+  /* v67: add/qty/note/modifier changes patch ONLY cart lines+totals.
+     Menu, search, scroll, panels and the rest of POS are untouched. */
+  var cart=document.getElementById('swPosCart');
+  var linesEl=document.getElementById('swCartLines');
+  var totalsEl=document.getElementById('swCartTotals');
+  if(!cart||!linesEl||!totalsEl||TAB!=='orders')return false;
+  var bodyEl=cart.querySelector('.sw50-cart-body');
+  var scroll=bodyEl?bodyEl.scrollTop:0;
+  var tmp=document.createElement('div');tmp.innerHTML=cartHtml();
+  var nl=tmp.querySelector('#swCartLines'),nt=tmp.querySelector('#swCartTotals');
+  if(!nl||!nt)return false;
+  if(linesEl.innerHTML!==nl.innerHTML)linesEl.innerHTML=nl.innerHTML;
+  if(totalsEl.innerHTML!==nt.innerHTML)totalsEl.innerHTML=nt.innerHTML;
+  BODY_SIG='';BODY_CACHE={};BODY_NODES={};
+  if(bodyEl&&scroll)bodyEl.scrollTop=scroll;
+  if(window.__sw66&&__sw66.restructureCartNow)__sw66.restructureCartNow();
+  if(window.__sw66&&__sw66.animateCart)__sw66.animateCart();
+  return true;
 }
 function viewMenu(){
   var budget=MENU_LIMIT; /* v44 total render budget across categories */
@@ -18854,13 +18891,32 @@ function arHtml(st,text){return (st.show_arabic&&text)?
 function arInline(st,text){return (st.show_arabic&&text)?
   ' <span class="ar" dir="rtl" lang="ar">'+E(text)+'</span>':'';}
 function qtyFmt(q){return Number(q||0).toFixed(2);}
+function modGroups67(i){
+  var groups={},order=[];
+  (i.modifiers||[]).forEach(function(m){
+    var g=m.group_name||'Add-ons';
+    if(!groups[g]){groups[g]=[];order.push(g);}
+    groups[g].push(m);});
+  order.sort(function(a,b){
+    var rank=function(g){return /variant/i.test(g)?0:/spice/i.test(g)?1:2;};
+    return rank(a)-rank(b);});
+  return order.map(function(g){return {group:g,mods:groups[g]};});
+}
+function modLabel67(g){return /variant/i.test(g)?'Variant':
+  /spice/i.test(g)?'Spice':/extra|add/i.test(g)?'Add-ons':g;}
 function itemRowsKot(o,st){
   return (o.items||[]).map(function(i){
-    var mods=(i.modifiers||[]).map(function(m){
-      return '<div class="mod">1 x '+E(m.name)+arInline(st,m.name_ar)+'</div>';}).join('');
-    return '<tr><td><div>'+E(i.name)+'</div>'+arHtml(st,i.name_ar)+mods+
-      (i.notes?'<div class="mod">📝 '+E(i.notes)+'</div>':'')+
-      '</td><td class="r b">'+Number(i.qty||0)+'</td></tr>';}).join('');
+    var mods=modGroups67(i).map(function(gr){
+      return gr.mods.map(function(m){
+        return '<div class="mod sw67-mod"><span class="sw67-mod-tag">'+
+          E(modLabel67(gr.group))+'</span> '+E(m.name)+
+          arInline(st,m.name_ar)+' <b>× '+Number(i.qty||0)+'</b></div>';
+      }).join('');
+    }).join('');
+    return '<tr class="sw67-item-row"><td><div class="sw67-item-name">'+
+      E(i.name)+'</div>'+arHtml(st,i.name_ar)+mods+
+      (i.notes?'<div class="mod sw67-note-print">📝 NOTE: '+E(i.notes)+'</div>':'')+
+      '</td><td class="r b sw67-qty">'+Number(i.qty||0)+'</td></tr>';}).join('');
 }
 function kotHtml(o,st,duplicate){
   var totalQty=(o.items||[]).reduce(function(a,i){return a+Number(i.qty||0);},0);
@@ -18885,13 +18941,22 @@ function billHtml(o,st,duplicate){
   function amt(f){return cur+' '+(Number(f||0)/100).toFixed(2);}
   function rate(f){return String(Math.round(Number(f||0)/100*100)/100).replace(/\.00$/,'');}
   var rows=(o.items||[]).map(function(i){
-    var mods=(i.modifiers||[]).map(function(m){
-      return '<div class="mod">1 x '+E(m.name)+
-        (st.show_arabic&&m.name_ar?' ('+E(m.name_ar)+')':'')+'</div>';}).join('');
-    return '<tr><td><div>'+E(i.name)+'</div>'+arHtml(st,i.name_ar)+mods+
-      (i.notes?'<div class="mod">('+E(i.notes)+')</div>':'')+
-      '</td><td class="r">'+Number(i.qty||0)+'</td><td class="r">'+
-      rate(i.unit_price_fils)+'</td><td class="r">'+rate(i.line_total_fils)+'</td></tr>';}).join('');
+    var mods=modGroups67(i).map(function(gr){
+      return gr.mods.map(function(m){
+        var mp=Number(m.price_fils||0);
+        return '<div class="mod sw67-mod"><span class="sw67-mod-tag">'+
+          E(modLabel67(gr.group))+'</span> '+E(m.name)+
+          (st.show_arabic&&m.name_ar?' ('+E(m.name_ar)+')':'')+
+          (mp?' <b>+'+rate(mp)+' × '+Number(i.qty||0)+' = '+
+            rate(mp*Number(i.qty||0))+'</b>':' <b>Free</b>')+'</div>';
+      }).join('');
+    }).join('');
+    return '<tr class="sw67-item-row"><td><div class="sw67-item-name">'+
+      E(i.name)+'</div>'+arHtml(st,i.name_ar)+mods+
+      (i.notes?'<div class="mod sw67-note-print">📝 '+E(i.notes)+'</div>':'')+
+      '</td><td class="r sw67-qty">'+Number(i.qty||0)+'</td><td class="r">'+
+      rate(i.unit_price_fils)+'</td><td class="r"><b>'+
+      rate(i.line_total_fils)+'</b></td></tr>';}).join('');
   var totalQty=(o.items||[]).reduce(function(a,i){return a+Number(i.qty||0);},0);
   var withoutTax=Math.max(0,(o.total_fils||0)-(o.tax_fils||0)-(o.service_fils||0));
   var pays=(o.payments||[]).filter(function(p){return p.kind==='payment';});
@@ -18963,7 +19028,7 @@ function thermalCss(st){
     '.sw-thermal table{width:100%;border-collapse:collapse}'+
     '.sw-thermal th,.sw-thermal td{vertical-align:top;padding:.6mm 0;text-align:left}'+
     '.sw-thermal .r{text-align:right}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate}'+
-    '.sw-thermal .mod{font-size:.92em;padding-left:3mm}'+
+    '.sw-thermal .mod{font-size:.94em;padding-left:3mm;line-height:1.5}'+'.sw-thermal .sw67-item-name{font-weight:900;font-size:1.08em;line-height:1.35}'+'.sw-thermal .sw67-item-row td{padding:1.4mm 0;border-bottom:1px dashed #999}'+'.sw-thermal .sw67-mod-tag{font-weight:900;text-transform:uppercase;font-size:.78em;letter-spacing:.04em}'+'.sw-thermal .sw67-note-print{font-weight:900;border:1.5px solid #111;padding:1mm 1.5mm;margin-top:1mm}'+'.sw-thermal .sw67-qty{font-size:1.15em;font-weight:900}'+
     '.sw-thermal .tot td{padding:1mm 0}.sw-thermal .grand{font-size:19px;font-weight:900}'+
     '.sw-thermal .dup{border:2px solid #111;text-align:center;font-weight:900;'+
     'padding:1mm;margin:2mm 0;letter-spacing:.12em}'+
@@ -19045,7 +19110,7 @@ window.__swPos={
       REP={from:d,to:d,totals:{}};loadReports(d,d);}render();},
   _getTab:function(){return TAB;},
   _setTab:function(t){TAB=t;},
-  _render:render,_state:function(){return S;},_cart:function(){return CART;},_setCart:function(c){CART=c;},
+  _render:render,_patchCart:patchCartOnly,_state:function(){return S;},_cart:function(){return CART;},_setCart:function(c){CART=c;},
   _setState:function(st){S=st;LOAD_AT=Date.now();STATE_VER++;BODY_CACHE={};},
   moreMenu:function(){MENU_LIMIT+=60;BODY_SIG='';render();},
   moreHistory:function(){HIST_LIMIT+=50;BODY_SIG='';render();},
@@ -19184,7 +19249,7 @@ window.__swPos={
     a.download='pos-order-history.csv';a.click();
     setTimeout(function(){URL.revokeObjectURL(a.href);},500);
   },
-  cartFee:function(v){if(CART){CART.delivery_fee=parseFloat(v)||0;render();}},
+  cartFee:function(v){if(CART){CART.delivery_fee=parseFloat(v)||0;if(!patchCartOnly())render();}},
   lookupCustomer:async function(){
     var q=val('posPhone')||val('posGuest');if(!q)return;
     try{var r=await act({action:'customer_lookup',q:q},true);
@@ -19226,17 +19291,19 @@ window.__swPos={
       (l.modifiers||[]).map(function(m){return m.name;}).join('|')===sig;})[0];
     if(line)line.qty+=1;
     else CART.items.push({item_id:id,name:item.name,name_ar:item.name_ar||'',qty:1,modifiers:defMods,notes:''});
+    if(TAB==='orders'&&patchCartOnly())return;
     TAB='orders';render();
   },
   qty:function(idx,d){var l=CART.items[idx];if(!l)return;
     l.qty=Math.max(0,(l.qty||1)+d);
-    if(l.qty===0)CART.items.splice(idx,1);render();},
+    if(l.qty===0)CART.items.splice(idx,1);
+    if(!patchCartOnly())render();},
   cartField:function(k,v){if(CART)CART[k]=k==='guest_count'?parseInt(v,10)||0:v;},
   cartTable:function(v){if(!CART)return;CART.table_id=v?parseInt(v,10):null;
     var t=(S.tables||[]).filter(function(x){return x.id===CART.table_id;})[0];
     CART.table_name=t?t.name:'';if(t)CART.order_type='dine_in';render();},
   lineNote:async function(idx){var n=await __swPrompt('Item note (e.g. less spicy, no onion):',
-      CART.items[idx].notes||'');if(n!==null){CART.items[idx].notes=n;render();}},
+      CART.items[idx].notes||'');if(n!==null){CART.items[idx].notes=n;if(!patchCartOnly())render();}},
   lineMods:function(idx){
     var l=CART.items[idx];
     var mods=(S.modifiers||[]).filter(function(m){return !m.item_id||m.item_id===l.item_id;});
@@ -19260,7 +19327,7 @@ window.__swPos={
       var m=(S.modifiers||[]).filter(function(x){return String(x.id)===cb.dataset.mod;})[0];
       if(m)chosen.push({name:m.name,name_ar:m.name_ar||'',price_fils:m.price_fils,group_name:m.group_name});
     });
-    CART.items[idx].modifiers=chosen;closeModal();render();
+    CART.items[idx].modifiers=chosen;closeModal();if(!patchCartOnly())render();
   },
   discount:function(){
     modal('<h3>Discount</h3><div class="sw-pos-form"><label>Discount %</label>'+
@@ -19272,7 +19339,7 @@ window.__swPos={
   },
   saveDiscount:function(){CART.discount_pct=num('discPct');
     CART.discount_fils=CART.discount_pct?0:Math.round(num('discAmt')*100);
-    closeModal();render();},
+    closeModal();if(!patchCartOnly())render();},
   saveOrder:async function(opts){
     if(!CART||!CART.items.length){toast('Add at least one item',true);return;}
     var btn=document.getElementById('sw45SaveBtn');
@@ -23587,9 +23654,27 @@ function renderKds(){
     '<button class="btn ghost sm" onclick="document.documentElement.requestFullscreen&&document.documentElement.requestFullscreen()">⛶ Full screen</button></div>'+
     '<div class="sw42-kds">'+(list.map(function(o){
       var items=(o.items||[]).filter(function(i){return STATION==='all'||i.station===STATION;})
-        .map(function(i){return '<div class="sw-pos-total"><span><b>'+i.qty+' ×</b> '+E(i.name)+
-          ((i.modifiers||[]).length?' <small>'+E(i.modifiers.map(function(m){return m.name;}).join(', '))+'</small>':'')+
-          (i.notes?' <small>📝 '+E(i.notes)+'</small>':'')+'</span><span>'+E(i.station||'')+'</span></div>';}).join('');
+        .map(function(i){
+          var groups={};
+          (i.modifiers||[]).forEach(function(m){
+            var g=m.group_name||'Add-ons';(groups[g]=groups[g]||[]).push(m);});
+          var mods=Object.keys(groups).sort(function(a,b){
+            var rank=function(g){return /variant/i.test(g)?0:/spice/i.test(g)?1:2;};
+            return rank(a)-rank(b);}).map(function(g){
+            var label=/variant/i.test(g)?'Variant':/spice/i.test(g)?'Spice':'Add-ons';
+            return '<div class="sw67-kds-mod"><span class="sw67-modlabel">'+label+'</span>'+
+              groups[g].map(function(m){
+                return '<span class="sw67-chip">'+E(m.name)+
+                  (m.name_ar?' <span dir="rtl" lang="ar">'+E(m.name_ar)+'</span>':'')+
+                  (m.price_fils?' <b>+'+money(m.price_fils)+'</b>':'')+'</span>';
+              }).join('')+'</div>';
+          }).join('');
+          return '<div class="sw67-kds-item"><div class="sw67-kds-head">'+
+            '<b class="sw67-kds-qty">'+i.qty+' ×</b><b class="sw67-kds-name">'+E(i.name)+'</b>'+
+            (i.name_ar?'<span dir="rtl" lang="ar">'+E(i.name_ar)+'</span>':'')+
+            '<span class="sw67-kds-station">'+E(i.station||'')+'</span></div>'+
+            mods+(i.notes?'<div class="sw67-note">📝 NOTE: '+E(i.notes)+'</div>':'')+
+            '</div>';}).join('');
       return '<div class="card '+(o.kitchen_status==='ready'?'ready':'')+'"><h3>'+E(o.token_code||o.order_label)+
         ' · '+E(o.order_type.replace('_',' '))+'</h3><p style="color:var(--muted)">⏱ '+(o.age_minutes||0)+' min · '+
         '<span class="sw47-tag sw47-'+E(o.kitchen_status||'new')+'" data-kitchen-pill="'+o.id+'" '+
@@ -28552,8 +28637,23 @@ function completedHtml(){
     'for this business day yet. Mark an order done and it will appear here. ✅</div>';
   return '<div class="sw42-kds">'+list.map(function(o){
     var items=(o.items||[]).map(function(i){
-      return '<div class="sw-pos-total"><span><b>'+i.qty+' ×</b> '+
-        E(i.name)+'</span></div>';}).join('');
+      var groups={};
+      (i.modifiers||[]).forEach(function(m){
+        var g=m.group_name||'Add-ons';(groups[g]=groups[g]||[]).push(m);});
+      var mods=Object.keys(groups).map(function(g){
+        var label=/variant/i.test(g)?'Variant':/spice/i.test(g)?'Spice':'Add-ons';
+        return '<div class="sw67-kds-mod"><span class="sw67-modlabel">'+label+'</span>'+
+          groups[g].map(function(m){
+            return '<span class="sw67-chip">'+E(m.name)+
+              (m.name_ar?' <span dir="rtl" lang="ar">'+E(m.name_ar)+'</span>':'')+
+              '</span>';}).join('')+'</div>';}).join('');
+      return '<div class="sw67-kds-item"><div class="sw67-kds-head">'+
+        '<b class="sw67-kds-qty">'+i.qty+' ×</b><b class="sw67-kds-name">'+
+        E(i.name)+'</b>'+
+        (i.name_ar?'<span dir="rtl" lang="ar">'+E(i.name_ar)+'</span>':'')+
+        '</div>'+mods+
+        (i.notes?'<div class="sw67-note">📝 NOTE: '+E(i.notes)+'</div>':'')+
+        '</div>';}).join('');
     var when=o.kds_completed_at?String(o.kds_completed_at).slice(11,16)+' UTC':'';
     return '<div class="card sw55-done-card"><h3>✅ '+E(o.token_code||o.order_label)+
       ' · '+E(String(o.order_type||'').replace('_',' '))+'</h3>'+
@@ -31985,6 +32085,380 @@ window.__sw66={version:'66.0',stats:stats,reduced:reduced,
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V66_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V66_OVERLAY + "</body>"
 
+
+# ------------------------------------------------------------ v67 cart + brand
+# Videos: adding an item refreshed the whole POS screen; cart name/note/
+# addons cramped despite the wide right column; addons/variants unreadable
+# on KOT/KDS/bill; portal brand colors not applying reliably + editor
+# overflow. Root causes: core addItem/qty/note/mods called full render()
+# (body node swap) and the v60 modifier popup did the same; cart line was a
+# 4-column grid squeezing name+addons into the first cell; KOT/bill/KDS
+# printed modifiers as one comma line with no grouping/prices; brand
+# version guard ignored every palette after a Render DB reset (server
+# version restarts at 1, browser cache held a higher version), so saves
+# never applied. v67: cart-only patch (lines+totals), wide grouped cart
+# lines, grouped modifier design on KOT/KDS/bill, brand epoch fix with
+# verified apply + responsive editor.
+APP_VERSION = "67.0"
+V67_OVERLAY = r"""
+<style>
+/* ===== v67: wide readable cart lines, grouped modifiers, brand editor ===== */
+@media(min-width:1280px){
+  .sw47-layout{grid-template-columns:minmax(0,1fr) 460px!important}
+  #swPosCart{width:460px!important;max-width:460px!important}}
+#swPosCart .sw67-line{display:grid!important;
+  grid-template-columns:minmax(0,1fr) auto!important;gap:10px!important;
+  align-items:start;padding:12px 10px!important}
+#swPosCart .sw67-line-main{min-width:0}
+#swPosCart .sw67-line-name{display:flex;flex-wrap:wrap;gap:4px 10px;
+  align-items:baseline}
+#swPosCart .sw67-line-name b{font-size:16px;line-height:1.35;
+  overflow-wrap:anywhere}
+#swPosCart .sw67-line-ar{color:var(--muted);font-size:14px}
+.sw67-modrow,.sw67-kds-mod{display:flex;flex-wrap:wrap;gap:6px;
+  align-items:center;margin-top:6px}
+.sw67-modlabel{font-size:10.5px;font-weight:900;letter-spacing:.06em;
+  text-transform:uppercase;color:var(--muted);min-width:58px}
+.sw67-chips{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.sw67-chip{display:inline-flex;flex-wrap:wrap;gap:4px;align-items:center;
+  border:1px solid var(--line);background:var(--surface2);
+  border-radius:999px;padding:3px 10px;font-size:13px;line-height:1.35;
+  overflow-wrap:anywhere}
+.sw67-chip b{color:var(--brand-price-safe,var(--price))}
+.sw67-note{margin-top:7px;font-style:italic;font-weight:700;
+  border-inline-start:3px solid var(--brand-primary,#14d3a2);
+  background:var(--surface2);border-radius:8px;padding:6px 10px;
+  overflow-wrap:anywhere}
+#swPosCart .sw67-line-meta{display:flex;flex-wrap:wrap;gap:6px;
+  align-items:center;margin-top:8px}
+#swPosCart .sw67-unit{color:var(--muted);font-size:13px;margin-inline-end:4px}
+#swPosCart .sw67-line-side{display:flex;flex-direction:column;gap:8px;
+  align-items:flex-end;min-width:104px}
+#swPosCart .sw67-line-total{font-size:16px;font-variant-numeric:tabular-nums;
+  color:var(--brand-price-safe,var(--price))}
+#swPosCart .sw50-remove{position:static!important;margin-top:2px}
+@media(max-width:640px){
+  #swPosCart .sw67-line{grid-template-columns:minmax(0,1fr)!important}
+  #swPosCart .sw67-line-side{flex-direction:row;justify-content:space-between;
+    align-items:center;width:100%}}
+/* KDS grouped items */
+.sw67-kds-item{border:1px solid var(--line);border-radius:12px;
+  padding:10px 12px;margin:8px 0;background:var(--surface2)}
+.sw67-kds-head{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:baseline}
+.sw67-kds-qty{font-size:18px}
+.sw67-kds-name{font-size:16px;overflow-wrap:anywhere}
+.sw67-kds-station{margin-inline-start:auto;color:var(--muted);font-size:12px;
+  font-weight:800;text-transform:uppercase}
+/* brand editor: never overflow its card, any width */
+#sw63BrandEditor,#sw63BrandEditor *{box-sizing:border-box;max-width:100%}
+#sw63BrandEditor{overflow-x:clip}
+.sw63-brand-grid{grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr))!important}
+.sw63-brand-grid>div,.sw63-brand-grid label{min-width:0;overflow-wrap:anywhere}
+.sw63-brand-grid input[type=color]{width:100%!important;min-width:0}
+.sw62-preview{grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr))!important}
+.sw62-pv{min-width:0;overflow-wrap:anywhere}
+.sw62-pv>div{flex-wrap:wrap}
+.sw62-pv button{max-width:100%;white-space:normal}
+#sw63BrandEditor .row,#sw63BrandEditor [class*=preset]{flex-wrap:wrap}
+#sw63BrandEditor button{max-width:100%;white-space:normal}
+</style>
+<script>
+/* ===== ServeWisely v67: cart-only adds + brand epoch/verified apply ===== */
+(function(){
+"use strict";
+var stats={cartOnlyRenders:0,brandForced:0,brandVerified:0,brandErrors:0};
+window.__sw67stats=stats;
+/* modifier popup add: its _render() becomes a cart-only patch */
+var cartOnlyUntil=0;
+document.addEventListener('click',function(e){
+  var b=e.target.closest&&e.target.closest('button');
+  if(b&&/addMod/.test(b.getAttribute('onclick')||''))
+    cartOnlyUntil=Date.now()+4000;
+},true);
+function wrapRender(){
+  if(!window.__swPos||__swPos._sw67wrapped)return;
+  var orig=__swPos._render;
+  __swPos._render=function(){
+    if(Date.now()<cartOnlyUntil&&__swPos._patchCart&&__swPos._patchCart()){
+      stats.cartOnlyRenders++;return;}
+    return orig.apply(this,arguments);
+  };
+  __swPos._sw67wrapped=1;
+}
+wrapRender();
+document.addEventListener('click',function(){wrapRender();},true);
+/* ---------- brand: epoch fix + verified apply ---------- */
+function $(id){return document.getElementById(id);}
+function rgb(h){var m=/^#([0-9a-f]{6})$/i.exec(h||'');if(!m)return null;
+  var n=parseInt(m[1],16);return[(n>>16)&255,(n>>8)&255,n&255];}
+function lum(h){var c=rgb(h)||[0,0,0];function f(v){v/=255;
+  return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4);}
+  return .2126*f(c[0])+.7152*f(c[1])+.0722*f(c[2]);}
+function contrast(a,b){var x=lum(a),y=lum(b);
+  return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);}
+function onColor(bg){return contrast(bg,'#ffffff')>=contrast(bg,'#0b1424')
+  ?'#ffffff':'#0b1424';}
+function fit(color,bg){
+  if(!rgb(color))return '#14d3a2';
+  if(contrast(color,bg)>=4.5)return color.toLowerCase();
+  var c=rgb(color),darken=lum(bg)>.18;
+  for(var i=1;i<=20;i++){var f=darken?1-i*.05:1+i*.12;
+    var cand='#'+c.map(function(v){return Math.max(0,Math.min(255,
+      Math.round(darken?v*f:v+(255-v)*(1-1/f)))).toString(16)
+      .padStart(2,'0');}).join('');
+    if(contrast(cand,bg)>=4.5)return cand;}
+  return darken?'#0b3d2e':'#d9fff2';}
+function forceApply(pal){
+  if(!pal||!rgb(pal.primary))return false;
+  var theme=document.documentElement.dataset.theme==='light'?'light':'dark';
+  var surface=theme==='light'?'#ffffff':'#111c30';
+  var primary=pal.primary.toLowerCase(),
+      accent=(rgb(pal.accent)?pal.accent:primary).toLowerCase(),
+      button=(rgb(pal.button)?pal.button:primary).toLowerCase(),
+      price=(rgb(pal.price)?pal.price:primary).toLowerCase(),
+      sidebar=(rgb(pal.sidebar)?pal.sidebar:'#0b1424').toLowerCase();
+  var el=$('sw64BrandStyle');
+  if(!el){el=document.createElement('style');el.id='sw64BrandStyle';
+    document.head.appendChild(el);}
+  el.textContent=
+   'html[data-brand="1"]{--brand-primary:'+primary+'!important;'+
+   '--brand-accent:'+accent+'!important;--brand-button:'+button+'!important;'+
+   '--brand-on-button:'+onColor(button)+'!important;'+
+   '--brand-sidebar:'+sidebar+'!important;--brand-price:'+price+'!important;'+
+   '--brand-primary-safe:'+fit(primary,surface)+'!important;'+
+   '--brand-accent-safe:'+fit(accent,surface)+'!important;'+
+   '--brand-price-safe:'+fit(price,surface)+'!important;'+
+   '--brand-button-safe:'+button+'!important;'+
+   '--brand-on-button-safe:'+onColor(button)+'!important;'+
+   '--brand-sidebar-safe:'+sidebar+'!important;'+
+   '--price:'+fit(price,surface)+'!important;'+
+   '--link:'+fit(accent,surface)+'!important;'+
+   '--accent:'+fit(accent,surface)+'!important;'+
+   '--teal:'+fit(primary,surface)+'!important}';
+  document.documentElement.dataset.brand='1';
+  var root=document.documentElement;
+  root.style.setProperty('--brand-primary',primary);
+  root.style.setProperty('--brand-accent',accent);
+  root.style.setProperty('--brand-button',button);
+  root.style.setProperty('--brand-sidebar',sidebar);
+  root.style.setProperty('--brand-price',price);
+  try{localStorage.setItem('sw_brand_palette_cache',
+    JSON.stringify(pal));}catch(_){}
+  stats.brandForced++;
+  return true;
+}
+function appliedPrimary(){
+  return (getComputedStyle(document.documentElement)
+    .getPropertyValue('--brand-primary')||'').trim().toLowerCase();
+}
+var origFetch=window.fetch.bind(window);
+window.fetch=async function(input,opts){
+  opts=opts||{};
+  var url=typeof input==='string'?input:(input&&input.url)||'';
+  var body=null;
+  try{body=opts.body?JSON.parse(opts.body):null;}catch(_){}
+  var isBrand=body&&/^brand_palette_/.test(body.action||'');
+  var isState=/\/pos\/state/.test(url);
+  var res=await origFetch(input,opts);
+  if((isBrand||isState)&&res.ok){
+    try{
+      var j=await res.clone().json();
+      var pal=(j&&j.result&&j.result.brand_palette)||
+        (j&&j.brand_palette)||(j&&j.state&&j.state.brand_palette);
+      if(pal&&rgb(pal.primary)){
+        if(appliedPrimary()!==pal.primary.toLowerCase()){
+          /* server palette is truth: DB reset restarted the version, or a
+             stale cache/guard ignored it. Force-apply the same palette. */
+          forceApply(pal);
+        }
+        if(isBrand&&body.action!=='brand_palette_get'){
+          if(appliedPrimary()===pal.primary.toLowerCase()){
+            stats.brandVerified++;
+            if(window.toast)toast('🎨 Brand colors applied');
+          }else{
+            stats.brandErrors++;
+            if(window.toast)toast('Brand saved on server but this screen '+
+              'did not apply it. Hard-refresh once (Ctrl+Shift+R).',1);
+          }
+        }
+      }else if(isBrand&&body.action!=='brand_palette_get'){
+        stats.brandErrors++;
+        if(window.toast)toast('Brand save returned no palette. '+
+          'Please try Save again.',1);
+      }
+    }catch(_){}
+  }else if(isBrand&&!res.ok){
+    try{
+      var e=await res.clone().json();
+      stats.brandErrors++;
+      if(window.toast)toast('Brand colors not saved: '+
+        ((e&&e.error)||('server error '+res.status)),1);
+    }catch(_){
+      if(window.toast)toast('Brand colors not saved: server error '+
+        res.status,1);
+    }
+  }
+  return res;
+};
+/* preset click: make sure every input incl. Prices + preview update */
+document.addEventListener('click',function(e){
+  var b=e.target.closest&&e.target.closest('#sw63BrandEditor button');
+  if(!b)return;
+  setTimeout(function(){
+    var price=$('sw63Pal_price'),primary=$('sw63Pal_primary');
+    if(price&&primary&&!price.dataset.sw67touched&&
+       /preset|teal|purple|orange|blue|rose|forest/i.test(b.textContent||''))
+      price.value=primary.value;
+    ['primary','accent','sidebar','background','button','text','price']
+      .forEach(function(k){var el=$('sw63Pal_'+k);
+        if(el)el.dispatchEvent(new Event('input',{bubbles:true}));});
+  },60);
+},true);
+document.addEventListener('input',function(e){
+  if(e.target&&e.target.id==='sw63Pal_price')
+    e.target.dataset.sw67touched='1';
+},true);
+window.__sw67={version:'67.0',stats:stats,forceApply:forceApply};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V67_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V67_OVERLAY + "</body>"
+
+
+# ------------------------------------------------------------ v68 wide cart
+# Screenshot/video: cart still narrow, "Butter Chicken" breaks mid-word,
+# Note/Add-ons stacked narrow, duplicate totals ghost during add, unused
+# space right of cart. Causes: v67 widened the grid column to 460px only
+# >=1280px but v66 locked the cart card itself at width/min/max 400px, so
+# 60px sat unused inside the column; below 1280px cart stayed 400px;
+# item name used overflow-wrap:anywhere; v50/v66 restructure moved the
+# grand total + actions OUT of #swCartTotals into the footer, then the
+# v67 cart-only patch replaced #swCartTotals innerHTML (with a fresh
+# grand/actions inside) leaving the moved copies as duplicate ghosts.
+# v68: cart column clamp(460px,42%,560px) extending to the right edge,
+# cart card fills its column, name column minmax(180px,1fr) with normal
+# word wrap, Note/Add-ons inline nowrap, totals container moved whole
+# into the sticky footer as the single instance (duplicates removed).
+APP_VERSION = "68.0"
+V68_OVERLAY = r"""
+<style>
+/* ===== v68: cart expands from the left, fills to the right edge ===== */
+.sw47-layout,.sw-pos-layout{width:100%!important;max-width:100%!important;
+  box-sizing:border-box}
+@media(min-width:1101px){
+  .sw47-layout,.sw-pos-layout{
+    grid-template-columns:minmax(0,1fr) clamp(460px,42%,560px)!important;
+    gap:16px!important}
+  #swPosCart,.sw47-cart,.sw-pos-cart{width:100%!important;
+    max-width:none!important;min-width:0!important;
+    justify-self:stretch!important;box-sizing:border-box}}
+@media(min-width:981px) and (max-width:1100px){
+  .sw47-layout,.sw-pos-layout{
+    grid-template-columns:minmax(0,1fr) 440px!important;gap:14px!important}
+  #swPosCart,.sw47-cart,.sw-pos-cart{width:100%!important;
+    max-width:none!important;min-width:0!important;
+    justify-self:stretch!important;box-sizing:border-box}}
+.sw47-menucol{min-width:0!important}
+.sw47-menu{grid-template-columns:repeat(auto-fill,minmax(148px,1fr))!important}
+/* cart line: name gets real space, qty/total fixed, no mid-word breaks */
+#swPosCart .sw67-line{display:grid!important;
+  grid-template-columns:minmax(180px,1fr) 118px!important;
+  gap:12px!important;align-items:start!important;
+  padding:12px 12px!important;position:relative}
+#swPosCart .sw67-line-main{min-width:180px!important}
+#swPosCart .sw67-line-name b{overflow-wrap:normal!important;
+  word-break:normal!important;hyphens:none!important;white-space:normal}
+#swPosCart .sw67-line-meta{display:flex!important;flex-wrap:nowrap!important;
+  gap:8px!important;align-items:center!important}
+#swPosCart .sw67-line-meta .btn{flex:0 0 auto!important;
+  white-space:nowrap!important;word-break:normal!important}
+#swPosCart .sw67-unit{flex:0 1 auto;white-space:nowrap}
+#swPosCart .sw67-line-side{width:118px!important;min-width:118px!important;
+  align-items:flex-end!important}
+#swPosCart .sw-pos-qty{min-width:104px!important;flex-wrap:nowrap!important}
+#swPosCart .sw67-line-total{white-space:nowrap!important;text-align:right}
+#swPosCart .sw67-chip{overflow-wrap:normal!important;
+  word-break:normal!important}
+#swPosCart .sw50-remove{position:static!important;flex:0 0 auto!important;
+  width:34px!important;height:34px!important;margin:0!important}
+/* totals: one instance, full cart width, aligned right edge */
+#swPosCart #swCartTotals{width:100%;box-sizing:border-box}
+#swPosCart .sw50-cart-foot{width:100%;box-sizing:border-box}
+#swPosCart .sw-pos-total{width:100%;box-sizing:border-box}
+@media(max-width:980px){
+  .sw47-layout,.sw-pos-layout{grid-template-columns:minmax(0,1fr)!important}
+  #swPosCart,.sw47-cart,.sw-pos-cart{width:100%!important;
+    max-width:100%!important;min-width:0!important}}
+@media(max-width:640px){
+  #swPosCart .sw67-line{grid-template-columns:minmax(0,1fr)!important}
+  #swPosCart .sw67-line-main{min-width:0!important}
+  #swPosCart .sw67-line-side{width:100%!important;min-width:0!important;
+    flex-direction:row!important;justify-content:space-between!important;
+    align-items:center!important}
+  #swPosCart .sw67-line-meta{flex-wrap:wrap!important}}
+</style>
+<script>
+/* ===== ServeWisely v68: single totals instance, cart structure fix ===== */
+(function(){
+"use strict";
+var stats={totalsMoved:0,duplicatesRemoved:0,removeMoved:0,fixes:0};
+window.__sw68stats=stats;
+function fixCart(){
+  var cart=document.getElementById('swPosCart');if(!cart)return false;
+  var changed=false;
+  /* 1) totals container is the single authority: move it whole into the
+        sticky footer; delete grand/actions/status copies that the old
+        restructure moved out of it (the duplicate ghost during add). */
+  var totals=cart.querySelector('#swCartTotals');
+  var foot=cart.querySelector('.sw50-cart-foot');
+  if(totals){
+    cart.querySelectorAll('.sw47-grand,.sw47-actions').forEach(function(el){
+      if(!totals.contains(el)){el.remove();stats.duplicatesRemoved++;
+        changed=true;}
+    });
+    /* status button row + more-actions duplicates outside totals */
+    cart.querySelectorAll('.row').forEach(function(r){
+      if(totals.contains(r))return;
+      var t=r.textContent||'';
+      if(/preparing/.test(t)&&/ready/.test(t)&&/served/.test(t)&&
+         totals.querySelector('.row')){
+        r.remove();stats.duplicatesRemoved++;changed=true;}
+    });
+    var extraTotals=cart.querySelectorAll('#swCartTotals');
+    for(var i=1;i<extraTotals.length;i++){extraTotals[i].remove();
+      stats.duplicatesRemoved++;changed=true;}
+    if(foot&&totals.parentNode!==foot){
+      var clear=foot.querySelector('.sw50-clear');
+      if(clear)foot.insertBefore(totals,clear);else foot.appendChild(totals);
+      stats.totalsMoved++;changed=true;
+    }
+  }
+  /* 2) remove (x) button: into the meta row beside Note/Add-ons so it
+        never becomes an extra grid column squeezing the item name. */
+  cart.querySelectorAll('.sw67-line').forEach(function(line){
+    var rm=line.querySelector('.sw50-remove');
+    var meta=line.querySelector('.sw67-line-meta');
+    if(rm&&meta&&rm.parentNode!==meta){meta.appendChild(rm);
+      stats.removeMoved++;changed=true;}
+  });
+  if(changed)stats.fixes++;
+  return changed;
+}
+var queued=false;
+function tick(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{fixCart();}catch(_){}});}
+try{new MutationObserver(tick).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+tick();
+window.__sw68={version:'68.0',stats:stats,fixCart:fixCart};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V68_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V68_OVERLAY + "</body>"
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -31993,7 +32467,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V66_OVERLAY + "</body>"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "66.0"
+APP_VERSION = "68.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
@@ -32485,8 +32959,12 @@ def pos_state(bid, actor):
             "guest_name": o.get("guest_name"),
             "stations": o.get("stations"),
             "items": [{"qty": i.get("qty"), "name": i.get("name"),
+                       "name_ar": i.get("name_ar"),
                        "notes": i.get("notes"), "station": i.get("station"),
-                       "modifiers": [{"name": m.get("name")}
+                       "modifiers": [{"name": m.get("name"),
+                                      "name_ar": m.get("name_ar"),
+                                      "group_name": m.get("group_name"),
+                                      "price_fils": m.get("price_fils")}
                                      for m in (i.get("modifiers") or [])]}
                       for i in (o.get("items") or [])],
         } for o in adv["kds"]]
