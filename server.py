@@ -30731,6 +30731,389 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V62_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V62_OVERLAY + "</body>"
 
 
+
+
+# ------------------------------------------------------------ v63 shared brand
+# Screenshots: admin Logo & Brand + Portal brand colors editor, toast
+# "Unknown admin POS action". User: same editor in portal My Business,
+# fix error, dark stays dark / light stays light (palette = accents only).
+# Root causes: editor existed only in admin; brand actions could hit the
+# POS day-closed guard / POS routing instead of business-settings routing.
+# v63: one shared editor (admin + portal), brand actions intercepted at
+# the outermost pos_action/pos_admin_action layer (before day guard, plan
+# and POS-access checks - brand is a business setting, not a POS action),
+# friendly errors, owner/admin save, manager view-only, live sync publish.
+APP_VERSION = "63.0"
+
+_V63_BRAND_ACTIONS = ("brand_palette_get", "brand_palette_save",
+                      "brand_palette_reset")
+
+def _v63_brand_action(bid, actor, data):
+    action = str((data or {}).get("action") or "")
+    actor = actor or {}
+    can_edit = actor.get("type") in ("admin", "owner")
+    try:
+        bid = int(bid)
+    except Exception:
+        bid = 0
+    if not bid:
+        return 400, {"ok": False,
+                     "error": "Choose a business first, then edit brand colors."}
+    with _db_lock, db() as conn:
+        pos42_init(conn)
+        row = conn.execute(
+            "SELECT id,name,logo,brand_color,pos42_settings FROM businesses "
+            "WHERE id=?", (bid,)).fetchone()
+        if not row:
+            return 404, {"ok": False, "error": "Business not found."}
+        if action == "brand_palette_get":
+            return 200, {"ok": True, "result": {
+                "brand_palette": _v60_palette(conn, bid),
+                "can_edit": can_edit, "business_id": bid,
+                "logo": row["logo"] or "",
+                "brand_color": row["brand_color"] or "#14d3a2"}}
+        if not can_edit:
+            return 403, {"ok": False,
+                         "error": "Only the owner can change brand colors. "
+                                  "You can preview them here."}
+        if action == "brand_palette_reset":
+            raw = dict(_V60_PALETTE_DEFAULT)
+        else:
+            raw = (data or {}).get("palette") or {}
+            if not isinstance(raw, dict):
+                return 400, {"ok": False,
+                             "error": "Brand colors were not sent correctly. "
+                                      "Please try again."}
+            for k in _V60_PALETTE_KEYS:
+                v = str(raw.get(k) or "")
+                if not re.fullmatch(r"#[0-9a-fA-F]{6}", v):
+                    return 400, {"ok": False,
+                                 "error": "The %s color is not a valid color. "
+                                          "Pick it again and save." % k}
+        safe = _v62_sanitize(raw)
+        pal = {k: safe[k] for k in _V60_PALETTE_KEYS}
+        try:
+            saved = json.loads(row["pos42_settings"] or "{}")
+            if not isinstance(saved, dict):
+                saved = {}
+        except Exception:
+            saved = {}
+        saved["brand_palette"] = pal
+        conn.execute(
+            "UPDATE businesses SET pos42_settings=?,brand_color=? WHERE id=?",
+            (json.dumps(saved), pal["primary"], bid))
+        conn.commit()
+        result = {"brand_palette": _v60_palette(conn, bid),
+                  "can_edit": True, "business_id": bid}
+    # live sync: portal/admin other side refreshes state and re-applies
+    try:
+        publish("pos_updated", bid,
+                {"business_id": bid, "action": "brand_palette"})
+    except Exception:
+        pass
+    return 200, {"ok": True, "result": result}
+
+_v63_orig_pos_action = pos_action
+def pos_action(bid, actor, data):
+    if str((data or {}).get("action") or "") in _V63_BRAND_ACTIONS:
+        return _v63_brand_action(bid, actor, data)
+    return _v63_orig_pos_action(bid, actor, data)
+
+_v63_orig_admin_action = pos_admin_action
+def pos_admin_action(data):
+    data = data or {}
+    if str(data.get("action") or "") in _V63_BRAND_ACTIONS:
+        return _v63_brand_action(data.get("business_id"),
+                                 {"type": "admin", "name": "admin"}, data)
+    code, obj = _v63_orig_admin_action(data)
+    if isinstance(obj, dict) and obj.get("error") == "Unknown admin POS action":
+        obj = dict(obj)
+        obj["error"] = ("That action isn't available for this business. "
+                        "Refresh the page and try again.")
+    return code, obj
+
+V63_OVERLAY = r"""
+<style>
+/* v63 shared brand editor; theme surfaces/text reaffirmed theme-owned */
+html[data-theme="dark"]{--bg:#0b1220!important;--panel:#111c30!important;
+--surface:#111c30!important;--surface2:#16233c!important;--card:#111c30!important;
+--text:#f2f6ff!important;--on-surface:#f2f6ff!important;--muted:#a9bcd8!important;
+--line:#2a3a56!important}
+html[data-theme="light"]{--bg:#f4f7fb!important;--panel:#ffffff!important;
+--surface:#ffffff!important;--surface2:#eef3fa!important;--card:#ffffff!important;
+--text:#12233d!important;--on-surface:#12233d!important;--muted:#46597a!important;
+--line:#d5deeb!important}
+.sw63-brand-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));
+gap:10px;margin-top:10px}
+.sw63-brand-grid label{display:block;font-size:12.5px;font-weight:750;
+color:var(--muted);margin-bottom:4px}
+.sw63-brand-grid input[type=color]{width:100%;height:42px;padding:3px;
+border:1px solid var(--line);border-radius:10px;background:var(--surface);
+cursor:pointer}
+.sw63-brand-grid input[type=color]:disabled{opacity:.55;cursor:not-allowed}
+.sw63-note{color:var(--muted);font-size:13px;margin:4px 0 0;line-height:1.55}
+.sw63-viewonly{border:1px solid var(--line);background:var(--surface2);
+color:var(--text);border-radius:10px;padding:9px 12px;margin-top:10px;
+font-size:13px;font-weight:700}
+</style>
+<script>
+/* ===== ServeWisely v63: shared brand editor (admin + portal) ===== */
+(function(){
+"use strict";
+var IS_ADMIN=/\/admin/.test(location.pathname);
+function $(id){return document.getElementById(id);}
+function E(s){return String(s==null?'':s).replace(/[&<>\"]/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function toast63(m,err){if(window.toast)toast(m,err);
+  else if(window.__swAlert)__swAlert(m);}
+function rgb(hex){var m=/^#([0-9a-f]{6})$/i.exec(hex||'');if(!m)return null;
+  var n=parseInt(m[1],16);return[(n>>16)&255,(n>>8)&255,n&255];}
+function hex(r,g,b){function c(v){return Math.max(0,Math.min(255,
+  Math.round(v))).toString(16).padStart(2,'0');}return '#'+c(r)+c(g)+c(b);}
+function lum(h){var c=rgb(h)||[0,0,0];function f(v){v/=255;
+  return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4);}
+  return .2126*f(c[0])+.7152*f(c[1])+.0722*f(c[2]);}
+function contrast(a,b){var x=lum(a),y=lum(b);
+  return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);}
+function hsl(h){var c=(rgb(h)||[20,211,162]).map(function(v){return v/255;});
+  var mx=Math.max.apply(null,c),mn=Math.min.apply(null,c),l=(mx+mn)/2,
+  d=mx-mn,s=d===0?0:(l>.5?d/(2-mx-mn):d/(mx+mn)),hh=0;
+  if(d){if(mx===c[0])hh=((c[1]-c[2])/d+(c[1]<c[2]?6:0));
+    else if(mx===c[1])hh=(c[2]-c[0])/d+2;else hh=(c[0]-c[1])/d+4;hh/=6;}
+  return[hh,s,l];}
+function fromHsl(h,s,l){function f(p,q,t){if(t<0)t+=1;if(t>1)t-=1;
+    if(t<1/6)return p+(q-p)*6*t;if(t<1/2)return q;
+    if(t<2/3)return p+(q-p)*(2/3-t)*6;return p;}
+  if(s===0)return hex(l*255,l*255,l*255);
+  var q=l<.5?l*(1+s):l+s-l*s,p=2*l-q;
+  return hex(f(p,q,h+1/3)*255,f(p,q,h)*255,f(p,q,h-1/3)*255);}
+function onColor(bg){return contrast(bg,'#ffffff')>=contrast(bg,'#0b1424')
+  ?'#ffffff':'#0b1424';}
+function fit(color,bg){if(!rgb(color))color='#14d3a2';
+  if(contrast(color,bg)>=4.5)return color.toLowerCase();
+  var x=hsl(color),s=Math.max(.45,Math.min(.95,x[1]>.08?x[1]:.65)),
+  darken=lum(bg)>.18;
+  for(var i=1;i<=40;i++){var nl=darken?x[2]-i*.02:x[2]+i*.02;
+    if(nl<.04||nl>.96)break;var cand=fromHsl(x[0],s,nl);
+    if(contrast(cand,bg)>=4.5)return cand;}
+  return fromHsl(x[0],s,darken?.18:.82);}
+function sanitize(pal){pal=pal||{};
+  function pick(k,d){return rgb(pal[k])?pal[k].toLowerCase():d;}
+  var primary=pick('primary','#14d3a2'),accent=pick('accent',primary),
+  button=pick('button',primary),side=pick('sidebar',primary),btn=button;
+  if(contrast(btn,onColor(btn))<4.5)btn=fit(btn,onColor(btn));
+  var sh=hsl(side),usePrimary=sh[1]<.08;
+  return{primary:primary,accent:accent,button:btn,
+    sidebar:fromHsl(usePrimary?hsl(primary)[0]:sh[0],
+      Math.min(.55,Math.max(.25,usePrimary?hsl(primary)[1]:sh[1])),.10),
+    background:'#0b1220',text:'#f2f6ff',on_button:onColor(btn),
+    primary_on_light:fit(primary,'#ffffff'),
+    primary_on_dark:fit(primary,'#111c30'),
+    accent_on_light:fit(accent,'#ffffff'),
+    accent_on_dark:fit(accent,'#111c30'),
+    active_tint:fromHsl(hsl(primary)[0],
+      Math.min(.85,Math.max(.4,hsl(primary)[1])),.92),
+    primary_on_tint:fit(primary,fromHsl(hsl(primary)[0],
+      Math.min(.85,Math.max(.4,hsl(primary)[1])),.92))};}
+var KEYS=[['primary','Primary'],['accent','Accent'],['sidebar','Sidebar'],
+  ['background','Background'],['button','Button'],['text','Text']];
+var PRESETS=[
+  ['ServeWisely Teal',{primary:'#14d3a2',accent:'#38bdf8',sidebar:'#0b1424',
+    background:'#0a1120',button:'#14d3a2',text:'#e8eefc'}],
+  ['Royal Purple',{primary:'#a78bfa',accent:'#f472b6',sidebar:'#1e1433',
+    background:'#140f24',button:'#8b5cf6',text:'#f3efff'}],
+  ['Sunset Orange',{primary:'#fb923c',accent:'#facc15',sidebar:'#2a1608',
+    background:'#1c1007',button:'#ea580c',text:'#fff4e5'}],
+  ['Ocean Blue',{primary:'#38bdf8',accent:'#2dd4bf',sidebar:'#082338',
+    background:'#061826',button:'#0284c7',text:'#e6f5ff'}],
+  ['Rose',{primary:'#fb7185',accent:'#fbbf24',sidebar:'#2b1018',
+    background:'#1d0a10',button:'#e11d48',text:'#fff0f3'}],
+  ['Forest',{primary:'#4ade80',accent:'#a3e635',sidebar:'#0c2417',
+    background:'#081a10',button:'#16a34a',text:'#ecfdf0'}]];
+var canEdit=true,loadedFor=null;
+function endpoint(){return IS_ADMIN?'/admin/api/pos/action'
+  :'/portal/api/pos/action';}
+function bizId(){var el=$('f_id');return el&&el.value?parseInt(el.value,10):null;}
+function inputsPal(){var pal={};KEYS.forEach(function(k){
+  var el=$('sw63Pal_'+k[0]);pal[k[0]]=el?el.value:'#14d3a2';});return pal;}
+function setInputs(pal){KEYS.forEach(function(k){
+  var el=$('sw63Pal_'+k[0]);if(el&&pal&&pal[k[0]])el.value=pal[k[0]];});
+  var bc=$('f_brand_color');
+  if(bc&&pal&&pal.primary)bc.value=pal.primary;}
+function pvHtml(mode,s){
+  var dark=mode==='dark';
+  var bg=dark?'#0b1220':'#f4f7fb',card=dark?'#111c30':'#ffffff',
+  text=dark?'#f2f6ff':'#12233d',muted=dark?'#a9bcd8':'#46597a',
+  price=dark?s.primary_on_dark:s.primary_on_light,
+  side=dark?s.sidebar:'#ffffff',sideText=dark?'#eef4ff':'#12233d',
+  activeBg=dark?s.button:s.active_tint,
+  activeTx=dark?s.on_button:s.primary_on_tint;
+  return '<div class="sw62-pv" style="background:'+bg+';color:'+text+'">'+
+  '<b>'+(dark?'🌙 Dark portal':'☀️ Light portal')+'</b>'+
+  '<div style="display:flex;gap:8px;margin-top:8px">'+
+  '<div style="background:'+side+';color:'+sideText+';border-radius:10px;'+
+  'padding:8px 10px;font-size:12px">Sidebar<br><span style="background:'+
+  activeBg+';color:'+activeTx+';border-radius:8px;padding:2px 8px;'+
+  'font-weight:800">Active</span></div>'+
+  '<div style="flex:1"><div class="kpi2" style="background:'+card+
+  ';color:'+text+'"><small style="color:'+muted+
+  ';font-weight:800">TODAY SALES</small><div style="font-size:22px;'+
+  'font-weight:850">AED 1,250.00</div><small style="color:'+muted+
+  '">42 completed orders</small></div>'+
+  '<b style="color:'+price+'">Chicken Shawarma · AED 8.00</b><br>'+
+  '<button type="button" style="margin-top:8px;background:'+s.button+
+  ';color:'+s.on_button+';border:0;border-radius:999px;padding:8px 16px;'+
+  'font-weight:800">Primary button</button></div></div>'+
+  '<small>Text '+contrast(card,text).toFixed(2)+':1 · Muted '+
+  contrast(card,muted).toFixed(2)+':1 · Price '+
+  contrast(card,price).toFixed(2)+':1 · Button '+
+  contrast(s.button,s.on_button).toFixed(2)+':1</small></div>';}
+function preview(){
+  var pv=$('sw63BrandPreview');if(!pv)return;
+  var raw=inputsPal(),s=sanitize(raw),warn=[];
+  if(contrast(raw.background||'#000',raw.text||'#fff')<4.5)
+    warn.push('Background/text are theme-owned so reading stays clear: '+
+      'dark stays dark, light stays light. Brand colors change accents, '+
+      'buttons, active tabs and prices only.');
+  if(s.button!==String(raw.button||'').toLowerCase())
+    warn.push('Button deepened to '+s.button+' so its text passes 4.5:1.');
+  pv.innerHTML='<div class="sw62-preview">'+pvHtml('dark',s)+
+    pvHtml('light',s)+'</div>'+
+    (warn.length?'<p class="sw62-warn">⚠️ '+E(warn.join(' '))+'</p>':'')+
+    (canEdit?'<button type="button" class="btn ghost sm" '+
+      'onclick="__sw63.autoFix()">✨ Auto-fix colors</button>':'');
+  var bc=$('f_brand_color');if(bc&&raw.primary)bc.value=raw.primary;
+}
+function applyLive(pal){
+  if(IS_ADMIN||!pal)return; /* admin keeps its own look */
+  var root=document.documentElement,s=sanitize(pal);
+  root.dataset.brand='1';
+  root.style.setProperty('--brand-primary',s.primary);
+  root.style.setProperty('--brand-accent',s.accent);
+  root.style.setProperty('--brand-sidebar',s.sidebar);
+  root.style.setProperty('--brand-button',s.button);
+  root.style.setProperty('--brand-on-button',s.on_button);
+  root.style.setProperty('--teal',s.primary);
+  try{new BroadcastChannel('sw-brand').postMessage(
+    {type:'brand_palette',palette:s});}catch(_){}
+}
+async function call(data){
+  if(IS_ADMIN){var bid=bizId();
+    if(!bid)throw new Error('Save the business first, then brand colors.');
+    data=Object.assign({},data,{business_id:bid});}
+  var r=await api(endpoint(),{method:'POST',body:JSON.stringify(data)});
+  return (r&&r.result)||r||{};
+}
+async function load(){
+  try{
+    var res=await call({action:'brand_palette_get'});
+    canEdit=res.can_edit!==false;
+    if(res.brand_palette)setInputs(res.brand_palette);
+    var ed=$('sw60BrandEditor');
+    if(ed){ed.querySelectorAll('input,button[data-sw63-save]').forEach(
+      function(el){el.disabled=!canEdit;});
+      var vo=$('sw63ViewOnly');
+      if(vo)vo.style.display=canEdit?'none':'';}
+    preview();
+  }catch(e){preview();}
+}
+async function save(){
+  if(!canEdit){toast63('Only the owner can change brand colors.',true);return;}
+  try{
+    var res=await call({action:'brand_palette_save',palette:inputsPal()});
+    if(res.brand_palette){setInputs(res.brand_palette);
+      applyLive(res.brand_palette);}
+    preview();
+    toast63('🎨 Brand colors saved — portal updated');
+  }catch(e){toast63(e.message||'Could not save brand colors.',true);}
+}
+async function reset(){
+  if(!canEdit){toast63('Only the owner can change brand colors.',true);return;}
+  try{
+    var res=await call({action:'brand_palette_reset'});
+    if(res.brand_palette){setInputs(res.brand_palette);
+      applyLive(res.brand_palette);}
+    preview();
+    toast63('Brand colors reset to ServeWisely 🎨');
+  }catch(e){toast63(e.message||'Could not reset brand colors.',true);}
+}
+function preset(i){if(!canEdit)return;setInputs(PRESETS[i][1]);preview();}
+function autoFix(){if(!canEdit)return;var s=sanitize(inputsPal());
+  setInputs(s);preview();
+  toast63('✨ Brand colors auto-fixed for clear reading');}
+function editorHtml(){
+  return '<h4 style="margin:16px 0 4px">🎨 Portal brand colors</h4>'+
+  '<p class="sw63-note">Same editor in admin and portal My Business. '+
+  'Dark stays dark and light stays light — brand colors change accents, '+
+  'buttons, active tabs, prices and sidebar highlight only, never the '+
+  'theme surfaces or reading text.</p>'+
+  '<div id="sw63ViewOnly" class="sw63-viewonly" style="display:none">'+
+  '👀 View only — only the owner can change brand colors.</div>'+
+  '<div class="row" style="gap:7px;flex-wrap:wrap;margin-top:9px">'+
+  PRESETS.map(function(p,i){
+    return '<button type="button" class="btn ghost sm" data-sw63-save="1" '+
+      'onclick="__sw63.preset('+i+')">'+E(p[0])+'</button>';}).join('')+
+  '</div><div class="sw63-brand-grid">'+
+  KEYS.map(function(k){
+    return '<div><label>'+k[1]+'</label><input type="color" id="sw63Pal_'+
+      k[0]+'" value="#14d3a2" oninput="__sw63.preview()"></div>';}).join('')+
+  '</div><div id="sw63BrandPreview"></div>'+
+  '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">'+
+  '<button type="button" class="btn" data-sw63-save="1" '+
+  'onclick="__sw63.save()">Save brand colors</button>'+
+  '<button type="button" class="btn ghost" data-sw63-save="1" '+
+  'onclick="__sw63.reset()">Reset to ServeWisely</button></div>';
+}
+function ensureEditor(){
+  var anchor=$('f_brand_color');
+  if(!anchor)return;
+  var key=IS_ADMIN?('admin:'+(bizId()||'new')):'portal';
+  var existing=$('sw60BrandEditor');
+  if(existing&&existing.dataset.sw63===key)return;
+  if(existing)existing.remove();
+  var div=document.createElement('div');
+  div.id='sw60BrandEditor'; /* shared id blocks legacy admin-only editor */
+  div.dataset.sw63=key;
+  div.innerHTML=editorHtml();
+  if(IS_ADMIN){
+    var host=anchor.closest('.row')||anchor.parentElement;
+    host.after(div);
+  }else{
+    var card=$('logoCard')||anchor.closest('.card')||anchor.parentElement;
+    card.appendChild(div);
+  }
+  loadedFor=key;
+  preview();
+  load();
+}
+var queued=false;
+function tick(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{ensureEditor();
+      var b=$('swVersionBadge');
+      if(b&&b.textContent!=='ServeWisely v63 · Shared Brand'){
+        var d=Object.getOwnPropertyDescriptor(Node.prototype,'textContent');
+        if(d&&d.set)d.set.call(b,'ServeWisely v63 · Shared Brand');}
+    }catch(_){}});}
+try{new MutationObserver(tick).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+try{var bc2=new BroadcastChannel('sw-brand');
+  bc2.onmessage=function(ev){
+    if(ev.data&&ev.data.type==='brand_palette'){
+      applyLive(ev.data.palette);
+      if($('sw60BrandEditor')){setInputs(ev.data.palette);preview();}}};
+}catch(_){}
+tick();
+window.__sw63={version:'63.0',preset:preset,preview:preview,save:save,
+  reset:reset,autoFix:autoFix,sanitize:sanitize,contrast:contrast,
+  ensureEditor:ensureEditor};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V63_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V63_OVERLAY + "</body>"
+
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -30739,7 +31122,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V62_OVERLAY + "</body>"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "62.0"
+APP_VERSION = "63.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
