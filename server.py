@@ -26606,8 +26606,8 @@ body.sw52-scrolling *,body.sw52-scrolling *::before,
 body.sw52-scrolling *::after{transition:none!important;
   animation-play-state:paused!important;backdrop-filter:none!important;
   -webkit-backdrop-filter:none!important}
-body.sw52-scrolling #page *,body.sw52-scrolling main *,
-body.sw52-scrolling #shell *{pointer-events:none!important}
+/* v61: pointer-events must stay enabled while scrolling or nested
+   cart/menu/KDS containers stop receiving wheel/trackpad scroll. */
 body.sw52-scrolling{cursor:default!important}
 </style>
 <script>
@@ -28693,6 +28693,13 @@ function timingsCardHtml(){
     '<label><input type="checkbox" id="sw55AutoDaily" '+
     (t.auto_daily_report?'checked':'')+' style="width:auto"> '+
     'Auto daily closing report snapshot + WhatsApp flow on day close</label>'+
+    '<div class="row" data-sw60-sametime="1" style="gap:8px;flex-wrap:wrap;margin:10px 0">'+
+    '<button type="button" class="btn" onclick="__sw60.sameAll(false)">'+
+    '🕐 Same time for all days</button>'+
+    '<button type="button" class="btn ghost" onclick="__sw60.sameAll(true)">'+
+    'Same time, keep closed days</button>'+
+    '<button type="button" class="btn ghost" onclick="__sw60.copyDay()">'+
+    'Copy Monday to all days</button></div>'+
     '<h4 style="margin:14px 0 6px">Weekly schedule (optional overrides)</h4>'+week+
     '<div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">'+
     '<button type="button" class="btn" onclick="__sw55.saveTimings()">Save branch timings</button>'+
@@ -28705,11 +28712,10 @@ function injectTimings(){
   try{
     var hostEl=$('sw49BackendBody')||$('sw44Body')||$('page');
     if(!hostEl||hostEl.querySelector('[data-sw55-timings]'))return;
-    if(!hostEl.querySelector('#rpRecips')&&
-       !/Advanced POS|WhatsApp reports/.test(hostEl.textContent||''))return;
+    if(!window.__sw49Backend&&!hostEl.querySelector('#rpRecips'))return;
     var card=document.createElement('div');card.className='card';
     card.dataset.sw55Timings='1';card.innerHTML=timingsCardHtml();
-    hostEl.appendChild(card);
+    hostEl.insertBefore(card,hostEl.firstChild);
   }catch(_){}
 }
 async function saveTimings(){
@@ -28752,6 +28758,11 @@ function tick55(){
     b.textContent='ServeWisely v55 · Theme · KDS · Timings';
 }
 tick55();setInterval(tick55,1200);
+try{var _t55q=false;new MutationObserver(function(){
+  if(_t55q)return;_t55q=true;
+  queueMicrotask(function(){_t55q=false;
+    try{injectTimings();enhanceKds();}catch(_){}});
+}).observe(document.body,{childList:true,subtree:true});}catch(_){}
 /* badge: older overlays tick faster and rewrite v54; guard at 250ms */
 function badge55(){var b=$('swVersionBadge');
   if(b&&b.textContent!=='ServeWisely v55 · Theme · KDS · Timings')
@@ -29272,7 +29283,7 @@ V57_OVERLAY = r"""
 /* ===== ServeWisely v58: single badge owner + watchdog (v57 loop guards kept) ===== */
 (function(){
 "use strict";
-var BADGE='ServeWisely v60 · Polish';
+var BADGE='ServeWisely v61 · Stable System';
 function lockBadge(){
   var b=document.getElementById('swVersionBadge');
   if(!b||b.dataset.sw57)return;
@@ -29284,7 +29295,7 @@ function lockBadge(){
         configurable:true,
         get:function(){return desc.get.call(b);},
         set:function(v){ /* ignore legacy overlay badge rewrites */
-          if(String(v).indexOf('v60')>=0)desc.set.call(b,v);
+          if(String(v).indexOf('v61')>=0)desc.set.call(b,v);
         }});
     }
   }catch(_){}
@@ -29776,6 +29787,22 @@ function applyPalette(pal){
   root.style.setProperty('--brand-button',pal.button);
   root.style.setProperty('--brand-on-button',onColor(pal.button));
   root.style.setProperty('--teal',pal.primary);
+  root.style.setProperty('--brand-text',pal.text||'');
+  root.style.setProperty('--accent',pal.accent);
+  root.style.setProperty('--accent2',pal.primary);
+  root.style.setProperty('--line',pal.primary+'55');
+  root.style.setProperty('--border2',pal.primary+'55');
+  root.style.setProperty('--surface',pal.background);
+  root.style.setProperty('--surface2',pal.sidebar);
+  root.style.setProperty('--bg',pal.background);
+  root.style.setProperty('--panel',pal.sidebar);
+  root.style.setProperty('--card',pal.sidebar);
+  root.style.setProperty('--text',pal.text||'#e8eefc');
+  root.style.setProperty('--on-surface',pal.text||'#e8eefc');
+  root.style.setProperty('--muted',pal.accent);
+  root.style.setProperty('--muted2',pal.accent);
+  root.style.setProperty('--price',pal.primary);
+  root.style.setProperty('--link',pal.accent);
 }
 var origFetch60=window.fetch.bind(window);
 window.fetch=async function(input,opts){
@@ -30189,6 +30216,132 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V60_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V60_OVERLAY + "</body>"
 
 
+# ------------------------------------------------------------ v61 stable system
+# Videos: lower-tab click blinks upper tabs; cart column jumps on add and
+# trackpad/wheel won't scroll nested areas; KDS Active/Completed blink on
+# every status; same-time/timing widget late; brand color partial; widgets
+# stagger in after 2-3s. Root architecture: ~64 interval injectors + 21
+# observers from stacked overlays repainting tab bars/cart/KDS, v52
+# pointer-events:none while scrolling killing nested wheel scroll, palette
+# mapping only 7 vars against ~80 hard-coded accent uses, timings card
+# interval-injected at host end. v61: source fixes above + this final
+# consolidation layer (static tab bars, signature dedupe, scroll preserve,
+# complete brand mapping, first-paint reserve). No new interval injectors
+# for static UI: one coalesced MutationObserver, writes only on change.
+APP_VERSION = "61.0"
+V61_OVERLAY = r"""
+<style>
+/* ===== v61: stable tabs/cart/KDS, natural scroll, complete brand ===== */
+.sw-pos-tabs,.sw49-tabs,[role="tablist"]{contain:layout style;
+  min-height:58px;animation:none!important;transition:none!important}
+.sw-pos-tabs button,.sw49-tabs button{transition:none!important}
+html{scroll-behavior:auto}
+body{overscroll-behavior-y:auto}
+#page,main,#shell{overscroll-behavior:auto}
+.sw47-cart,.sw-pos-cart,[class*="cart"]{overscroll-behavior:auto;
+  scrollbar-gutter:stable}
+.sw-pos-menu,.sw47-menu{overscroll-behavior:auto;scrollbar-gutter:stable}
+.card{min-height:44px}
+#sw49BackendBody{min-height:320px}
+[data-sw55-timings]{order:-1}
+/* complete brand mapping: hard-coded accent surfaces follow palette */
+html[data-brand="1"] .btn:not(.ghost):not(.danger),
+html[data-brand="1"] button.active,
+html[data-brand="1"] .sw-pos-tabs button.active,
+html[data-brand="1"] .sw49-tabs button.active,
+html[data-brand="1"] .sw49-range-active{
+  background:var(--brand-button)!important;
+  color:var(--brand-on-button)!important;
+  border-color:var(--brand-button)!important}
+html[data-brand="1"] a{color:var(--link)}
+html[data-brand="1"] .price,html[data-brand="1"] [class*="price"],
+html[data-brand="1"] .sw-pos-item b,html[data-brand="1"] .money{
+  color:var(--price)!important}
+html[data-brand="1"] #nav,html[data-brand="1"] .sidebar,
+html[data-brand="1"] aside{background:var(--brand-sidebar)!important;
+  color:var(--brand-text)!important}
+html[data-brand="1"] #nav button.active{
+  background:var(--brand-primary)!important;
+  color:var(--brand-on-button)!important}
+html[data-brand="1"] body,html[data-brand="1"] #page,
+html[data-brand="1"] main{background:var(--brand-background)}
+html[data-brand="1"] .badge,html[data-brand="1"] .pill,
+html[data-brand="1"] .tag{border-color:var(--brand-primary)}
+html[data-brand="1"] input:focus,html[data-brand="1"] select:focus,
+html[data-brand="1"] textarea:focus{
+  outline:2px solid var(--brand-accent);outline-offset:1px}
+html[data-brand="1"] ::selection{background:var(--brand-accent)}
+</style>
+<script>
+/* ===== ServeWisely v61: consolidation, no blink/jump ===== */
+(function(){
+"use strict";
+var stats={mutations:0,deduped:0,scrollRestores:0,tabWrites:0};
+window.__sw61stats=stats;
+function sig(el){return el?String(el.innerHTML||'').length+':'+
+  String(el.textContent||'').slice(0,80):'';}
+/* dedupe duplicate cards/buttons by identity, only when duplicates exist */
+function dedupe(root,sel,keyFn){
+  if(!root)return;
+  var seen={},nodes=root.querySelectorAll(sel);
+  nodes.forEach(function(n){
+    var k=keyFn(n);if(!k)return;
+    if(seen[k]){n.remove();stats.deduped++;}else seen[k]=1;});
+}
+var cartScroll={},queued=false;
+function stabilize(){
+  queued=false;
+  try{
+    /* KDS: one card per order, one button per action per card */
+    document.querySelectorAll('[data-kds-order],.sw-kds-card,.kds-card')
+      .forEach(function(card){
+        dedupe(card,'button',function(b){
+          return String(b.textContent||'').trim().slice(0,30);});
+      });
+    dedupe(document,'[data-kds-order]',function(n){
+      return n.dataset.kdsOrder;});
+    /* tab bars: remove duplicate tab buttons, keep first (static DOM) */
+    document.querySelectorAll('.sw-pos-tabs,.sw49-tabs').forEach(function(bar){
+      dedupe(bar,'button',function(b){
+        return b.dataset.posTab||b.dataset.backendTab||
+          String(b.textContent||'').trim().slice(0,30);});
+    });
+    /* cart: restore scroll after in-place patch renders */
+    document.querySelectorAll('.sw47-cart,.sw-pos-cart').forEach(function(c){
+      var id=c.id||'cart';
+      if(cartScroll[id]!=null&&Math.abs(c.scrollTop-cartScroll[id])>2){
+        c.scrollTop=cartScroll[id];stats.scrollRestores++;}
+    });
+    var b=document.getElementById('swVersionBadge');
+    if(b&&b.textContent!=='ServeWisely v61 · Stable System')
+      b.textContent='ServeWisely v61 · Stable System';
+  }catch(_){}
+}
+function queue(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(stabilize);
+}
+/* remember cart scroll continuously (passive, no preventDefault) */
+document.addEventListener('scroll',function(e){
+  var t=e.target;
+  if(t&&t.classList&&(t.classList.contains('sw47-cart')||
+     t.classList.contains('sw-pos-cart')))
+    cartScroll[t.id||'cart']=t.scrollTop;
+},{passive:true,capture:true});
+try{
+  new MutationObserver(function(records){
+    stats.mutations+=records.length;queue();
+  }).observe(document.body,{childList:true,subtree:true});
+}catch(_){}
+stabilize();
+window.__sw61={version:'61.0',stats:stats,stabilize:stabilize};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V61_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V61_OVERLAY + "</body>"
+
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -30197,7 +30350,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V60_OVERLAY + "</body>"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "60.0"
+APP_VERSION = "61.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
@@ -30754,5 +30907,5 @@ Handler.do_GET = _v48_do_get
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Polish) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Stable System) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
