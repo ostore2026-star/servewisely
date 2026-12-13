@@ -3154,7 +3154,7 @@ def retry_message(biz, msg):
                 "error_code": err.code, "error": str(err)}
 
 
-APP_VERSION = "35.0"
+APP_VERSION = "36.0"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -4263,9 +4263,21 @@ code{background:#0d1628;border:1px solid var(--line);border-radius:7px;padding:2
   main{padding:18px 14px 96px}.search{margin-left:0;max-width:none}
   .bubble{max-width:88%}
 }
-</style></head><body>
 
-<div id="loginWrap">
+/* v36 no-flash boot */
+body.sw-booting #loginWrap,body.sw-booting #login,body.sw-booting #shell{display:none!important}
+#swSplash{position:fixed;inset:0;z-index:200;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:radial-gradient(1000px 500px at 80% -10%,#123a34 0,transparent 60%),#0b1220;color:#e8eefc;font-family:Inter,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+#swSplash .sw-splash-logo{font-size:34px;font-weight:850;letter-spacing:-.02em}
+#swSplash .sw-splash-logo span{color:#14d3a2}
+#swSplash .sw-splash-sub{color:#93a4c4;font-size:12px;font-weight:700;letter-spacing:.09em;text-transform:uppercase}
+#swSplash .sw-spin{width:34px;height:34px;border-radius:50%;border:3px solid #223254;border-top-color:#14d3a2;animation:swspin .8s linear infinite}
+@keyframes swspin{to{transform:rotate(360deg)}}
+.kpi{min-height:104px}.card{min-height:56px}
+.sw-skel{border-radius:12px;background:linear-gradient(90deg,#16223c,#1e2c47,#16223c);background-size:200% 100%;animation:sh 1.2s infinite;min-height:88px;margin:0 0 14px}
+</style></head><body class="sw-booting">
+
+<div id="swSplash" role="status" aria-label="Loading ServeWisely"><div class="sw-splash-logo">Serve<span>Wisely</span></div><div class="sw-spin"></div><div class="sw-splash-sub">Admin · Loading…</div></div>
+<div id="loginWrap" class="hidden">
   <div class="login-card">
     <div class="logo" style="padding:0">Serve<span>Wisely</span><small>Service Rescue Radar · Admin</small></div>
     <div class="warn">Default password is <b>servewisely-admin</b>. Set <b>ADMIN_PASSWORD</b> in Render Environment to change it.</div>
@@ -6394,9 +6406,21 @@ label{font-size:12.5px;font-weight:600;color:var(--muted);display:block;margin:0
 @media(max-width:820px){aside{position:fixed;left:0;right:0;bottom:0;top:auto;width:auto;height:auto;flex-direction:row;align-items:center;padding:8px;z-index:40;border-right:0;border-top:1px solid var(--line)}
 aside .logo,aside .bizhead,.side-foot{display:none}nav{display:flex;flex:1}nav button{justify-content:center;padding:10px 4px;font-size:12px}
 main{padding:18px 14px 92px}}
-</style></head><body>
 
-<div id="login">
+/* v36 no-flash boot */
+body.sw-booting #loginWrap,body.sw-booting #login,body.sw-booting #shell{display:none!important}
+#swSplash{position:fixed;inset:0;z-index:200;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:radial-gradient(1000px 500px at 80% -10%,#123a34 0,transparent 60%),#0b1220;color:#e8eefc;font-family:Inter,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+#swSplash .sw-splash-logo{font-size:34px;font-weight:850;letter-spacing:-.02em}
+#swSplash .sw-splash-logo span{color:#14d3a2}
+#swSplash .sw-splash-sub{color:#93a4c4;font-size:12px;font-weight:700;letter-spacing:.09em;text-transform:uppercase}
+#swSplash .sw-spin{width:34px;height:34px;border-radius:50%;border:3px solid #223254;border-top-color:#14d3a2;animation:swspin .8s linear infinite}
+@keyframes swspin{to{transform:rotate(360deg)}}
+.kpi{min-height:104px}.card{min-height:56px}
+.sw-skel{border-radius:12px;background:linear-gradient(90deg,#16223c,#1e2c47,#16223c);background-size:200% 100%;animation:sh 1.2s infinite;min-height:88px;margin:0 0 14px}
+</style></head><body class="sw-booting">
+
+<div id="swSplash" role="status" aria-label="Loading ServeWisely"><div class="sw-splash-logo">Serve<span>Wisely</span></div><div class="sw-spin"></div><div class="sw-splash-sub">Owner Portal · Loading…</div></div>
+<div id="login" class="hidden">
   <div class="logo" style="text-align:center;font-size:30px">Serve<span>Wisely</span>
     <small>Business Owner Portal</small></div>
   <div class="card" style="margin-top:22px">
@@ -13146,9 +13170,27 @@ def billing_init(conn):
             requested_cycle TEXT DEFAULT 'monthly', message TEXT DEFAULT '',
             status TEXT DEFAULT 'open', created_at TEXT, resolved_at TEXT);
         CREATE INDEX IF NOT EXISTS idx_sub_biz ON subscriptions(business_id,is_current);
+        CREATE INDEX IF NOT EXISTS idx_pcr_status ON plan_change_requests(status,id);
         CREATE INDEX IF NOT EXISTS idx_pay_biz ON payments(business_id,paid_date);
         CREATE INDEX IF NOT EXISTS idx_bev_biz ON billing_events(business_id,id);
     """)
+    # v36 plan-request receiving system columns + pending plan change
+    _rcols = {r[1] for r in conn.execute("PRAGMA table_info(plan_change_requests)").fetchall()}
+    for _c, _t in (("admin_note","TEXT DEFAULT ''"),("decided_at","TEXT"),
+                   ("decided_by","TEXT DEFAULT ''"),("contacted_at","TEXT"),
+                   ("invoice_id","INTEGER"),("effective","TEXT DEFAULT ''")):
+        if _c not in _rcols:
+            conn.execute(f"ALTER TABLE plan_change_requests ADD COLUMN {_c} {_t}")
+    if conn.execute("SELECT 1 FROM plan_change_requests WHERE status IN ('open','') LIMIT 1").fetchone():
+        conn.execute("UPDATE plan_change_requests SET status='pending' WHERE status IN ('open','')")
+    _scols = {r[1] for r in conn.execute("PRAGMA table_info(subscriptions)").fetchall()}
+    for _c, _t in (("pending_plan_id","INTEGER"),("pending_cycle","TEXT"),
+                   ("pending_amount_fils","INTEGER"),("pending_effective_date","TEXT")):
+        if _c not in _scols:
+            conn.execute(f"ALTER TABLE subscriptions ADD COLUMN {_c} {_t}")
+    _paycols = {r[1] for r in conn.execute("PRAGMA table_info(payments)").fetchall()}
+    if "due_date" not in _paycols:
+        conn.execute("ALTER TABLE payments ADD COLUMN due_date TEXT")
     _pcols = {r[1] for r in conn.execute("PRAGMA table_info(plans)").fetchall()}
     if "entitlements" not in _pcols:
         conn.execute("ALTER TABLE plans ADD COLUMN entitlements TEXT")
@@ -13300,6 +13342,21 @@ def sub_view(conn, row, today=None):
 
 def current_sub_row(conn, business_id):
     billing_init(conn)
+    _row = conn.execute(
+        "SELECT * FROM subscriptions WHERE business_id=? AND is_current=1 "
+        "ORDER BY id DESC LIMIT 1", (business_id,)).fetchone()
+    if _row and _row["pending_plan_id"] and _row["pending_effective_date"] \
+            and _bdate(_row["pending_effective_date"]) \
+            and billing_today() >= _bdate(_row["pending_effective_date"]):
+        conn.execute(
+            "UPDATE subscriptions SET plan_id=?,cycle=?,amount_fils=?,"
+            "pending_plan_id=NULL,pending_cycle=NULL,pending_amount_fils=NULL,"
+            "pending_effective_date=NULL,status_override='',updated_at=? WHERE id=?",
+            (_row["pending_plan_id"], _row["pending_cycle"] or _row["cycle"],
+             _row["pending_amount_fils"] or 0, now_iso(), _row["id"]))
+        _billing_event(conn, business_id, _row["id"], "pending_plan_applied",
+                       "Approved plan change took effect at renewal", actor="system")
+        invalidate_entitlements(business_id)
     return conn.execute(
         "SELECT * FROM subscriptions WHERE business_id=? AND is_current=1 "
         "ORDER BY id DESC LIMIT 1", (business_id,)).fetchone()
@@ -13319,6 +13376,20 @@ def payment_view(row):
     d["amount_fmt"] = _bfmt(d.get("amount_fils"))
     return d
 
+def plan_request_view(conn, row):
+    d = dict(row)
+    if d.get("status") in ("open", "", None):
+        d["status"] = "pending"
+    for key, col in (("current_plan_name", "current_plan_id"),
+                     ("requested_plan_name", "requested_plan_id")):
+        if not d.get(key) and d.get(col):
+            pr = conn.execute("SELECT name FROM plans WHERE id=?", (d[col],)).fetchone()
+            d[key] = pr["name"] if pr else None
+    d["status_label"] = {"pending": "Pending", "approved": "Approved",
+                         "rejected": "Rejected", "cancelled": "Cancelled",
+                         "done": "Done"}.get(d["status"], d["status"])
+    return d
+
 def billing_for_business(business_id):
     today = billing_today()
     with _db_lock, db() as conn:
@@ -13335,7 +13406,7 @@ def billing_for_business(business_id):
         events = [dict(r) for r in conn.execute(
             "SELECT * FROM billing_events WHERE business_id=? ORDER BY id DESC LIMIT 50",
             (business_id,)).fetchall()]
-        requests = [dict(r) for r in conn.execute(
+        requests = [plan_request_view(conn, r) for r in conn.execute(
             "SELECT * FROM plan_change_requests WHERE business_id=? ORDER BY id DESC LIMIT 20",
             (business_id,)).fetchall()]
         bd = dict(biz)
@@ -13382,11 +13453,14 @@ def admin_billing():
             "SELECT p.*, b.name AS business_name FROM payments p "
             "LEFT JOIN businesses b ON b.id=p.business_id "
             "ORDER BY p.paid_date DESC,p.id DESC LIMIT 100").fetchall()]
-        requests = [dict(r) for r in conn.execute(
-            "SELECT r.*, b.name AS business_name, p.name AS requested_plan_name "
+        requests = [plan_request_view(conn, r) for r in conn.execute(
+            "SELECT r.*, b.name AS business_name, b.owner_name, b.owner_phone, "
+            "b.owner_email, b.manager_number, p.name AS requested_plan_name, "
+            "cp.name AS current_plan_name "
             "FROM plan_change_requests r LEFT JOIN businesses b ON b.id=r.business_id "
             "LEFT JOIN plans p ON p.id=r.requested_plan_id "
-            "WHERE r.status='open' ORDER BY r.id DESC").fetchall()]
+            "LEFT JOIN plans cp ON cp.id=r.current_plan_id "
+            "ORDER BY (r.status IN ('pending','open')) DESC, r.id DESC LIMIT 100").fetchall()]
         events = [dict(r) for r in conn.execute(
             "SELECT e.*, b.name AS business_name FROM billing_events e "
             "LEFT JOIN businesses b ON b.id=e.business_id ORDER BY e.id DESC LIMIT 50").fetchall()]
@@ -13445,7 +13519,8 @@ def admin_billing():
                                and b["subscription"]["status"] == "expired"),
                 "no_plan": sum(1 for b in businesses if b["subscription"]
                                and b["subscription"]["status"] == "no_plan"),
-                "expiring_7": len(expiring7), "expiring_30": len(expiring30)},
+                "expiring_7": len(expiring7), "expiring_30": len(expiring30),
+                "pending_requests": sum(1 for r in requests if r["status"] == "pending")},
             "expiring_7": expiring7, "expiring_30": expiring30,
             "revenue_by_plan": sorted(by_plan.values(), key=lambda x: -x["mrr_fils"])}
 
@@ -13543,6 +13618,11 @@ def billing_admin_post(path, data):
                          (now_iso(), data.get("id")))
             return 200, {"ok": True}
         bid = data.get("business_id")
+        if path in ("/admin/api/billing/request/resolve",
+                    "/admin/api/billing/request/action") and not bid:
+            _rr = conn.execute("SELECT business_id FROM plan_change_requests WHERE id=?",
+                               (data.get("request_id"),)).fetchone()
+            bid = _rr["business_id"] if _rr else None
         if not bid or not conn.execute("SELECT id FROM businesses WHERE id=?", (bid,)).fetchone():
             return 404, {"error": "business not found"}
         bid = int(bid)
@@ -13721,16 +13801,122 @@ def billing_admin_post(path, data):
             conn.commit()
             publish_entitlements(bid)
             return 200, {"ok": True, "detail": detail, "billing": billing_for_business(bid)}
-        if path == "/admin/api/billing/request/resolve":
+        if path in ("/admin/api/billing/request/resolve",
+                    "/admin/api/billing/request/action"):
             rid = data.get("request_id")
-            conn.execute("UPDATE plan_change_requests SET status=?,resolved_at=? WHERE id=? AND business_id=?",
-                         (str(data.get("status") or "done")[:20], now_iso(), rid, bid))
-            _billing_event(conn, bid, sub["id"], "plan_request_resolved", f"Request #{rid}")
+            req_row = conn.execute(
+                "SELECT * FROM plan_change_requests WHERE id=?", (rid,)).fetchone()
+            if not req_row:
+                return 404, {"error": "plan request not found"}
+            req = dict(req_row)
+            bid = req["business_id"]
+            sub_row = current_sub_row(conn, bid)
+            sub = dict(sub_row) if sub_row else {"id": None}
+            action = str(data.get("action") or "").strip().lower()
+            if not action:  # legacy resolve: done -> approved bookkeeping only
+                action = "done"
+            note = str(data.get("admin_note") or data.get("note") or "")[:500]
+            if req["status"] not in ("pending", "open") and action in ("approve", "reject"):
+                return 409, {"error": f"Request already {req['status']}"}
+            invoice_id = None
+            detail = ""
+            if action == "contacted":
+                conn.execute("UPDATE plan_change_requests SET contacted_at=?,"
+                             "admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END "
+                             "WHERE id=?", (now_iso(), note, note, rid))
+                detail = f"Plan request #{rid} marked contacted"
+            elif action == "reject":
+                conn.execute("UPDATE plan_change_requests SET status='rejected',"
+                             "admin_note=?,decided_at=?,decided_by='admin',resolved_at=? "
+                             "WHERE id=?", (note, now_iso(), now_iso(), rid))
+                detail = f"Plan request #{rid} rejected" + (f": {note}" if note else "")
+            elif action == "approve":
+                plan = conn.execute("SELECT * FROM plans WHERE id=?",
+                                    (req["requested_plan_id"],)).fetchone()
+                if not plan:
+                    return 404, {"error": "requested plan no longer exists"}
+                cycle = req["requested_cycle"] if req["requested_cycle"] in BILLING_CYCLES else "monthly"
+                new_amt = _plan_cycle_price(plan, cycle)
+                effective = str(data.get("effective") or "immediate").lower()
+                renewal = _bdate(sub.get("renewal_date"))
+                if effective == "renewal" and renewal and renewal > today:
+                    conn.execute(
+                        "UPDATE subscriptions SET pending_plan_id=?,pending_cycle=?,"
+                        "pending_amount_fils=?,pending_effective_date=?,updated_at=? WHERE id=?",
+                        (plan["id"], cycle, new_amt, renewal.isoformat(),
+                         now_iso(), sub["id"]))
+                    due_fils = new_amt
+                    period_start, period_end = renewal, billing_add_cycle(
+                        renewal, cycle, sub.get("custom_days") or 30)
+                    detail = (f"Approved: {plan['name']} ({cycle}) from renewal "
+                              f"{renewal.isoformat()}")
+                else:
+                    effective = "immediate"
+                    old_amt = int(sub.get("amount_fils") or 0)
+                    due_fils = max(0, new_amt - old_amt)
+                    conn.execute(
+                        "UPDATE subscriptions SET plan_id=?,cycle=?,amount_fils=?,"
+                        "status_override='',cancel_at_period_end=0,updated_at=? WHERE id=?",
+                        (plan["id"], cycle, new_amt, now_iso(), sub["id"]))
+                    period_start = today
+                    period_end = renewal or billing_add_cycle(
+                        today, cycle, sub.get("custom_days") or 30)
+                    detail = f"Approved: {plan['name']} ({cycle}) effective immediately"
+                if due_fils > 0:
+                    inv_no = _next_invoice_number(conn, today)
+                    cur = conn.execute(
+                        "INSERT INTO payments (business_id,subscription_id,invoice_number,"
+                        "amount_fils,currency,method,reference,paid_date,period_start,"
+                        "period_end,notes,status,due_date,created_at) "
+                        "VALUES (?,?,?,?,?,'payment_link',?,NULL,?,?,?,'due',?,?)",
+                        (bid, sub["id"], inv_no, due_fils, BILLING_CURRENCY,
+                         f"Plan request #{rid}", period_start.isoformat(),
+                         period_end.isoformat(),
+                         f"Amount due for approved plan change to {plan['name']}",
+                         period_start.isoformat(), now_iso()))
+                    invoice_id = cur.lastrowid
+                    detail += f"; invoice {inv_no} due {_bfmt(due_fils)}"
+                conn.execute("UPDATE plan_change_requests SET status='approved',"
+                             "admin_note=?,decided_at=?,decided_by='admin',resolved_at=?,"
+                             "invoice_id=?,effective=? WHERE id=?",
+                             (note, now_iso(), now_iso(), invoice_id, effective, rid))
+            else:  # legacy done
+                conn.execute("UPDATE plan_change_requests SET status='approved',"
+                             "decided_at=?,decided_by='admin',resolved_at=? WHERE id=?",
+                             (now_iso(), now_iso(), rid))
+                detail = f"Plan request #{rid} marked done"
+            _billing_event(conn, bid, sub.get("id"), f"plan_request_{action}", detail)
             conn.commit()
-            return 200, {"ok": True, "billing": billing_for_business(bid)}
+            publish("plan_request_updated", bid,
+                    {"business_id": bid, "request_id": rid, "action": action})
+            publish_entitlements(bid)
+            return 200, {"ok": True, "detail": detail, "invoice_id": invoice_id,
+                         "billing": billing_for_business(bid)}
     return 404, {"error": "not found"}
 
 def billing_portal_post(business_id, path, data, actor):
+    if path == "/portal/api/billing/plan-change-request/cancel":
+        with _db_lock, db() as conn:
+            billing_init(conn)
+            rid = data.get("request_id")
+            row = conn.execute(
+                "SELECT * FROM plan_change_requests WHERE id=? AND business_id=?",
+                (rid, business_id)).fetchone()
+            if not row:
+                return 404, {"error": "plan request not found"}
+            if row["status"] not in ("pending", "open"):
+                return 409, {"error": f"Request already {row['status']}; it cannot be cancelled"}
+            conn.execute("UPDATE plan_change_requests SET status='cancelled',"
+                         "decided_at=?,decided_by=?,resolved_at=? WHERE id=?",
+                         (now_iso(), actor.get("name", "owner"), now_iso(), rid))
+            sub = current_sub_row(conn, business_id)
+            _billing_event(conn, business_id, sub["id"] if sub else None,
+                           "plan_request_cancelled", f"Request #{rid} cancelled by customer",
+                           actor=actor.get("name", "owner"))
+            conn.commit()
+        publish("plan_request_updated", business_id,
+                {"business_id": business_id, "request_id": rid, "action": "cancelled"})
+        return 200, {"ok": True, "billing": billing_for_business(business_id)}
     if path != "/portal/api/billing/plan-change-request":
         return 404, {"error": "not found"}
     with _db_lock, db() as conn:
@@ -13741,21 +13927,37 @@ def billing_portal_post(business_id, path, data, actor):
         if not plan:
             return 404, {"error": "plan not found"}
         cycle = data.get("requested_cycle") if data.get("requested_cycle") in BILLING_CYCLES else "monthly"
+        dup = conn.execute(
+            "SELECT id FROM plan_change_requests WHERE business_id=? "
+            "AND requested_plan_id=? AND requested_cycle=? "
+            "AND status IN ('pending','open') ORDER BY id DESC LIMIT 1",
+            (business_id, plan["id"], cycle)).fetchone()
+        if dup:
+            return 409, {"error": "You already have a pending request for this plan. "
+                                  "ServeWisely will reply soon — you can cancel it below "
+                                  "if you want to change it.",
+                         "code": "duplicate_plan_request", "request_id": dup["id"],
+                         "billing": billing_for_business(business_id)}
         cur = conn.execute(
             "INSERT INTO plan_change_requests (business_id,current_plan_id,requested_plan_id,"
-            "requested_cycle,message,status,created_at) VALUES (?,?,?,?,?,'open',?)",
+            "requested_cycle,message,status,created_at) VALUES (?,?,?,?,?,'pending',?)",
             (business_id, sub["plan_id"] if sub else None, plan["id"], cycle,
              str(data.get("message") or "")[:500], now_iso()))
         _billing_event(conn, business_id, sub["id"] if sub else None,
                        "plan_change_requested",
                        f"Requested {plan['name']} · {cycle}", actor=actor.get("name", "owner"))
+        conn.commit()
+        request_id = cur.lastrowid
+    publish("plan_request_created", business_id,
+            {"business_id": business_id, "request_id": request_id,
+             "requested_plan": plan["name"], "requested_cycle": cycle})
     publish("billing_updated", business_id, {"business_id": business_id,
-                                             "plan_change_request": cur.lastrowid})
+                                             "plan_change_request": request_id})
     biz = billing_for_business(business_id)
     msg = (f"Hello ServeWisely, we are {biz['business']['name']}. "
            f"We would like to change to the {plan['name']} plan ({cycle}). "
            f"Please confirm the amount and payment details.")
-    return 200, {"ok": True, "request_id": cur.lastrowid,
+    return 200, {"ok": True, "request_id": request_id, "status": "pending",
                  "whatsapp_link": f"https://wa.me/{SERVE_WISELY_WHATSAPP}?text=" +
                                   urllib.parse.quote(msg),
                  "billing": biz}
@@ -14265,7 +14467,7 @@ async function requestPlan(){
 
 /* ---------------- wiring ---------------- */
 function ensureNav(){ensureAdminNav();ensurePortalNav();
-  var b=$('swVersionBadge');if(b)b.textContent='ServeWisely v35 · plan features';}
+  var b=$('swVersionBadge');if(b)b.textContent='ServeWisely v36 · plan features';}
 try{
   var _show33=show;
   show=function(p){
@@ -14358,8 +14560,8 @@ function paint(){
   var sig=[IS_ADMIN?'admin':'portal',roleLine(),bizName,logo,
     prof?(prof.owner_name||''):''].join('|');
   var badge=$('swVersionBadge');
-  if(badge&&badge.textContent!=='ServeWisely v35 · plan features')
-    badge.textContent='ServeWisely v35 · plan features';
+  if(badge&&badge.textContent!=='ServeWisely v36 · plan features')
+    badge.textContent='ServeWisely v36 · plan features';
   if(sig===lastSig&&foot&&foot.querySelector('.sw-foot-role'))return;
   lastSig=sig;
   if(foot){
@@ -14480,8 +14682,8 @@ function tag(el,key){
 }
 function paint(){
   var badge=$('swVersionBadge');
-  if(badge&&badge.textContent!=='ServeWisely v35 · plan features')
-    badge.textContent='ServeWisely v35 · plan features';
+  if(badge&&badge.textContent!=='ServeWisely v36 · plan features')
+    badge.textContent='ServeWisely v36 · plan features';
   if(IS_ADMIN||!ENT)return;
   /* nav locks (sidebar + mobile bottom nav + More sheet) */
   document.querySelectorAll('#nav button[data-page]').forEach(function(b){
@@ -14607,7 +14809,314 @@ ADMIN_HTML = ADMIN_HTML.replace("</body>", V35_OVERLAY + "</body>")
 PORTAL_HTML = PORTAL_HTML.replace("</body>", V35_OVERLAY + "</body>")
 
 
+# ------------------------------------------------------------ v36 boot + requests
+V36_OVERLAY = r"""<style>
+/* v36 request inbox */
+.sw-req-badge{margin-left:auto;background:#f0524f;color:#fff;font-size:11px;font-weight:800;border-radius:99px;padding:1px 7px}
+#swReqBanner{border:1px solid #6b5316;background:#2b2110;color:#fde68a;border-radius:14px;padding:13px 16px;margin:0 0 14px;line-height:1.5}
+#swReqBanner button{margin-left:10px}
+.sw-req-row{padding:12px 0;border-bottom:1px solid rgba(148,163,184,.16)}
+.sw-req-row:last-child{border-bottom:0}
+.sw-req-status{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:800;background:#3a2d10;color:#fbbf24}
+.sw-req-status.approved{background:#123528;color:#4ade80}
+.sw-req-status.rejected,.sw-req-status.cancelled{background:#3d1620;color:#f87171}
+</style>
+<script>
+/* ===== ServeWisely v36: no-flash boot + plan-request receiving =====
+   Boot: splash only in first paint (login hidden by body.sw-booting CSS
+   in the source HTML). Valid token -> shell + cached widgets painted
+   synchronously while session validates; no/expired token -> login.
+   Requests: admin badge/banner/toast + approve/reject/contacted inbox;
+   portal request status + cancel. Live via 12s poll (SSE billing events
+   also trigger refresh through the existing soft-refresh paths). */
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var TOKEN_KEY=IS_ADMIN?'sw_admin_token':'sw_portal_token';
+var LOGIN_ID=IS_ADMIN?'loginWrap':'login';
+var CACHE_KEY=IS_ADMIN?'sw_boot_cache_admin':'sw_boot_cache_portal';
+function $(id){return document.getElementById(id);}
+function esc(x){return String(x==null?'':x).replace(/[&<>"']/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function token(){try{return localStorage.getItem(TOKEN_KEY)||'';}catch(_){return '';}}
+function fp(){var t=token();if(!t)return '';var h=0;
+  for(var i=0;i<t.length;i++){h=((h<<5)-h+t.charCodeAt(i))|0;}return 'f'+h;}
+function readCache(){try{var c=JSON.parse(localStorage.getItem(CACHE_KEY)||'null');
+  if(!c||c.fp!==fp())return null;return c;}catch(_){return null;}}
+function clearCache(){try{localStorage.removeItem(CACHE_KEY);}catch(_){}}
+var bootDone=false, cachePainted=false;
+function finishBoot(showLogin){
+  bootDone=true;
+  document.body.classList.remove('sw-booting');
+  var sp=$('swSplash');if(sp)sp.remove();
+  var login=$(LOGIN_ID),shell=$('shell');
+  if(showLogin){if(shell)shell.classList.add('hidden');
+    if(login)login.classList.remove('hidden');}
+  else{if(login)login.classList.add('hidden');}
+}
+function skeleton(){
+  var host=IS_ADMIN?$('view-overview'):$('page');
+  if(!host)return;
+  var txt=(host.textContent||'').trim();
+  if(txt&&!/^Loading/.test(txt))return;
+  if(host.querySelector('.sw-skel'))return;
+  host.innerHTML='<div class="kpis"><div class="kpi"><div class="label">Guests</div><div class="sw-skel" style="min-height:44px"></div></div>'+
+   '<div class="kpi"><div class="label">Radar alerts</div><div class="sw-skel" style="min-height:44px"></div></div>'+
+   '<div class="kpi"><div class="label">AI replies</div><div class="sw-skel" style="min-height:44px"></div></div></div>'+
+   '<div class="card"><h3>Loading your dashboard…</h3><div class="sw-skel"></div><div class="sw-skel"></div></div>';
+}
+function paintCache(){
+  if(cachePainted)return false;
+  var c=readCache();if(!c)return false;
+  cachePainted=true;
+  var shell=$('shell'),login=$(LOGIN_ID);
+  if(login)login.classList.add('hidden');
+  if(shell)shell.classList.remove('hidden');
+  if(c.title&&$('pageTitle'))$('pageTitle').textContent=c.title;
+  if(c.sub&&$('pageSub'))$('pageSub').textContent=c.sub;
+  if(!IS_ADMIN){
+    if(c.bizName&&$('bizName'))$('bizName').textContent=c.bizName;
+    if(c.bizMeta&&$('bizMeta'))$('bizMeta').textContent=c.bizMeta;
+    if(c.pageHtml&&$('page'))$('page').innerHTML=c.pageHtml;
+    document.querySelectorAll('#nav button').forEach(function(b){
+      b.classList.toggle('active',b.dataset.page===c.page);});
+  }else if(c.sections){
+    Object.keys(c.sections).forEach(function(id){
+      var sec=$(id);if(sec)sec.innerHTML=c.sections[id];
+      if(sec)sec.classList.toggle('hidden',id!=='view-'+c.page);});
+    document.querySelectorAll('#nav button').forEach(function(b){
+      b.classList.toggle('active',b.dataset.view===c.page);});
+  }
+  if(c.whoami&&$('whoami'))$('whoami').textContent=c.whoami;
+  finishBoot(false);
+  window.__swBootCachePainted=true;
+  return true;
+}
+var lastCapture=0;
+function captureCache(){
+  var shell=$('shell');
+  if(!shell||shell.classList.contains('hidden')||!token())return;
+  var now=Date.now();if(now-lastCapture<1800)return;lastCapture=now;
+  var page=IS_ADMIN?(window.view||'overview'):(window.page||'overview');
+  try{page=localStorage.getItem(IS_ADMIN?'sw_admin_view':'sw_portal_page')||page;}catch(_){}
+  var c={fp:fp(),page:page,ts:now,
+    title:$('pageTitle')?$('pageTitle').textContent:'',
+    sub:$('pageSub')?$('pageSub').textContent:'',
+    whoami:$('whoami')?$('whoami').textContent:''};
+  if(IS_ADMIN){c.sections={};
+    document.querySelectorAll('main section[id^="view-"]').forEach(function(sec){
+      var html=sec.innerHTML||'';
+      if(html.length<160000&&!/Loading billing|Loading overview/.test(html))
+        c.sections[sec.id]=html;});
+  }else{
+    c.bizName=$('bizName')?$('bizName').textContent:'';
+    c.bizMeta=$('bizMeta')?$('bizMeta').textContent:'';
+    var pg=$('page');var html=pg?pg.innerHTML:'';
+    if(html.length<220000&&!/^<div class="card empty">/.test(html))c.pageHtml=html;
+  }
+  try{var raw=JSON.stringify(c);
+    if(raw.length<480000)localStorage.setItem(CACHE_KEY,raw);}catch(_){}
+}
+/* boot decision (overlay runs before any fetch resolves) */
+if(!token()){clearCache();finishBoot(true);}
+else if(!paintCache()){
+  /* token but no cache: splash stays until enter() shows the shell;
+     skeleton reserves widget space once shell appears */
+}
+var bootWatch=setInterval(function(){
+  var shell=$('shell');
+  if(shell&&!shell.classList.contains('hidden')){
+    if(!bootDone)finishBoot(false);
+    skeleton();captureCache();
+  }else if(!token()){
+    clearCache();finishBoot(true);
+  }
+},180);
+/* logout clears cached summaries */
+try{
+  var _logout=window.logout;
+  if(typeof _logout==='function'){
+    window.logout=function(){clearCache();return _logout.apply(this,arguments);};
+  }
+}catch(_){}
+
+/* ---------------- plan-change request receiving ---------------- */
+var lastPending=null,lastReqSig='',lastPortalReqSig='';
+function reqBadge(n){
+  if(!IS_ADMIN)return;
+  var btn=document.querySelector('nav button[data-view="billing"]');
+  if(btn){var b=btn.querySelector('.sw-req-badge');
+    if(n>0){if(!b){b=document.createElement('span');b.className='sw-req-badge';btn.appendChild(b);}
+      b.textContent=n;b.title=n+' pending plan request(s)';}
+    else if(b)b.remove();}
+  var main=document.querySelector('main');
+  var banner=$('swReqBanner');
+  if(n>0&&main){
+    if(!banner){banner=document.createElement('div');banner.id='swReqBanner';
+      var top=main.querySelector('.topbar');
+      if(top&&top.nextSibling)main.insertBefore(banner,top.nextSibling);
+      else main.insertBefore(banner,main.firstChild);}
+    banner.innerHTML='🔔 <b>'+n+' pending plan-change request'+(n===1?'':'s')+
+      '</b> from your customers. Review and approve or reject in Billing.'+
+      '<button class="btn sm" onclick="show(\'billing\')">Review requests</button>';
+  }else if(banner)banner.remove();
+}
+function reqRowAdmin(r){
+  var contact='';
+  var phone=String(r.owner_phone||r.manager_number||'').replace(/\D/g,'');
+  if(phone)contact+=' <a class="btn ghost sm" target="_blank" rel="noopener" href="https://wa.me/'+esc(phone)+'">WhatsApp</a>';
+  if(r.owner_email)contact+=' <a class="btn ghost sm" href="mailto:'+esc(r.owner_email)+'">Email</a>';
+  var actions='';
+  if(r.status==='pending'){
+    actions='<div class="row" style="gap:7px;flex-wrap:wrap;margin-top:9px">'+
+     '<button class="btn sm" onclick="__swV36.approveReq('+r.id+')">✅ Approve</button>'+
+     '<button class="btn danger sm" onclick="__swV36.rejectReq('+r.id+')">Reject</button>'+
+     '<button class="btn ghost sm" onclick="__swV36.contactedReq('+r.id+')">Mark contacted</button>'+contact+'</div>';
+  }
+  return '<div class="sw-req-row"><div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">'+
+   '<span>🔁 <b>'+esc(r.business_name||('Business #'+r.business_id))+'</b>: '+
+   esc(r.current_plan_name||'No plan')+' → <b>'+esc(r.requested_plan_name||'plan')+'</b> ('+esc(r.requested_cycle)+')</span>'+
+   '<span class="sw-req-status '+esc(r.status)+'">'+esc(r.status_label||r.status)+'</span></div>'+
+   '<div style="color:var(--muted);font-size:13px;margin-top:4px">Requested '+esc(String(r.created_at||'').slice(0,16).replace('T',' '))+
+   (r.owner_name?' · '+esc(r.owner_name):'')+(r.contacted_at?' · contacted ✓':'')+
+   (r.message?'<br>“'+esc(r.message)+'”':'')+
+   (r.admin_note?'<br>Admin note: '+esc(r.admin_note):'')+
+   (r.decided_at?'<br>Decided '+esc(String(r.decided_at).slice(0,16).replace('T',' '))+(r.effective?' · effective: '+esc(r.effective):''):'')+
+   '</div>'+actions+'</div>';
+}
+function enhanceAdminRequests(data){
+  var reqs=data.requests||[];
+  var pending=reqs.filter(function(r){return r.status==='pending';});
+  reqBadge(pending.length);
+  if(lastPending!==null&&pending.length>lastPending&&typeof toast==='function')
+    toast('🔔 New plan-change request received — open Billing to review');
+  lastPending=pending.length;
+  var host=$('billingPage');if(!host)return;
+  var heads=host.querySelectorAll('h3'),card=null;
+  heads.forEach(function(h){if(/Plan-change requests/.test(h.textContent))card=h.parentElement;});
+  if(!card)return;
+  var sig=JSON.stringify(reqs.map(function(r){return [r.id,r.status,r.contacted_at,r.admin_note];}));
+  if(card.dataset.reqSig===sig)return;
+  card.dataset.reqSig=sig;
+  var history=reqs.filter(function(r){return r.status!=='pending';});
+  card.innerHTML='<h3>🔔 Plan-change requests'+(pending.length?' ('+pending.length+' pending)':'')+'</h3>'+
+   (pending.map(reqRowAdmin).join('')||'<div class="empty">No pending plan-change requests. Customer requests will appear here live.</div>')+
+   (history.length?'<details style="margin-top:12px"><summary style="cursor:pointer;color:var(--muted);font-weight:700">Request history ('+history.length+')</summary>'+
+     history.map(reqRowAdmin).join('')+'</details>':'');
+}
+async function refreshAdminRequests(){
+  if(!IS_ADMIN||!token())return;
+  var shell=$('shell');if(!shell||shell.classList.contains('hidden'))return;
+  try{var d=await api('/admin/api/billing');enhanceAdminRequests(d);}catch(_){}
+}
+function reqModal(html){
+  var old=$('swReqModal');if(old)old.remove();
+  var m=document.createElement('div');m.id='swReqModal';m.className='sw-bill-modal';
+  m.innerHTML='<div class="sw-bill-sheet">'+html+'</div>';
+  m.addEventListener('click',function(e){if(e.target===m)m.remove();});
+  document.body.appendChild(m);return m;
+}
+async function reqAction(id,action,extra){
+  try{
+    var r=await api('/admin/api/billing/request/action',{method:'POST',
+      body:JSON.stringify(Object.assign({request_id:id,action:action},extra||{}))});
+    var m=$('swReqModal');if(m)m.remove();
+    if(typeof toast==='function')toast(r.detail||'Request updated');
+    lastReqSig='';refreshAdminRequests();
+    if(window.__swBill&&__swBill.loadAdmin)__swBill.loadAdmin();
+  }catch(e){if(typeof toast==='function')toast(e.message,true);}
+}
+function approveReq(id){
+  reqModal('<h3>Approve plan change</h3>'+
+   '<p style="color:var(--muted)">Entitlements update live. An invoice for the amount due is created automatically.</p>'+
+   '<label>Effective</label><select id="req_eff"><option value="immediate">Immediately</option>'+
+   '<option value="renewal">From renewal date</option></select>'+
+   '<label>Note to customer (optional)</label><textarea id="req_note" rows="2"></textarea>'+
+   '<div class="row" style="gap:10px;margin-top:14px"><button class="btn" id="req_go">✅ Approve</button>'+
+   '<button class="btn ghost" onclick="document.getElementById(\'swReqModal\').remove()">Cancel</button></div>');
+  $('req_go').onclick=function(){reqAction(id,'approve',
+    {effective:$('req_eff').value,admin_note:$('req_note').value});};
+}
+function rejectReq(id){
+  reqModal('<h3>Reject plan change</h3>'+
+   '<label>Reason / note to customer</label><textarea id="req_note" rows="3" placeholder="e.g. Please clear the current invoice first"></textarea>'+
+   '<div class="row" style="gap:10px;margin-top:14px"><button class="btn danger" id="req_go">Reject request</button>'+
+   '<button class="btn ghost" onclick="document.getElementById(\'swReqModal\').remove()">Cancel</button></div>');
+  $('req_go').onclick=function(){reqAction(id,'reject',{admin_note:$('req_note').value});};
+}
+/* portal status card */
+function paintPortalRequests(data){
+  if(IS_ADMIN||!data)return;
+  var reqs=data.requests||[];
+  var sig=JSON.stringify(reqs.map(function(r){return [r.id,r.status,r.admin_note];}));
+  var pageEl=$('page');
+  var onBilling=document.querySelector('#nav button[data-page="billing"].active');
+  if(sig!==lastPortalReqSig){
+    if(lastPortalReqSig&&typeof toast==='function'){
+      var latest=reqs[0];
+      if(latest&&(latest.status==='approved'||latest.status==='rejected'))
+        toast(latest.status==='approved'?'✅ Your plan-change request was approved'
+          :'Your plan-change request was rejected — see Billing for the note',
+          latest.status==='rejected');
+    }
+    lastPortalReqSig=sig;
+  }
+  if(!pageEl||!onBilling)return;
+  var card=$('swReqStatus');
+  if(!reqs.length){if(card)card.remove();return;}
+  var html='<h3>🔁 Your plan-change requests</h3>'+reqs.map(function(r){
+    return '<div class="sw-req-row"><div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">'+
+     '<span>'+esc(r.current_plan_name||'No plan')+' → <b>'+esc(r.requested_plan_name||'plan')+'</b> ('+esc(r.requested_cycle)+')</span>'+
+     '<span class="sw-req-status '+esc(r.status)+'">'+esc(r.status_label||r.status)+'</span></div>'+
+     '<div style="color:var(--muted);font-size:13px;margin-top:4px">Requested '+esc(String(r.created_at||'').slice(0,10))+
+     (r.admin_note?'<br>ServeWisely: '+esc(r.admin_note):'')+
+     (r.status==='approved'?'<br>Your new plan features are active'+(r.effective==='renewal'?' from your renewal date':' now')+'.':'')+
+     '</div>'+
+     (r.status==='pending'?'<div style="margin-top:8px"><button class="btn ghost sm" onclick="__swV36.cancelReq('+r.id+')">Cancel request</button></div>':'')+
+     '</div>';}).join('');
+  if(!card){card=document.createElement('div');card.id='swReqStatus';card.className='card';
+    pageEl.appendChild(card);}
+  if(card.dataset.sig!==sig){card.dataset.sig=sig;card.innerHTML=html;}
+}
+async function refreshPortalRequests(){
+  if(IS_ADMIN||!token())return;
+  var shell=$('shell');if(!shell||shell.classList.contains('hidden'))return;
+  try{var d=await api('/portal/api/billing');paintPortalRequests(d);}catch(_){}
+}
+async function cancelReq(id){
+  try{var r=await api('/portal/api/billing/plan-change-request/cancel',
+    {method:'POST',body:JSON.stringify({request_id:id})});
+    if(typeof toast==='function')toast('Request cancelled');
+    lastPortalReqSig='';paintPortalRequests(r.billing);
+    if(window.__swBill&&__swBill.loadPortal)__swBill.loadPortal();
+  }catch(e){if(typeof toast==='function')toast(e.message,true);}
+}
+setInterval(function(){
+  if(IS_ADMIN)refreshAdminRequests();else refreshPortalRequests();
+},12000);
+setTimeout(function(){if(IS_ADMIN)refreshAdminRequests();else refreshPortalRequests();},1600);
+/* keep admin request card enhanced after billing re-renders */
+setInterval(function(){
+  var badge=document.querySelector('nav button[data-view="billing"] .sw-req-badge');
+  if(IS_ADMIN&&lastPending>0&&!badge)refreshAdminRequests();
+  var b=document.querySelector('#swVersionBadge');
+  if(b&&b.textContent!=='ServeWisely v36 · plan features')
+    b.textContent='ServeWisely v36 · plan features';
+},2000);
+window.__swV36={version:'36.0',finishBoot:finishBoot,paintCache:paintCache,
+  captureCache:captureCache,clearCache:clearCache,
+  refreshRequests:function(){return IS_ADMIN?refreshAdminRequests():refreshPortalRequests();},
+  approveReq:approveReq,rejectReq:rejectReq,
+  contactedReq:function(id){reqAction(id,'contacted',{});},
+  cancelReq:cancelReq,bootDone:function(){return bootDone;}};
+})();
+</script>
+"""
+
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V36_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V36_OVERLAY + "</body>")
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v35 (plan feature entitlements) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v36 (no-flash boot + plan requests) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
