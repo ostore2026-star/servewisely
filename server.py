@@ -17423,6 +17423,17 @@ def _pos_set_items(conn, bid, order_id, items_data, st):
             conn.execute("UPDATE pos_items SET stock_qty=stock_qty-? "
                          "WHERE id=? AND stock_qty IS NOT NULL", (qty, item["id"]))
 
+_POS_SAVED_EMPTY_MSG = "Saved orders can't be empty. If you want to cancel, go to Cancel order with reason."
+
+def _pos_effective_items(items_data):
+    """Items that would actually land on the bill (named / menu lines)."""
+    out = []
+    for entry in items_data or []:
+        if isinstance(entry, dict) and (entry.get("item_id")
+                                        or str(entry.get("name") or "").strip()):
+            out.append(entry)
+    return out
+
 def pos_order_action(conn, bid, actor, actor_name, day, st, data):
     action = data["action"]
     oid = data.get("order_id") or data.get("id")
@@ -17501,6 +17512,10 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
     if action == "order_update":
         if order["status"] == "completed":
             return _pos_err("This bill is already settled. Start a new order.", 409)
+        # v84: a saved bill can never be emptied. At least one item must
+        # remain; cancelling the whole order is the only way to clear it.
+        if data.get("items") is not None and not _pos_effective_items(data.get("items")):
+            return _pos_err(_POS_SAVED_EMPTY_MSG, 409)
         _od = dict(order)
         conn.execute(
             "UPDATE pos_orders SET guest_name=?,guest_phone=?,guest_count=?,waiter=?,"
@@ -17528,6 +17543,9 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
             _pos_set_items(conn, bid, oid, data.get("items") or [], st)
         row = pos_recalc_order(conn, bid, oid)
     elif action in ("order_items", "order_amend_items"):
+        # v84: same saved-bill rule on the items-only paths
+        if not _pos_effective_items(data.get("items")):
+            return _pos_err(_POS_SAVED_EMPTY_MSG, 409)
         if order["status"] == "completed":
             return _pos_err("Completed orders cannot be edited. Refund/void instead.", 409)
         if action == "order_amend_items" and int(order["paid_fils"] or 0) >= int(order["total_fils"] or 0) and int(order["total_fils"] or 0):
@@ -17643,6 +17661,15 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
         ids = [int(x) for x in (data.get("item_ids") or []) if str(x).isdigit()]
         if not ids:
             return _pos_err("Select items to split into a new bill.")
+        # v84: splitting must leave at least one item on the saved bill
+        _total_items = conn.execute(
+            "SELECT COUNT(*) c FROM pos_order_items WHERE order_id=?",
+            (oid,)).fetchone()["c"]
+        _move_items = conn.execute(
+            "SELECT COUNT(*) c FROM pos_order_items WHERE order_id=? AND id IN (%s)"
+            % ",".join("?" * len(ids)), (oid, *ids)).fetchone()["c"]
+        if _total_items and _move_items >= _total_items:
+            return _pos_err(_POS_SAVED_EMPTY_MSG, 409)
         nxt = conn.execute("SELECT COALESCE(MAX(order_no),0)+1 n FROM pos_orders "
                            "WHERE business_id=? AND day_id=?",
                            (bid, order["day_id"])).fetchone()["n"]
@@ -18195,6 +18222,35 @@ function markSaved82(){
   if(!CART)return;
   CART._savedSig=cartSig82(CART);
   CART._savedItems=JSON.parse(JSON.stringify(CART.items||[]));
+}
+/* v84: a SAVED bill can never become empty — at least one item must
+   remain. Removing the last item / qty to zero / Clear cart on a saved
+   order is blocked on the FIRST click with a clear own popup; the item
+   stays and clean/dirty button state is untouched. Cancelling the
+   whole order (More actions -> Cancel order, reason required) is the
+   only way to clear a saved bill. Unsaved new carts empty freely. */
+var SAVED_EMPTY_MSG84="Saved orders can't be empty. "+
+  'If you want to cancel, go to Cancel order with reason.';
+function savedCart84(){
+  return !!(CART&&CART.id&&
+    ['completed','cancelled','void','refunded']
+      .indexOf(CART.status||'')<0);
+}
+function blockEmpty84(){
+  /* own designed popup with a direct route to Cancel order */
+  try{
+    modal('<h3>\u26a0 Saved orders can\'t be empty</h3>'+
+      '<p style="color:var(--muted);line-height:1.6">'+SAVED_EMPTY_MSG84+'</p>'+
+      '<div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">'+
+      '<button class="btn" style="background:#dc2626;color:#fff" '+
+      'onclick="__swPos.cancelOrder84()">\u2715 Cancel order with reason</button>'+
+      '<button class="btn ghost" onclick="__swPos.closeModal()">Keep item</button></div>');
+  }catch(_){
+    if(window.__swAlert)__swAlert(SAVED_EMPTY_MSG84,'\u26a0 Saved order');
+    else if(window.toast)toast(SAVED_EMPTY_MSG84,true);
+  }
+  if(window.__sw82)__sw82.enforce();
+  return false;
 }
 var BOARD='table', BOARD_Q='', HIST_Q='', HIST_TYPE='all', HIST_METHOD='all', HIST_STATUS='all';
 var REP_RANGE='today';
@@ -18861,6 +18917,7 @@ function cartHtml(){
       '<button class="btn ghost sm" onclick="__swPos.merge()">Merge bill</button>'+
       '<button class="btn ghost sm" onclick="__swPos.splitItems()">Split items</button>'+
       '<button class="btn ghost sm" onclick="__swPos.waReceipt()">WhatsApp receipt</button>'+
+      '<button class="btn ghost sm" style="color:#f87171" onclick="__swPos.cancelOrder84()">\u2715 Cancel order</button>'+
       (can('pos.refund')?'<button class="btn ghost sm" onclick="__swPos.voidRefund()">Void / Refund</button>':'')+
       '</div></details>':'')+
     (_linesN?'<button type="button" class="btn ghost sm sw50-clear" onclick="__swPos.clearCart()">🗑 Clear cart ('+_linesN+' item'+(_linesN>1?'s':'')+')</button>':'')+
@@ -19067,7 +19124,10 @@ function modGroups67(i){
 function modLabel67(g){return /variant/i.test(g)?'Variant':
   /spice/i.test(g)?'Spice':/extra|add/i.test(g)?'Add-ons':g;}
 function itemRowsKot(o,st){
-  return (o.items||[]).map(function(i){
+  var _items83=o.items||[];
+  var _delta83=_items83.some(function(i){return i.added||i.removed||i._removed||i.cancelled;});
+  var _seen83={};
+  return _items83.map(function(i){
     var _rm82=!!(i.removed||i._removed||i.cancelled);
     var mods=modGroups67(i).map(function(gr){
       return gr.mods.map(function(m){
@@ -19076,16 +19136,21 @@ function itemRowsKot(o,st){
           arInline(st,m.name_ar)+' <b>× '+Number(i.qty||0)+'</b></div>';
       }).join('');
     }).join('');
-    return '<tr class="sw67-item-row'+(_rm82?' sw82-removed':'')+'"><td>'+
-      (_rm82?'<div class="b">✕ REMOVED / CANCELLED</div>':'')+
+    var _sec83='';
+    if(_delta83&&!_rm82&&!_seen83.added){_seen83.added=1;
+      _sec83='<tr class="sw83-section-row"><td colspan="2"><div class="b sw83-added">✓ ADDED</div></td></tr>';}
+    if(_delta83&&_rm82&&!_seen83.removed){_seen83.removed=1;
+      _sec83='<tr class="sw83-section-row"><td colspan="2"><div class="b sw83-removed">✕ REMOVED / CANCELLED</div></td></tr>';}
+    return _sec83+'<tr class="sw67-item-row'+(_rm82?' sw82-removed':'')+'"><td>'+
       '<div class="sw67-item-name'+(_rm82?' sw82-strike':'')+'">'+
       E(i.name)+'</div>'+arHtml(st,i.name_ar)+mods+
       (i.notes?'<div class="mod sw67-note-print">📝 NOTE: '+E(i.notes)+'</div>':'')+
       '</td><td class="r b sw67-qty'+(_rm82?' sw82-strike':'')+'">'+
-      Number(i.qty||0)+'</td></tr>';}).join('');
+      (_delta83&&!_rm82?'+':'')+Number(i.qty||0)+'</td></tr>';}).join('');
 }
 function kotHtml(o,st,duplicate){
-  var totalQty=(o.items||[]).reduce(function(a,i){return a+Number(i.qty||0);},0);
+  var totalQty=(o.items||[]).reduce(function(a,i){
+    return a+((i.removed||i._removed||i.cancelled)?0:Number(i.qty||0));},0);
   var title=o.kot_title||(o.status&&o.status!=='open'&&o.status!=='new'?
     o.status.charAt(0).toUpperCase()+o.status.slice(1)+' Order':'New Order');
   return '<div class="sw-thermal'+(st.paper_width===58?' w58':'')+'">'+
@@ -19292,6 +19357,7 @@ window.__swPos={
   _render:render,_patchCart:patchCartOnly,_state:function(){return S;},_cart:function(){return CART;},_setCart:function(c){CART=c;},
   _openOrder:openOrder,_intent:function(){return OPEN_INTENT;},
   _dirty82:cartDirty82,_markSaved82:markSaved82,_sig82:cartSig82,
+  _blockEmpty84:blockEmpty84,_savedCart84:savedCart84,
   _setIntent:setOpenIntent,_freshCart:function(){CART=freshCart76();},
   _setState:function(st){S=st;LOAD_AT=Date.now();STATE_VER++;BODY_CACHE={};},
   moreMenu:function(){MENU_LIMIT+=60;BODY_SIG='';render();},
@@ -19362,22 +19428,67 @@ window.__swPos={
     try{await this.openOrderById(id);
       if(CART&&CART.id===id)this.pay();}catch(e){toast(e.message,true);}
   },
+  /* v84: Cancel order (More actions) — the ONLY way to clear a saved
+     bill. Reason required (preset or custom), manager permission
+     (pos.refund, server-enforced), confirm popup, cancel KOT/bill
+     slip auto-prints, table freed, audit/history kept, cart fresh. */
+  cancelOrder84:function(){
+    if(!CART||!CART.id){toast('No saved order in the cart',true);return;}
+    this.cancelBill(CART.id);
+  },
   cancelBill:function(id){
+    if(!can('pos.refund')){
+      if(window.__swAlert)__swAlert('Cancelling a saved order needs '+
+        'manager permission (pos.refund). Please ask a manager to cancel it.',
+        '\u26a0 Permission needed');
+      else toast('Cancelling needs manager permission (pos.refund)',true);
+      return;
+    }
     var o=(S.history||[]).concat(S.orders||[]).filter(function(x){return x.id===id;})[0]||{};
-    modal('<h3>✕ Cancel bill '+E(o.token_code||('#'+id))+'</h3>'+
-      '<p style="color:var(--muted)">Paid amount will be refunded to the original method(s). '+
-      'Unpaid items return to stock. This is recorded in the audit log.</p>'+
+    var label=o.token_code||(CART&&CART.id===id?CART.token_code:'')||('#'+id);
+    var dirtyNote=(CART&&CART.id===id&&cartDirty82())
+      ?'<p style="color:#fbbf24">\u26a0 You have unsaved changes in this cart — '+
+       'cancelling discards them and cancels the saved order.</p>':'';
+    modal('<h3>\u2715 Cancel order '+E(label)+'</h3>'+
+      '<p style="color:var(--muted)">The whole saved order will be cancelled. '+
+      'Paid amount will be refunded to the original method(s), unpaid items '+
+      'return to stock, the table is freed, and a cancel KOT/bill slip '+
+      'prints. This is recorded in the audit log and order history.</p>'+
+      dirtyNote+
       '<div class="sw-pos-form"><label>Reason (required)</label>'+
-      '<input id="cbReason" placeholder="Guest cancelled, wrong order…"></div>'+
-      '<div class="row" style="gap:8px;margin-top:14px">'+
-      '<button class="btn" onclick="__swPos.doCancelBill('+id+')">Confirm cancel</button>'+
+      '<select id="cbPreset">'+
+      ['Guest cancelled','Wrong order punched','Guest left / no-show',
+       'Duplicate order','Kitchen cannot prepare','Other (type below)']
+        .map(function(r){return '<option>'+r+'</option>';}).join('')+
+      '</select>'+
+      '<label>Custom reason (required if Other)</label>'+
+      '<input id="cbReason" placeholder="Type the exact reason\u2026"></div>'+
+      '<div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">'+
+      '<button class="btn" id="cbConfirm84" style="background:#dc2626;color:#fff" '+
+      'onclick="__swPos.doCancelBill('+id+')">\u2715 Confirm cancel order</button>'+
       '<button class="btn ghost" onclick="__swPos.closeModal()">Back</button></div>');
   },
   doCancelBill:async function(id){
-    try{await act({action:'order_cancel',order_id:id,reason:val('cbReason')},true);
+    var preset=val('cbPreset'),custom=val('cbReason');
+    var reason=custom||(preset&&preset.indexOf('Other')!==0?preset:'');
+    if(!reason){
+      toast('Reason is required to cancel the order',true);
+      var inp=document.getElementById('cbReason');if(inp)inp.focus();
+      return;
+    }
+    var btn=document.getElementById('cbConfirm84');
+    if(btn){if(btn.disabled)return;btn.disabled=true;
+      btn.textContent='Cancelling\u2026';}
+    try{
+      await act({action:'order_cancel',order_id:id,reason:reason},true);
       if(CART&&CART.id===id){if(window.__sw73)__sw73.settled(id);
         CART=freshCart76();}
-      closeModal();render();toast('Bill cancelled');}catch(e){}
+      closeModal();BODY_SIG='';BODY_CACHE={};BODY_NODES={};render();
+      toast('\u2715 Order cancelled \u00b7 table freed \u00b7 cancel slip printing');
+    }catch(e){
+      if(btn){btn.disabled=false;
+        btn.textContent='\u2715 Confirm cancel order';}
+    }
   },
   amendPay:async function(id){
     try{var r=await api('/portal/api/pos/order?id='+id);var o=r.order;
@@ -19533,11 +19644,16 @@ window.__swPos={
     TAB='orders';render();
   },
   qty:function(idx,d){var l=CART.items[idx];if(!l)return;
+    /* v84: last item of a saved bill cannot be removed / qty to zero */
+    if(savedCart84()&&CART.items.length<=1&&(l.qty||1)+d<=0)
+      return blockEmpty84();
     l.qty=Math.max(0,(l.qty||1)+d);
     if(l.qty===0)CART.items.splice(idx,1);
     if(!patchCartOnly())render();},
   clearCart:async function(){
     if(!CART||!CART.items.length)return;
+    /* v84: saved bill cannot be cleared empty; unsaved cart can */
+    if(savedCart84())return blockEmpty84();
     if(!await __swConfirm('Clear all items from this order?'))return;
     CART.items=[];if(!patchCartOnly())render();
     if(window.toast)toast('Cart cleared');},
@@ -33704,7 +33820,8 @@ def _v74_kot_delta(snapshot, current):
     for k, line in cur.items():
         diff = line["qty"] - (prev.get(k, {}).get("qty") or 0)
         if diff > 0:
-            d = dict(line); d["qty"] = diff; additions.append(d)
+            d = dict(line); d["qty"] = diff; d["added"] = True
+            additions.append(d)
     for k, line in prev.items():
         diff = line["qty"] - (cur.get(k, {}).get("qty") or 0)
         if diff > 0:
@@ -33789,6 +33906,10 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
                  "User: " + str(o.get("cashier") or ""), bold=True)
     esc.rule("=")
     total_qty = 0.0
+    _delta83 = kind == "kot" and any(
+        i.get("added") or i.get("removed") or i.get("_removed")
+        or i.get("cancelled") for i in o.get("items") or [])
+    _seen83 = set()
     for i in o.get("items") or []:
         qty = float(i.get("qty") or 0)
         _removed82 = bool(i.get("removed") or i.get("_removed")
@@ -33796,12 +33917,18 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
         if not _removed82:
             total_qty += qty
         qtxt = f"{qty:g}"
-        if kind == "kot" and _removed82:
+        if _delta83 and not _removed82 and "added" not in _seen83:
+            _seen83.add("added")
+            esc.line("+ ADDED", bold=True)
+        if _delta83 and _removed82 and "removed" not in _seen83:
+            _seen83.add("removed")
             esc.line("X REMOVED / CANCELLED", bold=True)
+        if kind == "kot" and _removed82:
             esc.pair(i.get("name") or "", "x " + qtxt, bold=True,
                      strike=True)
         elif kind == "kot":
-            esc.pair(i.get("name") or "", "x " + qtxt, bold=True)
+            esc.pair(i.get("name") or "",
+                     ("+ " if _delta83 else "x ") + qtxt, bold=True)
         else:
             esc.pair(i.get("name") or "",
                      f"{qtxt} x {int(i.get('unit_price_fils') or 0)/100:.2f} = "
@@ -34103,15 +34230,23 @@ def _v82_kot_pdf(conn, bid, order_row, items=None, title=None):
              (st.get("kitchen_name") or "Food kitchen", 11, True, "c"),
              ("-" * 72, 9, False, "c")]
     total_qty = 0.0
+    _delta83 = any(i.get("added") or i.get("removed") or i.get("_removed")
+                   or i.get("cancelled") for i in rows)
+    _seen83 = set()
     for i in rows:
         qty = float(i.get("qty") or 0)
         removed = bool(i.get("removed") or i.get("_removed")
                        or i.get("cancelled"))
         if not removed:
             total_qty += qty
-        if removed:
-            lines.append(("X REMOVED / CANCELLED", 10, True, "l"))
-        lines.append((f"{i.get('name') or ''}    x {qty:g}",
+        if _delta83 and not removed and "added" not in _seen83:
+            _seen83.add("added")
+            lines.append(("+ ADDED", 11, True, "l"))
+        if _delta83 and removed and "removed" not in _seen83:
+            _seen83.add("removed")
+            lines.append(("X REMOVED / CANCELLED", 11, True, "l"))
+        _sign83 = "+ " if (_delta83 and not removed) else "x "
+        lines.append((f"{i.get('name') or ''}    {_sign83}{qty:g}",
                       12, True, "l", removed))
         for gname, mods in _v72_mod_groups(i):
             for m in mods:
@@ -34404,11 +34539,11 @@ def pos_action(bid, actor, data):
                             if delta:
                                 kot_items = delta
                                 kot_title = "NEW / Additional KOT"
-                                kot_note = " | ".join(kot_corrections)[:500]
+                                kot_note = ""  # v83: sections in body, no duplicate top line
                             elif kot_corrections:
                                 kot_items = delta
                                 kot_title = "NEW / Additional KOT"
-                                kot_note = " | ".join(kot_corrections)[:500]
+                                kot_note = ""  # v83: sections in body, no duplicate top line
                             else:
                                 kot_items = None  # no change: full reprint
                                 kot_title = None
@@ -34424,11 +34559,11 @@ def pos_action(bid, actor, data):
                             if delta:
                                 kot_items = delta
                                 kot_title = "NEW / Additional KOT"
-                                kot_note = " | ".join(kot_corrections)[:500]
+                                kot_note = ""  # v83: sections in body, no duplicate top line
                             elif kot_corrections:
                                 kot_items = delta
                                 kot_title = "NEW / Additional KOT"
-                                kot_note = " | ".join(kot_corrections)[:500]
+                                kot_note = ""  # v83: sections in body, no duplicate top line
                             else:
                                 kot_items = None  # no change: full dup
                                 kot_title = None
@@ -35001,7 +35136,11 @@ function buildSlipHtml72(kind,res){
   function amt(f){return cur+' '+(Number(f||0)/100).toFixed(2);}
   function ar(t){return (st.show_arabic&&t)
     ?'<div class="ar" dir="rtl" lang="ar">'+E(t)+'</div>':'';}
-  var rows=(o.items||[]).map(function(i){
+  var _items83=o.items||[];
+  var _delta83=kind==='kot'&&_items83.some(function(i){
+    return i.added||i.removed||i._removed||i.cancelled;});
+  var _seen83={};
+  var rows=_items83.map(function(i){
     var groups={},order=[];
     (i.modifiers||[]).forEach(function(m){
       var g=m.group_name||m.group||'Add-ons';
@@ -35019,12 +35158,18 @@ function buildSlipHtml72(kind,res){
           (st.show_arabic&&m.name_ar?' ('+E(m.name_ar)+')':'')+
           '<b>'+extra+'</b></div>';}).join('');}).join('');
     var _rm82=!!(i.removed||i._removed||i.cancelled);
-    return '<tr class="sw67-item-row"><td>'+
-      (_rm82?'<div class="b">✕ REMOVED / CANCELLED</div>':'')+
+    var _sec83='';
+    if(_delta83&&!_rm82&&!_seen83.added){_seen83.added=1;
+      _sec83='<tr class="sw83-section-row"><td colspan="'+(kind==='bill'?4:2)+
+        '"><div class="b sw83-added">✓ ADDED</div></td></tr>';}
+    if(_delta83&&_rm82&&!_seen83.removed){_seen83.removed=1;
+      _sec83='<tr class="sw83-section-row"><td colspan="'+(kind==='bill'?4:2)+
+        '"><div class="b sw83-removed">✕ REMOVED / CANCELLED</div></td></tr>';}
+    return _sec83+'<tr class="sw67-item-row"><td>'+
       '<div class="sw67-item-name"'+(_rm82?' style="text-decoration:line-through;text-decoration-thickness:2px"':'')+'>'+
       E(i.name)+'</div>'+ar(i.name_ar)+mods+
       (i.notes?'<div class="mod sw67-note-print">📝 NOTE: '+E(i.notes)+
-        '</div>':'')+'</td><td class="r b sw67-qty"'+(_rm82?' style="text-decoration:line-through"':'')+'>'+Number(i.qty||0)+
+        '</div>':'')+'</td><td class="r b sw67-qty"'+(_rm82?' style="text-decoration:line-through"':'')+'>'+(_delta83&&!_rm82?'+':'')+Number(i.qty||0)+
       '</td>'+(kind==='bill'
         ?'<td class="r">'+(Number(i.unit_price_fils||0)/100).toFixed(2)+
          '</td><td class="r"><b>'+
@@ -36615,7 +36760,7 @@ window.__sw79={version:'79.0',stats:stats,open:open79,
 """
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V79_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V79_OVERLAY + "</body>"
-APP_VERSION = "82.0"
+APP_VERSION = "84.0"
 
 
 # ------------------------------------------------------------ v80 save->T/D/T + no blink
@@ -36686,7 +36831,7 @@ window.__sw80={version:'80.0',stats:stats,sweep:sweep,
 """
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V80_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V80_OVERLAY + "</body>"
-APP_VERSION = "82.0"
+APP_VERSION = "84.0"
 
 # ------------------------------------------------------------ v81 New KOT label
 # Bug: label required CART.kot_prints>0, so an existing saved order that
@@ -36737,7 +36882,7 @@ window.__sw81={version:'81.0',stats:stats,enforce:enforce,
 """
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V81_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V81_OVERLAY + "</body>"
-APP_VERSION = "82.0"
+APP_VERSION = "84.0"
 
 
 # ------------------------------------------------------------ v82 dirty-state
@@ -36825,7 +36970,106 @@ window.__sw82={version:'82.0',stats:stats,enforce:enforce,state:state,
 """
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V82_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V82_OVERLAY + "</body>"
-APP_VERSION = "82.0"
+APP_VERSION = "84.0"
+
+# ------------------------------------------------------------ v83 ADDED section
+# New KOT delta sections in preview/browser/PDF/ESC-POS: "✓ ADDED"
+# heading before added/increased/changed lines, then
+# "✕ REMOVED / CANCELLED" before strikethrough removed lines; duplicate
+# top CANCELLED correction note removed. First full KOT has no sections.
+V83_OVERLAY = r"""<style>
+.sw-thermal .sw83-section-row td{padding:2mm 0 1mm;border-top:2px solid #111}
+.sw-thermal .sw83-added,.sw-thermal .sw83-removed{font-size:15px;font-weight:900;letter-spacing:.4px}
+</style>
+<script>
+window.__sw83={version:'83.0',rule:'new-kot-added-and-removed-sections'};
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V83_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V83_OVERLAY + "</body>"
+APP_VERSION = "84.0"
+
+# ------------------------------------------------------------ v84 saved bill
+# Saved bill can never become empty: removing the last item, qty to
+# zero, or Clear cart on a saved order is blocked on the FIRST click
+# with a clear own popup (item stays, clean/dirty buttons correct).
+# More actions -> Cancel order (reason preset/custom required, manager
+# pos.refund permission, confirm popup) cancels whole order: cancel
+# KOT/bill slip auto-prints, table freed, audit/history kept, cart
+# fresh. Unsaved new cart empties/clears freely. Server order_update /
+# order_items / split guards return 409 with the same message.
+V84_OVERLAY = r"""<script>
+/* ===== ServeWisely v84: saved bill keeps at least one item ===== */
+(function(){
+"use strict";
+var stats={blocked:0,injected:0,checks:0};
+var MSG="Saved orders can't be empty. "+
+  'If you want to cancel, go to Cancel order with reason.';
+function cart(){try{return window.__swPos&&__swPos._cart&&__swPos._cart();}
+  catch(_){return null;}}
+function saved(c){return !!(c&&c.id&&
+  ['completed','cancelled','void','refunded'].indexOf(c.status||'')<0);}
+function block(){
+  stats.blocked++;
+  var P=window.__swPos;
+  if(P&&P._blockEmpty84)return P._blockEmpty84();
+  if(window.__swAlert)__swAlert(MSG,'\u26a0 Saved order');
+  else if(window.toast)toast(MSG,true);
+  if(window.__sw82)__sw82.enforce();
+  return false;
+}
+/* authority wrappers: even if a legacy layer replaces qty/clearCart,
+   the saved-bill rule still blocks emptying on the first click */
+function hook(){
+  var P=window.__swPos;if(!P||P.__sw84)return;
+  P.__sw84=true;
+  var origQty=P.qty,origClear=P.clearCart;
+  if(origQty)P.qty=function(idx,d){
+    var c=cart(),l=c&&c.items&&c.items[idx];
+    if(l&&saved(c)&&c.items.length<=1&&(l.qty||1)+d<=0)return block();
+    return origQty.call(P,idx,d);
+  };
+  if(origClear)P.clearCart=function(){
+    var c=cart();
+    if(c&&c.items&&c.items.length&&saved(c))return block();
+    return origClear.call(P);
+  };
+}
+/* ensure Cancel order sits in More actions for a saved cart */
+function inject(){
+  stats.checks++;
+  hook();
+  var c=cart();if(!saved(c))return;
+  document.querySelectorAll('details').forEach(function(det){
+    var sum=det.querySelector('summary');
+    if(!sum||/More actions/.test(sum.textContent)===false)return;
+    if(det.querySelector('[data-sw84-cancel]'))return;
+    var row=det.querySelector('.row')||det;
+    var b=document.createElement('button');
+    b.type='button';b.className='btn ghost sm';
+    b.dataset.sw84Cancel='1';b.style.color='#f87171';
+    b.textContent='\u2715 Cancel order';
+    b.onclick=function(){if(window.__swPos&&__swPos.cancelOrder84)
+      __swPos.cancelOrder84();};
+    row.insertBefore(b,row.firstChild);stats.injected++;
+  });
+}
+var queued=false;
+function tick(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{inject();}catch(_){}});}
+try{new MutationObserver(tick).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+document.addEventListener('click',function(){setTimeout(tick,0);},true);
+tick();setInterval(tick,1500);
+window.__sw84={version:'84.0',stats:stats,msg:MSG,
+  rule:'saved-bill-min-one-item-cancel-order-with-reason'};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V84_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V84_OVERLAY + "</body>"
+APP_VERSION = "84.0"
 
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
@@ -36835,7 +37079,7 @@ APP_VERSION = "82.0"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "82.0"
+APP_VERSION = "84.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
