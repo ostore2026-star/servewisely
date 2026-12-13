@@ -18169,6 +18169,33 @@ function setOpenIntent(id){OPEN_INTENT=id||null;
       else sessionStorage.removeItem('sw76_open_order');}catch(_){}}
 function freshCart76(){setOpenIntent(null);
   return {order_type:'dine_in',items:[],guest_count:0};}
+/* v82 normal POS dirty-state: signature of everything Save persists.
+   Clean saved order = Save only + Save & Print KOT disabled; any edit
+   (add/remove/qty/modifier/note/field/discount) makes it dirty. */
+function cartSig82(c){
+  if(!c)return '';
+  var items=(c.items||[]).map(function(i){return [
+    i.item_id||'',String(i.name||'').toLowerCase(),Number(i.qty||0),
+    (i.modifiers||[]).map(function(m){return (m.group_name||'')+':'+
+      (m.name||'')+'@'+(m.price_fils||0);}).sort().join(','),
+    String(i.notes||'').trim().toLowerCase()].join('|');}).sort();
+  return JSON.stringify({t:c.order_type||'',tb:c.table_id||null,
+    gn:c.guest_name||'',gp:c.guest_phone||'',gc:c.guest_count||0,
+    addr:c.customer_address||'',area:c.area||'',fee:c.delivery_fee||0,
+    rider:c.rider||'',prom:c.promised_at||'',pick:c.pickup_at||'',
+    dp:c.discount_pct||0,df:c.discount_fils||0,items:items});
+}
+function cartDirty82(){
+  if(!CART)return false;
+  if(!CART.id)return !!(CART.items&&CART.items.length);
+  if(CART._savedSig==null)return false;
+  return cartSig82(CART)!==CART._savedSig;
+}
+function markSaved82(){
+  if(!CART)return;
+  CART._savedSig=cartSig82(CART);
+  CART._savedItems=JSON.parse(JSON.stringify(CART.items||[]));
+}
 var BOARD='table', BOARD_Q='', HIST_Q='', HIST_TYPE='all', HIST_METHOD='all', HIST_STATUS='all';
 var REP_RANGE='today';
 var LOAD_SEQ=0,LOAD_AT=0,ACT_INFLIGHT={},BODY_SIG='',HEAD_SIG='',MENU_LIMIT=60,HIST_LIMIT=50,SEARCH_TIMER=null,STATE_VER=0,BODY_CACHE={},BODY_NODES={};
@@ -18806,14 +18833,23 @@ function cartHtml(){
     (CART.paid_fils?'<div class="sw-pos-total"><span>Paid</span><b>'+money(CART.paid_fils)+'</b></div>'+
       '<div class="sw-pos-total"><span>Balance</span><b>'+money(Math.max(0,t.total-CART.paid_fils))+'</b></div>':'')+
     '<div class="sw47-actions">'+
-    '<button class="btn sw47-save sw74-saveprint" id="sw45SaveBtn" '+(CART.items&&CART.items.length?'':'disabled ')+
-    'onclick="__swPos.saveAndPrintKot()">'+
-    (CART.id&&CART.kot_prints>0?'💾🖨 Save &amp; Print New KOT':
-     '💾🖨 Save &amp; Print KOT')+'</button>'+
-    '<button class="btn sw47-settle" '+(CART.items&&CART.items.length?'':'disabled ')+
-    'onclick="__swPos.pay()">💳 Settle '+money(Math.max(0,t.total-(CART.paid_fils||0)))+'</button>'+
-    '<button class="btn ghost sm sw74-saveonly" '+(CART.items&&CART.items.length?'':'disabled ')+
-    'onclick="__swPos.saveOrder()">💾 Save only</button>'+
+    (function(){var _dirty82=cartDirty82();
+      var _clean82=!!(CART.id&&!_dirty82);
+      var _retry82=!!(CART.id&&_clean82&&CART._kotRetry);
+      var _printLbl82=(CART.id&&(_dirty82||_retry82))
+        ?'💾🖨 Save &amp; Print New KOT':'💾🖨 Save &amp; Print KOT';
+      var _printOff82=!(CART.items&&CART.items.length)||(_clean82&&!_retry82);
+      var _saveOff82=!(CART.items&&CART.items.length)||_clean82;
+      var _tip82=_clean82?'Order already saved — add or remove an item to enable':
+        'Save this order';
+      return '<button class="btn sw47-save sw74-saveprint" id="sw45SaveBtn" '+
+        (_printOff82?'disabled ':'')+'title="'+_tip82+'" '+
+        'onclick="__swPos.saveAndPrintKot()">'+_printLbl82+'</button>'+
+        '<button class="btn sw47-settle" '+(CART.items&&CART.items.length?'':'disabled ')+
+        'onclick="__swPos.pay()">💳 Settle '+money(Math.max(0,t.total-(CART.paid_fils||0)))+'</button>'+
+        '<button class="btn ghost sm sw74-saveonly" '+(_saveOff82?'disabled ':'')+
+        'title="'+_tip82+'" onclick="__swPos.saveOrder()">💾 Save only</button>';
+    })()+
     (CART.id?'<button class="btn ghost" onclick="__swPos.receipt('+CART.id+')">🧾 Receipt</button>':'')+
     '</div><div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">'+
     ['preparing','ready','served','billing','held'].map(function(s){
@@ -18998,6 +19034,8 @@ function openOrder(o){
       qty:i.qty,unit_price_fils:i.unit_price_fils,modifiers:i.modifiers||[],
       notes:i.notes||'',line_id:i.id};})};
   CART._savedItems=JSON.parse(JSON.stringify(CART.items));
+  CART._kotBaselineItems=JSON.parse(JSON.stringify(CART.items));
+  markSaved82(); /* v82: opened saved order is clean, buttons disabled */
   setOpenIntent(o.id); /* explicit open: tab navigation preserves it */
   TAB='orders';BODY_SIG='';BODY_CACHE={};BODY_NODES={};render();
 }
@@ -19030,6 +19068,7 @@ function modLabel67(g){return /variant/i.test(g)?'Variant':
   /spice/i.test(g)?'Spice':/extra|add/i.test(g)?'Add-ons':g;}
 function itemRowsKot(o,st){
   return (o.items||[]).map(function(i){
+    var _rm82=!!(i.removed||i._removed||i.cancelled);
     var mods=modGroups67(i).map(function(gr){
       return gr.mods.map(function(m){
         return '<div class="mod sw67-mod"><span class="sw67-mod-tag">'+
@@ -19037,15 +19076,18 @@ function itemRowsKot(o,st){
           arInline(st,m.name_ar)+' <b>× '+Number(i.qty||0)+'</b></div>';
       }).join('');
     }).join('');
-    return '<tr class="sw67-item-row"><td><div class="sw67-item-name">'+
+    return '<tr class="sw67-item-row'+(_rm82?' sw82-removed':'')+'"><td>'+
+      (_rm82?'<div class="b">✕ REMOVED / CANCELLED</div>':'')+
+      '<div class="sw67-item-name'+(_rm82?' sw82-strike':'')+'">'+
       E(i.name)+'</div>'+arHtml(st,i.name_ar)+mods+
       (i.notes?'<div class="mod sw67-note-print">📝 NOTE: '+E(i.notes)+'</div>':'')+
-      '</td><td class="r b sw67-qty">'+Number(i.qty||0)+'</td></tr>';}).join('');
+      '</td><td class="r b sw67-qty'+(_rm82?' sw82-strike':'')+'">'+
+      Number(i.qty||0)+'</td></tr>';}).join('');
 }
 function kotHtml(o,st,duplicate){
   var totalQty=(o.items||[]).reduce(function(a,i){return a+Number(i.qty||0);},0);
-  var title=o.status&&o.status!=='open'&&o.status!=='new'?
-    o.status.charAt(0).toUpperCase()+o.status.slice(1)+' Order':'New Order';
+  var title=o.kot_title||(o.status&&o.status!=='open'&&o.status!=='new'?
+    o.status.charAt(0).toUpperCase()+o.status.slice(1)+' Order':'New Order');
   return '<div class="sw-thermal'+(st.paper_width===58?' w58':'')+'">'+
     (duplicate?'<div class="dup">DUPLICATE</div>':'')+
     '<div class="c"><div>'+E(title)+'</div><div class="big">KOT No :'+
@@ -19156,7 +19198,7 @@ function thermalCss(st){
     '.sw-thermal .tot td{padding:1mm 0}.sw-thermal .grand{font-size:19px;font-weight:900}'+
     '.sw-thermal .dup{border:2px solid #111;text-align:center;font-weight:900;'+
     'padding:1mm;margin:2mm 0;letter-spacing:.12em}'+
-    '.sw-thermal .avoid{page-break-inside:avoid;break-inside:avoid}'+
+    '.sw-thermal .avoid{page-break-inside:avoid;break-inside:avoid}'+'.sw-thermal .sw82-strike{text-decoration:line-through;text-decoration-thickness:2px}'+
     '@media print{body{width:'+w+'mm}.sw-thermal{width:'+w+'mm}}';
 }
 function printHtml(title,html,st){
@@ -19249,6 +19291,7 @@ window.__swPos={
   _setTab:function(t){TAB=t;},
   _render:render,_patchCart:patchCartOnly,_state:function(){return S;},_cart:function(){return CART;},_setCart:function(c){CART=c;},
   _openOrder:openOrder,_intent:function(){return OPEN_INTENT;},
+  _dirty82:cartDirty82,_markSaved82:markSaved82,_sig82:cartSig82,
   _setIntent:setOpenIntent,_freshCart:function(){CART=freshCart76();},
   _setState:function(st){S=st;LOAD_AT=Date.now();STATE_VER++;BODY_CACHE={};},
   moreMenu:function(){MENU_LIMIT+=60;BODY_SIG='';render();},
@@ -19498,7 +19541,8 @@ window.__swPos={
     if(!await __swConfirm('Clear all items from this order?'))return;
     CART.items=[];if(!patchCartOnly())render();
     if(window.toast)toast('Cart cleared');},
-  cartField:function(k,v){if(CART)CART[k]=k==='guest_count'?parseInt(v,10)||0:v;},
+  cartField:function(k,v){if(CART){CART[k]=k==='guest_count'?parseInt(v,10)||0:v;
+    if(window.__sw82)__sw82.enforce();}},
   cartTable:function(v){if(!CART)return;CART.table_id=v?parseInt(v,10):null;
     var t=(S.tables||[]).filter(function(x){return x.id===CART.table_id;})[0];
     CART.table_name=t?t.name:'';if(t)CART.order_type='dine_in';render();},
@@ -19560,7 +19604,7 @@ window.__swPos={
     document.querySelectorAll('.sw74-saveonly,.sw47-settle').forEach(function(b){
       b.disabled=true;});
     var existingId=CART.id||null;
-    var prevItems=CART._savedItems||null;
+    var prevItems=CART._kotBaselineItems||CART._savedItems||null;
     if(existingId&&!prevItems&&S){
       var prevOrder=(S.orders||[]).concat(S.history||[]).filter(function(o){
         return o.id===existingId;})[0];
@@ -19596,70 +19640,65 @@ window.__swPos={
       }
       var o=r.order||{};
       var oid=o.id||existingId;
+      /* v82 normal POS: Save only / Save & Print KOT STAYS on
+         Orders/Billing, cart keeps showing the saved order, and both
+         save buttons become UNCLICKABLE (clean) until the next edit.
+         Adding/removing an item re-enables Save only and turns the
+         print button into Save & Print New KOT (delta only, removed
+         lines strikethrough). No T/D/T redirect. */
+      if(o.id){CART.id=o.id;CART.order_no=o.order_no;
+        CART.token_code=o.token_code;CART.status=o.status;
+        CART.kitchen_status=o.kitchen_status||CART.kitchen_status;
+        CART.table_id=o.table_id!=null?o.table_id:CART.table_id;
+        CART.table_name=o.table_name||CART.table_name;
+        CART.paid_fils=o.paid_fils!=null?o.paid_fils:(CART.paid_fils||0);
+        if(o.kot_prints!=null)CART.kot_prints=o.kot_prints;}
+      CART.guest_name=payload.guest_name;CART.guest_phone=payload.guest_phone;
+      markSaved82(); /* saved baseline advances (Save only too) */
+      setOpenIntent(oid);
+      TAB='orders';BODY_SIG='';BODY_CACHE={};BODY_NODES={};
       if(opts.stay){
-        if(o.id){CART.id=o.id;CART.order_no=o.order_no;
-          CART.token_code=o.token_code;CART.status=o.status;
-          if(o.kot_prints!=null)CART.kot_prints=o.kot_prints;}
-        CART._savedItems=JSON.parse(JSON.stringify(CART.items));
         render();
         toast('✅ Order saved · '+(o.token_code||('#'+(o.order_no||'')))+
           ' · '+(o.total_fmt||money(cartTotals().total))+' due');
         return r;
       }
-      /* v80 process (user override of v78): Save only / Save & Print
-         KOT saves the order, clears the cart behind, and REDIRECTS to
-         the correct T/D/T board with the occupied table/box
-         highlighted. Tapping that in-process table (or the Open order
-         pill on Orders/Billing) loads the customer items back into
-         the cart to settle or add items (v79 deterministic open). */
-      CART=freshCart76();
-      if(['table','delivery','takeaway'].indexOf(o.board)>=0)BOARD=o.board;
-      else BOARD=board;
-      TAB='tables';BODY_SIG='';BODY_CACHE={};BODY_NODES={};render();
-      (function(oid2){
-        requestAnimationFrame(function(){
-          var card=document.querySelector(
-            '[data-order-id="'+oid2+'"],[data-order-box="'+oid2+'"]');
-          if(card){
-            card.classList.add('sw74-highlight');
-            var r=card.getBoundingClientRect();
-            if(r.top<0||r.bottom>window.innerHeight)
-              card.scrollIntoView({block:'center',behavior:'smooth'});
-            setTimeout(function(){
-              card.classList.remove('sw74-highlight');},3600);
-          }
-        });
-      })(oid);
+      render(); /* clean state paints: both save buttons disabled */
       if(opts.printKot&&oid){
         try{
           if(!window.__sw72||!__sw72.directPrint)
             throw new Error('Direct print is not ready');
           var printRes=await __sw72.directPrint('kot',oid,{quiet:true,
-            kotDelta:!!existingId});
+            kotDelta:!!existingId,kotBaseline:prevItems||undefined});
           try{sessionStorage.removeItem('sw74_reprint');}catch(_){}
+          /* print baseline advances ONLY on confirmed print */
+          CART._kotBaselineItems=JSON.parse(JSON.stringify(CART.items));
+          CART._kotRetry=false;
           var kotLbl=(printRes&&printRes.kot_title&&
               printRes.kot_title.indexOf('Additional')>=0)
-            ?'NEW KOT printed (only new items)'
+            ?'NEW KOT printed (only new/removed items)'
             :(printRes&&printRes.kot_title&&
               printRes.kot_title.indexOf('Correction')>=0)
-            ?'Correction KOT printed':'KOT printed';
+            ?'NEW KOT printed (removed items strikethrough)':'KOT printed';
+          BODY_SIG='';render();
           toast('✅ Order saved · '+kotLbl+' · '+
-            (o.token_code||('#'+(o.order_no||'')))+
-            ' · tap the occupied table to add items or settle');
+            (o.token_code||('#'+(o.order_no||''))));
         }catch(printErr){
-          /* order is saved and cart is clear; only printing failed */
+          /* order saved clean; print button stays enabled as
+             Save & Print New KOT so the same delta can retry */
+          CART._kotRetry=true;
           try{sessionStorage.setItem('sw74_reprint',JSON.stringify(
             {id:oid,token:o.token_code||('#'+(o.order_no||'')),
-             board:BOARD}));}catch(_){}
+             board:board}));}catch(_){}
           if(window.__sw74)__sw74.banner();
+          BODY_SIG='';render();
           toast('Order saved, but KOT print failed: '+
             ((printErr&&printErr.message)||'printer error')+
-            ' — tap Reprint KOT above',true);
+            ' — tap Save & Print New KOT to retry',true);
         }
       }else{
         toast('✅ Order saved · '+(o.token_code||('#'+(o.order_no||'')))+
-          ' · '+(o.total_fmt||'')+' due · tap the occupied table to '+
-          'add items or settle');
+          ' · '+(o.total_fmt||'')+' due');
         if(S.settings.print_on_save&&oid)this.receipt(oid);
       }
       return r;
@@ -19677,7 +19716,7 @@ window.__swPos={
       if(!CART||!CART.items.length){toast('Bill items could not load — reopen the table',true);return;}
     }
     if(!CART||!CART.items.length){toast('Add items first',true);return;}
-    if(!CART.id||this._dirty){await this.saveOrder({stay:true});if(!CART.id)return;}
+    if(!CART.id||cartDirty82()){await this.saveOrder({stay:true});if(!CART.id)return;}
     var t=cartTotals(),bal=Math.max(0,t.total-(CART.paid_fils||0));
     this._payBal=bal;
     modal('<h3>💳 Settle bill'+(CART.token_code?' — '+E(CART.token_code):'')+'</h3>'+
@@ -33558,7 +33597,7 @@ class _V72Esc:
         if not self.arabic:
             text = "".join(c for c in text if ord(c) < 0x600 or ord(c) > 0x6FF)
         return text.encode("utf-8", "replace")
-    def line(self, text="", align=0, bold=False, big=False, wrap=True):
+    def line(self, text="", align=0, bold=False, big=False, wrap=True, strike=False):
         self.buf += b"\x1ba" + bytes([align])
         self.buf += b"\x1bE" + (b"\x01" if bold else b"\x00")
         self.buf += b"\x1d!" + (b"\x11" if big else b"\x00")
@@ -33569,20 +33608,27 @@ class _V72Esc:
                 lines += _v72_wrap.wrap(part, w) or [""]
             else:
                 lines.append(part)
+        if strike:
+            # ESC/POS has no true strikethrough: underline mode (ESC -)
+            # plus the REMOVED label; preview/PDF draw a real line-through.
+            self.buf += b"\x1b-\x02"
         for ln in lines:
             self.buf += self._enc(ln) + b"\n"
+        if strike:
+            self.buf += b"\x1b-\x00"
         self.buf += b"\x1d!\x00\x1bE\x00"
         return self
     def rule(self, ch="-"):
         return self.line(ch * self.width, wrap=False)
-    def pair(self, left, right, bold=False):
+    def pair(self, left, right, bold=False, strike=False):
         left, right = str(left or ""), str(right or "")
         room = self.width - len(right) - 1
         if len(left) > room:
-            self.line(left, bold=bold)
-            return self.line(right.rjust(self.width), bold=bold, wrap=False)
+            self.line(left, bold=bold, strike=strike)
+            return self.line(right.rjust(self.width), bold=bold, wrap=False,
+                             strike=strike)
         return self.line(left + " " * (self.width - len(left) - len(right)) + right,
-                         bold=bold, wrap=False)
+                         bold=bold, wrap=False, strike=strike)
     def finish(self, cut=True):
         self.buf += b"\n\n\n"
         if cut:
@@ -33674,12 +33720,18 @@ def _v74_kot_delta(snapshot, current):
         if pair:
             q = min(rem["qty"], pair["qty"])
             changed = dict(rem); changed["qty"] = q
+            changed["removed"] = True; changed["changed_from"] = True
             corrections.append("CHANGED FROM: " + _v74_kot_describe(changed))
+            additions.append(changed)  # v82: strikethrough on New KOT
             rem["qty"] -= q
             if rem["qty"] <= 0:
                 removals.remove(rem)
     for rem in removals:
         corrections.append("CANCELLED / REDUCED: " + _v74_kot_describe(rem))
+        flagged = dict(rem); flagged["removed"] = True
+        additions.append(flagged)  # v82: removed prints strikethrough
+    # new/added lines first, removed strikethrough lines after them
+    additions.sort(key=lambda i: 1 if i.get("removed") else 0)
     return additions, corrections
 
 def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
@@ -33739,16 +33791,23 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
     total_qty = 0.0
     for i in o.get("items") or []:
         qty = float(i.get("qty") or 0)
-        total_qty += qty
+        _removed82 = bool(i.get("removed") or i.get("_removed")
+                          or i.get("cancelled"))
+        if not _removed82:
+            total_qty += qty
         qtxt = f"{qty:g}"
-        if kind == "kot":
+        if kind == "kot" and _removed82:
+            esc.line("X REMOVED / CANCELLED", bold=True)
+            esc.pair(i.get("name") or "", "x " + qtxt, bold=True,
+                     strike=True)
+        elif kind == "kot":
             esc.pair(i.get("name") or "", "x " + qtxt, bold=True)
         else:
             esc.pair(i.get("name") or "",
                      f"{qtxt} x {int(i.get('unit_price_fils') or 0)/100:.2f} = "
                      f"{int(i.get('line_total_fils') or 0)/100:.2f}", bold=True)
         if i.get("name_ar"):
-            esc.line("  " + i["name_ar"])
+            esc.line("  " + i["name_ar"], strike=_removed82)
         for gname, mods in _v72_mod_groups(i):
             for m in mods:
                 label = _v72_mod_label(gname)
@@ -33761,9 +33820,10 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
                     mp = int(m.get("price_fils") or 0)
                     txt += (f"  +{mp/100:.2f} x {qtxt} = {mp*qty/100:.2f}"
                             if mp else "  Free")
-                esc.line(txt)
+                esc.line(txt, strike=_removed82)
         if i.get("notes"):
-            esc.line("  NOTE: " + str(i["notes"]), bold=True)
+            esc.line("  NOTE: " + str(i["notes"]), bold=True,
+                     strike=_removed82)
         esc.rule(".")
     if kind == "kot":
         esc.pair("Total Qty", f"{total_qty:.2f}", bold=True)
@@ -33850,7 +33910,7 @@ def _v72_pdf(title, subtitle, lines, page_w=595, page_h=842, margin=42):
         nonlocal cur, y
         pages.append(cur)
         cur, y = [], page_h - margin
-    def add(text, size=10, bold=False, align="l", gap=None):
+    def add(text, size=10, bold=False, align="l", gap=None, strike=False):
         nonlocal y
         max_chars = max(12, int(usable / (size * 0.52)))
         wrapped = []
@@ -33861,7 +33921,7 @@ def _v72_pdf(title, subtitle, lines, page_w=595, page_h=842, margin=42):
             if y - h < margin + 18:
                 new_page()
             y -= h
-            cur.append((ln, size, bold, align, y))
+            cur.append((ln, size, bold, align, y, strike))
     # header band drawn per page later; reserve space
     y -= 58
     add(title, 17, True, "c", 24)
@@ -33874,7 +33934,8 @@ def _v72_pdf(title, subtitle, lines, page_w=595, page_h=842, margin=42):
         else:
             add(item[0], item[1] if len(item) > 1 else 10,
                 item[2] if len(item) > 2 else False,
-                item[3] if len(item) > 3 else "l")
+                item[3] if len(item) > 3 else "l",
+                strike=(len(item) > 4 and bool(item[4])))
     pages.append(cur)
     objects = []
     def obj(body):
@@ -33896,7 +33957,8 @@ def _v72_pdf(title, subtitle, lines, page_w=595, page_h=842, margin=42):
                       f"{page_w - margin - 120} {page_h - 30} Td "
                       f"({_v72_pdf_escape('Page ' + str(pi + 1) + ' of ' + str(len(pages)))}) Tj ET")
         stream.append("0.07 0.09 0.13 rg")
-        for text, size, bold, align, yy in page_lines:
+        for text, size, bold, align, yy, *rest in page_lines:
+            strike = bool(rest and rest[0])
             font = "/F2" if bold else "/F1"
             tw = len(text) * size * 0.52
             x = margin
@@ -33906,6 +33968,10 @@ def _v72_pdf(title, subtitle, lines, page_w=595, page_h=842, margin=42):
                 x = max(margin, page_w - margin - tw)
             stream.append(f"BT {font} {size} Tf {x:.1f} {yy:.1f} Td "
                           f"({_v72_pdf_escape(text)}) Tj ET")
+            if strike and text.strip():
+                stream.append("0.07 0.09 0.13 rg "
+                              f"{x:.1f} {yy + size * 0.32:.1f} "
+                              f"{max(10.0, tw):.1f} 1.2 re f")
         stream.append("0.45 0.5 0.58 rg BT /F1 8 Tf "
                       f"{margin} {margin - 14} Td "
                       "(Powered by ServeWisely) Tj ET")
@@ -34025,6 +34091,40 @@ def _v72_bill_pdf(conn, bid, order_row, duplicate=False):
     title = st.get("legal_name") or st.get("business_name") or "Bill"
     fname = f"ServeWisely-Bill-{o.get('kot_no') or o.get('order_no') or o.get('id')}.pdf"
     return _v72_pdf(title, "Tax Invoice / Bill", lines), fname, o
+
+def _v82_kot_pdf(conn, bid, order_row, items=None, title=None):
+    """v82 KOT PDF: added lines normal, removed lines strikethrough."""
+    st = pos_settings(conn, bid)
+    o = pos_order_view(conn, order_row)
+    rows = items if items is not None else (o.get("items") or [])
+    lines = [(f"KOT No: {o.get('kot_no') or o.get('order_no') or ''}   "
+              f"{o.get('token_code') or o.get('table_name') or ''}",
+              12, True, "c"),
+             (st.get("kitchen_name") or "Food kitchen", 11, True, "c"),
+             ("-" * 72, 9, False, "c")]
+    total_qty = 0.0
+    for i in rows:
+        qty = float(i.get("qty") or 0)
+        removed = bool(i.get("removed") or i.get("_removed")
+                       or i.get("cancelled"))
+        if not removed:
+            total_qty += qty
+        if removed:
+            lines.append(("X REMOVED / CANCELLED", 10, True, "l"))
+        lines.append((f"{i.get('name') or ''}    x {qty:g}",
+                      12, True, "l", removed))
+        for gname, mods in _v72_mod_groups(i):
+            for m in mods:
+                lines.append((f"    {_v72_mod_label(gname)}: "
+                              f"{m.get('name') or ''}   x {qty:g}",
+                              10, False, "l", removed))
+        if i.get("notes"):
+            lines.append((f"    NOTE: {i['notes']}", 10, True, "l", removed))
+        lines.append(("-" * 72, 9, False, "c"))
+    lines.append((f"Total Qty: {total_qty:.2f}", 12, True, "l"))
+    fname = f"ServeWisely-KOT-{o.get('kot_no') or o.get('order_no') or o.get('id')}.pdf"
+    return _v72_pdf(title or "New Order", "Kitchen Order Ticket (KOT)",
+                    lines), fname, o
 
 def _v72_text_pdf(title, subtitle, text):
     lines = []
@@ -34306,11 +34406,31 @@ def pos_action(bid, actor, data):
                                 kot_title = "NEW / Additional KOT"
                                 kot_note = " | ".join(kot_corrections)[:500]
                             elif kot_corrections:
-                                kot_items = []
-                                kot_title = "Correction / Cancel KOT"
+                                kot_items = delta
+                                kot_title = "NEW / Additional KOT"
                                 kot_note = " | ".join(kot_corrections)[:500]
                             else:
                                 kot_items = None  # no change: full reprint
+                                kot_title = None
+                                kot_note = ""
+                        elif isinstance(data.get("kot_baseline"), list):
+                            # v81: no printed snapshot (e.g. order was
+                            # Save-only, kot_prints=0) but the client
+                            # opened the saved order first: baseline is
+                            # the opened items, so the NEW KOT carries
+                            # only additions/changes + corrections.
+                            delta, kot_corrections = _v74_kot_delta(
+                                data["kot_baseline"], current_items)
+                            if delta:
+                                kot_items = delta
+                                kot_title = "NEW / Additional KOT"
+                                kot_note = " | ".join(kot_corrections)[:500]
+                            elif kot_corrections:
+                                kot_items = delta
+                                kot_title = "NEW / Additional KOT"
+                                kot_note = " | ".join(kot_corrections)[:500]
+                            else:
+                                kot_items = None  # no change: full dup
                                 kot_title = None
                                 kot_note = ""
                         elif already > 0:
@@ -34576,7 +34696,9 @@ def _v72_do_get(self):
     parsed = urlparse(self.path)
     path = parsed.path
     if path not in ("/portal/api/pos/pdf/bill", "/portal/api/pos/pdf/report",
-                    "/admin/api/pos/pdf/bill", "/admin/api/pos/pdf/report"):
+                    "/portal/api/pos/pdf/kot",
+                    "/admin/api/pos/pdf/bill", "/admin/api/pos/pdf/report",
+                    "/admin/api/pos/pdf/kot"):
         return _v72_orig_get(self)
     q = parse_qs(parsed.query)
     is_admin = path.startswith("/admin/")
@@ -34598,7 +34720,8 @@ def _v72_do_get(self):
             return self.send_json(401, {"error": "unauthorized"})
         bid = actor["business_id"]
     is_bill = path.endswith("/bill")
-    perm = "pos.order" if is_bill else "pos.reports"
+    is_kot = path.endswith("/kot")
+    perm = "pos.order" if (is_bill or is_kot) else "pos.reports"
     if not has_perm(actor, perm):
         return self.send_json(403, {"error": f"You need the '{perm}' permission."})
     allowed, reason, _st, _ent = pos_access(bid)
@@ -34608,7 +34731,34 @@ def _v72_do_get(self):
     try:
         with _db_lock, db() as conn:
             pos43_init(conn)
-            if is_bill:
+            if is_kot:
+                oid = q.get("order_id", q.get("id", [""]))[0]
+                row = conn.execute(
+                    "SELECT * FROM pos_orders WHERE id=? AND business_id=?",
+                    (oid, bid)).fetchone()
+                if not row:
+                    return self.send_json(404, {"error": "Order not found"})
+                _items, _title = None, None
+                if q.get("delta", [""])[0] in ("1", "true"):
+                    _v74_ensure_kot_cols(conn)
+                    row = conn.execute(
+                        "SELECT * FROM pos_orders WHERE id=?",
+                        (row["id"],)).fetchone()
+                    _snap = None
+                    try:
+                        _parsed = json.loads(row["kot_snapshot"] or "null")
+                        if isinstance(_parsed, list):
+                            _snap = _parsed
+                    except Exception:
+                        _snap = None
+                    if _snap is not None:
+                        _cur = _v74_kot_norm(
+                            pos_order_view(conn, row).get("items"))
+                        _items, _corr = _v74_kot_delta(_snap, _cur)
+                        _title = "NEW / Additional KOT"
+                pdf, filename, _view = _v82_kot_pdf(
+                    conn, bid, row, items=_items, title=_title)
+            elif is_bill:
                 oid = q.get("order_id", q.get("id", [""]))[0]
                 row = conn.execute(
                     "SELECT * FROM pos_orders WHERE id=? AND business_id=?",
@@ -34837,6 +34987,7 @@ async function printPayload(kind,orderId,opts){
   var r=await posAct72({action:'printer_payload',kind:kind,
     order_id:orderId||undefined,duplicate:!!opts.duplicate,
     kot_items:opts.kotItems||undefined,kot_delta:!!opts.kotDelta,
+    kot_baseline:opts.kotBaseline||undefined,
     kot_title:opts.kotTitle||undefined,kot_note:opts.kotNote||undefined,
     mark_print:opts.markPrint!==false,copies:opts.copies||undefined});
   var res=r.result||r;
@@ -34867,10 +35018,13 @@ function buildSlipHtml72(kind,res){
           '</span> '+E(m.name)+
           (st.show_arabic&&m.name_ar?' ('+E(m.name_ar)+')':'')+
           '<b>'+extra+'</b></div>';}).join('');}).join('');
-    return '<tr class="sw67-item-row"><td><div class="sw67-item-name">'+
+    var _rm82=!!(i.removed||i._removed||i.cancelled);
+    return '<tr class="sw67-item-row"><td>'+
+      (_rm82?'<div class="b">✕ REMOVED / CANCELLED</div>':'')+
+      '<div class="sw67-item-name"'+(_rm82?' style="text-decoration:line-through;text-decoration-thickness:2px"':'')+'>'+
       E(i.name)+'</div>'+ar(i.name_ar)+mods+
       (i.notes?'<div class="mod sw67-note-print">📝 NOTE: '+E(i.notes)+
-        '</div>':'')+'</td><td class="r b sw67-qty">'+Number(i.qty||0)+
+        '</div>':'')+'</td><td class="r b sw67-qty"'+(_rm82?' style="text-decoration:line-through"':'')+'>'+Number(i.qty||0)+
       '</td>'+(kind==='bill'
         ?'<td class="r">'+(Number(i.unit_price_fils||0)/100).toFixed(2)+
          '</td><td class="r"><b>'+
@@ -36461,7 +36615,7 @@ window.__sw79={version:'79.0',stats:stats,open:open79,
 """
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V79_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V79_OVERLAY + "</body>"
-APP_VERSION = "80.0"
+APP_VERSION = "82.0"
 
 
 # ------------------------------------------------------------ v80 save->T/D/T + no blink
@@ -36532,7 +36686,146 @@ window.__sw80={version:'80.0',stats:stats,sweep:sweep,
 """
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V80_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V80_OVERLAY + "</body>"
-APP_VERSION = "80.0"
+APP_VERSION = "82.0"
+
+# ------------------------------------------------------------ v81 New KOT label
+# Bug: label required CART.kot_prints>0, so an existing saved order that
+# was Save-only (never printed) or opened without kot_prints showed
+# "Save & Print KOT" while adding/removing items. Rule now: any existing
+# saved order (CART.id) = "Save & Print New KOT" immediately on open and
+# after every add/remove/qty/modifier/note/discount/customer change
+# (cart patch re-renders totals+button from cartHtml); new unsaved order
+# = "Save & Print KOT". Delta: server snapshot if present, else the
+# opened-order baseline the client sends (kot_baseline); removals print
+# correction lines, no-change prints full DUPLICATE. This overlay is a
+# guard so no legacy renderer can flip the label back.
+V81_OVERLAY = r"""<script>
+/* ===== ServeWisely v81: Save & Print New KOT label authority ===== */
+(function(){
+"use strict";
+var stats={fixes:0,checks:0};
+function expected(){
+  try{
+    var c=window.__swPos&&__swPos._cart&&__swPos._cart();
+    return (c&&c.id)?'💾🖨 Save & Print New KOT'
+                    :'💾🖨 Save & Print KOT';
+  }catch(_){return null;}
+}
+function enforce(){
+  stats.checks++;
+  var want=expected();if(!want)return;
+  document.querySelectorAll('#sw45SaveBtn,.sw74-saveprint')
+    .forEach(function(b){
+      if(b.textContent.trim()!==want){
+        b.textContent=want;stats.fixes++;}
+    });
+}
+var queued=false;
+function tick(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{enforce();}catch(_){}});
+}
+try{new MutationObserver(tick).observe(document.documentElement,
+  {childList:true,subtree:true,characterData:true});}catch(_){}
+document.addEventListener('click',function(){setTimeout(tick,0);},true);
+tick();
+window.__sw81={version:'81.0',stats:stats,enforce:enforce,
+  rule:'existing-saved-order-always-new-kot'};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V81_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V81_OVERLAY + "</body>"
+APP_VERSION = "82.0"
+
+
+# ------------------------------------------------------------ v82 dirty-state
+# Normal POS process (user exact): add items -> Save only or Save &
+# Print KOT -> order saved/printed, cart STAYS showing the saved order
+# on Orders/Billing, Save only + Save & Print KOT UNCLICKABLE (clean).
+# Add/remove/qty/modifier/note edit -> Save only clickable again and
+# print button becomes Save & Print New KOT; clicking it prints only
+# the new item(s), removed items print along strikethrough (New KOT).
+# After Save only / New KOT: clean disabled again until next edit.
+# Core cartHtml/_saveOrderOnce implement it; this overlay is the
+# authority so legacy renderers (incl. v81 label guard) cannot flip
+# label/disabled back. Print-failure retry keeps New KOT enabled.
+V82_OVERLAY = r"""<style>
+.sw74-saveprint:disabled,.sw74-saveonly:disabled{opacity:.45;cursor:not-allowed}
+</style>
+<script>
+/* ===== ServeWisely v82: normal POS dirty-state authority ===== */
+(function(){
+"use strict";
+var stats={fixes:0,checks:0,clean:0,dirty:0};
+function state(){
+  try{
+    var pos=window.__swPos;if(!pos||!pos._cart)return null;
+    var c=pos._cart();if(!c)return null;
+    var dirty=pos._dirty82?!!pos._dirty82()
+      :(!c.id?!!(c.items&&c.items.length):false);
+    var has=!!(c.items&&c.items.length);
+    var clean=!!(c.id&&!dirty);
+    var retry=!!(c.id&&clean&&c._kotRetry);
+    return {c:c,dirty:dirty,has:has,clean:clean,retry:retry,
+      label:(c.id&&(dirty||retry))?'💾🖨 Save & Print New KOT'
+                                   :'💾🖨 Save & Print KOT',
+      printOff:!has||(clean&&!retry),
+      saveOff:!has||clean};
+  }catch(_){return null;}
+}
+function enforce(){
+  stats.checks++;
+  var st=state();if(!st)return;
+  if(st.clean)stats.clean++;else if(st.dirty)stats.dirty++;
+  var tip=st.clean&&!st.retry
+    ?'Order already saved — add or remove an item to enable'
+    :(st.retry?'KOT print failed — tap to retry the New KOT':'Save this order');
+  document.querySelectorAll('#sw45SaveBtn,.sw74-saveprint')
+    .forEach(function(b){
+      if(b.textContent.trim()!==st.label&&
+         !/Saving/.test(b.textContent)){b.textContent=st.label;stats.fixes++;}
+      if(b.disabled!==st.printOff&&!/Saving/.test(b.textContent)){
+        b.disabled=st.printOff;stats.fixes++;}
+      if(b.title!==tip)b.title=tip;
+      b.setAttribute('aria-disabled',st.printOff?'true':'false');
+    });
+  document.querySelectorAll('.sw74-saveonly').forEach(function(b){
+    if(b.disabled!==st.saveOff){b.disabled=st.saveOff;stats.fixes++;}
+    if(b.title!==tip)b.title=tip;
+    b.setAttribute('aria-disabled',st.saveOff?'true':'false');
+  });
+}
+var queued=false;
+function tick(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{enforce();}catch(_){}});
+}
+try{new MutationObserver(tick).observe(document.documentElement,
+  {childList:true,subtree:true,characterData:true});}catch(_){}
+document.addEventListener('click',function(){setTimeout(tick,0);},true);
+document.addEventListener('change',function(){setTimeout(tick,0);},true);
+document.addEventListener('input',function(e){
+  try{
+    var t=e.target;
+    if(t&&(t.id==='posGuest'||t.id==='posPhone')&&window.__swPos){
+      var c=__swPos._cart();
+      if(c)c[t.id==='posGuest'?'guest_name':'guest_phone']=t.value;
+    }
+  }catch(_){}
+  setTimeout(tick,0);
+},true);
+tick();
+window.__sw82={version:'82.0',stats:stats,enforce:enforce,state:state,
+  rule:'clean-saved-disabled-edit-enables-new-kot-stay-orders'};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V82_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V82_OVERLAY + "</body>"
+APP_VERSION = "82.0"
 
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
@@ -36542,7 +36835,7 @@ APP_VERSION = "80.0"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "80.0"
+APP_VERSION = "82.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
