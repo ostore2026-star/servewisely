@@ -18334,34 +18334,64 @@ function render(){
     if(b.classList.contains('active')!==on)b.classList.toggle('active',on);
     b.setAttribute('aria-selected',on?'true':'false');
   });
-  if(TAB==='reportcenter'||TAB==='kds'||TAB==='advanced')return; /* v42 owns body */
-  var cacheKey=TAB+'|'+BOARD+'|'+CAT+'|'+STATE_VER+'|'+MENU_LIMIT+'|'+HIST_LIMIT+'|'+REP_RANGE+'|'+(REP?REP.from+'/'+REP.to:'')+
-    '|'+SEARCH+'|'+BOARD_Q+'|'+HIST_Q+HIST_TYPE+HIST_METHOD+HIST_STATUS+'|'+
-    (CART?JSON.stringify(CART).length+':'+(CART.items||[]).map(function(l){
-      return l.item_id+'x'+l.qty;}).join(','):'nocart');
-  var body=BODY_CACHE[cacheKey];
-  if(body==null){
-    if(TAB==='overview')body=viewOverview();
-    else if(TAB==='tables')body=viewTables();
-    else if(TAB==='orders')body=viewOrders();
-    else if(TAB==='menu')body=viewMenu();
-    else if(TAB==='day')body=viewDay();
-    else if(TAB==='reports')body=viewReports();
-    if(Object.keys(BODY_CACHE).length>14)BODY_CACHE={};
-    BODY_CACHE[cacheKey]=body;
-  }
-  var sig=cacheKey+'|'+body.length;
-  if(sig===BODY_SIG)return; /* idle: zero DOM mutation */
+  if(TAB==='reportcenter'||TAB==='kds'||TAB==='advanced'){
+    BODY_SIG='';return;} /* v42 owns body; v80: force repaint on return */
+  /* v80 blink fix: STATE_VER changed on EVERY state load/action, so the
+     cache key changed and the whole pane node was swapped (then every
+     enhancer repainted it) even when nothing visible changed — the
+     section blinked/refreshed and cached enhanced panes came back with
+     duplicate ghost text. Now: generate the body, signature it by
+     CONTENT (age timers normalised out), and if it matches what is on
+     screen, touch zero DOM. One pane node is reused; it is only
+     rewritten when content truly changed, preserving focus + scroll. */
+  var body;
+  if(TAB==='overview')body=viewOverview();
+  else if(TAB==='tables')body=viewTables();
+  else if(TAB==='orders')body=viewOrders();
+  else if(TAB==='menu')body=viewMenu();
+  else if(TAB==='day')body=viewDay();
+  else if(TAB==='reports')body=viewReports();
+  else body='';
+  var norm=body.replace(/data-age-min="\d+"/g,'data-age-min=""')
+    .replace(/⏱ (?:\d+h )?\d+m/g,'⏱ ');
+  var hash=5381;
+  for(var ci=0;ci<norm.length;ci++)
+    hash=((hash<<5)+hash+norm.charCodeAt(ci))|0;
+  var sig=TAB+'|'+BOARD+'|'+hash+'|'+norm.length;
+  if(sig===BODY_SIG)return; /* unchanged: zero DOM mutation, no blink */
   BODY_SIG=sig;
   var bodyEl=shell.querySelector('#sw44Body');
-  var node=BODY_NODES[cacheKey];
-  if(!node){
+  var node=bodyEl.firstElementChild;
+  if(!node||node.className!=='sw44-tabpane'){
     node=document.createElement('div');node.className='sw44-tabpane';
-    node.innerHTML=body;
-    if(Object.keys(BODY_NODES).length>14)BODY_NODES={};
-    BODY_NODES[cacheKey]=node;
+    bodyEl.replaceChildren(node);
   }
-  if(bodyEl.firstChild!==node)bodyEl.replaceChildren(node);
+  /* preserve the cashier's place across a genuine content change */
+  var ae=document.activeElement,focusId=null,focusVal=null,selS=null,selE=null;
+  if(ae&&bodyEl.contains(ae)&&ae.id&&
+     /INPUT|TEXTAREA|SELECT/.test(ae.tagName)){
+    focusId=ae.id;focusVal=ae.value;
+    try{selS=ae.selectionStart;selE=ae.selectionEnd;}catch(_){}
+  }
+  var winY=window.scrollY;
+  var scrollers=[];
+  bodyEl.querySelectorAll('.sw47-menu,.sw47-cart,.sw47-open-row').forEach(
+    function(el){if(el.scrollTop||el.scrollLeft)
+      scrollers.push([el.className,el.scrollTop,el.scrollLeft]);});
+  node.innerHTML=body;
+  scrollers.forEach(function(sc){
+    var el=bodyEl.querySelector('.'+sc[0].split(' ').join('.'));
+    if(el){el.scrollTop=sc[1];el.scrollLeft=sc[2];}});
+  if(window.scrollY!==winY)window.scrollTo(0,winY);
+  if(focusId){
+    var fe=document.getElementById(focusId);
+    if(fe&&bodyEl.contains(fe)){
+      if(focusVal!=null&&fe.value!==focusVal&&
+         /posGuest|posPhone|Search|search/.test(focusId))fe.value=focusVal;
+      try{fe.focus({preventScroll:true});
+        if(selS!=null)fe.setSelectionRange(selS,selE);}catch(_){}
+    }
+  }
 }
 function kpi(label,value,sub){
   return '<div class="kpi"><div class="label">'+label+'</div><div class="value" style="font-size:25px">'+
@@ -18400,7 +18430,8 @@ function viewOverview(){
     '</div><div class="card"><h3>Recent orders</h3>'+recent+'</div></div>';
 }
 function tableOrder(tid){
-  return (S.orders||[]).filter(function(o){return o.table_id===tid;})[0];
+  return (S.orders||[]).filter(function(o){
+    return o.table_id!=null&&String(o.table_id)===String(tid);})[0];
 }
 var KTAG={new:['🆕','New'],preparing:['👨‍🍳','Preparing'],ready:['✅','Ready'],
   served:['🍽','Served'],out_for_delivery:['🛵','Out for delivery'],
@@ -18435,6 +18466,7 @@ function orderBox(o){
       '" onclick="event.stopPropagation();__swPos.boardKitchen('+o.id+',\''+k+'\')">'+lbl+'</button>';
   }).join(' ');
   return '<div class="sw-pos-table '+(o.overdue?'billing':'occupied')+'" data-order-box="'+o.id+
+    '" data-order-id="'+o.id+
     '" style="text-align:left;cursor:pointer" '+
     'onclick="__swPos.openOrderById('+o.id+')">'+
     '<b style="font-size:18px">'+E(o.token_code||('#'+o.order_no))+'</b> '+
@@ -18467,7 +18499,9 @@ function viewTables(){
     var cards=(S.tables||[]).map(function(t){
       var o=tableOrder(t.id);
       var due=o?Math.max(0,(o.total_fils||0)-(o.paid_fils||0)):0;
-      return '<button class="sw-pos-table '+E(t.status)+'" data-table-card="'+t.id+'" onclick="__swPos.tableTap('+t.id+')">'+
+      return '<button class="sw-pos-table '+E(t.status)+'" data-table-card="'+t.id+'"'+
+        (o?' data-order-id="'+o.id+'" data-occupied="1"':'')+
+        ' onclick="__swPos.tableTap('+t.id+')">'+
         '<b>'+E(t.name)+'</b> <span class="sw-pos-pill '+E(t.status)+'">'+E(t.status)+'</span> '+
         (o?kitchenTag(o):'')+
         '<small>'+E(t.area)+' · '+t.seats+' seats'+
@@ -19572,15 +19606,30 @@ window.__swPos={
           ' · '+(o.total_fmt||money(cartTotals().total))+' due');
         return r;
       }
-      /* v78 normal POS process: Save only / Save & Print KOT saves the
-         order, clears the cart to a fresh New order and STAYS on
-         Orders/Billing (no T/D/T redirect). The saved order is occupied
-         on T/D/T and appears in the Open orders strip above, where a
-         tap loads it back into the cart to add items or settle. */
+      /* v80 process (user override of v78): Save only / Save & Print
+         KOT saves the order, clears the cart behind, and REDIRECTS to
+         the correct T/D/T board with the occupied table/box
+         highlighted. Tapping that in-process table (or the Open order
+         pill on Orders/Billing) loads the customer items back into
+         the cart to settle or add items (v79 deterministic open). */
       CART=freshCart76();
       if(['table','delivery','takeaway'].indexOf(o.board)>=0)BOARD=o.board;
       else BOARD=board;
-      TAB='orders';BODY_SIG='';BODY_CACHE={};BODY_NODES={};render();
+      TAB='tables';BODY_SIG='';BODY_CACHE={};BODY_NODES={};render();
+      (function(oid2){
+        requestAnimationFrame(function(){
+          var card=document.querySelector(
+            '[data-order-id="'+oid2+'"],[data-order-box="'+oid2+'"]');
+          if(card){
+            card.classList.add('sw74-highlight');
+            var r=card.getBoundingClientRect();
+            if(r.top<0||r.bottom>window.innerHeight)
+              card.scrollIntoView({block:'center',behavior:'smooth'});
+            setTimeout(function(){
+              card.classList.remove('sw74-highlight');},3600);
+          }
+        });
+      })(oid);
       if(opts.printKot&&oid){
         try{
           if(!window.__sw72||!__sw72.directPrint)
@@ -19596,7 +19645,7 @@ window.__swPos={
             ?'Correction KOT printed':'KOT printed';
           toast('✅ Order saved · '+kotLbl+' · '+
             (o.token_code||('#'+(o.order_no||'')))+
-            ' · cart clear — tap it in Open orders to add items or settle');
+            ' · tap the occupied table to add items or settle');
         }catch(printErr){
           /* order is saved and cart is clear; only printing failed */
           try{sessionStorage.setItem('sw74_reprint',JSON.stringify(
@@ -19609,8 +19658,8 @@ window.__swPos={
         }
       }else{
         toast('✅ Order saved · '+(o.token_code||('#'+(o.order_no||'')))+
-          ' · '+(o.total_fmt||'')+' due · cart clear — tap it in Open '+
-          'orders to add items or settle');
+          ' · '+(o.total_fmt||'')+' due · tap the occupied table to '+
+          'add items or settle');
         if(S.settings.print_on_save&&oid)this.receipt(oid);
       }
       return r;
@@ -35413,6 +35462,20 @@ function check(){
   if(!cart||!cart.id)return false;
   var terminal=(cart.status==='completed'||cart.status==='cancelled'||
     cart.status==='void'||settledIds().indexOf(cart.id)>=0);
+  /* v79: ids restart when the free DB resets, so a settled-id remembered
+     in sessionStorage can collide with a NEW occupied order. Current
+     state wins: if this id is open now, it is not settled — forget it. */
+  if(terminal&&P._state){
+    var _S79=P._state();
+    var _open79=_S79&&(_S79.orders||[]).some(function(o){
+      return o.id===cart.id&&o.status!=='completed'&&
+        o.status!=='cancelled'&&o.status!=='void';});
+    if(_open79){
+      try{sessionStorage.setItem(KEY,JSON.stringify(
+        settledIds().filter(function(x){return x!==cart.id;})));}catch(_){}
+      return false;
+    }
+  }
   if(!terminal&&P._state){
     var S=P._state();
     if(S){
@@ -36207,6 +36270,270 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V78_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V78_OVERLAY + "</body>"
 APP_VERSION = "78.0"
 
+# ------------------------------------------------------------ v79 occupied open deterministic
+# Video (again): occupied T2 due AED 50, 2 items, click -> Orders/Billing
+# Open orders shows T2 but cart is a fresh empty New order. Deep inspect:
+# core tableTap/openOrderById/openOrder, state orders (items carried),
+# detail endpoint and handler overrides are all individually correct.
+# The poison is the v73 settled guard: it remembers settled order ids in
+# sessionStorage and fresh-clears any cart whose id is in that list, on
+# openOrderById resolve and on every DOM mutation. Render free DB resets
+# on redeploy, order ids restart from low numbers, sessionStorage in the
+# same tab survives — so a NEW occupied order reuses an id settled in an
+# earlier test and the guard instantly empties its cart. v79: (a) v73
+# check above now lets current open state override the stale list;
+# (b) table cards carry data-order-id; (c) ONE capture-phase delegated
+# handler owns occupied table / open-order / delivery / takeaway clicks,
+# fetches authoritative detail, renders the cart from that response and
+# verifies DOM lines + total, retrying/self-healing or showing a visible
+# error with order id/status instead of a silent empty cart.
+V79_OVERLAY = r"""<script>
+/* ===== ServeWisely v79: occupied order opens full, deterministically ===== */
+(function(){
+"use strict";
+var stats={clicks:0,opens:0,verified:0,retries:0,errors:0,stamped:0};
+var SEQ=0;
+function P(){return window.__swPos||null;}
+function state(){var p=P();return p&&p._state?p._state():null;}
+function forgetSettled(id){
+  try{
+    var ids=JSON.parse(sessionStorage.getItem('sw73_settled_ids')||'[]');
+    var next=ids.filter(function(x){return String(x)!==String(id);});
+    if(next.length!==ids.length)
+      sessionStorage.setItem('sw73_settled_ids',JSON.stringify(next));
+  }catch(_){}
+}
+function orderForTable(tid){
+  var S=state();if(!S)return null;
+  return (S.orders||[]).filter(function(o){
+    return o.table_id!=null&&String(o.table_id)===String(tid);})[0]||null;
+}
+function stampCards(){
+  document.querySelectorAll('[data-table-card]').forEach(function(card){
+    if(card.dataset.orderId)return;
+    var o=orderForTable(card.dataset.tableCard);
+    if(o){card.dataset.orderId=o.id;card.dataset.occupied='1';stats.stamped++;}
+  });
+}
+function fail(id,msg,status){
+  stats.errors++;
+  var p=P();
+  console.warn('[ServeWisely v79] occupied open failed',
+    {order_id:id,status:status||null,error:msg});
+  if(p&&p._setCart){
+    p._setCart({id:id,order_type:'dine_in',items:[],_opened:true,
+      _loadError:'Order #'+id+(status?' ('+status+')':'')+': '+msg});
+    if(p._setTab)p._setTab('orders');
+    if(p._render)p._render();
+  }
+  if(window.toast)toast('⚠ Could not load order #'+id+
+    (status?' ('+status+')':'')+' — '+msg,true);
+}
+function verify(id,order){
+  var p=P(),cart=p&&p._cart?p._cart():null;
+  var want=(order.items||[]).length;
+  var lines=document.querySelectorAll('#swPosCart [data-cart-line]').length;
+  var grand=document.querySelector('#swPosCart .sw47-grand');
+  var due=Math.max(0,(order.total_fils||0)-(order.paid_fils||0));
+  var dueTxt='AED '+(due/100).toFixed(2);
+  var ok=!!(cart&&String(cart.id)===String(id)&&
+    (cart.items||[]).length===want&&lines===want&&
+    (!grand||(grand.textContent||'').indexOf(dueTxt)>=0));
+  return {ok:ok,lines:lines,want:want,dueTxt:dueTxt,
+    cartItems:cart?(cart.items||[]).length:-1};
+}
+async function fetchDetail(id){
+  var url='/portal/api/pos/order?id='+encodeURIComponent(id)+
+    '&_79='+Date.now();
+  if(typeof api==='function')return api(url);
+  var r=await fetch(url,{headers:{'Content-Type':'application/json'}});
+  var j=await r.json().catch(function(){return{};});
+  if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
+  return j;
+}
+async function open79(id,source){
+  id=parseInt(id,10);
+  if(!id)return false;
+  var p=P();
+  if(!p||!p._openOrder){fail(id,'POS not ready yet, tap again');return false;}
+  var seq=++SEQ;
+  stats.opens++;
+  forgetSettled(id);
+  if(p._setIntent)p._setIntent(id);
+  window.__sw77Opening={id:id,at:Date.now()};
+  var local=((state()||{}).orders||[]).filter(function(o){
+    return String(o.id)===String(id);})[0];
+  if(p._setCart&&p._setTab&&p._render){
+    p._setCart({id:id,order_type:(local&&local.order_type)||'dine_in',
+      table_id:local?local.table_id:null,
+      table_name:(local&&local.table_name)||'',
+      token_code:(local&&local.token_code)||'',
+      guest_name:(local&&local.guest_name)||'',
+      guest_count:(local&&local.guest_count)||0,
+      status:(local&&local.status)||'open',
+      total_fils:(local&&local.total_fils)||0,
+      _loading:true,_opened:true,items:[]});
+    p._setTab('orders');p._render();
+  }
+  try{
+    var order=null,lastErr=null;
+    for(var attempt=0;attempt<2;attempt++){
+      try{
+        var r=await fetchDetail(id);
+        order=r&&r.order;
+        if(!order)throw new Error('empty detail response');
+        if(['completed','cancelled','void'].indexOf(order.status)>=0)
+          throw new Error('order is '+order.status);
+        if(!(order.items||[]).length&&(order.total_fils||0)>0&&attempt===0){
+          stats.retries++;
+          await new Promise(function(res){setTimeout(res,400);});
+          continue;
+        }
+        break;
+      }catch(e){lastErr=e;order=null;
+        if(attempt===0){stats.retries++;
+          await new Promise(function(res){setTimeout(res,400);});}}
+    }
+    if(seq!==SEQ)return true; /* a newer tap owns the cart */
+    if(!order)throw lastErr||new Error('no order returned');
+    forgetSettled(id);
+    p._openOrder(order);
+    await new Promise(function(res){requestAnimationFrame(res);});
+    var v=verify(id,order);
+    if(!v.ok){
+      /* self-heal once: re-render straight from the detail response */
+      stats.retries++;
+      forgetSettled(id);
+      p._openOrder(order);
+      if(p._render)p._render();
+      await new Promise(function(res){setTimeout(res,300);});
+      v=verify(id,order);
+    }
+    if(window.__sw77Opening&&window.__sw77Opening.id===id)
+      window.__sw77Opening=null;
+    if(v.ok){stats.verified++;return true;}
+    fail(id,'cart did not show its '+v.want+' item(s) (saw '+v.lines+
+      ' line(s), due '+v.dueTxt+'). Tap the order again.',
+      order.status);
+    return false;
+  }catch(e){
+    if(window.__sw77Opening&&window.__sw77Opening.id===id)
+      window.__sw77Opening=null;
+    if(seq===SEQ)fail(id,(e&&e.message)||'network error',
+      local&&local.status);
+    return false;
+  }
+}
+document.addEventListener('click',function(e){
+  var t=e.target;
+  if(!t||!t.closest)return;
+  var card=t.closest('[data-open-order],[data-order-box],[data-table-card]');
+  if(!card)return;
+  /* nested real controls (kitchen steps, settle, KOT, table tools,
+     edit/delete) keep their own handlers */
+  var inner=t.closest('button,a,input,select,textarea,[data-kitchen-btn],'+
+    '.sw50-table-tools');
+  if(inner&&inner!==card)return;
+  var id=card.dataset.openOrder||card.dataset.orderBox||
+    card.dataset.orderId||null;
+  if(!id&&card.dataset.tableCard){
+    var o=orderForTable(card.dataset.tableCard);
+    if(o)id=o.id;
+  }
+  if(!id)return; /* free table: legacy tableTap starts a new order */
+  e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
+  stats.clicks++;
+  open79(id,card.dataset.tableCard?'table':'open-order');
+},true);
+var queued=false;
+function tick(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{stampCards();}catch(_){}});
+}
+try{new MutationObserver(tick).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+tick();
+window.__sw79={version:'79.0',stats:stats,open:open79,
+  stampCards:stampCards,verify:verify};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V79_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V79_OVERLAY + "</body>"
+APP_VERSION = "80.0"
+
+
+# ------------------------------------------------------------ v80 save->T/D/T + no blink
+# User process override: Save only / Save & Print KOT redirects to the
+# correct T/D/T board (cart clear behind, occupied highlighted); tapping
+# the in-process table or the Open order pill loads customer items into
+# Orders/Billing to settle/add (v79 deterministic open preserved).
+# Blink/refresh/ghost section: core render() now signatures body CONTENT
+# and no-ops when unchanged (STATE_VER no longer forces a pane swap),
+# one pane node is reused, and this overlay kills the fade-in animation
+# that replayed opacity:0 on every pane swap (v66 tabpane + v74 body)
+# and dedupes duplicate shells/panes/strips/layouts/cards/menu items
+# left by cached enhanced panes and competing enhancers.
+V80_OVERLAY = r"""<style>
+/* v80: section never fades/blinks on repaint */
+#sw44Body,.sw44-tabpane{animation:none!important;transition:none!important}
+</style>
+<script>
+/* ===== ServeWisely v80: no-blink dedupe, single section owner ===== */
+(function(){
+"use strict";
+var stats={passes:0,removed:0,byKind:{}};
+function dedupe(sel,keyFn,kind){
+  var seen={},removed=0;
+  document.querySelectorAll(sel).forEach(function(el){
+    var k=keyFn(el);
+    if(k==null)return;
+    if(seen[k]){el.remove();removed++;}
+    else seen[k]=el;
+  });
+  if(removed){stats.removed+=removed;
+    stats.byKind[kind]=(stats.byKind[kind]||0)+removed;}
+  return removed;
+}
+function sweep(){
+  stats.passes++;
+  var n=0;
+  ['sw44Shell','sw44Tabs','sw44Head','sw44Crumb','sw44Body','swPosCart']
+    .forEach(function(id){
+      n+=dedupe('#'+id,function(){return id;},'id:'+id);});
+  n+=dedupe('.sw44-tabpane',function(){return 'pane';},'pane');
+  n+=dedupe('.sw47-open-strip',function(){return 'strip';},'strip');
+  n+=dedupe('.sw47-layout',function(){return 'layout';},'layout');
+  n+=dedupe('[data-open-order]',
+    function(el){return el.dataset.openOrder;},'open-card');
+  n+=dedupe('[data-table-card]',
+    function(el){return el.dataset.tableCard;},'table-card');
+  n+=dedupe('[data-order-box]',
+    function(el){return el.dataset.orderBox;},'order-box');
+  n+=dedupe('.sw47-item',function(el){
+    var m=/addItem\((\d+)\)/.exec(el.getAttribute('onclick')||'');
+    return m?m[1]:null;},'menu-item');
+  return n;
+}
+var queued=false;
+function tick(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{sweep();}catch(_){}});
+}
+try{new MutationObserver(tick).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+tick();
+window.__sw80={version:'80.0',stats:stats,sweep:sweep,
+  process:'save-redirects-tdt-cart-clear-occupied-or-pill-loads'};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V80_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V80_OVERLAY + "</body>"
+APP_VERSION = "80.0"
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -36215,7 +36542,7 @@ APP_VERSION = "78.0"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "78.0"
+APP_VERSION = "80.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
