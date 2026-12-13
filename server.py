@@ -68,7 +68,7 @@ if USE_SURROGATE:
     sys.path.insert(0, "/opt/muse/skills/custom-connector-setup/bin")
     from dynamic_credentials import add_surrogate_to_request
 
-_db_lock = threading.Lock()
+_db_lock = threading.RLock()  # re-entrant: billing helpers nest inside locked sections
 
 # ------------------------------------------------------------ real-time SSE
 _subscribers = []  # [{q, role, business_id}]
@@ -328,6 +328,7 @@ def init_db():
                 ),
             )
             print("SEEDED demo business", flush=True)
+        billing_init(conn)
         _backfill_customers(conn)
     print("DB READY", DB_PATH, flush=True)
 
@@ -1242,7 +1243,8 @@ def prepare_guest_message(phone_number_id, guest, text, wa_inbound_id=None,
             print(f"DUPLICATE WEBHOOK ignored wamid={wa_inbound_id} msg={dup['id']}", flush=True)
             return None
     paused = is_paused(biz["id"], guest)
-    manual_mode = paused or not biz["ai_enabled"]
+    _bill_blocked = billing_ai_blocked(biz["id"])
+    manual_mode = paused or not biz["ai_enabled"] or _bill_blocked
     print(f"MSG biz={biz['name']} (id={biz['id']}) guest=+{guest} type={msg_type} "
           f"manual_mode={manual_mode}: {text[:120]}", flush=True)
     cust, cust_created = upsert_customer(biz["id"], guest, name="",
@@ -2131,7 +2133,7 @@ def customer_post(business_id, path, data, actor=None):
 ALL_PERMISSIONS = ["inbox.view","inbox.reply","inbox.assign","inbox.pause_ai",
     "customers.view","customers.edit","customers.import","customers.export",
     "customers.delete","alerts.view","alerts.resolve","profile.view",
-    "profile.edit","team.view","team.manage","stats.view","settings.view"]
+    "profile.edit","team.view","team.manage","stats.view","settings.view","billing.view"]
 PERMISSION_LABELS = {
     "inbox.view":"View inbox chats","inbox.reply":"Reply to guests",
     "inbox.assign":"Assign chats","inbox.pause_ai":"Pause / resume AI",
@@ -2141,10 +2143,10 @@ PERMISSION_LABELS = {
     "alerts.resolve":"Resolve Radar alerts","profile.view":"View business profile",
     "profile.edit":"Edit business profile","team.view":"View team members",
     "team.manage":"Add / manage team members","stats.view":"View overview & stats",
-    "settings.view":"View settings"}
+    "settings.view":"View settings","billing.view":"View billing & plan"}
 ROLE_PRESETS = {
     "owner": ALL_PERMISSIONS,
-    "manager": [p for p in ALL_PERMISSIONS if p not in ("customers.delete",)],
+    "manager": [p for p in ALL_PERMISSIONS if p not in ("customers.delete","billing.view")],
     "agent": ["inbox.view","inbox.reply","inbox.assign","customers.view",
               "customers.edit","alerts.view","alerts.resolve","stats.view","profile.view"],
     "viewer": ["inbox.view","customers.view","alerts.view","stats.view","profile.view"],
@@ -2659,7 +2661,7 @@ def portal_perm_for(path, method="GET"):
         ("/portal/api/customers","customers.view"),
         ("/portal/api/profile/update","profile.edit"), ("/portal/api/profile","profile.view"),
         ("/portal/api/team","team.view"),  # mutations checked separately (team.manage)
-        ("/portal/api/token-health","settings.view"),
+        ("/portal/api/token-health","settings.view"), ("/portal/api/billing","billing.view"),
     ]
     for prefix, perm in rules:
         if path == prefix or path.startswith(prefix + "/"):
@@ -3085,7 +3087,7 @@ def retry_message(biz, msg):
                 "error_code": err.code, "error": str(err)}
 
 
-APP_VERSION = "32.0"
+APP_VERSION = "33.0"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -3316,6 +3318,8 @@ class Handler(BaseHTTPRequestHandler):
                     d = dict(r)
                     d["login"] = business_login_info(conn, d["id"])
                     d["team_count"] = conn.execute("SELECT COUNT(*) c FROM team_members WHERE business_id=?",(d["id"],)).fetchone()["c"]
+                    _sub = current_sub_row(conn, d["id"])
+                    d["subscription"] = sub_view(conn, _sub) if _sub else None
                     out.append(d)
             return self.send_json(200, out)
         if path == "/admin/api/conversations":
@@ -3384,6 +3388,16 @@ class Handler(BaseHTTPRequestHandler):
             if q.get("format", ["csv"])[0] == "json":
                 return self.send_json(200, custs)
             return self.send_bytes(200, customers_csv(custs), "text/csv; charset=utf-8")
+        if path == "/admin/api/billing":
+            billing_daily_check()
+            return self.send_json(200, admin_billing())
+        if path == "/admin/api/billing/export":
+            return self.send_bytes(200, billing_export_csv(), "text/csv; charset=utf-8")
+        if path == "/admin/api/billing/invoice":
+            inv = billing_invoice(None, q.get("id", [""])[0])
+            return self.send_json(200 if inv else 404, inv or {"error": "invoice not found"})
+        if path == "/admin/api/billing/daily-check":
+            return self.send_json(200, billing_daily_check())
         return self.send_json(404, {"error": "not found"})
 
     # POST / PUT / DELETE --------------------------------------------------
@@ -3480,6 +3494,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             _actor = {"type":"admin","id":None,"key":"admin","name":"ServeWisely Admin",
                       "username":"admin","role":"admin","permissions":list(ALL_PERMISSIONS)}
+            if path.startswith("/admin/api/billing/"):
+                code, obj = billing_admin_post(path, data)
+                return self.send_json(code, obj)
             if path.startswith("/admin/api/team/"):
                 bid = data.get("business_id") or data.get("id_business")
                 code, obj = team_post(int(bid) if str(bid).isdigit() else None, path, data, _actor)
@@ -3816,6 +3833,13 @@ class Handler(BaseHTTPRequestHandler):
             if q.get("format", ["csv"])[0] == "json":
                 return self.send_json(200, custs)
             return self.send_bytes(200, customers_csv(custs), "text/csv; charset=utf-8")
+        if path == "/portal/api/billing":
+            return self.send_json(200, billing_for_business(bid))
+        if path == "/portal/api/billing/invoice":
+            inv = billing_invoice(bid, q.get("id", [""])[0])
+            if inv == "forbidden":
+                return self.send_json(403, {"error": "invoice belongs to another business"})
+            return self.send_json(200 if inv else 404, inv or {"error": "invoice not found"})
         return self.send_json(404, {"error": "not found"})
 
     def portal_post(self, path, data, sess):
@@ -3829,6 +3853,9 @@ class Handler(BaseHTTPRequestHandler):
         if perm and path != "/portal/api/chat/assign" and not has_perm(actor, perm):
             return self.send_json(403, {"error": f"You do not have permission: {PERMISSION_LABELS.get(perm,perm)} ({perm})"})
         try:
+            if path.startswith("/portal/api/billing/"):
+                code, obj = billing_portal_post(bid, path, data, actor)
+                return self.send_json(code, obj)
             if path.startswith("/portal/api/team/"):
                 code, obj = team_post(bid, path, data, actor)
                 return self.send_json(code, obj)
@@ -12646,7 +12673,1172 @@ ADMIN_HTML = ADMIN_HTML.replace("</body>", V32_OVERLAY + "</body>")
 PORTAL_HTML = PORTAL_HTML.replace("</body>", V32_OVERLAY + "</body>")
 
 
+
+# ------------------------------------------------------------ v33 billing
+# Complete subscription / renewal system. Money is integer fils internally
+# (100 fils = AED 1). Dates are Asia/Dubai calendar dates (UTC+4, no DST).
+# No payment gateway is faked: admin records real payments manually and may
+# paste an external payment link (e.g. Stripe) that the portal Pay button opens.
+BILLING_CURRENCY = os.environ.get("BILLING_CURRENCY", "AED")
+SERVE_WISELY_WHATSAPP = os.environ.get("SERVEWISELY_WHATSAPP", "971588090275")
+SERVE_WISELY_EMAIL = os.environ.get("SERVEWISELY_EMAIL", "ostore2026@gmail.com")
+BILLING_CYCLES = ("monthly", "quarterly", "yearly", "custom")
+
+def billing_today():
+    from datetime import date as _date
+    return (datetime.now(timezone.utc) + timedelta(hours=4)).date()
+
+def _bdate(v, default=None):
+    from datetime import date as _date
+    if isinstance(v, _date):
+        return v
+    try:
+        return _date.fromisoformat(str(v)[:10])
+    except Exception:
+        return default
+
+def _bmoney(v):
+    """Parse AED amount (str/float/int) -> integer fils, Decimal-safe."""
+    from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+    try:
+        d = Decimal(str(v if v is not None else "0").replace(",", "").strip() or "0")
+    except (InvalidOperation, ValueError):
+        return 0
+    return int((d * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+def _bfmt(fils):
+    fils = int(fils or 0)
+    sign = "-" if fils < 0 else ""
+    fils = abs(fils)
+    return f"{sign}{BILLING_CURRENCY} {fils // 100:,}.{fils % 100:02d}"
+
+def billing_add_months(d, months):
+    import calendar as _cal
+    from datetime import date as _date
+    m = d.month - 1 + int(months)
+    y = d.year + m // 12
+    m = m % 12 + 1
+    day = min(d.day, _cal.monthrange(y, m)[1])  # Jan 31 + 1mo -> Feb 28/29
+    return _date(y, m, day)
+
+def billing_add_cycle(d, cycle, custom_days=30):
+    if cycle == "monthly":
+        return billing_add_months(d, 1)
+    if cycle == "quarterly":
+        return billing_add_months(d, 3)
+    if cycle == "yearly":
+        return billing_add_months(d, 12)
+    return d + timedelta(days=max(1, int(custom_days or 30)))
+
+def billing_cycle_label(cycle, custom_days=None):
+    return {"monthly": "Monthly", "quarterly": "Quarterly",
+            "yearly": "Yearly"}.get(cycle, f"Every {int(custom_days or 30)} days")
+
+def billing_monthly_equiv(amount_fils, cycle, custom_days=30):
+    if cycle == "monthly":
+        return int(amount_fils or 0)
+    if cycle == "quarterly":
+        return round(int(amount_fils or 0) / 3)
+    if cycle == "yearly":
+        return round(int(amount_fils or 0) / 12)
+    return round(int(amount_fils or 0) * 30 / max(1, int(custom_days or 30)))
+
+def billing_init(conn):
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS plans (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+            description TEXT DEFAULT '', features TEXT DEFAULT '[]',
+            monthly_fils INTEGER DEFAULT 0, quarterly_fils INTEGER DEFAULT 0,
+            yearly_fils INTEGER DEFAULT 0, setup_fee_fils INTEGER DEFAULT 0,
+            trial_days INTEGER DEFAULT 0, is_active INTEGER DEFAULT 1,
+            sort_order INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT);
+        CREATE TABLE IF NOT EXISTS subscriptions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL,
+            plan_id INTEGER, cycle TEXT DEFAULT 'monthly',
+            custom_days INTEGER DEFAULT 30, amount_fils INTEGER DEFAULT 0,
+            setup_fee_fils INTEGER DEFAULT 0, currency TEXT DEFAULT 'AED',
+            start_date TEXT, renewal_date TEXT, trial_end TEXT,
+            grace_days INTEGER DEFAULT 7, status_override TEXT DEFAULT '',
+            cancel_at_period_end INTEGER DEFAULT 0, payment_link TEXT DEFAULT '',
+            notes TEXT DEFAULT '', is_current INTEGER DEFAULT 1,
+            created_at TEXT, updated_at TEXT);
+        CREATE TABLE IF NOT EXISTS payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL,
+            subscription_id INTEGER, invoice_number TEXT UNIQUE,
+            amount_fils INTEGER DEFAULT 0, currency TEXT DEFAULT 'AED',
+            method TEXT DEFAULT 'bank_transfer', reference TEXT DEFAULT '',
+            paid_date TEXT, period_start TEXT, period_end TEXT,
+            notes TEXT DEFAULT '', payment_link TEXT DEFAULT '',
+            status TEXT DEFAULT 'paid', created_at TEXT);
+        CREATE TABLE IF NOT EXISTS billing_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER,
+            subscription_id INTEGER, event_type TEXT, detail TEXT DEFAULT '',
+            actor TEXT DEFAULT '', created_at TEXT);
+        CREATE TABLE IF NOT EXISTS plan_change_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL,
+            current_plan_id INTEGER, requested_plan_id INTEGER,
+            requested_cycle TEXT DEFAULT 'monthly', message TEXT DEFAULT '',
+            status TEXT DEFAULT 'open', created_at TEXT, resolved_at TEXT);
+        CREATE INDEX IF NOT EXISTS idx_sub_biz ON subscriptions(business_id,is_current);
+        CREATE INDEX IF NOT EXISTS idx_pay_biz ON payments(business_id,paid_date);
+        CREATE INDEX IF NOT EXISTS idx_bev_biz ON billing_events(business_id,id);
+    """)
+    if conn.execute("SELECT COUNT(*) c FROM plans").fetchone()["c"] == 0:
+        seed = [
+            ("Starter", "Editable example plan — change prices/features any time.",
+             ["WhatsApp AI assistant", "Service Rescue Radar", "Owner portal inbox"],
+             49900, 134700, 478800, 99900, 7, 1),
+            ("Growth", "Editable example plan — change prices/features any time.",
+             ["Everything in Starter", "Team members & assignment", "Customers CRM",
+              "Voice notes & attachments"],
+             99900, 269700, 959000, 149900, 7, 2),
+            ("Pro", "Editable example plan — change prices/features any time.",
+             ["Everything in Growth", "Priority support", "Multi-branch ready"],
+             199900, 539700, 1919000, 249900, 14, 3),
+        ]
+        for name, desc, feats, mo, q, y, setup, trial, sort in seed:
+            conn.execute(
+                "INSERT INTO plans (name,description,features,monthly_fils,quarterly_fils,"
+                "yearly_fils,setup_fee_fils,trial_days,is_active,sort_order,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,1,?,?,?)",
+                (name, desc, json.dumps(feats), mo, q, y, setup, trial, sort,
+                 now_iso(), now_iso()))
+    # Backfill: every existing business gets a current no-plan subscription so
+    # admin sees a clear "assign a plan" prompt. No-plan never blocks AI.
+    for b in conn.execute("SELECT id FROM businesses").fetchall():
+        if not conn.execute(
+                "SELECT id FROM subscriptions WHERE business_id=? AND is_current=1",
+                (b["id"],)).fetchone():
+            conn.execute(
+                "INSERT INTO subscriptions (business_id,plan_id,cycle,amount_fils,currency,"
+                "start_date,grace_days,is_current,created_at,updated_at) "
+                "VALUES (?,NULL,'monthly',0,?,?,7,1,?,?)",
+                (b["id"], BILLING_CURRENCY, billing_today().isoformat(),
+                 now_iso(), now_iso()))
+
+def _billing_event(conn, bid, sub_id, event_type, detail="", actor="admin"):
+    conn.execute(
+        "INSERT INTO billing_events (business_id,subscription_id,event_type,detail,actor,created_at) "
+        "VALUES (?,?,?,?,?,?)", (bid, sub_id, event_type, str(detail)[:1000], actor, now_iso()))
+
+def plan_view(row):
+    d = dict(row)
+    try:
+        d["features"] = json.loads(d.get("features") or "[]")
+    except Exception:
+        d["features"] = [x.strip() for x in str(d.get("features") or "").splitlines() if x.strip()]
+    for k in ("monthly_fils", "quarterly_fils", "yearly_fils", "setup_fee_fils"):
+        d[k.replace("_fils", "")] = round(int(d.get(k) or 0) / 100, 2)
+        d[k.replace("_fils", "_fmt")] = _bfmt(d.get(k))
+    d["is_active"] = bool(d.get("is_active"))
+    return d
+
+def billing_status(sub, today=None):
+    """Computed lifecycle status. Returns (status, days_remaining)."""
+    today = today or billing_today()
+    if not sub or not sub.get("plan_id"):
+        return "no_plan", None
+    renewal = _bdate(sub.get("renewal_date"))
+    days = (renewal - today).days if renewal else None
+    override = (sub.get("status_override") or "").strip()
+    if override == "suspended":
+        return "suspended", days
+    if override == "cancelled":
+        return "cancelled", days
+    if sub.get("cancel_at_period_end") and renewal and today >= renewal:
+        return "cancelled", days
+    trial_end = _bdate(sub.get("trial_end"))
+    if trial_end and today <= trial_end:
+        return "trial", (trial_end - today).days
+    if days is None:
+        return "active", None
+    if days < 0:
+        return ("past_due" if -days <= int(sub.get("grace_days") or 7) else "expired"), days
+    if days <= 7:
+        return "due_soon", days
+    return "active", days
+
+BILLING_STATUS_LABELS = {
+    "no_plan": "No plan assigned", "trial": "Trial", "active": "Active",
+    "due_soon": "Due soon", "past_due": "Past due (grace)",
+    "expired": "Expired", "suspended": "Suspended", "cancelled": "Cancelled"}
+
+def sub_view(conn, row, today=None):
+    if row is None:
+        return None
+    d = dict(row)
+    today = today or billing_today()
+    status, days = billing_status(d, today)
+    plan = None
+    if d.get("plan_id"):
+        pr = conn.execute("SELECT * FROM plans WHERE id=?", (d["plan_id"],)).fetchone()
+        plan = plan_view(pr) if pr else None
+    d["plan"] = plan
+    d["plan_name"] = plan["name"] if plan else "No plan"
+    d["status"] = status
+    d["status_label"] = BILLING_STATUS_LABELS.get(status, status)
+    d["days_remaining"] = days
+    d["cycle_label"] = billing_cycle_label(d.get("cycle"), d.get("custom_days"))
+    d["amount"] = round(int(d.get("amount_fils") or 0) / 100, 2)
+    d["amount_fmt"] = _bfmt(d.get("amount_fils"))
+    d["setup_fee"] = round(int(d.get("setup_fee_fils") or 0) / 100, 2)
+    d["setup_fee_fmt"] = _bfmt(d.get("setup_fee_fils"))
+    d["monthly_equiv_fils"] = billing_monthly_equiv(
+        d.get("amount_fils"), d.get("cycle"), d.get("custom_days"))
+    d["monthly_equiv_fmt"] = _bfmt(d["monthly_equiv_fils"])
+    d["ai_blocked"] = status in ("expired", "suspended", "cancelled")
+    d["cancel_at_period_end"] = bool(d.get("cancel_at_period_end"))
+    renewal = _bdate(d.get("renewal_date"))
+    start = _bdate(d.get("start_date"))
+    if renewal and start and renewal > start:
+        total = max(1, (renewal - start).days)
+        elapsed = min(total, max(0, (today - start).days))
+        d["period_progress"] = round(elapsed / total * 100)
+    else:
+        d["period_progress"] = 0
+    return d
+
+def current_sub_row(conn, business_id):
+    billing_init(conn)
+    return conn.execute(
+        "SELECT * FROM subscriptions WHERE business_id=? AND is_current=1 "
+        "ORDER BY id DESC LIMIT 1", (business_id,)).fetchone()
+
+def billing_ai_blocked(business_id):
+    """Expired (beyond grace) / suspended / cancelled -> AI auto-reply off.
+    Manual inbox + Radar keep working; data is never deleted. No-plan and
+    past-due-within-grace never block."""
+    try:
+        with _db_lock, db() as conn:
+            row = current_sub_row(conn, business_id)
+            if not row:
+                return False
+            status, _ = billing_status(dict(row))
+            return status in ("expired", "suspended", "cancelled")
+    except Exception:
+        return False
+
+def payment_view(row):
+    d = dict(row)
+    d["amount"] = round(int(d.get("amount_fils") or 0) / 100, 2)
+    d["amount_fmt"] = _bfmt(d.get("amount_fils"))
+    return d
+
+def billing_for_business(business_id):
+    today = billing_today()
+    with _db_lock, db() as conn:
+        billing_init(conn)
+        biz = conn.execute("SELECT * FROM businesses WHERE id=?", (business_id,)).fetchone()
+        if not biz:
+            return None
+        sub = sub_view(conn, current_sub_row(conn, business_id), today)
+        plans = [plan_view(r) for r in conn.execute(
+            "SELECT * FROM plans WHERE is_active=1 ORDER BY sort_order,id").fetchall()]
+        payments = [payment_view(r) for r in conn.execute(
+            "SELECT * FROM payments WHERE business_id=? ORDER BY paid_date DESC,id DESC",
+            (business_id,)).fetchall()]
+        events = [dict(r) for r in conn.execute(
+            "SELECT * FROM billing_events WHERE business_id=? ORDER BY id DESC LIMIT 50",
+            (business_id,)).fetchall()]
+        requests = [dict(r) for r in conn.execute(
+            "SELECT * FROM plan_change_requests WHERE business_id=? ORDER BY id DESC LIMIT 20",
+            (business_id,)).fetchall()]
+        bd = dict(biz)
+    return {"business": {"id": bd["id"], "name": bd["name"], "type": bd.get("type"),
+                         "location": bd.get("location"), "logo": bd.get("logo") or "",
+                         "owner_name": bd.get("owner_name") or "",
+                         "owner_phone": bd.get("owner_phone") or "",
+                         "owner_email": bd.get("owner_email") or "",
+                         "manager_number": bd.get("manager_number") or ""},
+            "subscription": sub, "plans": plans, "payments": payments,
+            "events": events, "requests": requests, "today": today.isoformat(),
+            "currency": BILLING_CURRENCY,
+            "contact": {"whatsapp": SERVE_WISELY_WHATSAPP, "email": SERVE_WISELY_EMAIL},
+            "enforcement": ("If a subscription expires beyond its grace period, AI "
+                            "auto-replies pause automatically. Manual inbox replies and "
+                            "Radar alerts keep working and no data is deleted. "
+                            "Renewing reactivates AI immediately.")}
+
+def admin_billing():
+    today = billing_today()
+    with _db_lock, db() as conn:
+        billing_init(conn)
+        plans = [plan_view(r) for r in conn.execute(
+            "SELECT * FROM plans ORDER BY sort_order,id").fetchall()]
+        businesses = []
+        for b in conn.execute("SELECT * FROM businesses ORDER BY id").fetchall():
+            bd = dict(b)
+            sub = sub_view(conn, current_sub_row(conn, bd["id"]), today)
+            businesses.append({
+                "id": bd["id"], "name": bd["name"], "type": bd.get("type"),
+                "location": bd.get("location"), "logo": bd.get("logo") or "",
+                "owner_name": bd.get("owner_name") or "",
+                "owner_phone": bd.get("owner_phone") or "",
+                "manager_number": bd.get("manager_number") or "",
+                "subscription": sub})
+        payments = [payment_view(r) for r in conn.execute(
+            "SELECT p.*, b.name AS business_name FROM payments p "
+            "LEFT JOIN businesses b ON b.id=p.business_id "
+            "ORDER BY p.paid_date DESC,p.id DESC LIMIT 100").fetchall()]
+        requests = [dict(r) for r in conn.execute(
+            "SELECT r.*, b.name AS business_name, p.name AS requested_plan_name "
+            "FROM plan_change_requests r LEFT JOIN businesses b ON b.id=r.business_id "
+            "LEFT JOIN plans p ON p.id=r.requested_plan_id "
+            "WHERE r.status='open' ORDER BY r.id DESC").fetchall()]
+        events = [dict(r) for r in conn.execute(
+            "SELECT e.*, b.name AS business_name FROM billing_events e "
+            "LEFT JOIN businesses b ON b.id=e.business_id ORDER BY e.id DESC LIMIT 50").fetchall()]
+    live = [b for b in businesses
+            if b["subscription"] and b["subscription"]["status"]
+            in ("trial", "active", "due_soon", "past_due")]
+    mrr = sum(b["subscription"]["monthly_equiv_fils"] for b in live)
+    month_prefix = today.strftime("%Y-%m")
+    collected = sum(p["amount_fils"] for p in payments
+                    if str(p.get("paid_date") or "").startswith(month_prefix)
+                    and p.get("status") == "paid")
+    # collected must cover all payments this month, not just latest 100
+    with _db_lock, db() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(amount_fils),0) s FROM payments "
+            "WHERE status='paid' AND substr(paid_date,1,7)=?", (month_prefix,)).fetchone()
+        collected = int(row["s"] or 0)
+    outstanding = sum(b["subscription"]["amount_fils"] for b in businesses
+                      if b["subscription"] and b["subscription"]["status"]
+                      in ("past_due", "expired"))
+    def _days(b):
+        d = b["subscription"]["days_remaining"] if b["subscription"] else None
+        return 99999 if d is None else d
+    expiring7 = [b for b in businesses if b["subscription"]
+                 and b["subscription"]["status"] in ("trial", "due_soon")
+                 and (b["subscription"]["days_remaining"] or 99) <= 7]
+    expiring30 = [b for b in businesses if b["subscription"]
+                  and b["subscription"]["status"] in ("trial", "active", "due_soon")
+                  and (b["subscription"]["days_remaining"] or 99) <= 30]
+    by_plan = {}
+    for b in live:
+        name = b["subscription"]["plan_name"]
+        by_plan.setdefault(name, {"plan": name, "businesses": 0, "mrr_fils": 0})
+        by_plan[name]["businesses"] += 1
+        by_plan[name]["mrr_fils"] += b["subscription"]["monthly_equiv_fils"]
+    for v in by_plan.values():
+        v["mrr_fmt"] = _bfmt(v["mrr_fils"])
+    return {"today": today.isoformat(), "currency": BILLING_CURRENCY,
+            "plans": plans, "businesses": sorted(businesses, key=_days),
+            "payments": payments, "requests": requests, "events": events,
+            "summary": {
+                "mrr_fils": mrr, "mrr_fmt": _bfmt(mrr),
+                "collected_month_fils": collected,
+                "collected_month_fmt": _bfmt(collected),
+                "outstanding_fils": outstanding,
+                "outstanding_fmt": _bfmt(outstanding),
+                "active": sum(1 for b in businesses if b["subscription"]
+                              and b["subscription"]["status"] in ("active", "due_soon")),
+                "trial": sum(1 for b in businesses if b["subscription"]
+                             and b["subscription"]["status"] == "trial"),
+                "past_due": sum(1 for b in businesses if b["subscription"]
+                                and b["subscription"]["status"] == "past_due"),
+                "expired": sum(1 for b in businesses if b["subscription"]
+                               and b["subscription"]["status"] == "expired"),
+                "no_plan": sum(1 for b in businesses if b["subscription"]
+                               and b["subscription"]["status"] == "no_plan"),
+                "expiring_7": len(expiring7), "expiring_30": len(expiring30)},
+            "expiring_7": expiring7, "expiring_30": expiring30,
+            "revenue_by_plan": sorted(by_plan.values(), key=lambda x: -x["mrr_fils"])}
+
+def _next_invoice_number(conn, paid_date):
+    year = paid_date.year
+    prefix = f"SW-INV-{year}-"
+    row = conn.execute(
+        "SELECT invoice_number FROM payments WHERE invoice_number LIKE ? "
+        "ORDER BY invoice_number DESC LIMIT 1", (prefix + "%",)).fetchone()
+    seq = 1
+    if row:
+        try:
+            seq = int(str(row["invoice_number"]).rsplit("-", 1)[1]) + 1
+        except Exception:
+            seq = conn.execute("SELECT COUNT(*) c FROM payments").fetchone()["c"] + 1
+    while conn.execute("SELECT id FROM payments WHERE invoice_number=?",
+                       (f"{prefix}{seq:04d}",)).fetchone():
+        seq += 1
+    return f"{prefix}{seq:04d}"
+
+def _plan_cycle_price(plan_row, cycle):
+    return int(plan_row[{"monthly": "monthly_fils", "quarterly": "quarterly_fils",
+                         "yearly": "yearly_fils"}.get(cycle, "monthly_fils")] or 0)
+
+def billing_admin_post(path, data):
+    today = billing_today()
+    with _db_lock, db() as conn:
+        billing_init(conn)
+        if path == "/admin/api/billing/plan/save":
+            name = str(data.get("name") or "").strip()[:80]
+            if not name:
+                return 400, {"error": "Plan name is required"}
+            feats = data.get("features")
+            if isinstance(feats, str):
+                feats = [x.strip() for x in feats.splitlines() if x.strip()]
+            vals = (name, str(data.get("description") or "")[:500],
+                    json.dumps(list(feats or [])[:30]),
+                    _bmoney(data.get("monthly")), _bmoney(data.get("quarterly")),
+                    _bmoney(data.get("yearly")), _bmoney(data.get("setup_fee")),
+                    max(0, min(365, int(data.get("trial_days") or 0))),
+                    1 if data.get("is_active", True) else 0,
+                    int(data.get("sort_order") or 0))
+            pid = data.get("id")
+            if pid:
+                conn.execute(
+                    "UPDATE plans SET name=?,description=?,features=?,monthly_fils=?,"
+                    "quarterly_fils=?,yearly_fils=?,setup_fee_fils=?,trial_days=?,"
+                    "is_active=?,sort_order=?,updated_at=? WHERE id=?",
+                    (*vals, now_iso(), pid))
+            else:
+                cur = conn.execute(
+                    "INSERT INTO plans (name,description,features,monthly_fils,quarterly_fils,"
+                    "yearly_fils,setup_fee_fils,trial_days,is_active,sort_order,created_at,updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (*vals, now_iso(), now_iso()))
+                pid = cur.lastrowid
+            _billing_event(conn, None, None, "plan_saved", f"Plan {name} saved")
+            row = conn.execute("SELECT * FROM plans WHERE id=?", (pid,)).fetchone()
+            return 200, {"ok": True, "plan": plan_view(row)}
+        if path == "/admin/api/billing/plan/deactivate":
+            conn.execute("UPDATE plans SET is_active=0,updated_at=? WHERE id=?",
+                         (now_iso(), data.get("id")))
+            return 200, {"ok": True}
+        bid = data.get("business_id")
+        if not bid or not conn.execute("SELECT id FROM businesses WHERE id=?", (bid,)).fetchone():
+            return 404, {"error": "business not found"}
+        bid = int(bid)
+        sub_row = current_sub_row(conn, bid)
+        if path == "/admin/api/billing/subscription/save":
+            plan_id = data.get("plan_id") or None
+            plan = conn.execute("SELECT * FROM plans WHERE id=?", (plan_id,)).fetchone() \
+                if plan_id else None
+            if plan_id and not plan:
+                return 404, {"error": "plan not found"}
+            cycle = data.get("cycle") if data.get("cycle") in BILLING_CYCLES else "monthly"
+            custom_days = max(1, min(3650, int(data.get("custom_days") or 30)))
+            start = _bdate(data.get("start_date"), today)
+            amount = data.get("amount")
+            amount_fils = _bmoney(amount) if amount not in (None, "") else \
+                (_plan_cycle_price(plan, cycle) if plan else 0)
+            setup_fils = _bmoney(data["setup_fee"]) if data.get("setup_fee") not in (None, "") \
+                else (int(plan["setup_fee_fils"] or 0) if plan else 0)
+            trial_days = data.get("trial_days")
+            trial_days = int(trial_days) if trial_days not in (None, "") else \
+                (int(plan["trial_days"] or 0) if plan else 0)
+            use_trial = bool(data.get("start_trial")) and trial_days > 0
+            trial_end = start + timedelta(days=trial_days) if use_trial else None
+            renewal = _bdate(data.get("renewal_date"))
+            if not renewal:
+                renewal = trial_end or billing_add_cycle(start, cycle, custom_days)
+            grace = max(0, min(90, int(data.get("grace_days")
+                                        if data.get("grace_days") not in (None, "") else 7)))
+            conn.execute("UPDATE subscriptions SET is_current=0,updated_at=? "
+                         "WHERE business_id=? AND is_current=1", (now_iso(), bid))
+            cur = conn.execute(
+                "INSERT INTO subscriptions (business_id,plan_id,cycle,custom_days,amount_fils,"
+                "setup_fee_fils,currency,start_date,renewal_date,trial_end,grace_days,"
+                "payment_link,notes,is_current,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)",
+                (bid, plan_id, cycle, custom_days, amount_fils, setup_fils,
+                 BILLING_CURRENCY, start.isoformat(), renewal.isoformat(),
+                 trial_end.isoformat() if trial_end else None, grace,
+                 str(data.get("payment_link") or "")[:500],
+                 str(data.get("notes") or "")[:1000], now_iso(), now_iso()))
+            _billing_event(conn, bid, cur.lastrowid, "subscription_assigned",
+                           f"{plan['name'] if plan else 'No plan'} · {cycle} · "
+                           f"{_bfmt(amount_fils)} · renewal {renewal.isoformat()}")
+            publish("billing_updated", bid, {"business_id": bid})
+            conn.commit()
+            return 200, {"ok": True, "billing": billing_for_business(bid)}
+        if not sub_row:
+            return 404, {"error": "subscription not found"}
+        sub = dict(sub_row)
+        if path == "/admin/api/billing/payment/record":
+            paid_date = _bdate(data.get("paid_date"), today)
+            amount_fils = _bmoney(data.get("amount")) if data.get("amount") not in (None, "") \
+                else int(sub["amount_fils"] or 0)
+            if amount_fils <= 0:
+                return 400, {"error": "Payment amount must be above zero"}
+            extend = data.get("extend", True) is not False
+            renewal = _bdate(sub.get("renewal_date"))
+            period_start = period_end = None
+            if extend:
+                base = max(today, renewal) if renewal else today
+                period_start = base
+                period_end = billing_add_cycle(base, sub.get("cycle") or "monthly",
+                                               sub.get("custom_days"))
+            else:
+                period_start = _bdate(data.get("period_start"), paid_date)
+                period_end = _bdate(data.get("period_end"), renewal or paid_date)
+            inv = _next_invoice_number(conn, paid_date)
+            cur = conn.execute(
+                "INSERT INTO payments (business_id,subscription_id,invoice_number,amount_fils,"
+                "currency,method,reference,paid_date,period_start,period_end,notes,"
+                "payment_link,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'paid',?)",
+                (bid, sub["id"], inv, amount_fils, BILLING_CURRENCY,
+                 str(data.get("method") or "bank_transfer")[:40],
+                 str(data.get("reference") or "")[:120], paid_date.isoformat(),
+                 period_start.isoformat() if period_start else None,
+                 period_end.isoformat() if period_end else None,
+                 str(data.get("notes") or "")[:1000],
+                 str(data.get("payment_link") or sub.get("payment_link") or "")[:500],
+                 now_iso()))
+            if extend and period_end:
+                conn.execute(
+                    "UPDATE subscriptions SET renewal_date=?,trial_end=NULL,"
+                    "status_override='',cancel_at_period_end=0,updated_at=? WHERE id=?",
+                    (period_end.isoformat(), now_iso(), sub["id"]))
+            _billing_event(conn, bid, sub["id"], "payment_recorded",
+                           f"{inv} · {_bfmt(amount_fils)} · {data.get('method') or 'bank_transfer'}"
+                           + (f" · renewal extended to {period_end.isoformat()}" if extend and period_end else ""))
+            publish("billing_updated", bid, {"business_id": bid, "invoice": inv})
+            pay = conn.execute("SELECT * FROM payments WHERE id=?", (cur.lastrowid,)).fetchone()
+            conn.commit()
+            return 200, {"ok": True, "payment": payment_view(pay),
+                         "billing": billing_for_business(bid)}
+        if path == "/admin/api/billing/action":
+            action = str(data.get("action") or "")
+            renewal = _bdate(sub.get("renewal_date"), today)
+            detail = ""
+            if action == "extend":
+                days = int(data.get("days") or 0)
+                if not days:
+                    return 400, {"error": "Enter days to extend"}
+                new_r = renewal + timedelta(days=days)
+                conn.execute("UPDATE subscriptions SET renewal_date=?,updated_at=? WHERE id=?",
+                             (new_r.isoformat(), now_iso(), sub["id"]))
+                detail = f"Extended {days} days to {new_r.isoformat()}"
+            elif action == "suspend":
+                conn.execute("UPDATE subscriptions SET status_override='suspended',updated_at=? WHERE id=?",
+                             (now_iso(), sub["id"]))
+                detail = "Suspended by admin (AI auto-reply off, inbox accessible)"
+            elif action == "reactivate":
+                conn.execute("UPDATE subscriptions SET status_override='',"
+                             "cancel_at_period_end=0,updated_at=? WHERE id=?",
+                             (now_iso(), sub["id"]))
+                detail = "Reactivated by admin"
+            elif action == "cancel":
+                if data.get("immediate"):
+                    conn.execute("UPDATE subscriptions SET status_override='cancelled',updated_at=? WHERE id=?",
+                                 (now_iso(), sub["id"]))
+                    detail = "Cancelled immediately by admin"
+                else:
+                    conn.execute("UPDATE subscriptions SET cancel_at_period_end=1,updated_at=? WHERE id=?",
+                                 (now_iso(), sub["id"]))
+                    detail = f"Will cancel at period end ({renewal.isoformat()})"
+            elif action == "change_plan":
+                plan = conn.execute("SELECT * FROM plans WHERE id=?",
+                                    (data.get("plan_id"),)).fetchone()
+                if not plan:
+                    return 404, {"error": "plan not found"}
+                cycle = data.get("cycle") if data.get("cycle") in BILLING_CYCLES else sub["cycle"]
+                old_amt = int(sub["amount_fils"] or 0)
+                new_amt = _bmoney(data["amount"]) if data.get("amount") not in (None, "") \
+                    else _plan_cycle_price(plan, cycle)
+                days_left = max(0, (renewal - today).days)
+                detail = (f"Changed to {plan['name']} · {cycle} · {_bfmt(new_amt)} "
+                          f"(was {_bfmt(old_amt)}). Renewal date unchanged "
+                          f"({renewal.isoformat()}, {days_left} days left); settle any "
+                          f"proration difference manually.")
+                conn.execute("UPDATE subscriptions SET plan_id=?,cycle=?,amount_fils=?,"
+                             "custom_days=?,updated_at=? WHERE id=?",
+                             (plan["id"], cycle, new_amt,
+                              max(1, int(data.get("custom_days") or sub["custom_days"] or 30)),
+                              now_iso(), sub["id"]))
+            elif action == "set_payment_link":
+                conn.execute("UPDATE subscriptions SET payment_link=?,updated_at=? WHERE id=?",
+                             (str(data.get("payment_link") or "")[:500], now_iso(), sub["id"]))
+                detail = "Payment link updated"
+            elif action == "reminder":
+                biz = dict(conn.execute("SELECT * FROM businesses WHERE id=?", (bid,)).fetchone())
+                view = sub_view(conn, sub_row, today)
+                msg = (f"Assalamualaikum {biz['name']} team, this is ServeWisely. "
+                       f"Your {view['plan_name']} plan ({view['cycle_label']}, "
+                       f"{view['amount_fmt']}) renews on {sub.get('renewal_date') or '—'}"
+                       + (f" ({view['days_remaining']} days left)" if view["days_remaining"] is not None else "")
+                       + ". Please renew to keep AI guest replies running without interruption."
+                       + (f"\nPay here: {sub['payment_link']}" if sub.get("payment_link") else
+                          "\nReply here and we will share payment details."))
+                _billing_event(conn, bid, sub["id"], "reminder_sent", msg)
+                to = _digits(biz.get("owner_phone") or biz.get("manager_number") or "")
+                result = {"ok": True, "message": msg,
+                          "wa_link": f"https://wa.me/{to}?text=" +
+                                     urllib.parse.quote(msg) if to else "",
+                          "to": to}
+                if data.get("send_whatsapp") and to and biz.get("phone_number_id"):
+                    try:
+                        send_whatsapp(biz["phone_number_id"], to, msg)
+                        result["sent_via_whatsapp"] = True
+                    except Exception as exc:
+                        result["sent_via_whatsapp"] = False
+                        result["wa_error"] = str(exc) + " (free-form WhatsApp needs the "
+                        result["wa_error"] += "24-hour window; use the wa.me link or an approved template)"
+                publish("billing_updated", bid, {"business_id": bid})
+                return 200, result
+            else:
+                return 400, {"error": "unknown billing action"}
+            _billing_event(conn, bid, sub["id"], f"action_{action}", detail)
+            publish("billing_updated", bid, {"business_id": bid})
+            conn.commit()
+            return 200, {"ok": True, "detail": detail, "billing": billing_for_business(bid)}
+        if path == "/admin/api/billing/request/resolve":
+            rid = data.get("request_id")
+            conn.execute("UPDATE plan_change_requests SET status=?,resolved_at=? WHERE id=? AND business_id=?",
+                         (str(data.get("status") or "done")[:20], now_iso(), rid, bid))
+            _billing_event(conn, bid, sub["id"], "plan_request_resolved", f"Request #{rid}")
+            conn.commit()
+            return 200, {"ok": True, "billing": billing_for_business(bid)}
+    return 404, {"error": "not found"}
+
+def billing_portal_post(business_id, path, data, actor):
+    if path != "/portal/api/billing/plan-change-request":
+        return 404, {"error": "not found"}
+    with _db_lock, db() as conn:
+        billing_init(conn)
+        sub = current_sub_row(conn, business_id)
+        plan = conn.execute("SELECT * FROM plans WHERE id=? AND is_active=1",
+                            (data.get("requested_plan_id"),)).fetchone()
+        if not plan:
+            return 404, {"error": "plan not found"}
+        cycle = data.get("requested_cycle") if data.get("requested_cycle") in BILLING_CYCLES else "monthly"
+        cur = conn.execute(
+            "INSERT INTO plan_change_requests (business_id,current_plan_id,requested_plan_id,"
+            "requested_cycle,message,status,created_at) VALUES (?,?,?,?,?,'open',?)",
+            (business_id, sub["plan_id"] if sub else None, plan["id"], cycle,
+             str(data.get("message") or "")[:500], now_iso()))
+        _billing_event(conn, business_id, sub["id"] if sub else None,
+                       "plan_change_requested",
+                       f"Requested {plan['name']} · {cycle}", actor=actor.get("name", "owner"))
+    publish("billing_updated", business_id, {"business_id": business_id,
+                                             "plan_change_request": cur.lastrowid})
+    biz = billing_for_business(business_id)
+    msg = (f"Hello ServeWisely, we are {biz['business']['name']}. "
+           f"We would like to change to the {plan['name']} plan ({cycle}). "
+           f"Please confirm the amount and payment details.")
+    return 200, {"ok": True, "request_id": cur.lastrowid,
+                 "whatsapp_link": f"https://wa.me/{SERVE_WISELY_WHATSAPP}?text=" +
+                                  urllib.parse.quote(msg),
+                 "billing": biz}
+
+def billing_invoice(business_id, payment_id):
+    with _db_lock, db() as conn:
+        billing_init(conn)
+        row = conn.execute(
+            "SELECT p.*, b.name AS business_name, b.location AS business_location, "
+            "pl.name AS plan_name FROM payments p "
+            "LEFT JOIN businesses b ON b.id=p.business_id "
+            "LEFT JOIN subscriptions s ON s.id=p.subscription_id "
+            "LEFT JOIN plans pl ON pl.id=s.plan_id WHERE p.id=?", (payment_id,)).fetchone()
+        if not row:
+            return None
+        if business_id and row["business_id"] != business_id:
+            return "forbidden"
+        d = payment_view(row)
+        d["business_name"] = row["business_name"]
+        d["business_location"] = row["business_location"]
+        d["plan_name"] = row["plan_name"] or "ServeWisely subscription"
+        d["seller"] = {"name": "ServeWisely", "email": SERVE_WISELY_EMAIL,
+                       "whatsapp": SERVE_WISELY_WHATSAPP}
+        return d
+
+def billing_export_csv():
+    data = admin_billing()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["business", "plan", "cycle", "amount", "currency", "start_date",
+                "renewal_date", "days_remaining", "status", "payment_link"])
+    for b in data["businesses"]:
+        s = b["subscription"] or {}
+        w.writerow([b["name"], s.get("plan_name"), s.get("cycle_label"),
+                    s.get("amount"), BILLING_CURRENCY, s.get("start_date"),
+                    s.get("renewal_date"), s.get("days_remaining"),
+                    s.get("status"), s.get("payment_link") or ""])
+    w.writerow([])
+    w.writerow(["invoice", "business", "paid_date", "amount", "method", "reference",
+                "period_start", "period_end"])
+    for p in data["payments"]:
+        w.writerow([p.get("invoice_number"), p.get("business_name"), p.get("paid_date"),
+                    p.get("amount"), p.get("method"), p.get("reference"),
+                    p.get("period_start"), p.get("period_end")])
+    return buf.getvalue()
+
+def billing_daily_check():
+    """Cron-ready: log due-soon/past-due reminders once per day per business.
+    Safe to call repeatedly; also invoked opportunistically by admin billing load."""
+    today = billing_today()
+    created = 0
+    with _db_lock, db() as conn:
+        billing_init(conn)
+        for b in conn.execute("SELECT id,name FROM businesses").fetchall():
+            sub_row = current_sub_row(conn, b["id"])
+            if not sub_row:
+                continue
+            status, days = billing_status(dict(sub_row), today)
+            if status not in ("trial", "due_soon", "past_due", "expired"):
+                continue
+            marker = f"auto-reminder {today.isoformat()} {status}"
+            exists = conn.execute(
+                "SELECT id FROM billing_events WHERE business_id=? AND event_type='auto_reminder' "
+                "AND detail LIKE ?", (b["id"], marker + "%")).fetchone()
+            if exists:
+                continue
+            _billing_event(conn, b["id"], sub_row["id"], "auto_reminder",
+                           f"{marker}: {b['name']} status {status}, days_remaining {days}, "
+                           f"renewal {sub_row['renewal_date']}", actor="system")
+            created += 1
+    return {"date": today.isoformat(), "reminders_logged": created}
+
+
+V33_OVERLAY = r"""<style>
+/* ===== v33 billing ===== */
+.sw-bill-badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:700;background:#123528;color:#4ade80}
+.sw-bill-badge.trial,.sw-bill-badge.due_soon{background:#3a2d10;color:#fbbf24}
+.sw-bill-badge.past_due,.sw-bill-badge.expired,.sw-bill-badge.suspended,.sw-bill-badge.cancelled{background:#3d1620;color:#f87171}
+.sw-bill-badge.no_plan{background:#26314a;color:#94a3b8}
+.sw-bill-banner{border-radius:14px;padding:13px 16px;margin:0 0 14px;font-size:14px;line-height:1.5;border:1px solid #6b5316;background:#2b2110;color:#fde68a}
+.sw-bill-banner.bad{border-color:#7f1d2d;background:#2b1118;color:#fecdd3}
+.sw-bill-banner a{color:inherit;font-weight:800}
+.sw-bill-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin:14px 0}
+.sw-bill-progress{height:10px;border-radius:999px;background:#1e293b;overflow:hidden;margin:8px 0}
+.sw-bill-progress i{display:block;height:100%;background:linear-gradient(90deg,#14d3a2,#38bdf8);border-radius:999px}
+.sw-bill-modal{position:fixed;inset:0;background:rgba(2,6,16,.72);z-index:90;display:flex;align-items:flex-end;justify-content:center;padding:0}
+.sw-bill-sheet{background:#0f1a2e;color:#e8eef7;width:min(680px,100%);max-height:92dvh;overflow:auto;border-radius:20px 20px 0 0;padding:20px;border:1px solid #24344f}
+@media(min-width:700px){.sw-bill-modal{align-items:center;padding:20px}.sw-bill-sheet{border-radius:20px}}
+.sw-bill-sheet label{display:block;font-size:12.5px;color:#94a3b8;margin:12px 0 5px}
+.sw-bill-sheet input,.sw-bill-sheet select,.sw-bill-sheet textarea{width:100%;box-sizing:border-box;background:#0b1424;color:#e8eef7;border:1px solid #2a3a56;border-radius:10px;padding:11px;font-size:16px}
+.sw-bill-2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:560px){.sw-bill-2{grid-template-columns:1fr}}
+.sw-bill-table{overflow:auto}.sw-bill-table table{width:100%;border-collapse:collapse;font-size:13.5px}
+.sw-bill-table th,.sw-bill-table td{padding:9px 8px;border-bottom:1px solid rgba(148,163,184,.16);text-align:left;vertical-align:top}
+.sw-invoice{background:#fff;color:#111827;border-radius:14px;padding:26px;line-height:1.55}
+.sw-invoice h2{margin:0}.sw-invoice table{width:100%;border-collapse:collapse;margin:16px 0}
+.sw-invoice td,.sw-invoice th{border-bottom:1px solid #e5e7eb;padding:9px;text-align:left}
+@media print{body>*{display:none!important}.sw-bill-modal{display:block!important;position:static;background:#fff}.sw-bill-sheet{box-shadow:none;border:0;max-height:none}.sw-no-print{display:none!important}}
+</style>
+<script>
+/* ===== ServeWisely v33: subscription / billing / renewal ===== */
+(function(){
+'use strict';
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var BDATA=null, BFILTER={status:'all',q:'',sort:'renewal'};
+function E(s){return esc(s==null?'':s);}
+function badge(s){if(!s)return '<span class="sw-bill-badge no_plan">No plan</span>';
+  return '<span class="sw-bill-badge '+E(s.status)+'">'+E(s.status_label)+'</span>';}
+function daysTxt(s){if(!s||s.days_remaining==null)return '—';
+  var d=s.days_remaining;return d>=0?d+' day'+(d===1?'':'s')+' left':Math.abs(d)+' day'+(d===-1?'':'s')+' overdue';}
+function modal(html){closeModal();var m=document.createElement('div');m.className='sw-bill-modal';m.id='swBillModal';
+  m.innerHTML='<div class="sw-bill-sheet">'+html+'</div>';
+  m.addEventListener('click',function(e){if(e.target===m)closeModal();});
+  document.body.appendChild(m);return m;}
+function closeModal(){var m=$('swBillModal');if(m)m.remove();}
+function val(id){var e=$(id);return e?e.value.trim():'';}
+function num(id){var v=parseFloat(val(id));return isNaN(v)?0:v;}
+async function post(path,data){return api(path,{method:'POST',body:JSON.stringify(data||{})});}
+function invoiceHtml(inv){
+  return '<div class="sw-invoice"><div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap">'+
+  '<div><h2>ServeWisely</h2><div>AI automation for restaurants & hotels<br>'+E(inv.seller.email)+'<br>WhatsApp +'+E(inv.seller.whatsapp)+'</div></div>'+
+  '<div style="text-align:right"><h2>Invoice</h2><b>'+E(inv.invoice_number)+'</b><br>Paid: '+E(inv.paid_date)+'</div></div>'+
+  '<p><b>Billed to:</b> '+E(inv.business_name||'')+(inv.business_location?'<br>'+E(inv.business_location):'')+'</p>'+
+  '<table><tr><th>Description</th><th>Period</th><th style="text-align:right">Amount</th></tr>'+
+  '<tr><td>'+E(inv.plan_name||'ServeWisely subscription')+'</td><td>'+E(inv.period_start||'—')+' → '+E(inv.period_end||'—')+
+  '</td><td style="text-align:right"><b>'+E(inv.amount_fmt)+'</b></td></tr></table>'+
+  '<p>Payment method: '+E(String(inv.method||'').replace(/_/g,' '))+
+  (inv.reference?'<br>Reference: '+E(inv.reference):'')+
+  '<br>Status: <b>Paid</b>'+(inv.notes?'<br>Notes: '+E(inv.notes):'')+'</p>'+
+  '<p style="color:#6b7280">Thank you for choosing ServeWisely.</p></div>'+
+  '<div class="row sw-no-print" style="margin-top:14px;gap:10px"><button class="btn" onclick="window.print()">🖨 Print / Save PDF</button>'+
+  '<button class="btn ghost" onclick="__swBill.closeModal()">Close</button></div>';
+}
+async function showInvoice(id){
+  try{var inv=await api((IS_ADMIN?'/admin':'/portal')+'/api/billing/invoice?id='+id);
+    modal(invoiceHtml(inv));}catch(e){toast(e.message,true);}
+}
+
+/* ---------------- ADMIN ---------------- */
+function ensureAdminNav(){
+  if(!IS_ADMIN)return;
+  var nav=$('nav');if(!nav||nav.querySelector('[data-view="billing"]'))return;
+  var b=document.createElement('button');b.dataset.view='billing';
+  b.textContent='💳 Billing';b.onclick=function(){show('billing');};
+  var settings=nav.querySelector('[data-view="settings"]');
+  nav.insertBefore(b,settings||null);
+  var main=document.querySelector('main');if(!main)return;
+  var sec=document.createElement('section');sec.id='view-billing';sec.className='hidden';
+  sec.innerHTML='<div id="billingPage"><div class="card empty">Loading billing…</div></div>';
+  main.appendChild(sec);
+  try{TITLES.billing=['Billing & Renewals','Plans, subscriptions, payments and renewal dates'];}catch(_){}
+}
+async function loadAdminBilling(){
+  var host=$('billingPage');if(!host)return;
+  try{BDATA=await api('/admin/api/billing');renderAdminBilling();decorateBusinesses();}
+  catch(e){host.innerHTML='<div class="card empty">Could not load billing: '+E(e.message)+'</div>';}
+}
+function bizRows(){
+  var list=(BDATA.businesses||[]).slice();
+  if(BFILTER.status!=='all')list=list.filter(function(b){return b.subscription&&b.subscription.status===BFILTER.status;});
+  if(BFILTER.q)list=list.filter(function(b){return (b.name+' '+(b.subscription?b.subscription.plan_name:'')).toLowerCase().indexOf(BFILTER.q)>=0;});
+  if(BFILTER.sort==='name')list.sort(function(a,b){return a.name.localeCompare(b.name);});
+  else if(BFILTER.sort==='amount')list.sort(function(a,b){return (b.subscription.amount_fils||0)-(a.subscription.amount_fils||0);});
+  else list.sort(function(a,b){var x=a.subscription.days_remaining,y=b.subscription.days_remaining;
+    return (x==null?99999:x)-(y==null?99999:y);});
+  return list;
+}
+function renderAdminBilling(){
+  var host=$('billingPage');if(!host||!BDATA)return;
+  var s=BDATA.summary;
+  var exp=(BDATA.expiring_30||[]).map(function(b){
+    return '<div class="row" style="justify-content:space-between;padding:8px 0;border-bottom:1px solid rgba(148,163,184,.15)">'+
+    '<span><b>'+E(b.name)+'</b> · '+E(b.subscription.plan_name)+' · renews '+E(b.subscription.renewal_date||'—')+'</span>'+
+    badge(b.subscription)+' <span>'+daysTxt(b.subscription)+'</span></div>';}).join('')
+    ||'<div class="empty">Nothing expiring in the next 30 days.</div>';
+  var reqs=(BDATA.requests||[]).map(function(r){
+    return '<div class="row" style="justify-content:space-between;padding:8px 0;border-bottom:1px solid rgba(148,163,184,.15)">'+
+    '<span>🔁 <b>'+E(r.business_name)+'</b> wants <b>'+E(r.requested_plan_name||'a plan change')+'</b> ('+E(r.requested_cycle)+')'+
+    (r.message?' — '+E(r.message):'')+'</span>'+
+    '<button class="btn ghost sm" onclick="__swBill.resolveReq('+r.business_id+','+r.id+')">Mark done</button></div>';}).join('')
+    ||'<div class="empty">No open plan-change requests.</div>';
+  var plans=(BDATA.plans||[]).map(function(p){
+    return '<div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">'+E(p.name)+
+    (p.is_active?'':' <span class="badge off">inactive</span>')+'</h3>'+
+    '<button class="btn ghost sm" onclick="__swBill.editPlan('+p.id+')">Edit</button></div>'+
+    '<p style="color:var(--muted)">'+E(p.description)+'</p>'+
+    '<p><b>'+E(p.monthly_fmt)+'</b>/month · <b>'+E(p.quarterly_fmt)+'</b>/quarter · <b>'+E(p.yearly_fmt)+'</b>/year<br>'+
+    'Setup '+E(p.setup_fee_fmt)+' · Trial '+p.trial_days+' days</p>'+
+    '<ul>'+(p.features||[]).map(function(f){return '<li>'+E(f)+'</li>';}).join('')+'</ul></div>';}).join('');
+  var rows=bizRows().map(function(b){var u=b.subscription;
+    return '<tr><td><b>'+E(b.name)+'</b><div style="color:var(--muted)">'+E(b.location||'')+'</div></td>'+
+    '<td>'+E(u.plan_name)+'<div style="color:var(--muted)">'+E(u.cycle_label)+'</div></td>'+
+    '<td><b>'+E(u.amount_fmt)+'</b><div style="color:var(--muted)">'+E(u.monthly_equiv_fmt)+'/mo equiv.</div></td>'+
+    '<td>'+E(u.start_date||'—')+'</td><td><b>'+E(u.renewal_date||'—')+'</b><div>'+daysTxt(u)+'</div></td>'+
+    '<td>'+badge(u)+(u.cancel_at_period_end?'<div style="color:#fbbf24">cancels at period end</div>':'')+'</td>'+
+    '<td><div class="row" style="flex-wrap:wrap;gap:6px">'+
+    '<button class="btn sm" onclick="__swBill.editSub('+b.id+')">'+(u.status==='no_plan'?'Assign plan':'Edit sub')+'</button>'+
+    '<button class="btn ghost sm" onclick="__swBill.recordPay('+b.id+')">💰 Record payment</button>'+
+    '<button class="btn ghost sm" onclick="__swBill.reminder('+b.id+')">🔔 Reminder</button>'+
+    '<button class="btn ghost sm" onclick="__swBill.act('+b.id+',\'extend\')">+ Days</button>'+
+    (u.status==='suspended'
+      ?'<button class="btn ghost sm" onclick="__swBill.act('+b.id+',\'reactivate\')">Reactivate</button>'
+      :'<button class="btn ghost sm" onclick="__swBill.act('+b.id+',\'suspend\')">Suspend</button>')+
+    '<button class="btn danger sm" onclick="__swBill.act('+b.id+',\'cancel\')">Cancel</button>'+
+    '</div></td></tr>';}).join('')
+    ||'<tr><td colspan="7"><div class="empty">No businesses match this billing filter.</div></td></tr>';
+  var pays=(BDATA.payments||[]).map(function(p){
+    return '<tr><td><b>'+E(p.invoice_number)+'</b></td><td>'+E(p.business_name||'')+'</td><td>'+E(p.paid_date)+'</td>'+
+    '<td><b>'+E(p.amount_fmt)+'</b></td><td>'+E(String(p.method||'').replace(/_/g,' '))+
+    (p.reference?'<div style="color:var(--muted)">'+E(p.reference)+'</div>':'')+'</td>'+
+    '<td>'+E(p.period_start||'—')+' → '+E(p.period_end||'—')+'</td>'+
+    '<td><button class="btn ghost sm" onclick="__swBill.invoice('+p.id+')">Invoice</button></td></tr>';}).join('')
+    ||'<tr><td colspan="7"><div class="empty">No payments recorded yet. Record the first payment from a business row above.</div></td></tr>';
+  host.innerHTML=
+    (s.no_plan?'<div class="sw-bill-banner">⚠ '+s.no_plan+' business(es) have <b>no plan assigned</b> yet. Assign a plan below to start their subscription and renewal tracking. AI keeps running until a plan is assigned.</div>':'')+
+    (s.expiring_7?'<div class="sw-bill-banner">⏰ <b>'+s.expiring_7+' subscription(s) renew within 7 days.</b> Send reminders from the business rows below.</div>':'')+
+    '<div class="kpis">'+
+    '<div class="kpi"><div class="label">MRR (monthly recurring)</div><div class="value" style="font-size:24px">'+E(s.mrr_fmt)+'</div><div class="delta">quarterly/yearly normalized</div></div>'+
+    '<div class="kpi"><div class="label">Collected this month</div><div class="value" style="font-size:24px">'+E(s.collected_month_fmt)+'</div><div class="delta">recorded payments</div></div>'+
+    '<div class="kpi"><div class="label">Outstanding</div><div class="value" style="font-size:24px;color:'+(s.outstanding_fils?'#f87171':'inherit')+'">'+E(s.outstanding_fmt)+'</div><div class="delta">past due + expired renewals</div></div>'+
+    '<div class="kpi"><div class="label">Active / Trial</div><div class="value">'+s.active+' / '+s.trial+'</div><div class="delta">'+s.past_due+' past due · '+s.expired+' expired</div></div>'+
+    '<div class="kpi"><div class="label">Expiring 7 / 30 days</div><div class="value">'+s.expiring_7+' / '+s.expiring_30+'</div><div class="delta">renewal reminders due</div></div>'+
+    '</div>'+
+    '<div class="cols"><div class="card"><h3>⏰ Renewals in next 30 days</h3>'+exp+'</div>'+
+    '<div class="card"><h3>🔁 Plan-change requests</h3>'+reqs+
+    '<h3 style="margin-top:18px">Revenue by plan (MRR)</h3>'+
+    ((BDATA.revenue_by_plan||[]).map(function(r){return '<div class="row" style="justify-content:space-between;padding:7px 0"><span>'+E(r.plan)+' · '+r.businesses+' business(es)</span><b>'+E(r.mrr_fmt)+'/mo</b></div>';}).join('')||'<div class="empty">No active subscriptions yet.</div>')+
+    '</div></div>'+
+    '<div class="row" style="justify-content:space-between;margin:18px 0 6px"><h3 style="margin:0">Plans</h3>'+
+    '<button class="btn" onclick="__swBill.editPlan(0)">＋ Add plan</button></div>'+
+    '<p style="color:var(--muted);margin-top:0">Seeded plans are editable examples — set your real prices and features.</p>'+
+    '<div class="sw-bill-grid">'+plans+'</div>'+
+    '<div class="row" style="justify-content:space-between;margin:18px 0 10px;flex-wrap:wrap;gap:10px"><h3 style="margin:0">Business subscriptions</h3>'+
+    '<span class="row" style="gap:8px;flex-wrap:wrap"><input id="billQ" placeholder="Search business…" value="'+E(BFILTER.q)+'" oninput="__swBill.filter(\'q\',this.value)" style="width:170px">'+
+    '<select onchange="__swBill.filter(\'status\',this.value)" style="width:auto">'+
+    ['all','trial','active','due_soon','past_due','expired','suspended','cancelled','no_plan'].map(function(x){
+      return '<option value="'+x+'"'+(BFILTER.status===x?' selected':'')+'>'+(x==='all'?'All statuses':x.replace(/_/g,' '))+'</option>';}).join('')+'</select>'+
+    '<select onchange="__swBill.filter(\'sort\',this.value)" style="width:auto">'+
+    [['renewal','Sort: renewal date'],['name','Sort: name'],['amount','Sort: amount']].map(function(x){
+      return '<option value="'+x[0]+'"'+(BFILTER.sort===x[0]?' selected':'')+'>'+x[1]+'</option>';}).join('')+'</select>'+
+    '<a class="btn ghost sm" href="/admin/api/billing/export" target="_blank" rel="noopener">⬇ Export CSV</a></span></div>'+
+    '<div class="card sw-bill-table"><table><tr><th>Business</th><th>Plan</th><th>Amount</th><th>Start</th><th>Renewal</th><th>Status</th><th>Actions</th></tr>'+rows+'</table></div>'+
+    '<h3 style="margin:20px 0 10px">Recent payments & invoices</h3>'+
+    '<div class="card sw-bill-table"><table><tr><th>Invoice</th><th>Business</th><th>Paid</th><th>Amount</th><th>Method</th><th>Period</th><th></th></tr>'+pays+'</table></div>'+
+    '<p style="color:var(--muted)">Payments are recorded manually after you receive them (bank transfer, cash, card, or your own payment link). ServeWisely does not process cards itself. Expired beyond grace = AI auto-reply pauses; manual inbox and Radar keep working.</p>';
+}
+function decorateBusinesses(){
+  if(!IS_ADMIN||!BDATA)return;
+  var map={};(BDATA.businesses||[]).forEach(function(b){map[b.id]=b.subscription;});
+  document.querySelectorAll('#bizList table tr').forEach(function(tr){
+    var btn=tr.querySelector('button[onclick*="openBizModal"]');if(!btn)return;
+    var m=/openBizModal\((\d+)\)/.exec(btn.getAttribute('onclick')||'');if(!m)return;
+    var u=map[m[1]];if(!u)return;
+    var cell=tr.cells[0];if(!cell)return;
+    var sig=u.plan_name+'|'+u.status+'|'+(u.renewal_date||'');
+    var old=cell.querySelector('.sw-bill-cell');
+    if(old&&old.dataset.sig===sig)return;
+    if(old)old.remove();
+    var d=document.createElement('div');d.className='sw-bill-cell';d.dataset.sig=sig;
+    d.style.marginTop='5px';
+    d.innerHTML=badge(u)+' <span style="color:var(--muted);font-size:12px">'+E(u.plan_name)+
+      (u.renewal_date?' · renews '+E(u.renewal_date)+' ('+daysTxt(u)+')':'')+'</span>';
+    cell.appendChild(d);
+  });
+}
+function findBiz(id){return (BDATA.businesses||[]).find(function(b){return b.id===id;});}
+function editPlan(id){
+  var p=id?(BDATA.plans||[]).find(function(x){return x.id===id;}):null;
+  p=p||{name:'',description:'',features:[],monthly:0,quarterly:0,yearly:0,setup_fee:0,trial_days:7,is_active:true,sort_order:0};
+  modal('<h3>'+(id?'Edit plan':'Add plan')+'</h3>'+
+  '<label>Plan name</label><input id="bp_name" value="'+E(p.name)+'" placeholder="Starter / Growth / Pro">'+
+  '<label>Description</label><input id="bp_desc" value="'+E(p.description)+'">'+
+  '<label>Features (one per line)</label><textarea id="bp_feats" rows="4">'+E((p.features||[]).join('\n'))+'</textarea>'+
+  '<div class="sw-bill-2"><div><label>Monthly (AED)</label><input id="bp_mo" type="number" min="0" step="0.01" value="'+p.monthly+'"></div>'+
+  '<div><label>Quarterly (AED)</label><input id="bp_q" type="number" min="0" step="0.01" value="'+p.quarterly+'"></div>'+
+  '<div><label>Yearly (AED)</label><input id="bp_y" type="number" min="0" step="0.01" value="'+p.yearly+'"></div>'+
+  '<div><label>Setup fee (AED)</label><input id="bp_setup" type="number" min="0" step="0.01" value="'+p.setup_fee+'"></div>'+
+  '<div><label>Trial days</label><input id="bp_trial" type="number" min="0" value="'+p.trial_days+'"></div>'+
+  '<div><label>Active</label><select id="bp_active"><option value="1"'+(p.is_active?' selected':'')+'>Active</option><option value="0"'+(!p.is_active?' selected':'')+'>Inactive</option></select></div></div>'+
+  '<div class="row" style="margin-top:18px;gap:10px"><button class="btn" onclick="__swBill.savePlan('+id+')">Save plan</button>'+
+  '<button class="btn ghost" onclick="__swBill.closeModal()">Cancel</button></div>');
+}
+async function savePlan(id){
+  try{await post('/admin/api/billing/plan/save',{id:id||null,name:val('bp_name'),
+    description:val('bp_desc'),features:val('bp_feats'),monthly:num('bp_mo'),
+    quarterly:num('bp_q'),yearly:num('bp_y'),setup_fee:num('bp_setup'),
+    trial_days:parseInt(val('bp_trial')||'0',10),is_active:val('bp_active')==='1'});
+    closeModal();toast('Plan saved');loadAdminBilling();}
+  catch(e){toast(e.message,true);}
+}
+function editSub(id){
+  var b=findBiz(id),u=b.subscription;
+  var opts=(BDATA.plans||[]).filter(function(p){return p.is_active||p.id===u.plan_id;}).map(function(p){
+    return '<option value="'+p.id+'"'+(p.id===u.plan_id?' selected':'')+'>'+E(p.name)+' — '+E(p.monthly_fmt)+'/mo</option>';}).join('');
+  modal('<h3>Subscription — '+E(b.name)+'</h3>'+
+  '<label>Plan</label><select id="bs_plan">'+opts+'</select>'+
+  '<div class="sw-bill-2"><div><label>Billing cycle</label><select id="bs_cycle">'+
+  ['monthly','quarterly','yearly','custom'].map(function(c){return '<option'+(u.cycle===c?' selected':'')+'>'+c+'</option>';}).join('')+'</select></div>'+
+  '<div><label>Custom days (if custom)</label><input id="bs_custom" type="number" min="1" value="'+(u.custom_days||30)+'"></div>'+
+  '<div><label>Amount per cycle (AED, blank = plan price)</label><input id="bs_amount" type="number" min="0" step="0.01" value="'+(u.amount||'')+'"></div>'+
+  '<div><label>Setup fee (AED)</label><input id="bs_setup" type="number" min="0" step="0.01" value="'+(u.setup_fee||0)+'"></div>'+
+  '<div><label>Start date</label><input id="bs_start" type="date" value="'+E(u.start_date||BDATA.today)+'"></div>'+
+  '<div><label>Renewal date (blank = auto)</label><input id="bs_renewal" type="date" value="'+E(u.renewal_date||'')+'"></div>'+
+  '<div><label>Grace days after renewal</label><input id="bs_grace" type="number" min="0" value="'+(u.grace_days==null?7:u.grace_days)+'"></div>'+
+  '<div><label>Start with trial?</label><select id="bs_trial"><option value="0">No — paid period starts now</option><option value="1">Yes — use plan trial days</option></select></div></div>'+
+  '<label>Payment link (optional — Stripe/payment page the portal Pay button opens)</label>'+
+  '<input id="bs_link" value="'+E(u.payment_link||'')+'" placeholder="https://…">'+
+  '<label>Notes</label><textarea id="bs_notes" rows="2">'+E(u.notes||'')+'</textarea>'+
+  '<div class="row" style="margin-top:18px;gap:10px"><button class="btn" onclick="__swBill.saveSub('+id+')">Save subscription</button>'+
+  '<button class="btn ghost" onclick="__swBill.closeModal()">Cancel</button></div>');
+}
+async function saveSub(id){
+  try{await post('/admin/api/billing/subscription/save',{business_id:id,
+    plan_id:parseInt(val('bs_plan'),10),cycle:val('bs_cycle'),
+    custom_days:parseInt(val('bs_custom')||'30',10),
+    amount:val('bs_amount')===''?null:num('bs_amount'),setup_fee:num('bs_setup'),
+    start_date:val('bs_start'),renewal_date:val('bs_renewal')||null,
+    grace_days:parseInt(val('bs_grace')||'7',10),start_trial:val('bs_trial')==='1',
+    payment_link:val('bs_link'),notes:val('bs_notes')});
+    closeModal();toast('Subscription saved');loadAdminBilling();}
+  catch(e){toast(e.message,true);}
+}
+function recordPay(id){
+  var b=findBiz(id),u=b.subscription;
+  modal('<h3>Record payment — '+E(b.name)+'</h3>'+
+  '<p style="color:var(--muted)">'+E(u.plan_name)+' · '+E(u.cycle_label)+' · renews '+E(u.renewal_date||'—')+
+  '. Recording extends the renewal by one cycle from the later of today / current renewal date and creates an invoice.</p>'+
+  '<div class="sw-bill-2"><div><label>Amount received (AED)</label><input id="pay_amt" type="number" min="0" step="0.01" value="'+(u.amount||0)+'"></div>'+
+  '<div><label>Paid date</label><input id="pay_date" type="date" value="'+BDATA.today+'"></div>'+
+  '<div><label>Method</label><select id="pay_method"><option value="bank_transfer">Bank transfer</option><option value="cash">Cash</option><option value="card">Card</option><option value="payment_link">Payment link</option><option value="other">Other</option></select></div>'+
+  '<div><label>Reference</label><input id="pay_ref" placeholder="Bank ref / receipt no."></div></div>'+
+  '<label>Notes</label><textarea id="pay_notes" rows="2"></textarea>'+
+  '<div class="row" style="margin-top:18px;gap:10px"><button class="btn" onclick="__swBill.savePay('+id+')">Record payment & extend</button>'+
+  '<button class="btn ghost" onclick="__swBill.closeModal()">Cancel</button></div>');
+}
+async function savePay(id){
+  try{var r=await post('/admin/api/billing/payment/record',{business_id:id,
+    amount:num('pay_amt'),paid_date:val('pay_date'),method:val('pay_method'),
+    reference:val('pay_ref'),notes:val('pay_notes')});
+    closeModal();toast('Payment recorded · '+r.payment.invoice_number);
+    await loadAdminBilling();showInvoice(r.payment.id);}
+  catch(e){toast(e.message,true);}
+}
+async function act(id,action){
+  var data={business_id:id,action:action};
+  if(action==='extend'){var d=prompt('Extend renewal by how many days?','30');if(!d)return;data.days=parseInt(d,10);}
+  if(action==='suspend'&&!confirm('Suspend? AI auto-replies will pause. Manual inbox stays accessible.'))return;
+  if(action==='cancel'){data.immediate=confirm('Cancel immediately?\n\nOK = cancel now (AI off).\nCancel = cancel at period end.');}
+  try{var r=await post('/admin/api/billing/action',data);toast(r.detail||'Done');loadAdminBilling();}
+  catch(e){toast(e.message,true);}
+}
+async function reminder(id){
+  try{var r=await post('/admin/api/billing/action',{business_id:id,action:'reminder'});
+    modal('<h3>Renewal reminder</h3><textarea id="rem_msg" rows="7" readonly>'+E(r.message)+'</textarea>'+
+    '<div class="row" style="margin-top:14px;gap:10px;flex-wrap:wrap">'+
+    (r.wa_link?'<a class="btn" target="_blank" rel="noopener" href="'+E(r.wa_link)+'">Open WhatsApp to owner</a>':'')+
+    '<button class="btn ghost" onclick="navigator.clipboard&&navigator.clipboard.writeText(document.getElementById(\'rem_msg\').value);toast(\'Copied\')">Copy message</button>'+
+    '<button class="btn ghost" onclick="__swBill.sendReminder('+id+')">Send via WhatsApp API</button>'+
+    '<button class="btn ghost" onclick="__swBill.closeModal()">Close</button></div>'+
+    '<p style="color:var(--muted)">API sending needs the owner inside WhatsApp\'s 24-hour window, otherwise use the WhatsApp link or an approved template. The reminder is logged either way.</p>');
+  }catch(e){toast(e.message,true);}
+}
+async function sendReminder(id){
+  try{var r=await post('/admin/api/billing/action',{business_id:id,action:'reminder',send_whatsapp:true});
+    toast(r.sent_via_whatsapp?'Reminder sent on WhatsApp':(r.wa_error||'Could not send via API'),!r.sent_via_whatsapp);}
+  catch(e){toast(e.message,true);}
+}
+async function resolveReq(bid,rid){
+  try{await post('/admin/api/billing/request/resolve',{business_id:bid,request_id:rid,status:'done'});
+    toast('Request marked done');loadAdminBilling();}catch(e){toast(e.message,true);}
+}
+
+/* ---------------- PORTAL ---------------- */
+function ensurePortalNav(){
+  if(IS_ADMIN)return;
+  var nav=$('nav');if(!nav)return;
+  if(!nav.querySelector('[data-page="billing"]')){
+    var b=document.createElement('button');b.dataset.page='billing';
+    b.textContent='💳 Billing';b.onclick=function(){show('billing');};
+    var pw=nav.querySelector('[data-page="password"]');
+    nav.insertBefore(b,pw||null);
+  }
+  try{TITLES.billing=['Billing & Plan','Your subscription, renewal date, payments and invoices'];}catch(_){}
+  /* mobile More sheet (v32 builds it once) */
+  var sheet=$('swMoreSheet');
+  if(sheet&&!sheet.querySelector('[data-more="billing"]')){
+    var mb=document.createElement('button');mb.type='button';mb.dataset.more='billing';
+    mb.textContent='💳 Billing';
+    mb.onclick=function(){if(window.__swV32)__swV32.closeMore();show('billing');};
+    var logout=sheet.querySelector('[data-more="__logout"]');
+    sheet.insertBefore(mb,logout||null);
+  }
+}
+function bannerFor(u){
+  if(!u)return '';
+  var msg='',bad=false;
+  if(u.status==='trial')msg='🎁 You are on a free trial'+(u.trial_end?' ending <b>'+E(u.trial_end)+'</b>':'')+' ('+daysTxt(u)+'). Renew before it ends to keep AI replies running.';
+  else if(u.status==='due_soon')msg='⏰ Your '+E(u.plan_name)+' plan renews on <b>'+E(u.renewal_date)+'</b> ('+daysTxt(u)+'). Please renew to avoid interruption.';
+  else if(u.status==='past_due'){bad=true;msg='⚠ Payment is past due. You are in the grace period — AI is still on, but please renew now before it pauses.';}
+  else if(u.status==='expired'){bad=true;msg='🔴 Your subscription has expired and <b>AI auto-replies are paused</b>. Manual inbox replies and Radar alerts still work, and your data is safe. Renew to reactivate AI immediately.';}
+  else if(u.status==='suspended'){bad=true;msg='🔴 Your subscription is suspended and AI auto-replies are paused. Manual inbox still works. Please contact ServeWisely.';}
+  else if(u.status==='cancelled'){bad=true;msg='Your subscription is cancelled. AI auto-replies are off; your data and manual inbox remain available. Contact ServeWisely to restart.';}
+  else if(u.status==='no_plan')msg='Your plan setup is pending with ServeWisely. AI keeps running meanwhile.';
+  if(!msg)return '';
+  return '<div class="sw-bill-banner'+(bad?' bad':'')+'" id="swBillBanner">'+msg+
+    ' <a href="#" onclick="show(\'billing\');return false">View billing →</a></div>';
+}
+async function loadPortalBilling(render){
+  try{BDATA=await api('/portal/api/billing');}
+  catch(e){if(render){var h=$('page');if(h)h.innerHTML='<div class="card empty">'+
+    (e.message.indexOf('permission')>=0?'Billing is available to the business owner only.':'Could not load billing: '+E(e.message))+'</div>';}
+    return null;}
+  paintBanner();
+  if(render)renderPortalBilling();
+  return BDATA;
+}
+function paintBanner(){
+  if(IS_ADMIN||!BDATA)return;
+  var main=document.querySelector('main');if(!main)return;
+  var html=bannerFor(BDATA.subscription);
+  var old=$('swBillBanner');
+  if(!html){if(old)old.remove();return;}
+  if(old&&old.outerHTML===html)return;
+  if(old)old.remove();
+  var top=main.querySelector('.topbar');
+  var div=document.createElement('div');div.innerHTML=html;
+  if(top&&top.nextSibling)main.insertBefore(div.firstChild,top.nextSibling);
+  else main.insertBefore(div.firstChild,main.firstChild);
+}
+function renderPortalBilling(){
+  var host=$('page');if(!host||!BDATA)return;
+  var u=BDATA.subscription,b=BDATA.business;
+  var payBtn=u.payment_link
+    ?'<a class="btn" target="_blank" rel="noopener" href="'+E(u.payment_link)+'">💳 Pay / Renew now</a>'
+    :'<a class="btn" target="_blank" rel="noopener" href="https://wa.me/'+E(BDATA.contact.whatsapp)+'?text='+
+      encodeURIComponent('Hello ServeWisely, we are '+b.name+'. We would like to renew our '+u.plan_name+' plan ('+u.amount_fmt+'). Please share payment details.')+
+      '">💬 Renew on WhatsApp</a>';
+  var feats=u.plan?(u.plan.features||[]).map(function(f){return '<li>'+E(f)+'</li>';}).join(''):'';
+  var pays=(BDATA.payments||[]).map(function(p){
+    return '<tr><td><b>'+E(p.invoice_number)+'</b></td><td>'+E(p.paid_date)+'</td><td><b>'+E(p.amount_fmt)+'</b></td>'+
+    '<td>'+E(String(p.method||'').replace(/_/g,' '))+'</td><td>'+E(p.period_start||'—')+' → '+E(p.period_end||'—')+'</td>'+
+    '<td><button class="btn ghost sm" onclick="__swBill.invoice('+p.id+')">Invoice</button></td></tr>';}).join('')
+    ||'<tr><td colspan="6"><div class="empty">No payments yet. Your invoices will appear here after payment.</div></td></tr>';
+  var planOpts=(BDATA.plans||[]).map(function(p){
+    return '<option value="'+p.id+'">'+E(p.name)+' — '+E(p.monthly_fmt)+'/mo · '+E(p.quarterly_fmt)+'/qtr · '+E(p.yearly_fmt)+'/yr</option>';}).join('');
+  host.innerHTML=bannerFor(u)+
+    '<div class="card"><div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:10px">'+
+    '<div><h3 style="margin:0">'+E(u.plan_name)+' plan</h3><div style="color:var(--muted)">'+E(b.name)+' · '+E(u.cycle_label)+'</div></div>'+badge(u)+'</div>'+
+    '<div class="sw-bill-grid">'+
+    '<div><div style="color:var(--muted)">Amount</div><b style="font-size:22px">'+E(u.amount_fmt)+'</b><div style="color:var(--muted)">per '+E(u.cycle==='custom'?(u.custom_days+' days'):u.cycle.replace('ly',''))+
+    (u.setup_fee_fils?' · setup '+E(u.setup_fee_fmt):'')+'</div></div>'+
+    '<div><div style="color:var(--muted)">Started</div><b>'+E(u.start_date||'—')+'</b>'+
+    (u.trial_end?'<div style="color:var(--muted)">Trial ends '+E(u.trial_end)+'</div>':'')+'</div>'+
+    '<div><div style="color:var(--muted)">Renewal date</div><b style="font-size:20px">'+E(u.renewal_date||'—')+'</b>'+
+    '<div>'+daysTxt(u)+' · grace '+u.grace_days+' days</div></div></div>'+
+    '<div class="sw-bill-progress"><i style="width:'+(u.period_progress||0)+'%"></i></div>'+
+    '<div class="row" style="gap:10px;flex-wrap:wrap;margin-top:12px">'+payBtn+
+    '<a class="btn ghost" href="mailto:'+E(BDATA.contact.email)+'?subject='+encodeURIComponent('ServeWisely renewal — '+b.name)+'">✉ Email ServeWisely</a></div>'+
+    (feats?'<h4>Your plan includes</h4><ul>'+feats+'</ul>':'')+
+    '<p style="color:var(--muted)">'+E(BDATA.enforcement)+'</p></div>'+
+    '<div class="card"><h3>Change / upgrade plan</h3>'+
+    '<div class="sw-bill-2"><div><label>Choose plan</label><select id="req_plan">'+planOpts+'</select></div>'+
+    '<div><label>Billing cycle</label><select id="req_cycle"><option>monthly</option><option>quarterly</option><option>yearly</option></select></div></div>'+
+    '<label>Message (optional)</label><textarea id="req_msg" rows="2" placeholder="Anything we should know?"></textarea>'+
+    '<div style="margin-top:12px"><button class="btn" onclick="__swBill.requestPlan()">Request plan change</button></div>'+
+    '<p style="color:var(--muted)">ServeWisely confirms the amount and payment details before anything changes. No automatic charge.</p></div>'+
+    '<div class="card"><h3>Payment history & invoices</h3><div class="sw-bill-table"><table>'+
+    '<tr><th>Invoice</th><th>Paid</th><th>Amount</th><th>Method</th><th>Period</th><th></th></tr>'+pays+'</table></div></div>';
+  var reqPlan=$('req_plan');if(reqPlan&&u.plan_id)reqPlan.value=String(u.plan_id);
+}
+async function requestPlan(){
+  try{var r=await post('/portal/api/billing/plan-change-request',{
+      requested_plan_id:parseInt(val('req_plan'),10),requested_cycle:val('req_cycle'),
+      message:val('req_msg')});
+    BDATA=r.billing;renderPortalBilling();paintBanner();
+    modal('<h3>Request sent ✅</h3><p>ServeWisely received your plan-change request and will confirm amount and payment details. Nothing is charged automatically.</p>'+
+    '<div class="row" style="gap:10px"><a class="btn" target="_blank" rel="noopener" href="'+E(r.whatsapp_link)+'">Also message on WhatsApp</a>'+
+    '<button class="btn ghost" onclick="__swBill.closeModal()">Close</button></div>');
+  }catch(e){toast(e.message,true);}
+}
+
+/* ---------------- wiring ---------------- */
+function ensureNav(){ensureAdminNav();ensurePortalNav();
+  var b=$('swVersionBadge');if(b)b.textContent='ServeWisely v33 · billing & renewals';}
+try{
+  var _show33=show;
+  show=function(p){
+    var r=_show33(p);
+    ensureNav();
+    if(p==='billing'){
+      if(IS_ADMIN){var sec=$('view-billing');if(sec)sec.classList.remove('hidden');loadAdminBilling();}
+      else loadPortalBilling(true);
+    }
+    return r;
+  };
+}catch(e){console.error('[ServeWisely v33] show wrap',e);}
+var _billTick=0;
+setInterval(function(){
+  ensureNav();
+  _billTick++;
+  if(IS_ADMIN){if(BDATA)decorateBusinesses();
+    if(_billTick%20===0&&document.querySelector('nav button[data-view="billing"].active'))loadAdminBilling();}
+  else if(_billTick%15===0&&document.querySelector('#shell:not(.hidden)'))loadPortalBilling(false);
+},4000);
+ensureNav();
+try{new MutationObserver(function(){ensureNav();}).observe(document.body,{childList:true});}catch(_){}
+setTimeout(function(){ensureNav();if(!IS_ADMIN)loadPortalBilling(false);},1200);
+window.__swBill={version:'33.0',closeModal:closeModal,editPlan:editPlan,savePlan:savePlan,
+  editSub:editSub,saveSub:saveSub,recordPay:recordPay,savePay:savePay,act:act,
+  reminder:reminder,sendReminder:sendReminder,resolveReq:resolveReq,invoice:showInvoice,
+  requestPlan:requestPlan,
+  filter:function(k,v){BFILTER[k]=k==='q'?String(v).toLowerCase():v;renderAdminBilling();
+    var q=$('billQ');if(q&&k==='q'){q.focus();q.setSelectionRange(q.value.length,q.value.length);}},
+  loadAdmin:loadAdminBilling,loadPortal:function(){return loadPortalBilling(true);}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.replace("</body>", V33_OVERLAY + "</body>")
+PORTAL_HTML = PORTAL_HTML.replace("</body>", V33_OVERLAY + "</body>")
+
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v32 (identity sync + mobile app) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v33 (billing & renewals) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
