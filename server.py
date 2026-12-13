@@ -11942,9 +11942,6 @@ PORTAL_HTML = PORTAL_HTML.replace("</body>", V26_OVERLAY + "</body>")
 # updates refetch membership (debounced, race-guarded).
 V28_OVERLAY = r"""
 <style>
-#swVersionBadge{position:fixed;left:10px;bottom:8px;z-index:60;font-size:11px;
-  color:var(--muted,#93a4c4);background:rgba(10,16,32,.72);border:1px solid var(--line,#223254);
-  border-radius:999px;padding:3px 9px;pointer-events:none}
 #v28Debug{margin:0 0 10px;padding:10px;border:1px dashed var(--amber,#f59e0b);
   border-radius:14px;font-size:12px;overflow-x:auto;background:rgba(245,158,11,.05)}
 #v28Debug table{border-collapse:collapse;width:100%;white-space:nowrap}
@@ -12243,13 +12240,7 @@ function paintDebug(resp){
     :'<div>No chats returned for these filters.</div>');
 }
 /* ---- version badge: proves which build is actually running ---- */
-function ensureBadge(){
-  if($('swVersionBadge'))return;
-  var b=document.createElement('div');b.id='swVersionBadge';
-  b.textContent='ServeWisely v45 · Fast POS';
-  b.title='If you do not see v32, the old version is still deployed or cached.';
-  document.body.appendChild(b);
-}
+function ensureBadge(){/* v65: no visible version badge/bar anywhere */}
 /* ---- wrap core list renders: they paint all chats, we repaint exact
         server rows from cache synchronously, then refetch membership ---- */
 function wrapCore(){
@@ -31524,7 +31515,475 @@ window.__sw64={version:'64.0',apply:apply,sanitize:sanitize,
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V64_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V64_OVERLAY + "</body>"
 
+# ------------------------------------------------------------ v65 editor single instance
+# Video: portal My Business brand editor duplicate/ghost overlapping text,
+# section flips after Reset. Legacy (v60) + shared (v63) editors and
+# repeated reinsertion on profile rerender each repainted inputs/preview
+# from different palette snapshots. v65: ONE editor instance, palette
+# cached synchronously so a reinserted editor paints final colors first
+# time, preview signature-guarded, duplicates removed. Also the black
+# version badge/bar at sidebar bottom is removed completely (creation
+# removed at source above; this clears any stale element).
+V65_OVERLAY = r"""
+<style>
+/* v65: editor section stable, no ghost layers */
+#sw60BrandEditor{position:relative;contain:layout style}
+#sw60BrandEditor .sw62-preview{display:grid;gap:10px}
+</style>
+<script>
+/* ===== ServeWisely v65: one brand editor, no version badge ===== */
+(function(){
+"use strict";
+function $(id){return document.getElementById(id);}
+var stats={editorsRemoved:0,previewsRemoved:0,inputsSynced:0,
+  previewSkipped:0,badgeRemoved:0};
+window.__sw65stats=stats;
+var CACHE_KEY='sw65BrandPalette';
+function cachedPal(){
+  try{var raw=localStorage.getItem(CACHE_KEY);
+    return raw?JSON.parse(raw):null;}catch(_){return null;}
+}
+function cachePal(pal){
+  if(!pal||typeof pal!=='object')return;
+  try{var old=cachedPal();
+    if(old&&(old.version||0)>(pal.version||0))return;
+    localStorage.setItem(CACHE_KEY,JSON.stringify(pal));}catch(_){}
+}
+var KEYS=['primary','accent','sidebar','background','button','text','price'];
+function inputSig(){
+  return KEYS.map(function(k){var el=$('sw63Pal_'+k);
+    return el?el.value:'';}).join('|');
+}
+function syncInputsFromCache(){
+  var pal=cachedPal();if(!pal)return false;
+  var active=document.activeElement;
+  if(active&&active.type==='color'&&active.closest&&
+     active.closest('#sw60BrandEditor'))return false; /* user editing */
+  var changed=false;
+  KEYS.forEach(function(k){var el=$('sw63Pal_'+k);
+    if(el&&pal[k]&&el.value!==pal[k]){el.value=pal[k];changed=true;}});
+  var bc=$('f_brand_color');
+  if(bc&&pal.primary&&bc.value!==pal.primary)bc.value=pal.primary;
+  if(changed)stats.inputsSynced++;
+  return changed;
+}
+function dedupe(){
+  /* black version badge/bar: gone, admin + portal */
+  document.querySelectorAll('#swVersionBadge').forEach(function(b){
+    b.remove();stats.badgeRemoved++;});
+  var eds=document.querySelectorAll('#sw60BrandEditor');
+  eds.forEach(function(ed,i){
+    if(i>0){ed.remove();stats.editorsRemoved++;}});
+  document.querySelectorAll('.sw60-preview,#sw60BrandPreview')
+    .forEach(function(p){p.remove();stats.previewsRemoved++;});
+  var pvs=document.querySelectorAll('#sw63BrandPreview');
+  pvs.forEach(function(p,i){
+    if(i>0){p.remove();stats.previewsRemoved++;}});
+  /* duplicate color inputs (same id twice = ghost overlap source) */
+  KEYS.forEach(function(k){
+    var els=document.querySelectorAll('#sw63Pal_'+k);
+    els.forEach(function(el,i){if(i>0)el.closest('div').remove();});
+  });
+}
+/* preview signature guard: identical inputs never repaint the section */
+function wrapPreview(){
+  if(!window.__sw63||window.__sw63.__sw65)return;
+  var orig=__sw63.preview,lastSig=null,lastEd=null;
+  __sw63.preview=function(){
+    var ed=$('sw60BrandEditor'),sig=inputSig();
+    if(ed&&ed===lastEd&&sig===lastSig&&$('sw63BrandPreview')&&
+       $('sw63BrandPreview').innerHTML){
+      stats.previewSkipped++;return;}
+    lastSig=sig;lastEd=ed;
+    return orig.apply(this,arguments);
+  };
+  window.__sw63.__sw65=true;
+}
+var queued=false;
+function tick(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{dedupe();wrapPreview();
+      var ed=$('sw60BrandEditor');
+      if(ed&&syncInputsFromCache()&&window.__sw63)__sw63.preview();
+    }catch(_){}});}
+/* palette cache: save/reset/get/state all update the synchronous cache,
+   so a reinserted editor paints final colors immediately, no flip */
+var origFetch=window.fetch.bind(window);
+window.fetch=async function(input,opts){
+  opts=opts||{};
+  var url=typeof input==='string'?input:(input&&input.url)||'';
+  var body=null;
+  if(opts.body&&typeof opts.body==='string'){
+    try{body=JSON.parse(opts.body);}catch(_){}}
+  var res=await origFetch(input,opts);
+  try{
+    if(res.ok&&(/\/pos\/state/.test(url)||
+        (body&&/^brand_palette_/.test(body.action||'')))){
+      res.clone().json().then(function(j){
+        var pal=(j&&j.brand_palette)||
+          (j&&j.result&&j.result.brand_palette)||
+          (j&&j.state&&j.state.brand_palette);
+        if(pal){cachePal(pal);tick();}
+      }).catch(function(){});
+    }
+  }catch(_){}
+  return res;
+};
+try{new MutationObserver(tick).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+tick();
+window.__sw65={version:'65.0',stats:stats,dedupe:dedupe,
+  cachedPal:cachedPal};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V65_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V65_OVERLAY + "</body>"
 
+
+
+
+
+# ------------------------------------------------------------ v66 smooth motion/loading
+# Video: adding an item, right cart shifts left then comes back. Causes:
+# every add rebuilds the whole Orders pane, then the v50 cart restructure
+# (head/body/foot) runs ~200ms later via coalesced observer, cart scrollbar
+# appears/disappears changing widths, grid column is 1fr+400px with menu
+# min-content pressure. v66: fixed cart column/width, stable scrollbar
+# gutters both page and cart, cart restructured synchronously in the same
+# task as render (before paint), scroll preserved, line/total animate with
+# transform/opacity only. Plus smooth transitions system-wide and branded
+# ServeWisely loading (only if >300ms, never flashes on fast cache).
+V66_OVERLAY = r"""
+<style>
+/* ===== v66 layout stability: nothing jumps ===== */
+html{scrollbar-gutter:stable}
+body{overflow-x:hidden}
+#page,main{scrollbar-gutter:stable}
+.sw47-layout,.sw-pos-layout{grid-template-columns:minmax(0,1fr) 400px!important;
+  width:100%;max-width:100%;align-items:start}
+.sw47-menucol{min-width:0}
+.sw47-cart,.sw-pos-cart{width:400px;max-width:400px;min-width:400px;
+  contain:layout style;box-sizing:border-box}
+.sw50-cart-body{scrollbar-gutter:stable;min-height:180px}
+.sw50-cart-foot{min-height:118px}
+.sw47-grand,.sw-pos-total,.sw-pos-line b{font-variant-numeric:tabular-nums}
+.sw-pos-line{display:grid!important;
+  grid-template-columns:minmax(0,1fr) auto 86px auto;align-items:center}
+.sw-pos-line>b{text-align:right;min-width:76px}
+.sw-pos-qty{min-width:104px;justify-content:center}
+.sw-pos-qty b{min-width:22px;text-align:center;font-variant-numeric:tabular-nums}
+.sw47-menu{grid-template-columns:repeat(auto-fill,minmax(148px,148px))!important;
+  justify-content:start}
+.sw47-item{contain:layout style;content-visibility:auto;
+  contain-intrinsic-size:148px 118px}
+.sw-pos-item img,.sw-pos-thumb{aspect-ratio:16/9;height:auto!important;min-height:64px}
+.kpi,.card{contain:layout style}
+.sw44-tabpane{min-height:320px}
+/* ===== v66 smooth motion (transform/opacity/color only) ===== */
+button,.btn,.sw-pos-item,.sw-pos-table,.sw47-open-card{
+  transition:transform .15s ease,background-color .15s ease,
+  border-color .15s ease,color .15s ease,box-shadow .15s ease,opacity .15s ease}
+button:not(:disabled):active,.btn:not(:disabled):active{transform:scale(.98)}
+.sw44-tabpane{animation:sw66FadeSlide .18s ease both}
+@keyframes sw66FadeSlide{from{opacity:0;transform:translateY(4px)}
+  to{opacity:1;transform:none}}
+.sw-pos-modal,.sw50-confirm,.sw60-dialog-backdrop{animation:sw66Fade .16s ease both}
+.sw-pos-sheet,.sw50-confirm-box,.sw60-dialog{animation:sw66Pop .18s ease both}
+@keyframes sw66Fade{from{opacity:0}to{opacity:1}}
+@keyframes sw66Pop{from{opacity:0;transform:scale(.97) translateY(6px)}
+  to{opacity:1;transform:none}}
+#toasts>*,.toast{animation:sw66Toast .22s ease both}
+@keyframes sw66Toast{from{opacity:0;transform:translateY(10px)}
+  to{opacity:1;transform:none}}
+[data-kds-card],.sw42-kds-card,.kds-card{
+  transition:background-color .25s ease,border-color .25s ease,transform .2s ease}
+.sw47-tag,.sw-pos-pill{transition:background-color .25s ease,color .25s ease}
+.sw66-line-in{animation:sw66LineIn .28s ease both}
+@keyframes sw66LineIn{from{opacity:0;transform:translateX(14px)}
+  to{opacity:1;transform:none}}
+.sw66-qty-bump{animation:sw66Bump .25s ease both;display:inline-block}
+@keyframes sw66Bump{40%{transform:scale(1.35)}}
+.sw66-total-pulse{animation:sw66Pulse .3s ease both}
+@keyframes sw66Pulse{40%{transform:scale(1.04)}}
+.sw47-grand{transform-origin:right center}
+/* ===== v66 skeleton shimmer, reserved size ===== */
+.sw66-skel-card{min-height:180px}
+.sw66-skel-bars i{display:block;height:16px;border-radius:8px;margin:12px 0;
+  background:linear-gradient(90deg,rgba(148,163,184,.14),
+  var(--brand-primary,#14d3a2) 50%,rgba(148,163,184,.14));
+  background-size:200% 100%;animation:sw66Shimmer 1.2s linear infinite;opacity:.55}
+.sw66-skel-bars i:nth-child(2){width:72%}
+.sw66-skel-bars i:nth-child(3){width:48%}
+@keyframes sw66Shimmer{from{background-position:180% 0}to{background-position:-80% 0}}
+/* ===== v66 branded ServeWisely loading ===== */
+#sw66Loading{position:fixed;inset:0;z-index:400;display:none;
+  align-items:center;justify-content:center;
+  background:rgba(4,10,22,.55);backdrop-filter:blur(3px)}
+#sw66Loading.on{display:flex;animation:sw66Fade .18s ease both}
+html[data-theme="light"] #sw66Loading{background:rgba(232,238,247,.62)}
+.sw66-load-box{text-align:center;padding:26px 34px;border-radius:20px;
+  background:var(--surface,#0f1a2e);color:var(--on-surface,#e8eefc);
+  border:1px solid var(--border2,#24344f);
+  box-shadow:0 24px 60px rgba(0,0,0,.35);min-width:240px}
+.sw66-load-logo{font-size:27px;font-weight:850;letter-spacing:-.02em}
+.sw66-load-logo span{color:var(--brand-primary,#14d3a2)}
+.sw66-load-spin{width:34px;height:34px;margin:14px auto 10px;border-radius:50%;
+  border:3px solid rgba(148,163,184,.35);
+  border-top-color:var(--brand-primary,#14d3a2);
+  animation:sw66Spin .8s linear infinite}
+@keyframes sw66Spin{to{transform:rotate(360deg)}}
+.sw66-load-bar{height:5px;border-radius:99px;overflow:hidden;
+  background:rgba(148,163,184,.25);margin-top:12px}
+.sw66-load-bar i{display:block;height:100%;width:42%;border-radius:99px;
+  background:var(--brand-primary,#14d3a2);animation:sw66Bar 1.1s ease-in-out infinite}
+@keyframes sw66Bar{0%{transform:translateX(-110%)}100%{transform:translateX(260%)}}
+.sw66-load-label{font-size:13px;font-weight:700;opacity:.85}
+#swSplash .sw66-load-bar{width:190px}
+@media(max-width:980px){
+  .sw47-layout,.sw-pos-layout{grid-template-columns:minmax(0,1fr)!important}
+  .sw47-cart,.sw-pos-cart{width:100%;max-width:100%;min-width:0}
+  .sw47-menu{grid-template-columns:repeat(auto-fill,minmax(132px,1fr))!important}}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;
+    animation-iteration-count:1!important;transition-duration:.01ms!important;
+    scroll-behavior:auto!important}
+  .sw66-load-spin,.sw66-load-bar i,.sw66-skel-bars i{animation:none!important}}
+</style>
+<script>
+/* ===== ServeWisely v66: smooth motion + branded loading ===== */
+(function(){
+"use strict";
+function $(id){return document.getElementById(id);}
+var reduced=false;
+try{reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;}catch(_){}
+var stats={cartRestructured:0,lineAnims:0,loadingShown:0,loadingSkipped:0,
+  skeletonCards:0,totalAnims:0};
+window.__sw66stats=stats;
+
+/* ---------- branded loading: only when work takes >300ms ---------- */
+var loadEl=null,loadTimer=null,loadShownAt=0,pending=0,loadLabel='Loading…';
+function ensureLoading(){
+  if(loadEl)return loadEl;
+  loadEl=document.createElement('div');loadEl.id='sw66Loading';
+  loadEl.setAttribute('role','status');loadEl.setAttribute('aria-live','polite');
+  loadEl.setAttribute('aria-label','Loading ServeWisely');
+  loadEl.innerHTML='<div class="sw66-load-box">'+
+    '<div class="sw66-load-logo">Serve<span>Wisely</span></div>'+
+    '<div class="sw66-load-spin" aria-hidden="true"></div>'+
+    '<div class="sw66-load-label"></div>'+
+    '<div class="sw66-load-bar" aria-hidden="true"><i></i></div></div>';
+  document.body.appendChild(loadEl);
+  return loadEl;
+}
+function showLoading(label){
+  loadLabel=label||loadLabel;
+  if(loadEl&&loadEl.classList.contains('on')){
+    loadEl.querySelector('.sw66-load-label').textContent=loadLabel;return;}
+  if(loadTimer)return;
+  loadTimer=setTimeout(function(){
+    loadTimer=null;
+    if(pending<=0){stats.loadingSkipped++;return;}
+    var el=ensureLoading();
+    el.querySelector('.sw66-load-label').textContent=loadLabel;
+    el.classList.add('on');loadShownAt=Date.now();stats.loadingShown++;
+  },300); /* fast cache never flashes */
+}
+function hideLoading(){
+  if(loadTimer){clearTimeout(loadTimer);loadTimer=null;stats.loadingSkipped++;}
+  if(!loadEl||!loadEl.classList.contains('on'))return;
+  var wait=Math.max(0,260-(Date.now()-loadShownAt)); /* no flicker */
+  setTimeout(function(){if(pending<=0)loadEl.classList.remove('on');},wait);
+}
+window.__sw66Loading={show:function(l){pending++;showLoading(l);},
+  hide:function(){pending=Math.max(0,pending-1);if(!pending)hideLoading();},
+  stats:stats};
+/* splash gets the same branded progress bar */
+try{var sp=$('swSplash');
+  if(sp&&!sp.querySelector('.sw66-load-bar')){
+    var bar=document.createElement('div');bar.className='sw66-load-bar';
+    bar.innerHTML='<i></i>';sp.appendChild(bar);}}catch(_){}
+/* slow data loads only: reports, print prep, first POS/overview data.
+   Background polls/SSE/state refreshes never show the overlay. */
+var firstState=true;
+var origFetch=window.fetch.bind(window);
+window.fetch=async function(input,opts){
+  var url=typeof input==='string'?input:(input&&input.url)||'';
+  var label=null;
+  if(/\/pos\/(advanced-)?reports/.test(url))label='Preparing your report…';
+  else if(/\/pos\/order\?/.test(url))label='Preparing print…';
+  else if(/\/pos\/state/.test(url)&&firstState){label='Loading POS…';firstState=false;}
+  else if(/\/(stats|businesses|conversations|alerts)(\?|$)/.test(url)&&
+          !window.__sw66Booted){label='Loading your dashboard…';}
+  if(label){pending++;showLoading(label);}
+  try{return await origFetch(input,opts);}
+  finally{if(label){pending=Math.max(0,pending-1);
+    if(!pending){window.__sw66Booted=true;hideLoading();}}}
+};
+/* print buttons: branded prep until the preview modal appears */
+document.addEventListener('click',function(e){
+  var b=e.target.closest&&e.target.closest('button');if(!b)return;
+  if(/KOT|Receipt|Print/.test(b.textContent||'')){
+    pending++;showLoading('Preparing print…');
+    var done=false;
+    var iv=setInterval(function(){
+      if(document.querySelector('.sw-pos-modal,.sw-thermal')||done){
+        clearInterval(iv);pending=Math.max(0,pending-1);
+        if(!pending)hideLoading();}
+    },120);
+    setTimeout(function(){done=true;},4000);
+  }
+},true);
+
+/* ---------- cart: restructure synchronously, before paint ---------- */
+function restructureCartNow(){
+  var cart=$('swPosCart');if(!cart)return false;
+  if(cart.querySelector('.sw50-cart-body'))return false;
+  var kids=Array.prototype.slice.call(cart.childNodes).filter(function(n){
+    return n.nodeType===1;});
+  if(!kids.length)return false;
+  var head=document.createElement('div');head.className='sw50-cart-head';
+  var body=document.createElement('div');body.className='sw50-cart-body';
+  var foot=document.createElement('div');foot.className='sw50-cart-foot';
+  var actions=cart.querySelector('.sw47-actions');
+  var grand=cart.querySelector('.sw47-grand');
+  kids.forEach(function(n){
+    if(n.classList&&(n.classList.contains('sw47-cart-title')||
+        n.classList.contains('sw45-chips')||
+        n.classList.contains('sw45-icons')))head.appendChild(n);
+    else if(n===actions||n===grand)foot.appendChild(n);
+    else if(actions&&(n.compareDocumentPosition(actions)&
+        Node.DOCUMENT_POSITION_PRECEDING))foot.appendChild(n);
+    else body.appendChild(n);
+  });
+  if(grand&&actions)foot.insertBefore(grand,actions);
+  cart.appendChild(head);cart.appendChild(body);
+  if(foot.childNodes.length)cart.appendChild(foot);
+  cart.dataset.sw50='1';stats.cartRestructured++;
+  /* remove/clear/progress here too, so v50's late pass finds nothing to move */
+  body.querySelectorAll('.sw-pos-line').forEach(function(line,idx){
+    if(line.querySelector('.sw50-remove'))return;
+    var btn=document.createElement('button');
+    btn.type='button';btn.className='sw50-remove';btn.textContent='✕';
+    btn.title='Remove item';btn.setAttribute('aria-label','Remove item');
+    btn.onclick=function(){if(window.__swPos)__swPos.qty(idx,-9999);};
+    line.appendChild(btn);
+  });
+  var lines=body.querySelectorAll('.sw-pos-line').length;
+  if(lines&&!foot.querySelector('.sw50-clear')){
+    var clear=document.createElement('button');
+    clear.type='button';clear.className='btn ghost sm sw50-clear';
+    clear.textContent='🗑 Clear cart ('+lines+' item'+(lines>1?'s':'')+')';
+    clear.onclick=async function(){
+      if(!await __swConfirm('Clear all items from this order?'))return;
+      var guard=0;
+      while(document.querySelector('#swPosCart .sw50-remove')&&guard++<200)
+        document.querySelector('#swPosCart .sw50-remove').click();
+      if(window.toast)toast('Cart cleared');
+    };
+    foot.appendChild(clear);
+  }
+  if(!foot.querySelector('.sw50-progress')){
+    var title=cart.querySelector('.sw47-cart-title');
+    var saved=title&&/Order #/.test(title.textContent);
+    var bar=document.createElement('div');bar.className='sw50-progress';
+    bar.innerHTML='<i style="width:'+(!lines?8:(saved?72:42))+'%"></i>';
+    foot.insertBefore(bar,foot.firstChild);
+  }
+  return true;
+}
+/* ---------- animate only the changed line + total (transform only) --- */
+var prevLines={},prevTotal=null;
+function lineSig(line){
+  var b=line.querySelector('.grow b');
+  var q=line.querySelector('.sw-pos-qty b');
+  return {key:(b?b.textContent:'')+'|'+
+    Array.prototype.map.call(line.querySelectorAll('small'),
+      function(s){return s.textContent;}).join('|'),
+    qty:q?parseInt(q.textContent,10)||0:0,el:line,qEl:q};
+}
+function animateCart(){
+  var cart=$('swPosCart');if(!cart)return;
+  var now={};
+  cart.querySelectorAll('.sw-pos-line').forEach(function(line){
+    var s=lineSig(line);now[s.key]=s;
+    if(!reduced&&prevLines[s.key]!==s.qty&&
+       Object.keys(prevLines).length){
+      line.classList.remove('sw66-line-in');void line.offsetWidth;
+      line.classList.add('sw66-line-in');stats.lineAnims++;
+      if(s.qEl){s.qEl.classList.remove('sw66-qty-bump');
+        void s.qEl.offsetWidth;s.qEl.classList.add('sw66-qty-bump');}
+    }
+  });
+  var grand=cart.querySelector('.sw47-grand span:last-child');
+  if(grand){
+    var val=parseFloat((grand.textContent||'').replace(/[^0-9.]/g,''))||0;
+    if(!reduced&&prevTotal!==null&&val!==prevTotal){
+      var from=prevTotal,t0=performance.now();
+      grand.parentNode.classList.remove('sw66-total-pulse');
+      void grand.parentNode.offsetWidth;
+      grand.parentNode.classList.add('sw66-total-pulse');
+      (function step(t){
+        var p=Math.min(1,(t-t0)/260);
+        var cur=from+(val-from)*p;
+        grand.textContent='AED '+cur.toFixed(2);
+        if(p<1)requestAnimationFrame(step);
+        else grand.textContent='AED '+val.toFixed(2);
+      })(t0);
+      stats.totalAnims++;
+    }
+    prevTotal=val;
+  }
+  prevLines={};Object.keys(now).forEach(function(k){prevLines[k]=now[k].qty;});
+}
+/* hook render: restructure + scroll-preserve in the SAME task as render,
+   so the browser never paints the unstructured/shifted cart */
+function hookRender(){
+  if(!window.__swPos||window.__swPos.__sw66)return false;
+  var orig=__swPos._render;
+  __swPos._render=function(){
+    var bodyEl=document.querySelector('#swPosCart .sw50-cart-body');
+    var scroll=bodyEl?bodyEl.scrollTop:0;
+    var r=orig.apply(this,arguments);
+    restructureCartNow();
+    var nb=document.querySelector('#swPosCart .sw50-cart-body');
+    if(nb&&scroll)nb.scrollTop=scroll;
+    animateCart();
+    return r;
+  };
+  window.__swPos.__sw66=true;
+  restructureCartNow();animateCart();
+  return true;
+}
+var hookTries=0;
+var hookIv=setInterval(function(){
+  if(hookRender()||++hookTries>40)clearInterval(hookIv);
+},250);
+/* ---------- skeleton for plain Loading cards (reserved size) ---------- */
+function skeletons(){
+  document.querySelectorAll('.card.empty,.sw44-skel').forEach(function(c){
+    if(c.dataset.sw66||!/Loading/.test(c.textContent||''))return;
+    c.dataset.sw66='1';c.classList.add('sw66-skel-card');
+    c.setAttribute('aria-label','Loading ServeWisely');
+    var bars=document.createElement('div');bars.className='sw66-skel-bars';
+    bars.innerHTML='<i></i><i></i><i></i>';c.appendChild(bars);
+    stats.skeletonCards++;
+  });
+}
+var queued=false;
+function tick(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{hookRender();restructureCartNow();skeletons();}catch(_){}});}
+try{new MutationObserver(tick).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+tick();
+window.__sw66={version:'66.0',stats:stats,reduced:reduced,
+  restructureCartNow:restructureCartNow,animateCart:animateCart};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V66_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V66_OVERLAY + "</body>"
 
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
@@ -31534,7 +31993,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V64_OVERLAY + "</body>"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "64.0"
+APP_VERSION = "66.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
