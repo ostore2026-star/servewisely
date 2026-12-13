@@ -28723,6 +28723,502 @@ try{new MutationObserver(function(){badge55();}).observe(document.body,
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V55_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V55_OVERLAY + "</body>"
 
+
+# ------------------------------------------------------------ v56 fixes
+# 1. Day Open/Close extend + closing-time popup (close / extend / remind).
+# 2. Theme independent per panel: sw_theme_admin / sw_theme_portal.
+# 3. KDS Active/Completed single render owner (no ghost/duplicate buttons),
+#    completed search only on Completed, stronger light-mode contrast.
+APP_VERSION = "56.0"
+POS42_DEFAULT_SETTINGS.update({
+    "theme_default_portal": "dark", "theme_default_admin": "dark",
+})
+
+def v56_init(conn):
+    for col, ddl in (("closing_snooze_until", "TEXT"),
+                     ("closing_snoozes_json", "TEXT DEFAULT '[]'")):
+        cols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(pos_days)").fetchall()}
+        if cols and col not in cols:
+            conn.execute(f"ALTER TABLE pos_days ADD COLUMN {col} {ddl}")
+
+def _v56_info(conn, bid, actor):
+    info = v55_period_info(conn, bid)
+    cfg = pos42_settings(conn, bid)
+    info["timings"]["theme_default_portal"] = (
+        cfg.get("theme_default_portal") or cfg.get("theme_default") or "dark")
+    info["timings"]["theme_default_admin"] = (
+        cfg.get("theme_default_admin") or "dark")
+    day = pos_open_day(conn, bid)
+    snooze_until = None
+    if day:
+        try:
+            snooze_until = day["closing_snooze_until"]
+        except Exception:
+            snooze_until = None
+    info["closing_snooze_until"] = snooze_until
+    info["deadline_id"] = ("%s:%s" % (info.get("day_id"),
+                                      info.get("effective_end"))
+                           if info.get("day_open") else None)
+    info["can_manage_closing"] = _v55_is_manager(actor)
+    return info
+
+_v56_orig_state = pos_state
+def pos_state(bid, actor):
+    base = _v56_orig_state(bid, actor)
+    if not base.get("allowed"):
+        return base
+    try:
+        with _db_lock, db() as conn:
+            pos42_init(conn); v55_init(conn); v56_init(conn)
+            info = _v56_info(conn, bid, actor)
+            conn.commit()
+        base["v55"] = info
+        base["v56"] = info
+        base["version"] = APP_VERSION
+    except Exception as exc:
+        base["v56"] = {"error": str(exc)[:200]}
+    return base
+
+_v56_orig_action = pos_action
+def pos_action(bid, actor, data):
+    data = dict(data or {})
+    action = str(data.get("action") or "")
+    actor_name = (actor or {}).get("name") or "staff"
+    if action == "closing_snooze":
+        allowed, reason, _st, _ent = pos_access(bid)
+        if not allowed:
+            return 403, {"error": reason, "code": "pos_locked"}
+        if not _v55_is_manager(actor):
+            return 403, {"error": "Only owner/manager can snooze closing.",
+                         "code": "permission_denied"}
+        try:
+            minutes = int(data.get("minutes") or 10)
+        except Exception:
+            minutes = 10
+        if minutes < 1 or minutes > 120:
+            return 400, {"error": "Reminder must be 1-120 minutes"}
+        with _db_lock, db() as conn:
+            pos42_init(conn); v55_init(conn); v56_init(conn)
+            day = pos_open_day(conn, bid)
+            if not day:
+                return 409, {"error": "Open your day first.",
+                             "code": "day_closed", "day_closed": True}
+            until = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+            try:
+                snoozes = json.loads(day["closing_snoozes_json"] or "[]")
+            except Exception:
+                snoozes = []
+            snoozes.append({"minutes": minutes, "by": actor_name,
+                            "at": now_iso(), "until": until.isoformat()})
+            conn.execute(
+                "UPDATE pos_days SET closing_snooze_until=?,"
+                "closing_snoozes_json=? WHERE id=?",
+                (until.isoformat(), json.dumps(snoozes), day["id"]))
+            conn.commit()
+            _pos_audit(conn, bid, actor_name, action,
+                       f"remind in {minutes}m until {until.isoformat()}")
+            conn.commit()
+            info = _v56_info(conn, bid, actor)
+        publish("pos_updated", bid, {"business_id": bid, "action": action})
+        return 200, {"ok": True,
+                     "result": {"snooze_until": until.isoformat(),
+                                "period": info},
+                     "state": pos_state(bid, actor)}
+    if action == "theme_default_save" and data.get("scope") in ("admin", "portal"):
+        allowed, reason, _st, _ent = pos_access(bid)
+        if not allowed:
+            return 403, {"error": reason, "code": "pos_locked"}
+        if not _v55_is_manager(actor):
+            return 403, {"error": "Only owner/manager can set theme defaults.",
+                         "code": "permission_denied"}
+        theme = data.get("theme_default")
+        if theme not in ("dark", "light", "system"):
+            return 400, {"error": "Theme must be dark, light or system"}
+        key = "theme_default_" + data["scope"]
+        with _db_lock, db() as conn:
+            pos42_init(conn)
+            pos42_save_settings(conn, bid, {key: theme})
+            conn.commit()
+        return 200, {"ok": True, "result": {key: theme},
+                     "state": pos_state(bid, actor)}
+    code, obj = _v56_orig_action(bid, actor, data)
+    if action == "closing_extend" and code == 200:
+        try:
+            with _db_lock, db() as conn:
+                v56_init(conn)
+                day = pos_open_day(conn, bid)
+                if day:
+                    conn.execute(
+                        "UPDATE pos_days SET closing_snooze_until=NULL "
+                        "WHERE id=?", (day["id"],))
+                    conn.commit()
+            try:
+                _v46_state_clear(bid)
+            except Exception:
+                pass
+            if isinstance(obj, dict) and obj.get("state"):
+                obj["state"] = pos_state(bid, actor)
+        except Exception:
+            pass
+    return code, obj
+
+V56_OVERLAY = r"""
+<style>
+/* ===== v56: KDS single-owner + light contrast + closing popup ===== */
+.sw56-hide{display:none!important}
+.sw56-kds-bar{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px;align-items:center}
+.sw56-kds-bar button{border:1px solid var(--line);background:var(--panel2);
+  color:var(--text);border-radius:999px;padding:10px 18px;font-weight:800;
+  cursor:pointer;min-height:44px}
+.sw56-kds-bar button.active{background:#14d3a2;color:#04241a;border-color:#14d3a2}
+.sw56-kds-bar input{flex:1;min-width:170px}
+.sw56-completed-wrap .sw42-kds{display:grid}
+.sw56-day-card{border:1px solid var(--line);border-radius:16px;
+  padding:14px 16px;margin:14px 0;background:var(--panel2);color:var(--text)}
+.sw56-day-card .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.sw56-modal-back{position:fixed;inset:0;background:rgba(4,12,24,.62);
+  z-index:400;display:flex;align-items:center;justify-content:center;padding:16px}
+.sw56-modal{background:var(--panel);color:var(--text);border:1px solid var(--line);
+  border-radius:20px;max-width:520px;width:100%;padding:22px;
+  box-shadow:0 24px 60px rgba(0,0,0,.45)}
+.sw56-modal .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+html[data-theme="light"] .sw42-kds .card,
+html[data-theme="light"] .sw56-completed-wrap .card{
+  background:#ffffff!important;color:#0d1f38!important;
+  border:1.5px solid #aebfd6!important;box-shadow:0 4px 16px rgba(13,31,56,.12)}
+html[data-theme="light"] .sw42-kds h3,
+html[data-theme="light"] .sw56-completed-wrap h3{color:#0d1f38!important}
+html[data-theme="light"] .sw42-kds p,html[data-theme="light"] .sw42-kds span,
+html[data-theme="light"] .sw56-completed-wrap p{color:#2c425f!important}
+html[data-theme="light"] .sw56-kds-bar button,
+html[data-theme="light"] .sw55-kds-tabs button{
+  background:#ffffff!important;color:#173a5e!important;
+  border:1.5px solid #8fa8c4!important}
+html[data-theme="light"] .sw56-kds-bar button.active,
+html[data-theme="light"] .sw55-kds-tabs button.active{
+  background:#067a57!important;color:#ffffff!important;border-color:#067a57!important}
+html[data-theme="light"] [data-kitchen-btn]{
+  border:1.5px solid #8fa8c4!important;font-weight:800}
+html[data-theme="light"] .sw56-day-card,html[data-theme="light"] .sw56-modal{
+  background:#ffffff!important;color:#0d1f38!important;border-color:#aebfd6!important}
+html[data-theme="light"] .sw55-banner{color:#5b3403;background:#fff4e0;
+  border-color:#d97706}
+</style>
+<script>
+/* ===== ServeWisely v56 ===== */
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var PANEL=IS_ADMIN?'admin':'portal';
+var THEME_KEY='sw_theme_'+PANEL;
+function $(id){return document.getElementById(id);}
+function E(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function toast56(m,err){if(window.toast)toast(m,err);else alert(m);}
+/* ---------- 2. independent theme per panel ---------- */
+function stored56(){
+  try{
+    var v=localStorage.getItem(THEME_KEY);
+    if(!v){var legacy=localStorage.getItem('sw_theme');
+      if(legacy){v=legacy;localStorage.setItem(THEME_KEY,legacy);}}
+    return v;
+  }catch(_){return null;}
+}
+function apply56(t){
+  var eff=t==='system'?(window.matchMedia&&
+    matchMedia('(prefers-color-scheme: light)').matches?'light':'dark')
+    :(t==='light'?'light':'dark');
+  document.documentElement.dataset.theme=eff;
+  document.documentElement.dataset.themeChoice=t||'dark';
+  document.documentElement.dataset.themePanel=PANEL;
+  document.querySelectorAll('[data-sw55-theme]').forEach(function(b){
+    b.textContent=eff==='light'?'🌙 Dark mode':'☀️ Light mode';});
+  return eff;
+}
+function set56(t){try{localStorage.setItem(THEME_KEY,t);}catch(_){}apply56(t);}
+apply56(stored56()||document.documentElement.dataset.themeChoice||'dark');
+document.addEventListener('click',function(e){
+  var b=e.target.closest&&e.target.closest('[data-sw55-theme]');
+  if(!b)return;
+  e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
+  var cur=document.documentElement.dataset.theme==='light'?'light':'dark';
+  set56(cur==='light'?'dark':'light');
+  toast56((IS_ADMIN?'Admin':'Portal')+' '+
+    (document.documentElement.dataset.theme==='light'?'☀️ Light mode on':'🌙 Dark mode on'));
+},true);
+if(window.matchMedia){try{matchMedia('(prefers-color-scheme: light)')
+  .addEventListener('change',function(){
+    if((stored56()||'')==='system')apply56('system');});}catch(_){}}
+/* ---------- period state ---------- */
+function period(){try{return window.__sw55?__sw55.period():null;}catch(_){return null;}}
+function adminBid(){return window.ADMIN_BID||null;}
+function posUrl(){return IS_ADMIN?'/admin/api/pos/action':'/portal/api/pos/action';}
+async function act56(data){
+  if(IS_ADMIN&&adminBid())data=Object.assign({},data,{business_id:adminBid()});
+  return api(posUrl(),{method:'POST',body:JSON.stringify(data)});
+}
+async function refreshState(){
+  try{
+    var url=IS_ADMIN?('/admin/api/pos/state?business_id='+adminBid())
+      :'/portal/api/pos/state';
+    var st=await api(url);
+    if(st){window.__sw55State=st;
+      if(st.v56&&window.__sw55){/* period() reads v55 closure; fetch wrapper updates it */}}
+    return st;
+  }catch(_){return null;}
+}
+/* ---------- 3. KDS single render owner ---------- */
+var KDS_TAB='active',KDS_Q='',lastDoneSig='';
+function completedList(){
+  var st=window.__sw55State||{};
+  return ((st.advanced||{}).kds_completed)||[];
+}
+function completedHtml56(){
+  var q=KDS_Q.toLowerCase();
+  var list=completedList().filter(function(o){return !q||
+    JSON.stringify(o).toLowerCase().indexOf(q)>=0;});
+  if(!list.length)return '<div class="card empty">No completed KOTs '+
+    'for this business day yet. Mark an order done and it will appear here. ✅</div>';
+  return '<div class="sw42-kds">'+list.map(function(o){
+    var items=(o.items||[]).map(function(i){
+      return '<div class="sw-pos-total"><span><b>'+i.qty+' ×</b> '+
+        E(i.name)+'</span></div>';}).join('');
+    var when=o.kds_completed_at?String(o.kds_completed_at).slice(11,16)+' UTC':'';
+    return '<div class="card sw55-done-card"><h3>✅ '+
+      E(o.token_code||o.order_label)+' · '+
+      E(String(o.order_type||'').replace('_',' '))+'</h3>'+
+      '<p>Completed '+E(when)+
+      (o.kds_completed_by?' by '+E(o.kds_completed_by):'')+
+      (o.guest_name?' · '+E(o.guest_name):'')+
+      (o.table_name?' · '+E(o.table_name):'')+
+      ' · <b>'+E(o.total_fmt||'')+'</b>'+
+      (o.due_fils>0?' · Due AED '+(o.due_fils/100).toFixed(2):' · Paid')+'</p>'+
+      items+'<div class="row" style="margin-top:10px">'+
+      '<button type="button" class="btn ghost sm" onclick="__sw56.kdsReopen('+
+      o.id+')">↩ Undo — back to Ready</button></div></div>';
+  }).join('')+'</div>';
+}
+function dedupeKitchenButtons(scope){
+  scope.querySelectorAll('.card').forEach(function(card){
+    var seen={};
+    card.querySelectorAll('[data-kitchen-btn]').forEach(function(b){
+      var key=b.dataset.kitchenBtn||'';
+      var st=key.split(':')[1];
+      if(st==='served')b.textContent='✔ Mark done';
+      if(seen[key]){b.remove();return;}
+      seen[key]=1;
+    });
+  });
+}
+function enhanceKds56(){
+  try{
+    var grids=document.querySelectorAll('.sw42-kds');
+    var grid=null;
+    grids.forEach(function(g){
+      if(!g.closest('[data-sw55-completed]')&&
+         !g.closest('[data-sw56-completed]'))grid=grid||g;});
+    if(!grid)return;
+    var parent=grid.parentElement;
+    /* retire v55 bar + completed box: v56 is the single owner */
+    parent.querySelectorAll('[data-sw55-kds-tabs],[data-sw55-completed]')
+      .forEach(function(el){el.classList.add('sw56-hide');});
+    var bar=parent.querySelector('[data-sw56-kds-tabs]');
+    if(!bar){
+      bar=document.createElement('div');bar.className='sw56-kds-bar';
+      bar.dataset.sw56KdsTabs='1';
+      bar.innerHTML='<button type="button" data-kds56-tab="active">👨‍🍳 Active</button>'+
+        '<button type="button" data-kds56-tab="completed">✅ Completed</button>'+
+        '<input data-kds56-search placeholder="Search completed token / guest…" '+
+        'oninput="__sw56.kdsSearch(this.value)">';
+      parent.insertBefore(bar,grid);
+      bar.querySelectorAll('[data-kds56-tab]').forEach(function(b){
+        b.onclick=function(){setKdsTab(b.dataset.kds56Tab);};});
+    }
+    bar.querySelectorAll('[data-kds56-tab]').forEach(function(b){
+      b.classList.toggle('active',b.dataset.kds56Tab===KDS_TAB);});
+    var search=bar.querySelector('[data-kds56-search]');
+    if(search)search.classList.toggle('sw56-hide',KDS_TAB!=='completed');
+    var doneBox=parent.querySelector('[data-sw56-completed]');
+    if(KDS_TAB==='completed'){
+      grid.classList.add('sw56-hide');
+      if(!doneBox){doneBox=document.createElement('div');
+        doneBox.dataset.sw56Completed='1';
+        doneBox.className='sw56-completed-wrap';grid.after(doneBox);}
+      doneBox.classList.remove('sw56-hide');
+      var html=completedHtml56();
+      var sig=html.length+':'+completedList().map(function(o){return o.id;}).join(',');
+      if(sig!==lastDoneSig){lastDoneSig=sig;doneBox.innerHTML=html;}
+    }else{
+      grid.classList.remove('sw56-hide');
+      if(doneBox)doneBox.classList.add('sw56-hide');
+      lastDoneSig='';
+    }
+    dedupeKitchenButtons(grid);
+  }catch(_){}
+}
+async function setKdsTab(t){
+  KDS_TAB=t;lastDoneSig='';enhanceKds56();
+  if(t==='completed'){await refreshState();enhanceKds56();}
+}
+/* ---------- 1. Day tab extend card + closing popup ---------- */
+function fmtClose(p){
+  if(!p||!p.effective_end)return '';
+  try{return new Date(p.effective_end).toLocaleTimeString([],
+    {hour:'2-digit',minute:'2-digit'});}catch(_){return p.effective_end;}
+}
+function extendButtons(cls){
+  return [15,30,45,60].map(function(m){
+    return '<button type="button" class="btn ghost '+cls+'" '+
+      'onclick="__sw56.extend('+m+')">Extend +'+m+' min</button>';}).join('')+
+    '<button type="button" class="btn ghost '+cls+'" '+
+    'onclick="__sw56.extendCustom()">Custom…</button>';
+}
+function injectDayCard(){
+  try{
+    var heads=document.querySelectorAll('h3');
+    var closeHead=null;
+    heads.forEach(function(h){
+      if(/Close day \(Z-report\)/.test(h.textContent||''))closeHead=h;});
+    if(!closeHead)return;
+    var host=closeHead.parentElement;
+    var p=period();
+    var card=host.querySelector('[data-sw56-day]');
+    if(!card){
+      card=document.createElement('div');card.className='sw56-day-card';
+      card.dataset.sw56Day='1';
+      host.insertBefore(card,closeHead);
+    }
+    var sig=p?[p.day_open,p.minutes_to_close,p.extension_minutes,
+      p.effective_end].join(':'):'none';
+    if(card.dataset.sig===sig)return;
+    card.dataset.sig=sig;
+    if(!p||!p.day_open){
+      card.innerHTML='<b>🕐 Closing time</b><p>Open the day to see the '+
+        'closing countdown and extend options here.</p>';
+      return;
+    }
+    var mins=p.minutes_to_close;
+    var when=mins==null?'':(mins<0
+      ?'⏰ Closing time passed by '+Math.abs(mins)+' min'
+      :'🕐 Closes in '+mins+' min at '+fmtClose(p));
+    card.innerHTML='<b>🕐 Branch closing</b><p>'+E(when)+
+      (p.period_label?' · '+E(p.period_label):'')+
+      (p.extension_minutes?' · already extended +'+p.extension_minutes+' min':'')+
+      '</p><p>Need more time? Extend closing:</p>'+
+      '<div class="row">'+extendButtons('sm')+'</div>';
+  }catch(_){}
+}
+var shownDeadline=null;
+function closePopup(){
+  var m=$('sw56ClosingModal');if(m)m.remove();
+}
+function beep(){
+  try{
+    var ctx=new (window.AudioContext||window.webkitAudioContext)();
+    var o=ctx.createOscillator(),g=ctx.createGain();
+    o.connect(g);g.connect(ctx.destination);
+    o.frequency.value=880;g.gain.value=0.06;
+    o.start();o.stop(ctx.currentTime+0.25);
+  }catch(_){}
+}
+function showClosingPopup(p){
+  if($('sw56ClosingModal'))return;
+  var back=document.createElement('div');
+  back.className='sw56-modal-back';back.id='sw56ClosingModal';
+  back.innerHTML='<div class="sw56-modal" role="alertdialog" '+
+    'aria-label="Closing time reached">'+
+    '<h3>⏰ Closing time reached</h3>'+
+    '<p>Close day now or extend time?'+
+    (p.period_label?' <br>'+E(p.period_label):'')+'</p>'+
+    '<div class="row"><button type="button" class="btn" '+
+    'onclick="__sw56.closeDayNow()">🌙 Close day now</button></div>'+
+    '<div class="row">'+extendButtons('sm')+'</div>'+
+    '<div class="row"><button type="button" class="btn ghost sm" '+
+    'onclick="__sw56.remind(10)">⏱ Remind me in 10 min</button></div></div>';
+  document.body.appendChild(back);
+  beep();
+  try{
+    if(window.Notification&&Notification.permission==='granted')
+      new Notification('⏰ Closing time reached',
+        {body:'Close day now or extend time?'});
+  }catch(_){}
+}
+function checkClosing(){
+  try{
+    var p=period();if(!p||!p.day_open)return;
+    if(p.minutes_to_close==null||p.minutes_to_close>0)return;
+    var deadline=p.deadline_id||p.effective_end;
+    if(p.closing_snooze_until&&
+       new Date(p.closing_snooze_until)>new Date())return;
+    if(shownDeadline===deadline)return;
+    shownDeadline=deadline;
+    showClosingPopup(p);
+  }catch(_){}
+}
+async function extend56(minutes){
+  try{
+    await act56({action:'closing_extend',minutes:minutes});
+    shownDeadline=null;closePopup();
+    toast56('🕐 Closing extended +'+minutes+' min');
+    await refreshState();
+  }catch(e){toast56(e.message,true);}
+}
+window.__sw56={version:'56.0',panel:PANEL,themeKey:THEME_KEY,
+  setTheme:set56,applyTheme:apply56,storedTheme:stored56,
+  extend:extend56,
+  extendCustom:function(){
+    var v=prompt('Extend closing by how many minutes?','30');
+    var m=parseInt(v,10);if(m>0)extend56(m);},
+  remind:async function(minutes){
+    try{await act56({action:'closing_snooze',minutes:minutes||10});
+      closePopup();toast56('⏱ Reminder in '+(minutes||10)+' min');
+      shownDeadline=null;await refreshState();}
+    catch(e){toast56(e.message,true);}},
+  closeDayNow:function(){
+    closePopup();
+    try{if(window.__sw44)__sw44.tab('day');}catch(_){}
+    setTimeout(function(){
+      var el=document.getElementById('dayCounted');
+      if(el){el.scrollIntoView({block:'center'});el.focus();}
+    },350);},
+  kdsTab:setKdsTab,
+  kdsSearch:function(v){KDS_Q=v||'';lastDoneSig='';enhanceKds56();},
+  kdsReopen:async function(id){
+    try{await act56({action:'kds_reopen',order_id:id});
+      toast56('↩ KOT back to Ready in Active');
+      await refreshState();lastDoneSig='';enhanceKds56();}
+    catch(e){toast56(e.message,true);}},
+  checkClosing:checkClosing,showClosingPopup:showClosingPopup};
+function tick56(){
+  enhanceKds56();injectDayCard();checkClosing();
+  /* business default applies to portal only, only when user never chose */
+  try{
+    var p=period();
+    if(PANEL==='portal'&&p&&p.timings&&!stored56()){
+      var d=p.timings.theme_default_portal||p.timings.theme_default;
+      if(d)apply56(d);
+    }
+  }catch(_){}
+  var b=$('swVersionBadge');
+  if(b&&b.textContent!=='ServeWisely v56 · Closing · Themes · KDS')
+    b.textContent='ServeWisely v56 · Closing · Themes · KDS';
+}
+tick56();setInterval(tick56,1000);
+setInterval(function(){refreshState();},30000);
+try{new MutationObserver(function(){
+  var b=$('swVersionBadge');
+  if(b&&b.textContent!=='ServeWisely v56 · Closing · Themes · KDS')
+    b.textContent='ServeWisely v56 · Closing · Themes · KDS';
+}).observe(document.body,{childList:true,subtree:true,characterData:true});}catch(_){}
+})();
+</script>
+"""
+
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V56_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V56_OVERLAY + "</body>"
+
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -28731,7 +29227,7 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V55_OVERLAY + "</body>"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "55.0"
+APP_VERSION = "56.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v46 scheduler: one wrapper for every legacy setInterval — pause work in
@@ -28780,9 +29276,9 @@ _V46_STATIC = {}
 _V46_PAGES = {}
 for _name, _html in (("portal", PORTAL_HTML), ("admin", ADMIN_HTML)):
     _html = _html.replace("ServeWisely v45 · Fast POS",
-                          "ServeWisely v55 · Theme · KDS · Timings")
+                          "ServeWisely v56 · Closing · Themes · KDS")
     _html = _html.replace("ServeWisely v46 · Fast",
-                          "ServeWisely v55 · Theme · KDS · Timings")
+                          "ServeWisely v56 · Closing · Themes · KDS")
     for _old_badge in ("ServeWisely v47 · Status Sync",
                        "ServeWisely v48 · Responsive",
                        "ServeWisely v49 · POS Backend",
@@ -28790,12 +29286,14 @@ for _name, _html in (("portal", PORTAL_HTML), ("admin", ADMIN_HTML)):
                        "ServeWisely v51 · Customer Popup",
                        "ServeWisely v52 · Smooth & Restore"):
         _html = _html.replace(_old_badge,
-                              "ServeWisely v55 · Theme · KDS · Timings")
+                              "ServeWisely v56 · Closing · Themes · KDS")
     _html = _html.replace("'/portal/api/pos/state?_='+Date.now()",
                           "'/portal/api/pos/state'")
     # scheduler must run before every other script: first script block
     _html = _html.replace("<script>", _V46_SCHEDULER + "\n<script>", 1)
-    _theme_early = ("<script>try{var _t=localStorage.getItem('sw_theme');"
+    _theme_key = "sw_theme_" + _name
+    _theme_early = ("<script>try{var _t=localStorage.getItem('" + _theme_key + "')"
+                    "||localStorage.getItem('sw_theme');"
                     "var _e=_t==='system'?(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark')"
                     ":(_t==='light'?'light':'dark');"
                     "document.documentElement.dataset.theme=_e;"
@@ -29075,5 +29573,5 @@ Handler.do_GET = _v48_do_get
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Theme/KDS/Timings) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Closing/Themes/KDS) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
