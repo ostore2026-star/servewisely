@@ -40258,6 +40258,613 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V89_OVERLAY + "</body>"
 APP_VERSION = "89.0"
 
 
+# ------------------------------------------------------------ v90 dates + business day
+# 1) Every user-visible date is dd-mm-yyyy (portal/admin text, toasts,
+#    reports, PDF, print slips, ESC/POS). Internal storage/API stay ISO
+#    (yyyy-mm-dd) so sorting, filters and date inputs keep working.
+# 2) Business-day rollover: open 10:00 / close 02:00 next day means
+#    13-12 10:00 -> 14-12 02:00 is business date 13-12-2026 (01:30 on
+#    the 14th still counts in the 13th). After 02:00 on the 14th the
+#    next business date is 14-12-2026; opening before 10:00 is an early
+#    opening for the 14th, closing 15-12-2026 02:00. A day still open
+#    past closing never auto-switches: close it or extend closing.
+APP_VERSION = "90.0"
+
+_V90_MONTHS = {m: i + 1 for i, m in enumerate(
+    ("january", "february", "march", "april", "may", "june", "july",
+     "august", "september", "october", "november", "december"))}
+_V90_MONTHS.update({m[:3]: n for m, n in list(_V90_MONTHS.items())})
+_V90_MON = "|".join(sorted(_V90_MONTHS, key=len, reverse=True))
+
+def _v90_dmy(y, m, d):
+    return "%02d-%02d-%04d" % (int(d), int(m), int(y))
+
+def v90_fmt_date(value):
+    """ISO date/datetime -> dd-mm-yyyy [HH:MM]; other values unchanged."""
+    s = str(value or "")
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})"
+                 r"(?:[T ](\d{2}):(\d{2}))?", s)
+    if not m:
+        return s
+    out = _v90_dmy(m.group(1), m.group(2), m.group(3))
+    if m.group(4):
+        out += " %s:%s" % (m.group(4), m.group(5))
+    return out
+
+def v90_rewrite_dates(s):
+    """Rewrite visible dates in free text to dd-mm-yyyy."""
+    if not isinstance(s, str) or not s:
+        return s
+    def iso(m):
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if not (1 <= mo <= 12 and 1 <= d <= 31):
+            return m.group(0)
+        out = _v90_dmy(y, mo, d)
+        if m.group(4):
+            out += " %s:%s" % (m.group(4), m.group(5))
+        return out
+    s = re.sub(r"\b(\d{4})-(\d{2})-(\d{2})"
+               r"(?:[T ](\d{2}):(\d{2})(?::\d{2})?"
+               r"(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b", iso, s)
+    def slash(m):
+        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if not (1 <= mo <= 12 and 1 <= d <= 31):
+            return m.group(0)
+        return _v90_dmy(y, mo, d)
+    s = re.sub(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", slash, s)
+    def dmon(m):
+        return _v90_dmy(m.group(3), _V90_MONTHS[m.group(2).lower()],
+                        m.group(1))
+    s = re.sub(r"\b(\d{1,2}) (" + _V90_MON + r") (\d{4})\b", dmon, s,
+               flags=re.I)
+    def mond(m):
+        return _v90_dmy(m.group(3), _V90_MONTHS[m.group(1).lower()],
+                        m.group(2))
+    s = re.sub(r"\b(" + _V90_MON + r") (\d{1,2}),? (\d{4})\b", mond, s,
+               flags=re.I)
+    return s
+
+# ---- business date: after closing, the NEXT business date applies ----
+def _v90_periods_around(timings, local):
+    out = []
+    for delta in range(-3, 9):
+        bdate = local.date() + timedelta(days=delta)
+        per = v55_period(timings, bdate)
+        if per:
+            out.append((bdate, per[0], per[1]))
+    return out
+
+def v55_business_date_at(timings, dt_utc):
+    """Business date for opening/reporting at dt.
+
+    Inside a period -> that period's date (01:30 after midnight still
+    belongs to the previous business date when closing is 02:00).
+    In the closed gap after a period has ended -> the NEXT period's
+    date, so opening early (04:01, before 10:00 opening) opens the new
+    business date, never the already-finished previous one."""
+    tz = _v55_tz(timings["timezone"])
+    local = dt_utc.astimezone(tz)
+    periods = _v90_periods_around(timings, local)
+    for bdate, start, end in periods:
+        if start <= local < end:
+            return bdate
+    for bdate, start, end in periods:
+        if start > local:
+            return bdate
+    return local.date()
+
+def v55_period_info(conn, bid, now_utc=None):
+    timings = v55_timings(conn, bid)
+    now_utc = now_utc or datetime.now(timezone.utc)
+    tz = _v55_tz(timings["timezone"])
+    local_now = now_utc.astimezone(tz)
+    day = pos_open_day(conn, bid)
+    if day:
+        try:
+            bdate = _dtmod.date.fromisoformat(str(day["business_date"])[:10])
+        except Exception:
+            bdate = v55_business_date_at(timings, now_utc)
+    else:
+        bdate = v55_business_date_at(timings, now_utc)
+    per = v55_period(timings, bdate)
+    ext = 0
+    extensions = []
+    if day:
+        try:
+            ext = int(day["extension_minutes"] or 0)
+        except Exception:
+            ext = 0
+        try:
+            extensions = json.loads(day["extensions_json"] or "[]")
+        except Exception:
+            extensions = []
+    info = {"timings": timings, "business_date": bdate.isoformat(),
+            "business_date_display": _v90_dmy(bdate.year, bdate.month,
+                                              bdate.day),
+            "extension_minutes": ext, "extensions": extensions,
+            "day_open": bool(day), "day_id": day["id"] if day else None,
+            "early_opening": False, "guidance": ""}
+    if per:
+        start, end = per
+        eff_end = end + timedelta(minutes=ext)
+        info.update({
+            "period_start": start.isoformat(), "period_end": end.isoformat(),
+            "effective_end": eff_end.isoformat(),
+            "scheduled_open_time": start.strftime("%H:%M"),
+            "scheduled_close_time": end.strftime("%H:%M"),
+            "period_label": "%s %s → %s %s (%s)" % (
+                _v90_dmy(bdate.year, bdate.month, bdate.day),
+                start.strftime("%H:%M"),
+                _v90_dmy(eff_end.year, eff_end.month, eff_end.day),
+                eff_end.strftime("%H:%M"), timings["timezone"]),
+            "minutes_to_close": int((eff_end - now_utc).total_seconds() // 60),
+        })
+        mins = info["minutes_to_close"]
+        info["closing_state"] = ("overdue" if day and mins < 0 else
+                                 "near" if day and mins <= 30 else
+                                 "open" if day else "closed")
+        if day and mins < 0:
+            info["guidance"] = (
+                "Closing time has passed for business date %s. Close the "
+                "day or extend closing — the system will not switch to "
+                "the next date automatically."
+                % info["business_date_display"])
+        elif not day and local_now < start:
+            info["early_opening"] = True
+            info["next_business_date"] = bdate.isoformat()
+            info["guidance"] = (
+                "Early opening before %s — orders count in %s, "
+                "closing %s %s." % (
+                    start.strftime("%H:%M"),
+                    info["business_date_display"],
+                    _v90_dmy(eff_end.year, eff_end.month, eff_end.day),
+                    eff_end.strftime("%H:%M")))
+        elif not day:
+            info["next_business_date"] = bdate.isoformat()
+    else:
+        info.update({
+            "period_label": "%s (closed day)" % _v90_dmy(
+                bdate.year, bdate.month, bdate.day),
+            "minutes_to_close": None, "closing_state": "closed_day",
+            "guidance": "This weekday is marked closed in branch "
+                        "timings. Open the next business date or change "
+                        "the weekly schedule."})
+    return info
+
+# v88 day info: surface early-opening / overdue guidance in the banner
+try:
+    _v90_orig_day_info = v88_day_info
+    def v88_day_info(conn, bid):
+        out = _v90_orig_day_info(conn, bid)
+        try:
+            info = v55_period_info(conn, bid)
+            out["early_opening"] = bool(info.get("early_opening"))
+            out["guidance"] = info.get("guidance") or ""
+            out["business_date_display"] = info.get(
+                "business_date_display") or v90_fmt_date(
+                    out.get("business_date"))
+            out["next_business_date"] = info.get("next_business_date")
+            out["scheduled_open_time"] = info.get("scheduled_open_time")
+        except Exception:
+            pass
+        return out
+except Exception:
+    pass
+
+# ---- server-generated visible text: reports / slips / PDF / ESC-POS ----
+def _p43_dt(v, fmt="%d-%m-%Y %H:%M:%S"):
+    s = str(v or "")
+    try:
+        d = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except Exception:
+        return v90_rewrite_dates(s[:16].replace("T", " "))
+    base = _v90_dmy(d.year, d.month, d.day)
+    if "%I" in fmt:
+        return base + " " + d.strftime("%I:%M %p")
+    if "%S" in fmt:
+        return base + " " + d.strftime("%H:%M:%S")
+    if "%H:%M" in fmt:
+        return base + " " + d.strftime("%H:%M")
+    return base
+
+def _v90_wrap_text(name):
+    fn = globals().get(name)
+    if not callable(fn) or getattr(fn, "_v90", False):
+        return
+    def wrapped(*args, **kwargs):
+        out = fn(*args, **kwargs)
+        if isinstance(out, str):
+            return v90_rewrite_dates(out)
+        if isinstance(out, dict):
+            for k in ("html", "text", "title", "subtitle", "message",
+                      "error", "period_label"):
+                if isinstance(out.get(k), str):
+                    out[k] = v90_rewrite_dates(out[k])
+        return out
+    wrapped._v90 = True
+    globals()[name] = wrapped
+
+for _n in ("pos43_report_text", "pos43_report_html",
+           "pos42_day_report_text", "_v49_receipt_text",
+           "pos43_cancel_slip", "billing_invoice"):
+    _v90_wrap_text(_n)
+
+try:
+    _v90_orig_pdf = _v72_pdf
+    def _v72_pdf(title, subtitle, lines, page_w=595, page_h=842,
+                 margin=42):
+        lines = [v90_rewrite_dates(str(x)) if isinstance(x, str)
+                 else [v90_rewrite_dates(str(c)) for c in x]
+                 if isinstance(x, (list, tuple)) else x
+                 for x in (lines or [])]
+        return _v90_orig_pdf(v90_rewrite_dates(str(title or "")),
+                             v90_rewrite_dates(str(subtitle or "")),
+                             lines, page_w, page_h, margin)
+except Exception:
+    pass
+
+try:
+    _v90_orig_esc_text = _v72_esc_text
+    def _v72_esc_text(conn, bid, title, text, duplicate=False):
+        return _v90_orig_esc_text(conn, bid,
+                                  v90_rewrite_dates(str(title or "")),
+                                  v90_rewrite_dates(str(text or "")),
+                                  duplicate)
+    _v90_orig_esc_order = _v72_esc_order
+    def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
+                       *args, **kwargs):
+        out = _v90_orig_esc_order(conn, bid, order_row, kind, duplicate,
+                                  *args, **kwargs)
+        if isinstance(out, (bytes, bytearray)):
+            txt = bytes(out).decode("utf-8", "surrogateescape")
+            return v90_rewrite_dates(txt).encode(
+                "utf-8", "surrogateescape")
+        return out
+except Exception:
+    pass
+
+# user-visible error/message strings from POS actions (state stays ISO)
+try:
+    _v90_orig_pos_action = pos_action
+    def pos_action(bid, actor, data):
+        code, obj = _v90_orig_pos_action(bid, actor, data)
+        if isinstance(obj, dict):
+            for k in ("error", "message", "toast"):
+                if isinstance(obj.get(k), str):
+                    obj[k] = v90_rewrite_dates(obj[k])
+        return code, obj
+except Exception:
+    pass
+
+V90_OVERLAY = r"""<script>
+/* ===== ServeWisely v90: dd-mm-yyyy everywhere visible + day guidance ===== */
+(function(){
+"use strict";
+var MONTHS={january:1,february:2,march:3,april:4,may:5,june:6,july:7,
+  august:8,september:9,october:10,november:11,december:12,
+  jan:1,feb:2,mar:3,apr:4,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12};
+function p2(n){return (n<10?'0':'')+n;}
+function dmy(y,m,d){return p2(+d)+'-'+p2(+m)+'-'+y;}
+function fmt(s){
+  if(typeof s!=='string'||!/\d/.test(s))return s;
+  s=s.replace(/\b(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b/g,
+    function(m,y,mo,d,h,mi){
+      if(+mo<1||+mo>12||+d<1||+d>31)return m;
+      return dmy(y,mo,d)+(h?' '+h+':'+mi:'');});
+  s=s.replace(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g,function(m,d,mo,y){
+    if(+mo<1||+mo>12||+d<1||+d>31)return m;return dmy(y,mo,d);});
+  var mon=Object.keys(MONTHS).sort(function(a,b){return b.length-a.length;}).join('|');
+  s=s.replace(new RegExp('\\b(\\d{1,2}) ('+mon+') (\\d{4})\\b','gi'),
+    function(m,d,mo,y){return dmy(y,MONTHS[mo.toLowerCase()],d);});
+  s=s.replace(new RegExp('\\b('+mon+') (\\d{1,2}),? (\\d{4})\\b','gi'),
+    function(m,mo,d,y){return dmy(y,MONTHS[mo.toLowerCase()],d);});
+  return s;
+}
+var SKIP={SCRIPT:1,STYLE:1,TEXTAREA:1,INPUT:1,SELECT:1,CODE:1,PRE:1};
+function skipNode(n){
+  var el=n.parentElement;
+  while(el){
+    if(SKIP[el.tagName])return true;
+    var c=String(el.className||'');
+    if(el.hasAttribute&&el.hasAttribute('data-no-date-format'))return true;
+    if(/(^|\s)(msg-bubble|bubble|guest-msg|chat-msg)(\s|$)/.test(c))return true;
+    el=el.parentElement;
+  }
+  return false;
+}
+function walk(root){
+  if(!root)return;
+  if(root.nodeType===3){
+    if(!skipNode(root)){var v=fmt(root.nodeValue);
+      if(v!==root.nodeValue)root.nodeValue=v;}
+    return;
+  }
+  if(root.nodeType!==1&&root.nodeType!==9)return;
+  var tw=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+  var n,batch=[];
+  while((n=tw.nextNode()))batch.push(n);
+  batch.forEach(function(t){
+    if(!/\d{4}|\d{1,2}\/\d{1,2}\//.test(t.nodeValue))return;
+    if(skipNode(t))return;
+    var v=fmt(t.nodeValue);if(v!==t.nodeValue)t.nodeValue=v;});
+  if(root.querySelectorAll){
+    root.querySelectorAll('[title],[placeholder],[aria-label]').forEach(
+      function(el){
+        ['title','placeholder','aria-label'].forEach(function(a){
+          var v=el.getAttribute(a);
+          if(v){var nv=fmt(v);if(nv!==v)el.setAttribute(a,nv);}});});
+  }
+}
+function guidance(){
+  try{
+    var s=(window.__swPos&&__swPos._state&&__swPos._state())||null;
+    var g=s&&((s.v88&&s.v88.guidance)||(s.v55&&s.v55.guidance));
+    var banner=document.querySelector('.sw88-banner');
+    if(!banner)return;
+    var old=banner.querySelector('.sw90-guidance');
+    if(!g){if(old)old.remove();return;}
+    if(old){if(old.textContent!==g)old.textContent='🕐 '+g;return;}
+    var p=document.createElement('p');p.className='sw90-guidance';
+    p.style.cssText='font-weight:800;color:#f59e0b';
+    p.textContent='🕐 '+g;banner.appendChild(p);
+  }catch(_){}
+}
+var queued=false;
+function schedule(root){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;walk(root||document.body);
+    guidance();});
+}
+walk(document.body);guidance();
+try{
+  new MutationObserver(function(muts){
+    var roots=[];
+    muts.forEach(function(m){
+      if(m.type==='characterData')roots.push(m.target);
+      m.addedNodes&&m.addedNodes.forEach(function(n){roots.push(n);});});
+    if(roots.length)requestAnimationFrame(function(){
+      roots.forEach(walk);guidance();});
+  }).observe(document.body,{childList:true,subtree:true,characterData:true});
+}catch(_){}
+/* print iframes (KOT/bill/report slips) get the same format */
+try{
+  var desc=Object.getOwnPropertyDescriptor(
+    HTMLIFrameElement.prototype,'srcdoc');
+  if(desc&&desc.set&&desc.configurable){
+    Object.defineProperty(HTMLIFrameElement.prototype,'srcdoc',{
+      configurable:true,enumerable:desc.enumerable,
+      get:desc.get,
+      set:function(v){desc.set.call(this,fmt(String(v||'')));}});
+  }
+}catch(_){}
+/* toasts / dialogs */
+['toast','__swAlert','__swConfirm','__swPrompt'].forEach(function(name){
+  var fn=window[name];
+  if(typeof fn==='function'&&!fn.__sw90){
+    var wrapped=function(msg){
+      var args=[].slice.call(arguments);
+      if(typeof args[0]==='string')args[0]=fmt(args[0]);
+      return fn.apply(this,args);};
+    wrapped.__sw90=true;window[name]=wrapped;
+  }
+});
+window.__sw90={version:'90.0',fmt:fmt};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V90_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V90_OVERLAY + "</body>"
+APP_VERSION = "90.0"
+
+# ------------------------------------------------------------ v91 simple Day layout
+# Visual hierarchy only: one clean column, simple hero, 4 KPI cards,
+# numbered steps in order, collapsed filters/history/templates, clean
+# expense rows. All v88/v89/v90 logic, guards and functions preserved.
+APP_VERSION = "91.0"
+
+V91_OVERLAY = r"""<style>
+/* ===== v91 simple beautiful Day Open/Close + Expenses ===== */
+#sw88Day.sw91-day{max-width:900px;margin:0 auto;padding:2px 2px 26px}
+.sw91-day .sw89-hero .sw88-banner{border-radius:20px;padding:20px 22px;margin:0 0 14px}
+.sw91-day .sw89-hero .sw88-banner h3{font-size:24px;letter-spacing:-.3px;margin:0 0 4px}
+.sw91-day .sw89-hero .sw88-banner p{font-size:14px;margin:2px 0}
+.sw91-day .sw89-kpis .sw88-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 10px}
+.sw91-day .sw89-kpis .sw88-card{border-radius:16px;padding:14px 15px;background:var(--surface,transparent)}
+.sw91-day .sw89-kpis .sw88-card small{font-size:12.5px}
+.sw91-day .sw89-kpis .sw88-card b{font-size:21px}
+.sw91-hide{display:none!important}
+.sw91-formula,.sw91-filters,.sw91-cats,.sw91-templates,.sw91-historybox{border:1px solid var(--line,#24344f);border-radius:14px;padding:10px 14px;margin:0 0 14px;background:var(--surface,transparent)}
+.sw91-formula summary,.sw91-filters summary,.sw91-cats summary,.sw91-templates summary,.sw91-historybox summary{cursor:pointer;font-weight:800;font-size:14px;padding:4px 0;list-style:none}
+.sw91-formula summary::-webkit-details-marker,.sw91-filters summary::-webkit-details-marker,.sw91-cats summary::-webkit-details-marker,.sw91-templates summary::-webkit-details-marker,.sw91-historybox summary::-webkit-details-marker{display:none}
+.sw91-formula summary:after,.sw91-filters summary:after,.sw91-cats summary:after,.sw91-templates summary:after,.sw91-historybox summary:after{content:" ▾";color:var(--accent,#14d3a2)}
+.sw91-formula[open] summary:after,.sw91-filters[open] summary:after,.sw91-cats[open] summary:after,.sw91-templates[open] summary:after,.sw91-historybox[open] summary:after{content:" ▴"}
+.sw91-formula .sw88-formula{border:none;background:transparent;padding:8px 2px 2px;margin:0}
+.sw91-steps{display:flex;flex-direction:column;gap:14px}
+.sw91-steps .sw88-step{margin:0;border-radius:18px;padding:20px 22px;background:var(--surface,transparent)}
+.sw91-steps .sw88-step h3{font-size:19px;margin:0 0 2px;display:flex;align-items:center;gap:2px}
+.sw91-steps .sw88-num{width:30px;height:30px;flex:none;background:var(--accent,#14d3a2);color:var(--brand-on-button,#04241a)}
+.sw91-steps .sw88-help{font-size:13.5px;margin:6px 0 14px}
+.sw91-steps input,.sw91-steps select,.sw91-steps textarea{min-height:46px;font-size:16px;border-radius:12px}
+.sw91-steps label{font-size:13px;font-weight:700}
+.sw91-steps .sw88-actions{margin-top:16px}
+.sw91-steps .sw88-actions .btn{min-height:52px;font-size:16px;font-weight:800;border-radius:14px;padding:0 22px}
+.sw91-history-step{padding:0!important;border:none!important;background:transparent!important}
+.sw91-history-step>h3{display:none}
+.sw91-historybox{margin:0}
+.sw91-historybox .sw88-help{margin:8px 0}
+.sw91-historybox .sw88-row{padding:10px 0}
+/* Expenses: summary row, clean list */
+.sw91-day .sw89-sum{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:0 0 12px}
+.sw91-day .sw89-sum>div{border-radius:14px;padding:12px 14px;background:var(--surface,transparent)}
+.sw91-day .sw89-sum b{font-size:19px}
+.sw91-filters{margin:0 0 12px}
+.sw91-filters .sw89-filters{display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px;margin:10px 0 4px}
+.sw91-cats{margin:0 0 12px}
+.sw91-cats .sw89-cats{margin:8px 0 2px}
+.sw91-day .sw91-addbtn{min-height:50px;font-size:15.5px;font-weight:800;border-radius:14px;padding:0 20px}
+.sw91-day .sw89-row{border:1px solid var(--line,#24344f);border-radius:14px;padding:13px 15px;margin:0 0 9px;background:var(--surface,transparent);align-items:flex-start}
+.sw91-day .sw89-row .sw89-main b{font-size:15.5px}
+.sw91-day .sw89-amt{font-size:17px;color:var(--brand-price,var(--accent,#14d3a2))}
+.sw91-day .sw89-row.cancelled .sw89-amt{color:inherit}
+.sw91-day .sw89-btns{gap:6px;margin-top:7px}
+.sw91-day .sw89-btns .btn{min-height:36px;border-radius:999px;padding:0 13px;font-size:13px;font-weight:700}
+.sw91-templates{margin:4px 0 0}
+.sw91-templates .sw89-row{margin-top:9px}
+.sw91-day .empty{border:1px dashed var(--line,#24344f);border-radius:14px;padding:18px;text-align:center;color:var(--muted,#93a4c4)}
+@media(max-width:700px){
+ .sw91-day .sw89-kpis .sw88-cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .sw91-day .sw89-sum{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .sw91-day .sw89-sum b{font-size:15.5px}
+ .sw91-steps .sw88-step{padding:16px}
+ .sw91-steps .sw88-actions .btn{flex:1 1 100%}
+ .sw91-filters .sw89-filters{grid-template-columns:1fr 1fr}
+ .sw91-day .sw89-row{flex-direction:column}
+ .sw91-day .sw89-row>div:last-child{width:100%;display:flex;justify-content:space-between;align-items:center;gap:10px}
+}
+</style>
+<script>
+/* ===== ServeWisely v91: simple Day Open/Close + Expenses layout =====
+   Visual hierarchy only. Moves/collapses existing nodes; every v88/v89
+   handler, id and function is preserved. Idempotent + signature-guarded
+   so sync re-renders never blink or duplicate. */
+(function(){
+"use strict";
+if(document.querySelector('nav button[data-view]'))return; /* portal only */
+function $(id){return document.getElementById(id);}
+var applying=false;
+function wrapDetails(node,cls,label){
+  if(!node||node.parentNode&&node.parentNode.classList&&
+     node.parentNode.classList.contains(cls))return null;
+  var d=document.createElement('details');d.className=cls;
+  var s=document.createElement('summary');s.textContent=label;
+  d.appendChild(s);
+  node.parentNode.insertBefore(d,node);d.appendChild(node);
+  return d;
+}
+function stepOrder(step){
+  var h=step.querySelector('h3'),t=h?h.textContent:'';
+  if(/Day history/.test(t))return 99;
+  var n=step.querySelector('.sw88-num');
+  var v=n?parseInt(n.textContent,10):NaN;
+  return isNaN(v)?50:v;
+}
+function flatten(day){
+  var layout=day.querySelector('.sw89-layout');
+  if(!layout)return false;
+  var steps=Array.prototype.slice.call(
+    layout.querySelectorAll('.sw88-step'));
+  steps.sort(function(a,b){return stepOrder(a)-stepOrder(b);});
+  var col=document.createElement('div');col.className='sw91-steps';
+  steps.forEach(function(s){col.appendChild(s);});
+  layout.parentNode.insertBefore(col,layout);
+  layout.remove();
+  return true;
+}
+function trimKpis(day){
+  day.querySelectorAll('.sw89-kpis .sw88-card').forEach(function(c){
+    var l=c.querySelector('small');
+    if(l&&/Cash collected|Card collected|Online collected/
+       .test(l.textContent))c.classList.add('sw91-hide');
+  });
+  var f=day.querySelector('.sw89-kpis > .sw88-formula');
+  if(f)wrapDetails(f,'sw91-formula',
+    '🧮 How expected cash is calculated');
+}
+function collapseHistory(day){
+  day.querySelectorAll('.sw91-steps .sw88-step').forEach(function(step){
+    var h=step.querySelector('h3');
+    if(!h||!/Day history/.test(h.textContent))return;
+    if(step.querySelector('.sw91-historybox'))return;
+    step.classList.add('sw91-history-step');
+    var d=document.createElement('details');
+    d.className='sw91-historybox';
+    var s=document.createElement('summary');
+    s.textContent='🗂 Day history — past days';
+    d.appendChild(s);
+    Array.prototype.slice.call(step.childNodes).forEach(function(n){
+      if(n!==h)d.appendChild(n);});
+    step.appendChild(d);
+  });
+}
+function simplifyExpenses(day){
+  var body=$('sw89Body');if(!body)return;
+  /* shorter help line, once */
+  var step=body.closest?body.closest('.sw88-step'):null;
+  if(step&&!step.dataset.sw91Help){
+    step.dataset.sw91Help='1';
+    var help=step.querySelector('.sw88-help');
+    if(help)help.innerHTML='Money paid out — vegetables, rent, '+
+      'payouts. <b>Cash</b> expenses reduce expected cash. '+
+      'Edit or cancel with a reason; cancelled never counts.';
+  }
+  body.querySelectorAll('.sw89-sum > div').forEach(function(c){
+    var l=c.querySelector('small');
+    if(l&&/Card|Online|Bank/.test(l.textContent)&&
+       !/Total/.test(l.textContent))c.classList.add('sw91-hide');
+  });
+  var cats=body.querySelector(':scope > .sw89-cats');
+  if(cats)wrapDetails(cats,'sw91-cats','🏷 Category totals');
+  var filters=body.querySelector(':scope > .sw89-filters');
+  if(filters){
+    var active=false;
+    filters.querySelectorAll('input,select').forEach(function(el){
+      if(el.value)active=true;});
+    var d=wrapDetails(filters,'sw91-filters',
+      '🔎 Search & filter'+(active?' · active':''));
+    if(d&&active)d.open=true;
+  }
+  var add=body.querySelector('[data-sw89="add"]');
+  if(add)add.classList.add('sw91-addbtn');
+  /* recurring templates collapsed */
+  var heads=body.querySelectorAll('h4');
+  heads.forEach(function(h){
+    if(!/Recurring templates/.test(h.textContent))return;
+    if(h.parentNode&&h.parentNode.classList.contains('sw91-templates'))
+      return;
+    var rows=[],n=h.nextElementSibling;
+    while(n&&n.classList.contains('sw89-row')){
+      rows.push(n);n=n.nextElementSibling;}
+    var d=document.createElement('details');
+    d.className='sw91-templates';
+    var s=document.createElement('summary');
+    s.textContent='⭐ Recurring templates ('+rows.length+')';
+    d.appendChild(s);
+    h.parentNode.insertBefore(d,h);
+    h.remove();
+    rows.forEach(function(r){d.appendChild(r);});
+  });
+}
+function apply(){
+  if(applying)return;
+  var day=$('sw88Day');if(!day)return;
+  applying=true;
+  try{
+    day.classList.add('sw91-day');
+    var check=$('sw89Checklist');if(check)check.remove();
+    if(day.querySelector('.sw89-layout')){
+      flatten(day);trimKpis(day);collapseHistory(day);
+    }
+    simplifyExpenses(day);
+  }catch(_){}
+  applying=false;
+}
+window.__sw91={version:'91.0',apply:apply};
+var queued=false;
+function queue(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;apply();});}
+try{new MutationObserver(queue).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+queue();setInterval(queue,2000);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V91_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V91_OVERLAY + "</body>"
+APP_VERSION = "91.0"
+
+
+
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -40266,7 +40873,7 @@ APP_VERSION = "89.0"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "89.0"
+APP_VERSION = "91.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
