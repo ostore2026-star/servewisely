@@ -6503,10 +6503,10 @@ body.sw-booting #loginWrap,body.sw-booting #login,body.sw-booting #shell{display
 .sw-skel{border-radius:12px;background:linear-gradient(90deg,#16223c,#1e2c47,#16223c);background-size:200% 100%;animation:sh 1.2s infinite;min-height:88px;margin:0 0 14px}
 </style></head><body class="sw-booting">
 
-<div id="swSplash" role="status" aria-label="Loading ServeWisely"><div class="sw-splash-logo">Serve<span>Wisely</span></div><div class="sw-spin"></div><div class="sw-splash-sub">Owner Portal · Loading…</div></div>
+<div id="swSplash" role="status" aria-label="Loading ServeWisely"><div class="sw-splash-logo">Serve<span>Wisely</span></div><div class="sw-spin"></div><div class="sw-splash-sub">ServeWisely Portal · Loading…</div></div>
 <div id="login" class="hidden">
   <div class="logo" style="text-align:center;font-size:30px">Serve<span>Wisely</span>
-    <small>Business Owner Portal</small></div>
+    <small>Business Portal</small></div>
   <div class="card" style="margin-top:22px">
     <h3>Welcome back</h3>
     <p style="color:var(--muted);margin-top:0">Log in to see your guests, Radar alerts and AI replies. You only see your own business.</p>
@@ -6516,14 +6516,14 @@ body.sw-booting #loginWrap,body.sw-booting #login,body.sw-booting #shell{display
       onkeydown="if(event.key==='Enter')doLogin()">
     <button class="btn" style="width:100%;margin-top:18px" onclick="doLogin()">Log in</button>
     <p id="li_err" style="color:#fca5a5;min-height:20px"></p>
-    <p style="color:var(--muted);font-size:13px">No login yet? Ask ServeWisely to generate your owner account.</p>
+    <p style="color:var(--muted);font-size:13px">No login yet? Ask ServeWisely or your business owner for your account.</p>
   </div>
 </div>
 
 <div id="shell" class="hidden">
   <aside>
-    <div class="logo">Serve<span>Wisely</span><small>Owner Portal</small></div>
-    <div class="bizhead"><b id="bizName">My Business</b><div id="bizMeta"></div></div>
+    <div class="logo">Serve<span>Wisely</span><small id="swPortalLabel">Portal</small></div>
+    <div class="bizhead"><b id="bizName">Business</b><div id="bizMeta"></div></div>
     <nav id="nav">
       <button data-page="overview" class="active" onclick="show('overview')">◈ Overview</button>
       <button data-page="inbox" onclick="show('inbox')">💬 Inbox <span class="count hidden" id="navAttention"></span></button>
@@ -6534,7 +6534,7 @@ body.sw-booting #loginWrap,body.sw-booting #login,body.sw-booting #shell{display
     </nav>
     <div class="side-foot" id="swSideFoot">
       <div class="sw-foot-status"><span class="dot"></span><span>AI assistant online</span></div>
-      <div class="sw-foot-role" id="whoami">Owner account · ServeWisely</div>
+      <div class="sw-foot-role" id="whoami">ServeWisely</div>
       <button class="btn ghost sm sw-foot-logout" onclick="logout()">Log out</button></div>
   </aside>
   <main>
@@ -6615,8 +6615,8 @@ async function enter(){
   profile=me.business;MY_BID=profile?profile.id:null;
   $('bizName').textContent=profile.name;
   $('bizMeta').textContent=(profile.type||'')+(profile.location?' · '+profile.location:'');
-  $('whoami').textContent=(me.actor&&me.actor.name&&me.actor.name!==me.username)
-    ? me.actor.name+' · '+(me.actor.role==='owner'?'Owner':me.actor.role)
+  $('whoami').textContent=(me.actor&&me.actor.name)
+    ? me.actor.name+' · '+((me.actor.title||'').trim()||(me.actor.role==='owner'?'Owner':me.actor.role))
     : ((me.actor&&me.actor.role==='owner')?'Owner account · ServeWisely':'Team account · ServeWisely');
   $('login').classList.add('hidden');$('shell').classList.remove('hidden');
   /* v35 landing: explicit login -> Overview. New tab session
@@ -12722,8 +12722,8 @@ function applyIdentity(){
   if(who&&!IS_ADMIN){who.dataset.teamDone='1';
     var _on=(b.owner_name||'').trim();
     var _an=a&&a.name&&a.name!==uname?a.name:'';
-    var _disp=_on||_an;
-    var _roleLbl=role==='owner'?'Owner':(role.charAt(0).toUpperCase()+role.slice(1));
+    var _disp=role==='owner'?(_on||_an):_an;
+    var _roleLbl=(a&&a.title&&a.title.trim())||(role==='owner'?'Owner':(role.charAt(0).toUpperCase()+role.slice(1)));
     who.textContent=_disp?(_disp+' · '+_roleLbl)
       :((role==='owner'?'Owner account':'Team account')+' · ServeWisely');}
   document.title=b.name+' · ServeWisely '+(IS_ADMIN?'Admin':'Portal');
@@ -12797,7 +12797,7 @@ function buildShell(){
   var top=document.createElement('div');top.id='swMobileTop';
   top.innerHTML='<div class="sw-m-ava">SW</div>'+
     '<div class="sw-m-name"><b>ServeWisely</b><small id="swMobileSub">'+
-    (IS_ADMIN?'Admin':'Owner Portal')+'</small></div>'+
+    (IS_ADMIN?'Admin':(window.__sw100&&__sw100.portalLabel?__sw100.portalLabel():'Portal'))+'</small></div>'+
     '<span class="sw-m-live" id="swMobileLive">● Live</span>'+
     '<button type="button" id="swMobileSearch" aria-label="Search">🔍</button>';
   document.body.appendChild(top);
@@ -12917,7 +12917,10 @@ function tick(){
   });
   var sub=$('swMobileSub');
   if(sub){var t=$('pageTitle');
-    sub.textContent=(t?t.textContent:'')+(IS_ADMIN?' · Admin':' · Owner Portal');}
+    sub.textContent=IS_ADMIN?((t?t.textContent:'')+' · Admin')
+      :((window.__sw100&&__sw100.actorLine&&__sw100.ready)
+        ?(__sw100.portalLabel()+' · '+__sw100.actorLine())
+        :((t?t.textContent:'')+' · Portal'));}
 }
 setInterval(tick,700);tick();applyIdentity();
 window.__swV32={version:'32.0',applyIdentity:applyIdentity,
@@ -15166,7 +15169,7 @@ function roleLine(){
   var ownerName=prof&&(prof.owner_name||'').trim();
   var actorName=(a&&a.name&&a.name!==a.username)?a.name:'';
   var disp=(role==='owner'&&ownerName)?ownerName:actorName;
-  var lbl=role==='owner'?'Owner':(role.charAt(0).toUpperCase()+role.slice(1));
+  var lbl=(a&&a.title&&a.title.trim())||(role==='owner'?'Owner':(role.charAt(0).toUpperCase()+role.slice(1)));
   return disp?(disp+' · '+lbl)
     :((role==='owner'?'Owner account':'Team account')+' · ServeWisely');
 }
@@ -19331,7 +19334,7 @@ function viewDay(){
     '<p style="color:var(--muted);line-height:1.6">Open the day with the cash float in the drawer. '+
     'Orders need an open day.</p><div class="sw-pos-form"><div class="sw-pos-2">'+
     '<div><label>Business date</label><input type="date" id="dayDate" value="'+new Date().toISOString().slice(0,10)+'"></div>'+
-    '<div><label>Opening cash float (AED)</label><input type="number" step="0.01" id="dayFloat" value="200"></div></div>'+
+    '<div><label>Opening cash float (AED)</label><input type="number" step="0.01" id="dayFloat" placeholder="Enter amount"></div></div>'+
     '<label>Notes</label><input id="dayNotes"></div>'+
     '<button class="btn" style="margin-top:14px" onclick="__swPos.openDay()">☀ Open day</button></div>'+
     '<div class="card" style="margin-top:12px"><h3>Day history</h3>'+(hist||'<div class="empty">No days yet.</div>')+'</div>';
@@ -38663,7 +38666,7 @@ function dmy(v){var m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(v||''));
 function state(){return (window.__swPos&&__swPos._state&&__swPos._state())||null;}
 function info(){var s=state();return (s&&s.v88)||null;}
 var DENOMS=[1000,500,200,100,50,20,10,5,1,0.5,0.25];
-var F={float:'200',note:'',openDenoms:{},useOpenDenoms:false,
+var F={float:'',note:'',openDenoms:{},useOpenDenoms:false,
   expLabel:'',expAmt:'',expMethod:'cash',expCat:'',
   counted:'',closeDenoms:{},useCloseDenoms:false,
   varianceReason:'',closeNote:'',busy:false};
@@ -38819,7 +38822,7 @@ function closedHtml(v){
   'the system checks the drawer against it.</p>'+
   '<label>Opening cash float (AED)</label>'+
   '<input type="number" min="0" step="0.01" inputmode="decimal" '+
-  'id="sw88Float" value="'+E(F.float)+'" '+(F.useOpenDenoms?'disabled':'')+'>'+
+  'id="sw88Float" value="'+E(F.float)+'" placeholder="Enter amount" '+(F.useOpenDenoms?'disabled':'')+'>'+
   '<div style="margin-top:10px"><button type="button" class="btn ghost sm" '+
   'onclick="__sw88.toggleDenoms(\'open\')">'+
   (F.useOpenDenoms?'Hide denomination counter':'🧮 Count by denomination (optional)')+
@@ -38829,7 +38832,7 @@ function closedHtml(v){
   'Check and open the day</h3>'+
   '<div class="sw88-formula">Business date: <b>'+E(dmy(v.business_date))+
   '</b><br>Period: '+E(v.period_label||'')+
-  '<br>Opening cash float: <b>'+money(floatVal*100)+'</b></div>'+
+  '<br>Opening cash float: <b id="sw88FloatSummary">'+money(floatVal*100)+'</b></div>'+
   '<label>Opening note (optional)</label>'+
   '<input id="sw88Note" value="'+E(F.note)+
   '" placeholder="Example: Float checked, all good">'+
@@ -39026,6 +39029,8 @@ function bindInputs(){
     var el=$(id);if(!el)return;
     el.addEventListener('input',function(){
       F[map[id]]=el.value;
+      if(id==='sw88Float'){var fs=$('sw88FloatSummary');
+        if(fs)fs.textContent=money((parseFloat(el.value)||0)*100);}
       if(id==='sw88Counted')updateDiff();
     });
     el.addEventListener('change',function(){F[map[id]]=el.value;});
@@ -39037,6 +39042,8 @@ function bindInputs(){
       store[parts[1]]=el.value;
       var t=$('sw88'+parts[0]+'Total');
       if(t)t.textContent=money(denomTotal(store)*100);
+      if(parts[0]==='open'){var fs2=$('sw88FloatSummary');
+        if(fs2)fs2.textContent=money(denomTotal(store)*100);}
       if(parts[0]==='close')updateDiff();
     });
   });
@@ -39075,7 +39082,8 @@ window.__sw88={version:'88.0',render:function(){render88(true);},
   openDay:async function(nextDate){
     if(F.busy)return;
     var floatVal=F.useOpenDenoms?denomTotal(F.openDenoms)
-      :(parseFloat(F.float)||0);
+      :(F.float===''?0:parseFloat(F.float));
+    if(!(floatVal>=0)){toast88('Opening cash float cannot be less than AED 0.',true);return;}
     var msg='Open the day?\n\nBusiness date: '+
       dmy(nextDate||(info()||{}).business_date)+
       '\nOpening cash float: '+money(floatVal*100)+
@@ -39951,7 +39959,9 @@ function filtersHtml(d){
 }
 function rowHtml(e,d){
   var cancelled=e.status==='cancelled';
-  var tags=(cancelled?'<span class="sw89-tag cancel">✕ Cancelled</span>':'')+
+  var tags='<span class="sw89-tag '+(m.kind==='in'?'edit':'cancel')+'">'+
+    (m.kind==='in'?'💵 Cash In':'💸 Cash Out')+'</span>'+
+    (cancelled?'<span class="sw89-tag cancel">✕ Cancelled</span>':'')+
     (e.edited?'<span class="sw89-tag edit">✏️ Edited</span>':'')+
     (e.is_adjustment?'<span class="sw89-tag adj">Adjustment</span>':'')+
     (e.day_locked?'<span class="sw89-tag lock">🔒 Closed day</span>':'');
@@ -43637,7 +43647,11 @@ function toast98(m,err){if(window.toast)toast(m,err);else alert(m);}
 function cap(s){s=String(s||'');return s.charAt(0).toUpperCase()+s.slice(1);}
 var SEG='expenses';
 try{SEG=sessionStorage.getItem('sw98_seg')||'expenses';}catch(_){}
-if(['expenses','in','out'].indexOf(SEG)<0)SEG='expenses';
+if(SEG==='in'||SEG==='out')SEG='cash'; /* v101 merged */
+if(['expenses','cash'].indexOf(SEG)<0)SEG='expenses';
+var FILTER='all';
+try{FILTER=sessionStorage.getItem('sw101_cash_filter')||'all';}catch(_){}
+if(['all','in','out'].indexOf(FILTER)<0)FILTER='all';
 var DATA=null,LOADING=false,SAVING=false;
 var FALLBACK_REASONS={
  in:[['owner_added','Owner added cash'],
@@ -43665,8 +43679,7 @@ function segHtml(){
       label+'</button>';
   }
   return '<div class="sw98-seg" id="sw98Seg" role="tablist">'+
-    btn('expenses','📤 Expenses')+btn('in','💵 Cash In')+
-    btn('out','💸 Cash Out')+'</div>'+
+    btn('expenses','📤 Expenses')+btn('cash','💵 Cash In/Out')+'</div>'+
     '<div id="sw98Body" style="display:'+
     (SEG==='expenses'?'none':'block')+'"></div>';
 }
@@ -43739,33 +43752,38 @@ function rowHtml(m){
     '</div></div></div>';
 }
 function bodyHtml(){
-  var kind=SEG==='out'?'out':'in';
+  /* v101: one Cash In/Out section, combined chronological list */
   var rows=((DATA&&DATA.movements)||[]).filter(function(m){
-    return m.kind===kind;});
-  var help=kind==='in'
-    ?'Money <b>put into the drawer</b> — owner added cash, petty '+
-     'cash top-up, bank withdrawal. <b>Drawer cash</b> increases '+
-     'expected cash. <b>Bank</b> entries are only recorded, the '+
-     'drawer does not change.'
-    :'Money <b>taken out of the drawer</b> that is <b>not an '+
-     'expense</b> — payout, owner withdrawal, bank deposit. '+
-     '<b>Drawer cash</b> reduces expected cash. ⚠️ A supplier bill '+
-     'is an <b>Expense</b> (it counts in profit) — record it once, '+
-     'in Expenses, not again here.';
+    return FILTER==='all'||m.kind===FILTER;});
+  var help='Cash <b>put into</b> and <b>taken out of</b> the drawer, '+
+    'in one list — <b style="color:#22c55e">green +</b> is Cash In, '+
+    '<b style="color:#fb7185">red −</b> is Cash Out. <b>Drawer cash</b> '+
+    'changes expected cash; <b>Bank</b> entries are only recorded. '+
+    '⚠️ A supplier bill is an <b>Expense</b> (it counts in profit) — '+
+    'record it once, in Expenses, not again here.';
+  function fbtn(k,label){
+    return '<button type="button" class="btn ghost sm'+
+      (FILTER===k?' sw101-filter-on':'')+'" data-sw101filter="'+k+
+      '" aria-pressed="'+(FILTER===k)+'">'+label+'</button>';}
+  var dis=(DATA&&DATA.day_open)?'':'disabled title="Open the day first"';
   return '<p class="sw88-help">'+help+'</p>'+summaryHtml()+
     '<div class="sw88-actions" style="margin:4px 0 8px">'+
-    '<button type="button" class="btn" data-sw98="add" '+
-    ((DATA&&DATA.day_open)?'':'disabled title="Open the day first"')+
-    '>+ Add Cash '+(kind==='in'?'In':'Out')+'</button>'+
+    '<button type="button" class="btn" data-sw98="add" data-kind="in" '+
+    dis+'>+ Add Cash In</button>'+
+    '<button type="button" class="btn ghost" data-sw98="add" '+
+    'data-kind="out" '+dis+'>+ Add Cash Out</button>'+
     '<button type="button" class="btn ghost" data-sw98="refresh">'+
     '↻ Refresh</button></div>'+
+    '<div class="sw101-filters" role="group" aria-label="Cash filter">'+
+    fbtn('all','All')+fbtn('in','💵 Cash In')+fbtn('out','💸 Cash Out')+
+    '</div>'+
     ((DATA&&DATA.day_open)?''
       :'<p class="sw88-help">🌙 Day is closed — cash entries are '+
        'locked. Open the day to add Cash In / Cash Out.</p>')+
     (rows.length?rows.map(rowHtml).join('')
-      :'<div class="empty">No Cash '+(kind==='in'?'In':'Out')+
-       ' entries yet. Tap + Add Cash '+(kind==='in'?'In':'Out')+
-       '.</div>');
+      :'<div class="empty">No Cash '+
+       (FILTER==='in'?'In':FILTER==='out'?'Out':'In/Out')+
+       ' entries yet.</div>');
 }
 function paint(){
   var body=$('sw98Body'),exp=$('sw89Body');
@@ -43844,9 +43862,9 @@ function inp(id,val,ph,type){
     E(val==null?'':val)+'" placeholder="'+E(ph||'')+'">';
 }
 function val(id){var el=$(id);return el?el.value.trim():'';}
-function entryForm(m){
+function entryForm(m,kindArg){
   m=m||{};
-  var kind=m.kind||(SEG==='out'?'out':'in');
+  var kind=m.kind||kindArg||'in';
   var isEdit=!!m.id;
   return '<h3>'+(isEdit?'✏️ Edit Cash '+(kind==='in'?'In':'Out')
     :(kind==='in'?'💵 Add Cash In':'💸 Add Cash Out'))+'</h3>'+
@@ -44021,11 +44039,15 @@ document.addEventListener('click',async function(ev){
     if(SEG!=='expenses'&&!DATA)load();
     return;
   }
+  var fb=ev.target.closest&&ev.target.closest('[data-sw101filter]');
+  if(fb){FILTER=fb.dataset.sw101filter;
+    try{sessionStorage.setItem('sw101_cash_filter',FILTER);}catch(_){}
+    var bd=$('sw98Body');if(bd)bd._sw98sig=null;paint();return;}
   var b=ev.target.closest&&ev.target.closest('[data-sw98]');
   if(!b)return;
   var act=b.dataset.sw98,id=b.dataset.id;
   try{
-    if(act==='add')openModal(entryForm(null));
+    if(act==='add')openModal(entryForm(null,b.dataset.kind));
     else if(act==='edit')openModal(entryForm(findMove(id)));
     else if(act==='saveAdd')await saveEntry(false,null,b.dataset.kind);
     else if(act==='saveEdit')await saveEntry(true,id,b.dataset.kind);
@@ -44049,7 +44071,7 @@ function inject(){
   paint();
   if(SEG!=='expenses'&&!DATA)load();
 }
-window.__sw98={version:'98.0',load:load,
+window.__sw98={version:'101.0',load:load,filter:function(){return FILTER;},
   segment:function(){return SEG;}};
 var queued=false;
 function queue(){if(queued)return;queued=true;
@@ -44389,6 +44411,595 @@ APP_VERSION = "99.0"
 
 
 
+
+# ------------------------------------------------------------ v100 permission-first
+# Cashier (limited permissions) saw ALL features for seconds on login /
+# reload, then non-permitted items hid; POS Overview stats were visible
+# without stats.view. Root causes: (1) v36 boot cache painted a cached
+# dashboard snapshot keyed only by token fingerprint, captured before
+# permissions were applied; (2) shell/nav/POS tabs render statically and
+# applyNavPerms ran only after an async /me fetch; POS can() defaulted
+# to true before state loaded; (3) pos_state payload carried overview
+# sales stats for every pos.view actor.
+# Fix: bootstrap actor/role/permissions/plan features from /me BEFORE
+# first dashboard paint (branded splash gate), legacy boot cache purged
+# and its writes blocked unless permission-signature matches, snapshots
+# keyed business+user+permission signature and invalidated on change /
+# logout / user switch, nav/POS tabs/backend tabs filtered at initial
+# render, unauthorized routes land on first permitted page, and the
+# server omits unauthorized section data from pos_state.
+APP_VERSION = "100.0"
+
+import hashlib as _v100_hashlib
+
+def _v100_perm_sig(bid, actor, features=None):
+    perms = sorted((actor or {}).get("permissions") or [])
+    feats = sorted(k for k, v in (features or {}).items() if v)
+    raw = "|".join([str(bid), str((actor or {}).get("key") or
+                    (actor or {}).get("username") or ""),
+                    str((actor or {}).get("role") or ""),
+                    ",".join(perms), ",".join(feats)])
+    return _v100_hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+_v100_orig_state = pos_state
+def pos_state(bid, actor):
+    base = _v100_orig_state(bid, actor)
+    if not isinstance(base, dict):
+        return base
+    perms = set((actor or {}).get("permissions") or [])
+    is_admin = (actor or {}).get("type") == "admin"
+    try:
+        ent = entitlements_for_business(bid)
+        features = ent.get("features") or {}
+    except Exception:
+        features = {}
+    base["actor"] = {k: (actor or {}).get(k) for k in
+                     ("type", "id", "key", "name", "username", "role", "title")}
+    base["permissions"] = sorted(perms)
+    base["features"] = features
+    base["perm_sig"] = _v100_perm_sig(bid, actor, features)
+    base["version"] = APP_VERSION
+    if is_admin or not base.get("allowed"):
+        return base
+    # --- omit unauthorized section data server-side ---
+    if "stats.view" not in perms:
+        ov = base.get("overview") or {}
+        base["overview"] = {
+            "day": ov.get("day"), "date": ov.get("date"),
+            "open_orders": ov.get("open_orders"),
+            "occupied_tables": ov.get("occupied_tables"),
+            "total_tables": ov.get("total_tables"),
+            "unpaid": ov.get("unpaid"),
+            "stats_locked": True,
+        }
+        base.pop("advanced_reports", None)
+    if "pos.reports" not in perms:
+        for _k in ("reports", "report_center", "advanced_reports"):
+            base.pop(_k, None)
+        adv = base.get("advanced")
+        if isinstance(adv, dict):
+            for _k in ("reports", "report_center", "profit", "comparison",
+                       "menu_engineering", "tax_audit"):
+                adv.pop(_k, None)
+    if "pos.manage_menu" not in perms:
+        for _it in base.get("items") or []:
+            if isinstance(_it, dict):
+                for _k in ("cost_fils", "cost", "margin_fils", "margin"):
+                    _it.pop(_k, None)
+    if "customers.view" not in perms:
+        for _lst in ("orders", "history"):
+            for _o in base.get(_lst) or []:
+                if isinstance(_o, dict):
+                    _o.pop("guest_phone", None)
+                    _o.pop("guest_email", None)
+                    _o.pop("customer_phone", None)
+        boards = base.get("boards")
+        if isinstance(boards, dict):
+            for _b in boards.values():
+                for _o in (_b or {}).get("orders") or []:
+                    if isinstance(_o, dict):
+                        _o.pop("guest_phone", None)
+                        _o.pop("guest_email", None)
+                        _o.pop("customer_phone", None)
+    if "billing.view" not in perms:
+        base.pop("billing", None)
+    return base
+
+# Team portal: billing is owner-only action even if a custom team member
+# was granted billing.view (they may view, never pay/request plan change).
+_v100_orig_billing_post = billing_portal_post
+def billing_portal_post(business_id, path, data, actor):
+    if (actor or {}).get("role") != "owner":
+        return 403, {"error": "Billing actions are owner-only. "
+                              "Please ask the business owner."}
+    return _v100_orig_billing_post(business_id, path, data, actor)
+
+V100_EARLY = r"""<style>
+body.sw100-pending #shell,body.sw100-pending #login{display:none!important}
+#sw100Splash{position:fixed;inset:0;z-index:300;display:none;flex-direction:column;
+ align-items:center;justify-content:center;gap:14px;background:#0b1220;color:#e8eefc;
+ font-family:Inter,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+body.sw100-pending #sw100Splash{display:flex}
+#sw100Splash .lg{font-size:34px;font-weight:850}#sw100Splash .lg span{color:#14d3a2}
+#sw100Splash .sub{color:#93a4c4;font-size:12px;font-weight:700;letter-spacing:.09em;text-transform:uppercase}
+#sw100Splash .spin{width:34px;height:34px;border-radius:50%;border:3px solid #223254;
+ border-top-color:#14d3a2;animation:sw100spin .8s linear infinite}
+@keyframes sw100spin{to{transform:rotate(360deg)}}
+.sw100-skel{border-radius:12px;min-height:88px;margin:0 0 14px;
+ background:linear-gradient(90deg,rgba(148,163,184,.14),rgba(148,163,184,.28),rgba(148,163,184,.14));
+ background-size:200% 100%;animation:sw100sh 1.2s infinite}
+@keyframes sw100sh{to{background-position:-200% 0}}
+[data-sw100-hide="1"]{display:none!important}
+#swActorLine{margin-top:7px;padding-top:7px;border-top:1px solid var(--line,#24344f);
+ font-size:13px;font-weight:750;color:var(--text,#e8eefc);line-height:1.35}
+#swActorLine small{display:block;font-size:11px;font-weight:700;letter-spacing:.07em;
+ text-transform:uppercase;color:var(--muted,#93a4c4);margin-top:1px}
+#swMobileSub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:46vw}
+</style>
+<script>
+/* ===== ServeWisely v100: permission-first render (early gate) =====
+   Runs immediately after <body>, before the shell markup is parsed.
+   Dashboard stays behind the branded splash until /me returns the
+   actor, role, permissions and plan features; nav/tabs are filtered
+   before the shell is revealed, so restricted features never paint. */
+(function(){
+"use strict";
+var IS_ADMIN=/\/admin(\/|$|\?)/.test(location.pathname);
+var TOKEN_KEY=IS_ADMIN?'sw_admin_token':'sw_portal_token';
+function token(){try{return localStorage.getItem(TOKEN_KEY)||'';}catch(_){return '';}}
+/* legacy boot cache was keyed by token only and captured pre-permission
+   DOM: purge it and block rewrites unless signature matches current. */
+try{localStorage.removeItem('sw_boot_cache_portal');
+    localStorage.removeItem('sw_boot_cache_admin');}catch(_){}
+var NAV_PERM={overview:'stats.view',inbox:'inbox.view',customers:'customers.view',
+ alerts:'alerts.view',profile:'profile.view',team:'team.view',
+ billing:'billing.view',pos:'pos.view',password:null};
+var BACKEND_PERMS=['pos.reports','pos.promotions','pos.inventory','pos.shift','pos.manage_menu'];
+var TAB_PERM={overview:'stats.view',tables:'pos.view',orders:'pos.order',
+ menu:'pos.view',day:'pos.day_close',reports:'pos.reports',kds:'pos.view',
+ reportcenter:'pos.reports',advanced:null};
+var PAGE_ORDER=['pos','inbox','overview','customers','alerts','profile',
+ 'posbackend','billing','team','password'];
+var B={
+ ready:false,actor:null,perms:null,features:{},sig:'',businessId:null,
+ bootPromise:null,bootToken:'',redirectedFor:'',stats:{applies:0,blocked:0,
+ cacheBlocked:0,snapshots:0,redirects:0}};
+window.__sw100=B;
+function hash(s){var h=5381;for(var i=0;i<s.length;i++)h=((h<<5)+h+s.charCodeAt(i))|0;
+ return 'h'+(h>>>0).toString(16);}
+function computeSig(){
+ if(!B.actor)return '';
+ var feats=Object.keys(B.features||{}).filter(function(k){return B.features[k];}).sort();
+ return hash([B.businessId,B.actor.key||B.actor.username||'',B.actor.role||'',
+  (B.perms||[]).slice().sort().join(','),feats.join(',')].join('|'));}
+function can(p){return !p||(B.perms||[]).indexOf(p)>=0;}
+B.can=can;
+function pageOk(p){
+ if(IS_ADMIN||!B.ready)return true;
+ if(p==='posbackend')return BACKEND_PERMS.some(can);
+ if(!(p in NAV_PERM))return true;
+ return can(NAV_PERM[p]);}
+function tabOk(t){
+ if(IS_ADMIN||!B.ready)return true;
+ if(t==='advanced')return BACKEND_PERMS.some(can);
+ return can(TAB_PERM[t]);}
+B.pageOk=pageOk;B.tabOk=tabOk;
+function firstPage(){
+ for(var i=0;i<PAGE_ORDER.length;i++)if(pageOk(PAGE_ORDER[i]))return PAGE_ORDER[i];
+ return 'password';}
+B.firstPage=firstPage;
+function firstTab(){
+ var order=['orders','tables','overview','menu','day','kds','reports'];
+ for(var i=0;i<order.length;i++)if(tabOk(order[i]))return order[i];
+ return 'tables';}
+B.firstTab=firstTab;
+/* ---- team vs owner portal identity ---- */
+function isTeam(){return !!(B.actor&&B.actor.role&&B.actor.role!=='owner');}
+function portalLabel(){return isTeam()?'Team Portal':'Owner Portal';}
+function designation(){
+ var a=B.actor||{};
+ var t=(a.title||'').trim();
+ var r=a.role==='owner'?'Owner':(a.role?a.role.charAt(0).toUpperCase()+a.role.slice(1):'Team');
+ return t&&t.toLowerCase()!==r.toLowerCase()?t+' · '+r:r;}
+function actorLine(){
+ var a=B.actor||{};
+ return ((a.name||a.username||'Team member')+' · '+designation());}
+B.isTeam=isTeam;B.portalLabel=portalLabel;B.actorLine=actorLine;
+B.designation=designation;
+function paintIdentity(){
+ if(IS_ADMIN||!B.ready||!B.actor)return;
+ document.body.classList.toggle('sw-team-portal',isTeam());
+ document.body.classList.toggle('sw-owner-portal',!isTeam());
+ document.querySelectorAll('aside .logo small,#login .logo small').forEach(function(el){
+  if(el.textContent!==portalLabel())el.textContent=portalLabel();});
+ var head=document.querySelector('.bizhead');
+ if(head){
+  var line=document.getElementById('swActorLine');
+  if(!line){line=document.createElement('div');line.id='swActorLine';
+   head.appendChild(line);}
+  var html='👤 '+actorLine().replace(/&/g,'&amp;').replace(/</g,'&lt;')+
+   '<small>'+portalLabel()+'</small>';
+  if(line.innerHTML!==html)line.innerHTML=html;}
+ var who=document.getElementById('whoami');
+ if(who&&who.textContent!==actorLine())who.textContent=actorLine();
+ var sub=document.getElementById('swMobileSub');
+ if(sub){var st=portalLabel()+' · '+actorLine();
+  if(sub.textContent!==st)sub.textContent=st;}
+ var bn=document.getElementById('bizName');
+ if(bn&&bn.textContent)
+  document.title=bn.textContent+' · ServeWisely '+portalLabel();
+ /* team wording: business is not "mine"; billing is view-only */
+ document.querySelectorAll('#nav button[data-page="profile"],#swMoreSheet [data-more="profile"]')
+  .forEach(function(b){var t=isTeam()?'▤ Business Profile':'▤ My Business';
+   if(b.textContent!==t)b.textContent=t;});
+ try{if(window.TITLES)TITLES.profile=isTeam()
+  ?['Business Profile','Business details your AI uses. Editing needs permission.']
+  :['My Business Profile','This is what your AI knows. Keep it updated.'];}catch(_){}
+ if(isTeam()){
+  document.querySelectorAll('button').forEach(function(b){
+   var oc=b.getAttribute('onclick')||'',tx=(b.textContent||'').trim();
+   if(/payNow|renewNow|requestPlan|planChange|changePlan/i.test(oc)||
+      /^(💳 )?Pay( now)?$|^Renew|^Request plan change$|^Change plan$/i.test(tx))
+    hideEl(b,true);});
+ }
+ if(!can('profile.edit'))
+  document.querySelectorAll('button[onclick*="saveProfile"]').forEach(function(b){
+   hideEl(b,true);});
+}
+B.paintIdentity=paintIdentity;
+function hideEl(el,hide){
+ if(!el)return;
+ if(hide){el.setAttribute('data-sw100-hide','1');el.style.display='none';}
+ else if(el.getAttribute('data-sw100-hide')==='1'){
+  el.removeAttribute('data-sw100-hide');el.style.display='';}}
+function applyPerms(){
+ if(IS_ADMIN||!B.ready)return;
+ B.stats.applies++;
+ document.querySelectorAll('#nav button[data-page]').forEach(function(b){
+  hideEl(b,!pageOk(b.dataset.page));});
+ document.querySelectorAll('#swBottomNav button[data-mpage]').forEach(function(b){
+  var p=b.dataset.mpage;if(p&&p!=='__more')hideEl(b,!pageOk(p));});
+ document.querySelectorAll('#swMoreSheet [data-more]').forEach(function(b){
+  var p=b.dataset.more;if(p&&p!=='__more'&&p!=='__logout')hideEl(b,!pageOk(p));});
+ document.querySelectorAll('[data-pos-tab]').forEach(function(b){
+  hideEl(b,!tabOk(b.dataset.posTab));});
+ document.querySelectorAll('[data-backend-tab]').forEach(function(b){
+  hideEl(b,!tabOk(b.dataset.backendTab));});
+ var search=document.getElementById('search');
+ if(search)hideEl(search.closest('.search')||search,
+  !(can('inbox.view')||can('customers.view')));
+ /* POS head Open-day shortcut needs day permission */
+ document.querySelectorAll('#sw44Head button').forEach(function(b){
+  if(/Open day/.test(b.textContent||''))hideEl(b,!can('pos.day_close'));});
+ paintIdentity();
+}
+B.apply=applyPerms;
+function clearSnapshots(keepSig){
+ try{Object.keys(localStorage).forEach(function(k){
+  if(k.indexOf('sw100_snap_')===0&&k!=='sw100_snap_'+keepSig)
+   localStorage.removeItem(k);});
+  localStorage.removeItem('sw_boot_cache_portal');
+  localStorage.removeItem('sw_boot_cache_admin');}catch(_){}}
+B.clearSnapshots=clearSnapshots;
+function captureSnapshot(){
+ if(!B.ready||!B.sig)return;
+ try{
+  var pageEl=document.getElementById('page');
+  var active=document.querySelector('#nav button.active');
+  var page=active?active.dataset.page:'';
+  if(!pageOk(page))return;
+  var html=pageEl?pageEl.innerHTML:'';
+  if(html.length>220000)return;
+  localStorage.setItem('sw100_snap_'+B.sig,JSON.stringify({
+   sig:B.sig,businessId:B.businessId,user:B.actor.key||B.actor.username,
+   page:page,pageHtml:html,ts:Date.now()}));
+  B.stats.snapshots++;
+ }catch(_){}}
+B.captureSnapshot=captureSnapshot;
+/* block legacy boot-cache writes that are not signature-keyed */
+try{
+ var _set=Storage.prototype.setItem;
+ Storage.prototype.setItem=function(k,v){
+  if(k==='sw_boot_cache_portal'||k==='sw_boot_cache_admin'){
+   var ok=false;
+   try{var c=JSON.parse(v||'null');ok=!!(c&&B.sig&&c.perm_sig===B.sig);}catch(_){}
+   if(!ok){B.stats.cacheBlocked++;return;}
+  }
+  return _set.apply(this,arguments);};
+}catch(_){}
+function gate(on){
+ document.body.classList.toggle('sw100-pending',!!on);
+ if(on&&!document.getElementById('sw100Splash')){
+  var d=document.createElement('div');d.id='sw100Splash';
+  d.setAttribute('role','status');d.setAttribute('aria-label','Loading ServeWisely');
+  d.innerHTML='<div class="lg">Serve<span>Wisely</span></div><div class="spin"></div>'+
+   '<div class="sub">Loading your workspace…</div>';
+  document.body.appendChild(d);}}
+B.gate=gate;
+function shellVisible(){
+ var s=document.getElementById('shell');
+ return !!(s&&!s.classList.contains('hidden'));}
+function loginVisible(){
+ var l=document.getElementById(IS_ADMIN?'loginWrap':'login');
+ return !!(l&&!l.classList.contains('hidden'));}
+function reveal(){
+ applyPerms();
+ gate(false);
+ var sp=document.getElementById('swSplash');if(sp)sp.remove();
+ document.body.classList.remove('sw-booting');}
+B.reveal=reveal;
+var rawFetch=window.fetch?window.fetch.bind(window):null;
+function setActor(me){
+ var oldSig=B.sig;
+ B.actor=(me&&me.actor)||null;
+ B.perms=(me&&(me.permissions||(me.actor&&me.actor.permissions)))||[];
+ B.features=(me&&me.entitlements&&me.entitlements.features)||{};
+ B.businessId=(me&&me.business&&me.business.id)||
+  (B.actor&&B.actor.business_id)||null;
+ B.sig=computeSig();
+ B.ready=!!B.actor;
+ window.__swMe=me;
+ if(oldSig&&B.sig&&oldSig!==B.sig)clearSnapshots(B.sig);
+ applyPerms();
+ return B.sig;}
+B.setActor=setActor;
+function bootstrap(force){
+ var t=token();
+ if(IS_ADMIN){B.ready=true;B.perms=null;gate(false);return Promise.resolve(null);}
+ if(!t){B.ready=false;B.actor=null;B.perms=null;B.sig='';
+  clearSnapshots('');gate(false);return Promise.resolve(null);}
+ if(B.bootPromise&&B.bootToken===t&&!force)return B.bootPromise;
+ B.bootToken=t;gate(true);
+ B.bootPromise=rawFetch('/portal/api/me',
+  {headers:{'Authorization':'Bearer '+t,'Accept':'application/json'}})
+  .then(function(r){return r.ok?r.json():null;})
+  .then(function(me){
+   if(token()!==t)return null;
+   if(!me){B.ready=false;gate(false);return null;}
+   setActor(me);
+   /* reveal only once enter() has shown the shell (filtered first) */
+   var tries=0;
+   var iv=setInterval(function(){
+    tries++;applyPerms();
+    if(shellVisible()||tries>60){clearInterval(iv);reveal();}
+    else if(loginVisible()&&tries>10){clearInterval(iv);gate(false);}
+   },100);
+   return me;})
+  .catch(function(){gate(false);return null;});
+ return B.bootPromise;}
+B.bootstrap=bootstrap;
+/* synthetic empty shapes for endpoints the actor cannot use, so
+   loadAll() never toasts a permission error or paints stats. */
+function synthetic(url){
+ if(IS_ADMIN||!B.ready)return null;
+ var path=String(url||'').split('?')[0];
+ var shapes=[
+  ['/portal/api/stats','stats.view',function(){return{
+    messages_today:0,messages_yesterday:0,ai_replies_today:0,manual_today:0,
+    alerts_today:0,alerts_yesterday:0,unresolved_alerts:0,avg_risk:0,
+    paused_guests:0,risk_distribution:{low:0,medium:0,high:0,critical:0},
+    by_business:[],stats_locked:true};}],
+  ['/portal/api/conversations','inbox.view',function(){return[];}],
+  ['/portal/api/alerts','alerts.view',function(){return[];}],
+  ['/portal/api/customers','customers.view',function(){return[];}],
+  ['/portal/api/team','team.view',function(){return{members:[],activity:[]};}],
+  ['/portal/api/billing','billing.view',function(){return{billing_locked:true};}],
+  ['/portal/api/profile','profile.view',function(){return{
+    id:B.businessId,name:'',type:'',location:''};}]];
+ for(var i=0;i<shapes.length;i++){
+  if(path===shapes[i][0]&&!can(shapes[i][1])){
+   B.stats.blocked++;
+   return new Response(JSON.stringify(shapes[i][2]()),
+    {status:200,headers:{'Content-Type':'application/json',
+     'X-ServeWisely-Permission':'filtered'}});}}
+ return null;}
+if(rawFetch){
+ window.fetch=function(input,opts){
+  var url=typeof input==='string'?input:(input&&input.url)||'';
+  var syn=synthetic(url);
+  if(syn)return Promise.resolve(syn);
+  return rawFetch(input,opts).then(function(res){
+   try{
+    if(/\/portal\/api\/login/.test(url)&&res.ok){
+     /* new user: gate immediately, bootstrap before shell paints */
+     B.ready=false;B.actor=null;B.perms=null;gate(true);
+     setTimeout(function(){bootstrap(true);},0);
+    }else if(/\/portal\/api\/me/.test(url)&&res.ok){
+     res.clone().json().then(function(me){
+      var old=B.sig;setActor(me);
+      if(old&&B.sig&&old!==B.sig&&window.__sw100Main)
+       window.__sw100Main.onPermChange();
+     }).catch(function(){});
+    }else if(/\/portal\/api\/logout/.test(url)){
+     B.ready=false;B.actor=null;B.perms=null;B.sig='';
+     clearSnapshots('');gate(false);
+    }
+   }catch(_){}
+   return res;});};}
+/* token watch: login/logout/user switch in this tab */
+var lastToken=token();
+setInterval(function(){
+ var t=token();
+ if(t!==lastToken){lastToken=t;
+  if(t)bootstrap(true);
+  else{B.ready=false;B.actor=null;B.perms=null;B.sig='';
+   clearSnapshots('');gate(false);}}
+ else if(t&&B.ready)applyPerms();
+},700);
+setInterval(captureSnapshot,6000);
+if(token())bootstrap();else gate(false);
+try{new MutationObserver(function(){if(B.ready)applyPerms();})
+ .observe(document.documentElement,{childList:true,subtree:true});}catch(_){}
+})();
+</script>
+"""
+
+V100_OVERLAY = r"""<script>
+/* ===== ServeWisely v100: permission-first route/tab guards ===== */
+(function(){
+"use strict";
+if(document.querySelector('nav button[data-view]'))return; /* portal */
+var B=window.__sw100;if(!B)return;
+var stats={reroutes:0,tabReroutes:0,permChanges:0};
+function toast100(m){try{if(window.toast)toast(m);}catch(_){}}
+function currentPage(){
+ var b=document.querySelector('#nav button.active');
+ return b?b.dataset.page:'';}
+function goFirst(reasonPage){
+ var target=B.firstPage();
+ stats.reroutes++;B.stats.redirects++;
+ if(reasonPage&&B.redirectedFor!==reasonPage+':'+B.sig){
+  B.redirectedFor=reasonPage+':'+B.sig;
+  toast100('That section is not in your permissions. Opening '+
+   (target==='pos'?'POS Reception':target)+' for you.');}
+ try{localStorage.setItem('sw_portal_page',target);}catch(_){}
+ if(window.__sw100Show)window.__sw100Show(target);
+ else if(window.show)window.show(target);
+ if(target==='pos')setTimeout(guardPosTab,150);}
+function guardCurrent(){
+ if(!B.ready)return;
+ B.apply();
+ var p=currentPage();
+ if(p&&!B.pageOk(p)){goFirst(p);return;}
+ guardPosTab();}
+function guardPosTab(){
+ if(!B.ready)return;
+ B.apply();
+ var active=document.querySelector('[data-pos-tab].active');
+ var tab=active?active.dataset.posTab:'';
+ var hash=(location.hash||'').replace(/^#\/?/,'');
+ var hashTab=hash.split('/')[1]||'';
+ if(hashTab&&!B.tabOk(hashTab))tab=hashTab;
+ if(tab&&!B.tabOk(tab)){
+  stats.tabReroutes++;
+  var target=B.firstTab();
+  toast100('That POS section is not in your permissions.');
+  try{if(window.__sw44&&__sw44.tab)__sw44.tab(target);}catch(_){}
+  setTimeout(function(){B.apply();},120);}}
+/* wrap final show() (all legacy wrappers already applied) */
+try{
+ if(window.show&&!window.__sw100Show){
+  window.__sw100Show=window.show;
+  window.show=function(p){
+   if(B.ready&&p&&!B.pageOk(p)){goFirst(p);return;}
+   var r=window.__sw100Show(p);
+   setTimeout(guardCurrent,60);
+   return r;};}
+}catch(_){}
+/* click capture: nav / bottom nav / more sheet / POS + backend tabs */
+document.addEventListener('click',function(e){
+ if(!B.ready||!e.target.closest)return;
+ var nav=e.target.closest('#nav button[data-page],#swBottomNav button[data-mpage],#swMoreSheet [data-more]');
+ if(nav){
+  var p=nav.dataset.page||nav.dataset.mpage||nav.dataset.more;
+  if(p&&p!=='__more'&&p!=='__logout'&&!B.pageOk(p)){
+   e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
+   goFirst(p);return;}}
+ var tab=e.target.closest('[data-pos-tab],[data-backend-tab]');
+ if(tab){
+  var t=tab.dataset.posTab||tab.dataset.backendTab;
+  if(t&&!B.tabOk(t)){
+   e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
+   guardPosTab();}}
+},true);
+window.addEventListener('hashchange',function(){setTimeout(guardCurrent,80);});
+function onPermChange(){
+ stats.permChanges++;
+ B.clearSnapshots(B.sig);
+ B.redirectedFor='';
+ guardCurrent();
+ toast100('Your permissions were updated.');}
+window.__sw100Main={version:'100.0',stats:stats,guard:guardCurrent,
+ guardPosTab:guardPosTab,onPermChange:onPermChange};
+/* permission-change poll (owner may edit cashier while logged in) */
+setInterval(function(){
+ if(!B.ready||document.hidden)return;
+ var t='';try{t=localStorage.getItem('sw_portal_token')||'';}catch(_){}
+ if(!t)return;
+ fetch('/portal/api/me',{headers:{'Authorization':'Bearer '+t}})
+  .catch(function(){});
+},20000);
+var queued=false;
+function queue(){if(queued)return;queued=true;
+ requestAnimationFrame(function(){queued=false;
+  try{guardCurrent();}catch(_){}});}
+try{new MutationObserver(queue).observe(document.documentElement,
+ {childList:true,subtree:true});}catch(_){}
+queue();setInterval(queue,2500);
+})();
+</script>
+"""
+
+ADMIN_HTML = ADMIN_HTML.replace(
+    '<body class="sw-booting">',
+    '<body class="sw-booting">' + V100_EARLY, 1)
+PORTAL_HTML = PORTAL_HTML.replace(
+    '<body class="sw-booting">',
+    '<body class="sw-booting">' + V100_EARLY, 1)
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V100_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V100_OVERLAY + "</body>"
+APP_VERSION = "100.0"
+
+
+# ------------------------------------------------------------ v101 sticky tabs
+# Screenshots: scrolling Day Open/Close, below sections slid OVER the
+# sticky Day tabs (and POS tabs). Causes: Day tabs sticky top:8px with
+# translucent/theme surface, POS main tabs also sticky top:0 — the two
+# bars overlapped and content painted between/above them. v101: solid
+# backgrounds, POS bar z60 at top:0, Day tabs stuck BELOW the POS bar
+# (measured height var), content stacking pinned below both.
+V101_OVERLAY = r"""<style>
+/* ===== v101: sticky tab bars solid, content never overlays ===== */
+.sw44-main-tabs{position:sticky!important;top:0!important;z-index:60!important;
+ background:var(--bg,#0b1220)!important;opacity:1!important;
+ isolation:isolate;box-shadow:0 6px 18px rgba(0,0,0,.18)}
+.sw49-tabs{position:sticky;top:0;z-index:60;
+ background:var(--bg,#0b1220);opacity:1;isolation:isolate}
+.sw92-tabs{position:sticky!important;
+ top:calc(var(--sw101-posbar-h,64px) + 6px)!important;z-index:55!important;
+ background:var(--surface,#101b30)!important;opacity:1!important;
+ isolation:isolate;box-shadow:0 10px 26px rgba(0,0,0,.28)}
+html[data-theme="light"] .sw92-tabs{background:#ffffff!important}
+html[data-theme="light"] .sw44-main-tabs,
+html[data-theme="light"] .sw49-tabs{background:#f4f7fb!important}
+#sw88Day .sw92-panel,#sw88Day .sw88-step,#sw88Day .sw89-hero,
+#sw88Day .sw89-kpis,#sw44Body .sw44-tabpane{position:relative;z-index:0}
+.sw101-filters{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px}
+.sw101-filters .btn{min-height:38px}
+.sw101-filter-on{background:var(--brand,#14d3a2)!important;
+ color:var(--on-brand,#04241a)!important;border-color:transparent!important}
+@media(max-width:700px){
+ .sw92-tabs{top:calc(var(--sw101-posbar-h,58px) + 4px)!important}}
+</style>
+<script>
+/* ===== ServeWisely v101: measure POS tab bar, Day tabs stick below it ===== */
+(function(){
+"use strict";
+function measure(){
+  try{
+    var bar=document.querySelector('.sw44-main-tabs');
+    if(!bar||!bar.offsetParent&&bar.getBoundingClientRect().height===0)return;
+    var h=Math.round(bar.getBoundingClientRect().height);
+    if(h>0)document.documentElement.style.setProperty(
+      '--sw101-posbar-h',h+'px');
+  }catch(_){}
+}
+window.__sw101={version:'101.0',measure:measure};
+measure();
+window.addEventListener('resize',measure);
+var q=false;
+function queue(){if(q)return;q=true;
+  requestAnimationFrame(function(){q=false;measure();});}
+try{new MutationObserver(queue).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+setInterval(queue,2500);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V101_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V101_OVERLAY + "</body>"
+APP_VERSION = "101.0"
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -44397,7 +45008,7 @@ APP_VERSION = "99.0"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "99.0"
+APP_VERSION = "101.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
