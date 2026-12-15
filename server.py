@@ -4892,7 +4892,7 @@ function renderConversations(){
   const _html=list.length?list.map(c=>`
     <div class="guest ${current&&current.bid===c.business_id&&current.guest===c.guest_number?'sel':''}" tabindex="0" data-bid="${c.business_id}" data-guest="${c.guest_number}"
       onclick="openThread(${c.business_id},'${c.guest_number}')" onkeydown="if(event.key==='Enter')openThread(${c.business_id},'${c.guest_number}')">
-      <div class="avatar">${esc((c.business_name||'?')[0].toUpperCase())}${c.needs_attention?'<span class="unread"></span>':''}</div>
+      <div class="avatar">${esc(String(c.guest_number||'').slice(-2))}${c.needs_attention?'<span class="unread"></span>':''}</div>
       <div class="meta"><div class="name">${c.vip?'⭐ ':''}${c.guest_name?esc(c.guest_name)+' · ':''}+${esc(c.guest_number)} ${riskBadge(c.latest_risk)} ${c.unread?`<span class="badge red">${c.unread} new</span>`:''} ${c.paused?'<span class="badge off">AI paused</span>':''}</div>
       <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':esc(c.business_name||'')+' · '+(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(String(c.last_text||'').replace(/^\[Template sent: (.+)\]$/,'Template: $1'))}</div></div>
       <span class="when" data-time="${c.last_at}">${fmtTime(c.last_at)}</span></div>`).join('')
@@ -51583,6 +51583,512 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V134_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V134_OVERLAY + "</body>"
 APP_VERSION = "134.0"
 
+# ------------------------------------------------------------ v135 portal topbar
+V135_OVERLAY = r"""<style>
+/* ===== v135 portal admin-style topbar: title | search | filter | refresh | bell ===== */
+main .topbar.sw135-topbar{display:flex!important;align-items:center;gap:12px;
+  flex-wrap:nowrap;margin-bottom:20px;min-width:0}
+main .topbar.sw135-topbar .sw135-title{flex:1 1 auto;min-width:0}
+main .topbar.sw135-topbar .sw135-title h1{margin:0;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+main .topbar.sw135-topbar .sw135-title .sub{width:auto!important;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+main .topbar.sw135-topbar .search{flex:0 1 360px;min-width:170px;
+  max-width:360px;margin-left:auto}
+main .topbar.sw135-topbar .search input{width:100%;min-height:46px}
+#sw135Filter{flex:none;width:auto;max-width:196px;min-height:46px;
+  padding:10px 34px 10px 12px;border-radius:12px;font-weight:700;
+  background:var(--panel2,#16223c);color:var(--text,#e8eefc);
+  border:1px solid var(--line,#22304d);cursor:pointer}
+#sw135Refresh{flex:none;min-height:46px;white-space:nowrap;cursor:pointer}
+#sw135Refresh .sw135-spin{display:inline-block}
+#sw135Refresh.busy{opacity:.65;pointer-events:none}
+#sw135Refresh.busy .sw135-spin{animation:sw135Spin .8s linear infinite}
+@keyframes sw135Spin{to{transform:rotate(360deg)}}
+main .topbar.sw135-topbar .sw-notif-wrap{order:initial!important;
+  margin-left:0!important;flex:none}
+main .topbar.sw135-topbar #bizFilter{flex:none;max-width:210px;min-height:46px}
+@media(max-width:1180px){
+  main .topbar.sw135-topbar{flex-wrap:wrap}
+  main .topbar.sw135-topbar .sw135-title{flex:1 1 240px}
+  main .topbar.sw135-topbar .search{flex:1 1 220px;max-width:none}
+}
+@media(max-width:900px){
+  main .topbar.sw135-topbar .sw135-title{order:1;flex:1 1 auto}
+  main .topbar.sw135-topbar .sw-notif-wrap{order:2}
+  main .topbar.sw135-topbar .search{order:3;flex:1 1 180px;margin-left:0}
+  #sw135Filter{order:4}
+  #sw135Refresh{order:5}
+  main .topbar.sw135-topbar #bizFilter{order:4}
+}
+@media(max-width:820px){
+  main .topbar.sw135-topbar{gap:9px;margin-bottom:14px}
+  main .topbar.sw135-topbar .sw135-title{flex:1 1 100%}
+  main .topbar.sw135-topbar .sw135-title h1{white-space:normal}
+  main .topbar.sw135-topbar .sw135-title .sub{white-space:normal}
+  /* v32 mobile: search hidden until mobile search toggle opens it */
+  main .topbar.sw135-topbar .search{order:3;flex:1 1 100%;max-width:none}
+  #sw135Filter{order:4;flex:1 1 auto;max-width:none}
+  #sw135Refresh{order:5}
+  main .topbar.sw135-topbar #bizFilter{order:4;flex:1 1 auto;max-width:none}
+}
+@media(prefers-reduced-motion:reduce){
+  #sw135Refresh.busy .sw135-spin{animation:none}
+}
+/* ===== v135 admin Conversations = portal Inbox module ===== */
+#view-conversations .sw135-guests-head{display:flex;align-items:center;
+  gap:8px;padding:6px 6px 10px}
+#view-conversations .sw135-guests-head .btn{margin-left:auto}
+#threadWrap.sw135-thread{display:flex;flex-direction:column;flex:1;
+  min-height:0;padding:14px 16px 10px;gap:8px}
+#threadWrap.sw135-thread.hidden{display:none}
+#threadWrap.sw135-thread #thread{flex:1;min-height:0;overflow-y:auto}
+.sw135-th-head{display:flex;align-items:flex-start;gap:11px;min-width:0}
+.sw135-th-head .avatar{flex:none}
+.sw135-th-meta{flex:1;min-width:0}
+.sw135-th-meta b{font-size:17px;overflow-wrap:anywhere}
+#threadWrap.sw135-thread .quick{display:flex;gap:8px;flex-wrap:wrap;
+  overflow-x:auto;scrollbar-width:thin}
+#threadWrap.sw135-thread .sw135-composer{display:flex;
+  align-items:flex-end;gap:8px}
+#threadWrap.sw135-thread .sw135-composer textarea{flex:1;min-width:0}
+.sw135-hint{color:var(--muted);font-size:12.5px;margin:0}
+/* ===== v135 sidebar avatar/logo fills its box exactly =====
+   Expanded: 54px tile, logo/initials 100%x100%, no margin strip.
+   Collapsed rail: bizhead box = tile box (48px), zero padding/
+   background/border, so no grey strip can show beside GC/logo. */
+aside .bizhead .crm-biz-logo{width:54px;height:54px;margin:0 0 9px!important;
+  padding:0!important;background:transparent!important;overflow:hidden;
+  border-radius:14px;flex:none}
+aside .bizhead .crm-biz-logo>*{width:100%!important;height:100%!important;
+  margin:0!important;padding:0!important;border:0!important;
+  border-radius:14px;box-sizing:border-box}
+aside .bizhead .crm-biz-logo>img{display:block;object-fit:cover;
+  object-position:center}
+aside .bizhead .crm-biz-logo>span{display:flex!important;
+  align-items:center;justify-content:center}
+@media(min-width:821px){
+ body.sw102-side-hidden aside .bizhead{width:48px!important;
+  height:48px!important;min-width:48px;min-height:48px;
+  padding:0!important;margin:6px auto!important;border:0!important;
+  background:transparent!important;box-shadow:none!important;
+  overflow:hidden;border-radius:14px;flex:none}
+ body.sw102-side-hidden aside .bizhead .crm-biz-logo{
+  width:100%!important;height:100%!important;margin:0!important;
+  border-radius:14px}
+ body.sw102-side-hidden aside .bizhead .crm-biz-logo>*{
+  width:100%!important;height:100%!important;margin:0!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v135: portal topbar like admin =====
+   One aligned row on every portal page: page title/subtitle left,
+   then search, relevant filter dropdown, Refresh, notification bell.
+   Filter/refresh/search act on the current page (global chat filter
+   on generic pages). No page clear on refresh = no blink. */
+(function(){
+"use strict";
+if(window.__sw135)return;
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var stats={ensures:0,reorders:0,filterSyncs:0,refreshes:0,searchRoutes:0};
+function $(id){return document.getElementById(id);}
+
+function currentPage(){
+  var b=document.querySelector('#nav button.active[data-page]');
+  if(b&&b.dataset.page)return b.dataset.page;
+  if(window.__sw59Page)return window.__sw59Page;
+  var h=(location.hash||'').replace(/^#\/?/,'').split('/')[0].toLowerCase();
+  if(h)return h;
+  try{if(typeof page!=='undefined'&&page)return page;}catch(_){}
+  return 'overview';
+}
+
+/* Relevant filter options per page. Values are namespaced so one
+   select can drive chat quick-filters, Radar tabs, CRM filter,
+   POS tabs and POS Backend tabs. */
+function filterOptions(p){
+  if(p==='alerts')return{label:'Filter alerts',options:[
+    ['alert:open','◎ Open alerts'],['alert:solved','✓ Solved alerts']]};
+  if(p==='customers')return{label:'Filter customers',options:[
+    ['crm:','All customers'],['crm:vip','⭐ VIP only'],
+    ['crm:opted','Opted in'],['crm:recent','New this week'],
+    ['crm:high','High risk (60+)']]};
+  if(p==='pos')return{label:'POS section',options:[
+    ['pos:overview','◇ Overview'],['pos:tables','▦ T / D / T'],
+    ['pos:orders','🧾 Orders / Billing'],['pos:menu','🍽 Menu'],
+    ['pos:day','☀ Day Open/Close'],['pos:reports','📊 Reports'],
+    ['pos:kds','👨‍🍳 KDS Kitchen']]};
+  if(p==='posbackend')return{label:'POS Backend section',options:[
+    ['backend:reportcenter','📈 Report Center'],
+    ['backend:advanced','⚙ Advanced POS']]};
+  return{label:'Filter chats',options:[
+    ['chat:all','All chats'],['chat:needs','↩ Needs reply'],
+    ['chat:high','🔴 High risk >60%'],['chat:paused','⏸ AI paused']]};
+}
+function filterValue(p){
+  if(p==='alerts'){
+    var t='open';
+    try{t=sessionStorage.getItem('sw128_radar_tab')||'open';}catch(_){}
+    return 'alert:'+(t==='solved'?'solved':'open');
+  }
+  if(p==='customers'){
+    var c=$('crmFilter');return 'crm:'+(c?c.value:'');
+  }
+  if(p==='pos'){
+    var cur=(window.__sw44&&__sw44.current&&__sw44.current())||
+      (window.__swPos&&__swPos._getTab&&__swPos._getTab())||'overview';
+    return 'pos:'+cur;
+  }
+  if(p==='posbackend')
+    return 'backend:'+(window.__sw54BackendTab==='advanced'
+      ?'advanced':'reportcenter');
+  var q=(window.__swFilters&&__swFilters.state&&
+    __swFilters.state.quick)||'all';
+  return 'chat:'+q;
+}
+function applyFilter(value){
+  var i=String(value||'').indexOf(':');
+  if(i<0)return false;
+  var kind=value.slice(0,i),v=value.slice(i+1),p=currentPage();
+  stats.filterSyncs++;
+  if(kind==='chat'){
+    if(window.__swFilters&&__swFilters.setState)
+      __swFilters.setState({quick:v});
+    /* global filter: from generic pages jump to the filtered inbox */
+    if(p!=='inbox'&&v!=='all'&&typeof show==='function')show('inbox');
+    return true;
+  }
+  if(kind==='alert'){
+    if(window.__sw128&&__sw128.setTab)__sw128.setTab(v);
+    return true;
+  }
+  if(kind==='crm'){
+    var c=$('crmFilter');
+    if(c){c.value=v;c.dispatchEvent(new Event('change',{bubbles:true}));}
+    return true;
+  }
+  if(kind==='pos'){
+    if(window.__sw44&&__sw44.tab)__sw44.tab(v);
+    else if(window.__swPos&&__swPos.tab)__swPos.tab(v);
+    return true;
+  }
+  if(kind==='backend'){
+    if(window.__sw49&&__sw49.backend)__sw49.backend(v);
+    return true;
+  }
+  return false;
+}
+
+/* Refresh current page data in place. Never clears #page, so the
+   existing signature guards keep unchanged content blink-free. */
+var refreshing=false;
+async function refreshPage(){
+  if(refreshing)return false;
+  refreshing=true;stats.refreshes++;
+  var btn=$('sw135Refresh');
+  if(btn){btn.classList.add('busy');btn.setAttribute('aria-busy','true');}
+  try{
+    var p=currentPage();
+    if(IS_ADMIN){
+      if(typeof loadAll==='function')await loadAll(true);
+    }else if(p==='team'){
+      if(window.__swTeam&&__swTeam.loadTeam)await __swTeam.loadTeam(true);
+    }else if(p==='billing'){
+      if(typeof loadPortalBilling==='function')await loadPortalBilling(true);
+      else if(typeof loadAll==='function')await loadAll();
+    }else if(p==='pos'){
+      if(window.__swPos&&__swPos.load)await __swPos.load(true);
+    }else if(p==='posbackend'){
+      if(window.__sw49&&__sw49.backend)
+        await __sw49.backend(window.__sw54BackendTab||'reportcenter');
+    }else{
+      if(typeof loadAll==='function')await loadAll();
+      if(p==='profile'||p==='password'){
+        if(typeof renderPage==='function')renderPage();
+      }
+    }
+    syncFilter(true);
+    return true;
+  }catch(e){
+    if(typeof toast==='function')toast(e.message||'Refresh failed',true);
+    return false;
+  }finally{
+    refreshing=false;
+    if(btn){btn.classList.remove('busy');
+      btn.removeAttribute('aria-busy');}
+  }
+}
+
+function syncFilter(force){
+  var sel=$('sw135Filter');if(!sel||IS_ADMIN)return;
+  var p=currentPage(),sig=p;
+  if(!force&&sel.dataset.sw135Page===sig&&
+     document.activeElement!==sel){
+    var want=filterValue(p);
+    if(sel.value!==want&&
+       Array.prototype.some.call(sel.options,function(o){
+         return o.value===want;}))sel.value=want;
+    return;
+  }
+  if(document.activeElement===sel&&!force)return;
+  var spec=filterOptions(p);
+  sel.setAttribute('aria-label',spec.label);
+  sel.title=spec.label;
+  sel.innerHTML=spec.options.map(function(o){
+    return '<option value="'+o[0]+'">'+o[1]+'</option>';}).join('');
+  sel.value=filterValue(p);
+  sel.dataset.sw135Page=sig;
+}
+
+/* ===== Admin Conversations: same full Inbox module as portal =====
+   Shared overlays already own filters/search-in-chat/attachments/
+   voice/emoji/assignment/details/realtime/auto-pause for both
+   panels (they key off #manualText in admin). What differed was
+   the static admin markup: old thread header, label+textarea+Send
+   reply composer, quick chips by key, New chat row above the list
+   and no Guests header. Rebuild that markup ONCE to the portal
+   design (search bar in first paint, portal quick texts, composer
+   row) keeping every id the shared overlays expect, then only
+   sync header text on open — no rebuild, no blink/ghost. */
+function esc135(s){return String(s==null?'':s).replace(/[&<>\"]/g,
+  function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function adminQuick(t){
+  var box=$('manualText');if(!box)return;
+  box.value=t;try{box.focus({preventScroll:true});}catch(_){box.focus();}
+}
+function syncAdminHeader(){
+  if(!IS_ADMIN)return;
+  var c=null;try{c=(typeof current!=='undefined')?current:null;}catch(_){}
+  if(!c||!c.guest)return;
+  var row=null;
+  try{row=(typeof convs!=='undefined'?convs:[]).find(function(x){
+    return x.business_id===c.bid&&x.guest_number===c.guest;})||{};}
+  catch(_){row={};}
+  var av=$('sw135ThAvatar');
+  if(av){var ini=String(c.guest).slice(-2);
+    if(av.textContent!==ini)av.textContent=ini;}
+  var t=$('threadTitle');
+  if(t){var name=(row.guest_name?row.guest_name+' · ':'')+'+'+c.guest;
+    if(t.textContent!==name)t.textContent=name;}
+  var rb=$('thRisk');
+  if(rb&&typeof riskBadge==='function'){
+    var rh=riskBadge(row.latest_risk);
+    if(rb.innerHTML!==rh)rb.innerHTML=rh;}
+  var info=$('guestInfo');
+  if(info){
+    var txt=(row.business_name||'')+' · '+(row.msg_count||0)+
+      ' messages'+(row.latest_issue?' · Latest issue: '+
+      row.latest_issue:'');
+    if(info.textContent!==txt)info.textContent=txt;}
+  if(window.__swSyncPause)try{__swSyncPause();}catch(_){}
+  var gc=$('guestCount');
+  if(gc){try{var n=String((typeof convs!=='undefined'?convs:[]).length);
+    if(gc.textContent!==n)gc.textContent=n;}catch(_){}}
+}
+function ensureAdminInbox(){
+  if(!IS_ADMIN)return false;
+  var sec=$('view-conversations');if(!sec)return false;
+  stats.adminInbox=(stats.adminInbox||0)+1;
+  var layout=sec.querySelector('.chat-layout,.chatwrap');
+  if(layout&&!layout.classList.contains('chatwrap'))
+    layout.classList.add('chatwrap');
+  /* Guests header + New chat inside list card, like portal */
+  var list=$('convList');
+  if(list&&!$('sw135GuestsHead')){
+    var head=document.createElement('div');
+    head.id='sw135GuestsHead';head.className='sw135-guests-head';
+    head.innerHTML='<b>Guests</b>'+
+      '<span class="badge grey" id="guestCount">0</span>'+
+      '<button type="button" class="btn sm" '+
+      'onclick="crmNewChat()">＋ New chat</button>';
+    list.parentElement.insertBefore(head,list);
+    /* retire the old row above the boards (duplicate New chat) */
+    Array.prototype.slice.call(sec.children).forEach(function(el){
+      if(el!==layout&&/New chat/.test(el.textContent||'')&&
+         !el.querySelector('#convList'))el.remove();});
+  }
+  /* Portal-design thread, rebuilt once; ids preserved for the
+     shared realtime/attachment/voice/emoji/assignment overlays */
+  var wrap=$('threadWrap');
+  if(wrap&&!wrap.dataset.sw135){
+    var oldBox=$('manualText');
+    var draft=oldBox?oldBox.value:'';
+    wrap.dataset.sw135='1';
+    wrap.classList.add('sw135-thread');
+    wrap.innerHTML=
+    '<div class="sw135-th-head">'+
+      '<div class="avatar" id="sw135ThAvatar">💬</div>'+
+      '<div class="sw135-th-meta"><b id="threadTitle"></b> '+
+      '<span id="thRisk"></span> <span id="thPaused"></span>'+
+      '<div id="guestInfo" style="color:var(--muted);font-size:13px"></div></div>'+
+      '<span class="row"><button type="button" class="btn ghost sm" '+
+      'onclick="rtToggleDetails()" title="Guest details">ℹ Details</button>'+
+      '<button type="button" class="btn danger sm" id="pauseBtn" '+
+      'onclick="togglePause()">Pause AI &amp; take over</button></span></div>'+
+    '<div class="thread" id="thread"></div>'+
+    '<div class="v13-bar" id="v13ComposerBar">'+
+      '<input id="v13ThreadSearch" placeholder="🔎 Search in this chat…" '+
+      'style="flex:1;min-width:140px;padding:7px 10px;border-radius:10px">'+
+      '<span id="v13Count" style="color:var(--muted,#93a4c4);font-size:12px"></span>'+
+      '<span id="v13Window" style="font-size:12px"></span>'+
+      '<button type="button" class="btn ghost sm" id="v13Pin" title="Pin chat">📌 Pin</button>'+
+      '<button type="button" class="btn ghost sm" id="v13Archive" title="Archive chat">🗄️ Archive</button></div>'+
+    '<div class="quick">'+
+      '<button type="button" onclick="__sw135.quick(this.dataset.t)" data-t="We are very sorry for the inconvenience. Our manager will make this right for you today.">🙏 Apology</button>'+
+      '<button type="button" onclick="__sw135.quick(this.dataset.t)" data-t="Your booking is confirmed. We look forward to welcoming you!">✅ Booking confirmed</button>'+
+      '<button type="button" onclick="__sw135.quick(this.dataset.t)" data-t="Thank you for visiting us. We hope to see you again soon!">💚 Thank you</button>'+
+      '<button type="button" onclick="__sw135.quick(this.dataset.t)" data-t="Our manager will call you shortly to resolve this.">📞 Manager will call</button></div>'+
+    '<div class="row sw135-composer">'+
+      '<textarea id="manualText" rows="2" '+
+      'placeholder="Reply as the business on WhatsApp…" '+
+      'onkeydown="if(event.key===\'Enter\'&&!event.shiftKey){event.preventDefault();manualReply();}"></textarea>'+
+      '<button type="button" class="btn" onclick="manualReply()">Send</button></div>'+
+    '<p class="sw135-hint">Enter to send · Shift+Enter for new line. '+
+    'Manual replies send from the business WhatsApp number. '+
+    'Radar keeps monitoring even when AI is paused.</p>';
+    var nb=$('manualText');
+    if(nb&&draft)nb.value=draft;
+    stats.adminRebuilds=(stats.adminRebuilds||0)+1;
+  }
+  /* header truth after open/pause without rebuilding the thread */
+  if(!window.__sw135AdminWrapped){
+    window.__sw135AdminWrapped=true;
+    if(typeof openThread==='function'){
+      var _open=openThread;
+      window.openThread=function(bid,guest){
+        var r=_open(bid,guest);
+        syncAdminHeader();
+        if(r&&r.then)r.then(syncAdminHeader);
+        return r;};
+    }
+    if(typeof renderConversations==='function'){
+      var _rc=renderConversations;
+      window.renderConversations=function(){
+        var r=_rc();syncAdminHeader();return r;};
+    }
+  }
+  syncAdminHeader();
+  return true;
+}
+
+function ensure(){
+  var top=document.querySelector('main .topbar');
+  if(!top)return;
+  stats.ensures++;
+  if(!top.classList.contains('sw135-topbar'))
+    top.classList.add('sw135-topbar');
+  if(IS_ADMIN){ensureAdminInbox();return;} /* admin topbar is the
+    reference; Conversations gets the portal Inbox module */
+  var title=top.querySelector('.sw135-title');
+  var h1=$('pageTitle'),sub=$('pageSub');
+  if(!title&&h1){
+    title=document.createElement('div');
+    title.className='sw135-title';
+    top.insertBefore(title,h1);
+    title.appendChild(h1);
+    if(sub)title.appendChild(sub);
+  }else if(title&&sub&&sub.parentElement!==title){
+    title.appendChild(sub);
+  }
+  var search=top.querySelector('.search');
+  var sel=$('sw135Filter');
+  if(!sel){
+    sel=document.createElement('select');
+    sel.id='sw135Filter';
+    sel.addEventListener('change',function(){
+      applyFilter(sel.value);});
+  }
+  var btn=$('sw135Refresh');
+  if(!btn){
+    btn=document.createElement('button');
+    btn.type='button';btn.id='sw135Refresh';
+    btn.className='btn ghost';
+    btn.innerHTML='<span class="sw135-spin" aria-hidden="true">↻</span> Refresh';
+    btn.title='Refresh this page';
+    btn.addEventListener('click',function(){refreshPage();});
+  }
+  var bell=top.querySelector('.sw-notif-wrap');
+  var want=[title,search,sel,btn,bell].filter(Boolean);
+  var kids=Array.prototype.slice.call(top.children);
+  var ordered=want.every(function(el,i){return kids[i]===el;})&&
+    kids.length===want.length;
+  if(!ordered){
+    want.forEach(function(el){top.appendChild(el);});
+    stats.reorders++;
+  }
+  syncFilter(false);
+}
+
+/* Search routing: keep the admin-style global search honest per page
+   instead of renderPage() resetting POS/Billing/Team to Overview. */
+function routeSearch(e){
+  if(IS_ADMIN||!e.target||e.target.id!=='search')return;
+  var p=currentPage(),q=e.target.value;
+  if(p==='inbox'||p==='overview'||p==='alerts')return; /* existing live filter */
+  e.stopPropagation();
+  stats.searchRoutes++;
+  try{searchQ=q.toLowerCase();}catch(_){}
+  if(p==='customers'){
+    var c=$('crmSearch');
+    if(c&&c.value!==q){c.value=q;
+      c.dispatchEvent(new Event('input',{bubbles:true}));}
+  }else if(p==='pos'){
+    var inputs=document.querySelectorAll('#page input');
+    for(var i=0;i<inputs.length;i++){
+      if(/search menu/i.test(inputs[i].placeholder||'')){
+        if(inputs[i].value!==q){inputs[i].value=q;
+          inputs[i].dispatchEvent(new Event('input',{bubbles:true}));}
+        return;
+      }
+    }
+  }
+}
+document.addEventListener('input',routeSearch,true);
+document.addEventListener('keydown',function(e){
+  if(IS_ADMIN||!e.target||e.target.id!=='search'||e.key!=='Enter')return;
+  var p=currentPage();
+  if(p==='overview'||p==='billing'||p==='team'||
+     p==='profile'||p==='password'){
+    e.preventDefault();
+    try{searchQ=e.target.value.toLowerCase();}catch(_){}
+    if(typeof show==='function')show('inbox');
+  }else if(p==='pos'){
+    var has=false;
+    document.querySelectorAll('#page input').forEach(function(inp){
+      if(/search menu/i.test(inp.placeholder||''))has=true;});
+    if(!has&&window.__sw44&&__sw44.tab)__sw44.tab('orders');
+  }
+},true);
+
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){
+    queued=false;
+    try{ensure();}catch(_){}
+  });
+}
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+document.addEventListener('click',function(e){
+  if(e.target.closest&&e.target.closest(
+    '#nav button,[data-more],#swBottomNav button'))queue();
+},true);
+window.addEventListener('hashchange',queue);
+ensure();queue();
+window.__sw135={version:'135.0',stats:stats,ensure:ensure,
+  currentPage:currentPage,filterOptions:filterOptions,
+  filterValue:filterValue,applyFilter:applyFilter,
+  refreshPage:refreshPage,syncFilter:syncFilter,
+  quick:adminQuick,ensureAdminInbox:ensureAdminInbox,
+  syncAdminHeader:syncAdminHeader};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V135_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V135_OVERLAY + "</body>"
+APP_VERSION = "135.0"
+
 
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
@@ -55035,9 +55541,9 @@ def init_db():
     except Exception as exc:
         print("v134 index warm-up skipped:", repr(exc), flush=True)
 
-APP_VERSION = "134.0"
+APP_VERSION = "135.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Team instant + rail + chat blink) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Portal admin-style topbar) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
