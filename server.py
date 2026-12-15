@@ -15023,14 +15023,14 @@ async function post(path,data){return api(path,{method:'POST',body:JSON.stringif
 function invoiceHtml(inv){
   return '<div class="sw-invoice"><div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap">'+
   '<div><h2>ServeWisely</h2><div>AI automation for restaurants & hotels<br>'+E(inv.seller.email)+'<br>WhatsApp +'+E(inv.seller.whatsapp)+'</div></div>'+
-  '<div style="text-align:right"><h2>Invoice</h2><b>'+E(inv.invoice_number)+'</b><br>Paid: '+E(inv.paid_date)+'</div></div>'+
+  '<div style="text-align:right"><h2>Invoice</h2><b>'+E(inv.invoice_number)+'</b><br>Issued: '+E(inv.issued_date||inv.paid_date||'—')+(inv.due_date?'<br>Due: '+E(inv.due_date):'')+'<br>Status: <b>'+E(inv.status_label||inv.status||'')+'</b></div></div>'+
   '<p><b>Billed to:</b> '+E(inv.business_name||'')+(inv.business_location?'<br>'+E(inv.business_location):'')+'</p>'+
   '<table><tr><th>Description</th><th>Period</th><th style="text-align:right">Amount</th></tr>'+
-  '<tr><td>'+E(inv.plan_name||'ServeWisely subscription')+'</td><td>'+E(inv.period_start||'—')+' → '+E(inv.period_end||'—')+
-  '</td><td style="text-align:right"><b>'+E(inv.amount_fmt)+'</b></td></tr></table>'+
-  '<p>Payment method: '+E(String(inv.method||'').replace(/_/g,' '))+
-  (inv.reference?'<br>Reference: '+E(inv.reference):'')+
-  '<br>Status: <b>Paid</b>'+(inv.notes?'<br>Notes: '+E(inv.notes):'')+'</p>'+
+  '<tr><td>'+E(inv.purpose_label||inv.plan_name||'ServeWisely subscription')+'</td><td>'+E(inv.period_start||'—')+' → '+E(inv.period_end||'—')+
+  '</td><td style="text-align:right"><b>'+E(inv.invoice_total_fmt||inv.amount_fmt)+'</b></td></tr></table>'+
+  '<p style="text-align:right">Invoice total: <b>'+E(inv.invoice_total_fmt||inv.amount_fmt)+'</b><br>Paid: <b>'+E(inv.paid_amount_fmt||'AED 0.00')+'</b><br>Balance due: <b>'+E(inv.balance_fmt||'AED 0.00')+'</b>'+(inv.credit_fils?'<br>Credit: <b>'+E(inv.credit_fmt)+'</b>':'')+'</p>'+
+  ((inv.transactions||[]).length?'<h4>Payments</h4><table><tr><th>Date</th><th>Type</th><th>Method</th><th>Reference</th><th style="text-align:right">Amount</th></tr>'+inv.transactions.map(function(t){return '<tr><td>'+E(t.paid_date||'—')+'</td><td>'+E(t.kind)+'</td><td>'+E(String(t.method||'').replace(/_/g,' '))+'</td><td>'+E(t.reference||'')+'</td><td style="text-align:right">'+E(t.amount_fmt)+'</td></tr>';}).join('')+'</table>':'<p>No payment recorded against this invoice yet.</p>')+
+  '<p>'+(inv.notes?'Notes: '+E(inv.notes):'')+'</p>'+
   '<p style="color:#6b7280">Thank you for choosing ServeWisely.</p></div>'+
   '<div class="row sw-no-print" style="margin-top:14px;gap:10px"><button class="btn" onclick="window.print()">🖨 Print / Save PDF</button>'+
   '<button class="btn ghost" onclick="__swBill.closeModal()">Close</button></div>';
@@ -15089,6 +15089,9 @@ function renderAdminBilling(){
     (r.message?' — '+E(r.message):'')+'</span>'+
     '<button class="btn ghost sm" onclick="__swBill.resolveReq('+r.business_id+','+r.id+')">Mark done</button></div>';}).join('')
     ||'<div class="empty">No open plan-change requests.</div>';
+  var revKey=(BDATA.revenue_by_plan||[]).map(function(r){
+    return encodeURIComponent(r.plan||'')+':'+r.businesses+':'+
+      encodeURIComponent(r.mrr_fmt||'');}).join('|');
   var plans=(BDATA.plans||[]).map(function(p){
     return '<div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">'+E(p.name)+
     (p.is_active?'':' <span class="badge off">inactive</span>')+'</h3>'+
@@ -15111,6 +15114,7 @@ function renderAdminBilling(){
     '<td>'+badge(u)+(u.cancel_at_period_end?'<div style="color:#fbbf24">cancels at period end</div>':'')+'</td>'+
     '<td><div class="row" style="flex-wrap:wrap;gap:6px">'+
     '<button class="btn sm" onclick="__swBill.editSub('+b.id+')">'+(u.status==='no_plan'?'Assign plan':'Edit sub')+'</button>'+
+    '<button class="btn ghost sm" onclick="__swBill.renewSub('+b.id+')">🔁 Renew</button>'+
     '<button class="btn ghost sm" onclick="__swBill.recordPay('+b.id+')">💰 Record payment</button>'+
     '<button class="btn ghost sm" onclick="__swBill.reminder('+b.id+')">🔔 Reminder</button>'+
     '<button class="btn ghost sm" onclick="__swBill.act('+b.id+',\'extend\')">+ Days</button>'+
@@ -15121,27 +15125,45 @@ function renderAdminBilling(){
     '</div></td></tr>';}).join('')
     ||'<tr><td colspan="7"><div class="empty">No businesses match this billing filter.</div></td></tr>';
   var pays=(BDATA.payments||[]).map(function(p){
-    return '<tr><td><b>'+E(p.invoice_number)+'</b></td><td>'+E(p.business_name||'')+'</td><td>'+E(p.paid_date)+'</td>'+
-    '<td><b>'+E(p.amount_fmt)+'</b></td><td>'+E(String(p.method||'').replace(/_/g,' '))+
-    (p.reference?'<div style="color:var(--muted)">'+E(p.reference)+'</div>':'')+'</td>'+
-    '<td>'+E(p.period_start||'—')+' → '+E(p.period_end||'—')+'</td>'+
-    '<td><button class="btn ghost sm" onclick="__swBill.invoice('+p.id+')">Invoice</button></td></tr>';}).join('')
-    ||'<tr><td colspan="7"><div class="empty">No payments recorded yet. Record the first payment from a business row above.</div></td></tr>';
+    var tx=(p.transactions||[]).map(function(t){
+      return '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:3px 0">'+
+      '<span>'+E(t.paid_date||'—')+' · '+E(t.kind)+' · <b>'+E(t.amount_fmt)+'</b> · '+E(String(t.method||'').replace(/_/g,' '))+(t.reference?' · '+E(t.reference):'')+(t.status==='void'?' · <b>VOID</b>':'')+'</span>'+
+      (t.status!=='void'?'<button class="btn ghost sm" onclick="__swBill.editTxn('+t.id+')">Edit</button>'+
+      '<button class="btn ghost sm" onclick="__swBill.voidTxn('+t.id+')">Void</button>':'')+'</div>';}).join('');
+    return '<tr><td><b>'+E(p.invoice_number)+'</b><div style="color:var(--muted)">'+E(p.purpose_label||p.purpose||'')+'</div></td>'+
+    '<td>'+E(p.business_name||'')+'<div style="color:var(--muted)">Issued '+E(p.issued_date||p.paid_date||'—')+(p.due_date?' · Due '+E(p.due_date):'')+'</div></td>'+
+    '<td>Total <b>'+E(p.invoice_total_fmt||p.amount_fmt)+'</b><div>Paid '+E(p.paid_amount_fmt||'AED 0.00')+'</div><div>Balance <b>'+E(p.balance_fmt||'AED 0.00')+'</b></div>'+(p.credit_fils?'<div>Credit '+E(p.credit_fmt)+'</div>':'')+'</td>'+
+    '<td><span class="sw-bill-badge '+E(p.status)+'">'+E(p.status_label||p.status)+'</span><div style="color:var(--muted)">'+E(p.period_start||'—')+' → '+E(p.period_end||'—')+'</div>'+tx+'</td>'+
+    '<td><div class="row" style="flex-wrap:wrap;gap:6px">'+
+    '<button class="btn ghost sm" onclick="__swBill.invoice('+p.id+')">Invoice</button>'+
+    '<button class="btn ghost sm" onclick="__swBill.editInvoice('+p.id+')">Edit invoice</button>'+
+    (p.balance_fils>0&&p.status!=='void'?'<button class="btn ghost sm" onclick="__swBill.recordPay('+p.business_id+','+p.id+')">Record payment</button>':'')+
+    (p.paid_amount_fils>0?'<button class="btn ghost sm" onclick="__swBill.refundPay('+p.id+')">Refund</button>':'')+
+    (p.status!=='void'?'<button class="btn danger sm" onclick="__swBill.voidInvoice('+p.id+')">Void</button>':'')+
+    '</div></td></tr>';}).join('')
+    ||'<tr><td colspan="5"><div class="empty">No invoices yet. Assign a plan or record the first payment from a business row above.</div></td></tr>';
   host.innerHTML=
     (s.no_plan?'<div class="sw-bill-banner">⚠ '+s.no_plan+' business(es) have <b>no plan assigned</b> yet. Assign a plan below to unlock their features — until then they have read-only limited access (login, basic Overview, read-only Inbox, Billing).</div>':'')+
     (s.expiring_7?'<div class="sw-bill-banner">⏰ <b>'+s.expiring_7+' subscription(s) renew within 7 days.</b> Send reminders from the business rows below.</div>':'')+
     '<div class="kpis">'+
     '<div class="kpi"><div class="label">MRR (monthly recurring)</div><div class="value" style="font-size:24px">'+E(s.mrr_fmt)+'</div><div class="delta">quarterly/yearly normalized</div></div>'+
     '<div class="kpi"><div class="label">Collected this month</div><div class="value" style="font-size:24px">'+E(s.collected_month_fmt)+'</div><div class="delta">recorded payments</div></div>'+
-    '<div class="kpi"><div class="label">Outstanding</div><div class="value" style="font-size:24px;color:'+(s.outstanding_fils?'#f87171':'inherit')+'">'+E(s.outstanding_fmt)+'</div><div class="delta">past due + expired renewals</div></div>'+
+    '<div class="kpi"><div class="label">Outstanding</div><div class="value" style="font-size:24px;color:'+(s.outstanding_fils?'#f87171':'inherit')+'">'+E(s.outstanding_fmt)+'</div><div class="delta">unpaid + partial invoice balances</div></div>'+
     '<div class="kpi"><div class="label">Active / Trial</div><div class="value">'+s.active+' / '+s.trial+'</div><div class="delta">'+s.past_due+' past due · '+s.expired+' expired</div></div>'+
     '<div class="kpi"><div class="label">Expiring 7 / 30 days</div><div class="value">'+s.expiring_7+' / '+s.expiring_30+'</div><div class="delta">renewal reminders due</div></div>'+
     '</div>'+
     '<div class="cols"><div class="card"><h3>⏰ Renewals in next 30 days</h3>'+exp+'</div>'+
-    '<div class="card"><h3>🔁 Plan-change requests</h3>'+reqs+
+    /* v140: requests and revenue are permanent sibling sections in first
+       paint. The v36 request enhancer may repaint only its own section;
+       it must never replace this whole card (that erased Revenue by plan
+       a few seconds after load). */
+    '<div class="card" id="swBillingRequestsCard">'+
+    '<section id="swPlanChangeRequests" aria-label="Plan-change requests">'+
+    '<h3>🔁 Plan-change requests</h3>'+reqs+'</section>'+
+    '<section id="swRevenueByPlan" aria-label="Revenue by plan" data-rev-key="'+E(revKey)+'">'+
     '<h3 style="margin-top:18px">Revenue by plan (MRR)</h3>'+
     ((BDATA.revenue_by_plan||[]).map(function(r){return '<div class="row" style="justify-content:space-between;padding:7px 0"><span>'+E(r.plan)+' · '+r.businesses+' business(es)</span><b>'+E(r.mrr_fmt)+'/mo</b></div>';}).join('')||'<div class="empty">No active subscriptions yet.</div>')+
-    '</div></div>'+
+    '</section></div></div>'+
     '<div class="row" style="justify-content:space-between;margin:18px 0 6px"><h3 style="margin:0">Plans</h3>'+
     '<button class="btn" onclick="__swBill.editPlan(0)">＋ Add plan</button></div>'+
     '<p style="color:var(--muted);margin-top:0">Seeded plans are editable examples — set your real prices and features.</p>'+
@@ -15157,7 +15179,7 @@ function renderAdminBilling(){
     '<a class="btn ghost sm" href="/admin/api/billing/export" target="_blank" rel="noopener">⬇ Export CSV</a></span></div>'+
     '<div class="card sw-bill-table"><table><tr><th>Business</th><th>Plan</th><th>Amount</th><th>Start</th><th>Renewal</th><th>Status</th><th>Actions</th></tr>'+rows+'</table></div>'+
     '<h3 style="margin:20px 0 10px">Recent payments & invoices</h3>'+
-    '<div class="card sw-bill-table"><table><tr><th>Invoice</th><th>Business</th><th>Paid</th><th>Amount</th><th>Method</th><th>Period</th><th></th></tr>'+pays+'</table></div>'+
+    '<div class="card sw-bill-table"><table><tr><th>Invoice</th><th>Business</th><th>Total / Paid / Balance</th><th>Status / Period / Payments</th><th>Actions</th></tr>'+pays+'</table></div>'+
     '<p style="color:var(--muted)">Payments are recorded manually after you receive them (bank transfer, cash, card, or your own payment link). ServeWisely does not process cards itself. Expired beyond grace / suspended / cancelled = plan features lock immediately (AI and Radar pause, sending read-only); login, basic Overview, read-only Inbox and Billing remain, and renewing unlocks everything.</p>';
 }
 function decorateBusinesses(){
@@ -15233,6 +15255,14 @@ function editSub(id){
   '<div><label>Renewal date (blank = auto)</label><input id="bs_renewal" type="date" value="'+E(u.renewal_date||'')+'"></div>'+
   '<div><label>Grace days after renewal</label><input id="bs_grace" type="number" min="0" value="'+(u.grace_days==null?7:u.grace_days)+'"></div>'+
   '<div><label>Start with trial?</label><select id="bs_trial"><option value="0">No — paid period starts now</option><option value="1">Yes — use plan trial days</option></select></div></div>'+
+  '<h4 style="margin:16px 0 4px">Invoice for this assignment</h4>'+
+  '<p style="color:var(--muted);margin:0 0 8px">Choose Paid or Unpaid. An invoice is generated either way; Unpaid stays in outstanding until payment is recorded against it.</p>'+
+  '<div class="sw-bill-2"><div><label>Payment status</label><select id="bs_paystatus"><option value="unpaid"'+(u.status==='no_plan'?' selected':'')+'>Unpaid — generate unpaid invoice</option><option value="paid">Paid — generate paid invoice</option><option value="partial">Partially paid</option><option value="none"'+(u.status!=='no_plan'?' selected':'')+'>No invoice</option></select></div>'+
+  '<div><label>Amount paid now (AED, if paid/partial)</label><input id="bs_paidamt" type="number" min="0" step="0.01" placeholder="Blank = full invoice"></div>'+
+  '<div><label>Include setup fee in invoice?</label><select id="bs_incsetup"><option value="1">Yes</option><option value="0">No</option></select></div>'+
+  '<div><label>Invoice due date</label><input id="bs_due" type="date" value="'+E(u.start_date||BDATA.today)+'"></div>'+
+  '<div><label>Payment method</label><select id="bs_paymethod"><option value="bank_transfer">Bank transfer</option><option value="cash">Cash</option><option value="card">Card</option><option value="payment_link">Payment link</option><option value="other">Other</option></select></div>'+
+  '<div><label>Payment date / Reference</label><input id="bs_paydate" type="date" value="'+BDATA.today+'"><input id="bs_payref" placeholder="Reference" style="margin-top:6px"></div></div>'+
   '<label>Payment link (optional — Stripe/payment page the portal Pay button opens)</label>'+
   '<input id="bs_link" value="'+E(u.payment_link||'')+'" placeholder="https://…">'+
   '<label>Notes</label><textarea id="bs_notes" rows="2">'+E(u.notes||'')+'</textarea>'+
@@ -15246,29 +15276,148 @@ async function saveSub(id){
     amount:val('bs_amount')===''?null:num('bs_amount'),setup_fee:num('bs_setup'),
     start_date:val('bs_start'),renewal_date:val('bs_renewal')||null,
     grace_days:parseInt(val('bs_grace')||'7',10),start_trial:val('bs_trial')==='1',
+    payment_status:val('bs_paystatus'),paid_amount:val('bs_paidamt')===''?null:num('bs_paidamt'),
+    include_setup_fee:val('bs_incsetup')==='1',due_date:val('bs_due')||null,
+    payment_method:val('bs_paymethod'),paid_date:val('bs_paydate')||null,
+    payment_reference:val('bs_payref'),
     payment_link:val('bs_link'),notes:val('bs_notes')});
     closeModal();toast('Subscription saved');loadAdminBilling();}
   catch(e){toast(e.message,true);}
 }
-function recordPay(id){
+function purposeOpts(sel){return [['subscription','Subscription'],['renewal','Renewal'],['setup_fee','Setup fee'],['plan_change','Plan change'],['other','Other charge'],['credit','Credit / advance']].map(function(x){return '<option value="'+x[0]+'"'+(sel===x[0]?' selected':'')+'>'+x[1]+'</option>';}).join('');}
+function methodOpts(sel){return [['bank_transfer','Bank transfer'],['cash','Cash'],['card','Card'],['payment_link','Payment link'],['other','Other']].map(function(x){return '<option value="'+x[0]+'"'+(sel===x[0]?' selected':'')+'>'+x[1]+'</option>';}).join('');}
+function recordPay(id,invoiceId){
   var b=findBiz(id);if(!b)return;var u=subOf(b);
+  var open=(BDATA.payments||[]).filter(function(p){return p.business_id===id&&p.status!=='void'&&p.balance_fils>0;});
+  var opts='<option value="">New invoice (below)</option>'+open.map(function(p){
+    return '<option value="'+p.id+'"'+(p.id===invoiceId?' selected':'')+'>'+E(p.invoice_number)+' · '+E(p.purpose_label||p.purpose||'')+' · balance '+E(p.balance_fmt)+'</option>';}).join('');
+  var inv=invoiceId?(BDATA.payments||[]).find(function(p){return p.id===invoiceId;}):null;
   modal('<h3>Record payment — '+E(b.name)+'</h3>'+
-  '<p style="color:var(--muted)">'+E(u.plan_name)+' · '+E(u.cycle_label)+' · renews '+E(u.renewal_date||'—')+
-  '. Recording extends the renewal by one cycle from the later of today / current renewal date and creates an invoice.</p>'+
-  '<div class="sw-bill-2"><div><label>Amount received (AED)</label><input id="pay_amt" type="number" min="0" step="0.01" value="'+(u.amount||0)+'"></div>'+
-  '<div><label>Paid date</label><input id="pay_date" type="date" value="'+BDATA.today+'"></div>'+
-  '<div><label>Method</label><select id="pay_method"><option value="bank_transfer">Bank transfer</option><option value="cash">Cash</option><option value="card">Card</option><option value="payment_link">Payment link</option><option value="other">Other</option></select></div>'+
-  '<div><label>Reference</label><input id="pay_ref" placeholder="Bank ref / receipt no."></div></div>'+
-  '<label>Notes</label><textarea id="pay_notes" rows="2"></textarea>'+
-  '<div class="row" style="margin-top:18px;gap:10px"><button class="btn" onclick="__swBill.savePay('+id+')">Record payment & extend</button>'+
+  '<p style="color:var(--muted)">This only records money against the selected invoice/purpose. <b>It does not renew the plan</b> unless you tick “Apply renewal” below. Partial payment leaves a balance; overpayment becomes credit.</p>'+
+  '<label>Paid against invoice</label><select id="pay_invoice">'+opts+'</select>'+
+  '<div class="sw-bill-2"><div><label>Purpose</label><select id="pay_purpose">'+purposeOpts(inv?inv.purpose:'subscription')+'</select></div>'+
+  '<div><label>New invoice total (AED)</label><input id="pay_total" type="number" min="0" step="0.01" value="'+(inv?(inv.invoice_total_fils/100):(u.amount||0))+'"></div>'+
+  '<div><label>Amount received (AED)</label><input id="pay_amt" type="number" min="0" step="0.01" value="'+(inv?(inv.balance_fils/100):(u.amount||0))+'"></div>'+
+  '<div><label>Payment date</label><input id="pay_date" type="date" value="'+BDATA.today+'"></div>'+
+  '<div><label>Method</label><select id="pay_method">'+methodOpts('bank_transfer')+'</select></div>'+
+  '<div><label>Reference</label><input id="pay_ref" placeholder="Bank ref / receipt no."></div>'+
+  '<div><label>Period start</label><input id="pay_ps" type="date" value="'+E(inv?inv.period_start||'':u.start_date||BDATA.today)+'"></div>'+
+  '<div><label>Period end</label><input id="pay_pe" type="date" value="'+E(inv?inv.period_end||'':u.renewal_date||'')+'"></div>'+
+  '<div><label>Invoice due date</label><input id="pay_due" type="date" value="'+E(inv?inv.due_date||'':BDATA.today)+'"></div></div>'+
+  '<label style="display:flex;gap:8px;align-items:flex-start"><input id="pay_renew" type="checkbox" style="width:auto;margin-top:4px"><span><b>Apply renewal when this invoice is fully paid</b><br><span style="color:var(--muted)">Leave unticked for setup fee, old balance, partial or other payments.</span></span></label>'+
+  '<label>Notes</label><textarea id="pay_notes" rows="2" placeholder="What was this payment for?"></textarea>'+
+  '<div class="row" style="margin-top:18px;gap:10px"><button class="btn" onclick="__swBill.savePay('+id+')">Record payment</button>'+
   '<button class="btn ghost" onclick="__swBill.closeModal()">Cancel</button></div>');
 }
 async function savePay(id){
   try{var r=await post('/admin/api/billing/payment/record',{business_id:id,
+    invoice_id:val('pay_invoice')?parseInt(val('pay_invoice'),10):null,
+    purpose:val('pay_purpose'),invoice_total:num('pay_total'),
     amount:num('pay_amt'),paid_date:val('pay_date'),method:val('pay_method'),
-    reference:val('pay_ref'),notes:val('pay_notes')});
-    closeModal();toast('Payment recorded · '+r.payment.invoice_number);
+    reference:val('pay_ref'),period_start:val('pay_ps')||null,
+    period_end:val('pay_pe')||null,due_date:val('pay_due')||null,
+    apply_renewal:!!($('pay_renew')&&$('pay_renew').checked),
+    notes:val('pay_notes')});
+    closeModal();toast('Payment recorded · '+r.payment.invoice_number+' · '+r.payment.status_label);
     await loadAdminBilling();showInvoice(r.payment.id);}
+  catch(e){toast(e.message,true);}
+}
+function renewSub(id){
+  var b=findBiz(id);if(!b)return;var u=subOf(b);
+  modal('<h3>Renew — '+E(b.name)+'</h3>'+
+  '<p style="color:var(--muted)">'+E(u.plan_name)+' · '+E(u.cycle_label)+' · current renewal '+E(u.renewal_date||'—')+'. Renewal creates a renewal invoice. If Paid in full, renewal date extends. If Unpaid, invoice stays outstanding and renewal applies when fully paid — unless you tick apply now.</p>'+
+  '<div class="sw-bill-2"><div><label>Payment status</label><select id="ren_status"><option value="paid">Paid</option><option value="unpaid">Unpaid</option><option value="partial">Partially paid</option></select></div>'+
+  '<div><label>Renewal amount (AED)</label><input id="ren_amt" type="number" min="0" step="0.01" value="'+(u.amount||0)+'"></div>'+
+  '<div><label>Amount paid now (AED)</label><input id="ren_paid" type="number" min="0" step="0.01" placeholder="Blank = full if Paid"></div>'+
+  '<div><label>Payment date</label><input id="ren_date" type="date" value="'+BDATA.today+'"></div>'+
+  '<div><label>Method</label><select id="ren_method">'+methodOpts('bank_transfer')+'</select></div>'+
+  '<div><label>Reference</label><input id="ren_ref"></div></div>'+
+  '<label style="display:flex;gap:8px;align-items:flex-start"><input id="ren_apply" type="checkbox" style="width:auto;margin-top:4px"><span><b>Apply renewal date now even if unpaid/partial</b></span></label>'+
+  '<label>Notes</label><textarea id="ren_notes" rows="2"></textarea>'+
+  '<div class="row" style="margin-top:18px;gap:10px"><button class="btn" onclick="__swBill.saveRenew('+id+')">🔁 Renew</button>'+
+  '<button class="btn ghost" onclick="__swBill.closeModal()">Cancel</button></div>');
+}
+async function saveRenew(id){
+  try{var r=await post('/admin/api/billing/subscription/renew',{business_id:id,
+    payment_status:val('ren_status'),amount:num('ren_amt'),
+    paid_amount:val('ren_paid')===''?null:num('ren_paid'),
+    paid_date:val('ren_date'),method:val('ren_method'),reference:val('ren_ref'),
+    apply_now:!!($('ren_apply')&&$('ren_apply').checked),notes:val('ren_notes')});
+    closeModal();toast('Renewal invoice '+r.payment.invoice_number+' · '+r.payment.status_label);
+    await loadAdminBilling();showInvoice(r.payment.id);}
+  catch(e){toast(e.message,true);}
+}
+function findPay(id){return (BDATA.payments||[]).find(function(p){return p.id===id;});}
+function findTxn(id){var out=null;(BDATA.payments||[]).forEach(function(p){(p.transactions||[]).forEach(function(t){if(t.id===id)out={p:p,t:t};});});return out;}
+function editInvoice(id){
+  var p=findPay(id);if(!p)return;
+  modal('<h3>Edit invoice '+E(p.invoice_number)+'</h3><p style="color:var(--muted)">Paid '+E(p.paid_amount_fmt)+' · Balance '+E(p.balance_fmt)+' · '+E(p.status_label)+'. Status recalculates from payments.</p>'+
+  '<div class="sw-bill-2"><div><label>Invoice total (AED)</label><input id="ei_total" type="number" min="0" step="0.01" value="'+(p.invoice_total_fils/100)+'"></div>'+
+  '<div><label>Purpose</label><select id="ei_purpose">'+purposeOpts(p.purpose)+'</select></div>'+
+  '<div><label>Issued date</label><input id="ei_issued" type="date" value="'+E(p.issued_date||'')+'"></div>'+
+  '<div><label>Due date</label><input id="ei_due" type="date" value="'+E(p.due_date||'')+'"></div>'+
+  '<div><label>Period start</label><input id="ei_ps" type="date" value="'+E(p.period_start||'')+'"></div>'+
+  '<div><label>Period end</label><input id="ei_pe" type="date" value="'+E(p.period_end||'')+'"></div></div>'+
+  '<label>Notes</label><textarea id="ei_notes" rows="2">'+E(p.notes||'')+'</textarea>'+
+  '<label>Reason for edit (audit)</label><input id="ei_reason" placeholder="Correction reason">'+
+  '<div class="row" style="margin-top:18px;gap:10px"><button class="btn" onclick="__swBill.saveInvoice('+id+')">Save invoice</button>'+
+  '<button class="btn ghost" onclick="__swBill.closeModal()">Cancel</button></div>');
+}
+async function saveInvoice(id){
+  try{await post('/admin/api/billing/invoice/update',{invoice_id:id,
+    invoice_total:num('ei_total'),purpose:val('ei_purpose'),issued_date:val('ei_issued')||null,
+    due_date:val('ei_due')||null,period_start:val('ei_ps')||null,period_end:val('ei_pe')||null,
+    notes:val('ei_notes'),reason:val('ei_reason')});
+    closeModal();toast('Invoice updated');loadAdminBilling();}
+  catch(e){toast(e.message,true);}
+}
+function editTxn(id){
+  var x=findTxn(id);if(!x)return;var t=x.t;
+  modal('<h3>Edit payment — '+E(x.p.invoice_number)+'</h3>'+
+  '<div class="sw-bill-2"><div><label>Amount (AED)</label><input id="et_amt" type="number" min="0" step="0.01" value="'+(t.amount_fils/100)+'"></div>'+
+  '<div><label>Date</label><input id="et_date" type="date" value="'+E(t.paid_date||'')+'"></div>'+
+  '<div><label>Method</label><select id="et_method">'+methodOpts(t.method)+'</select></div>'+
+  '<div><label>Reference</label><input id="et_ref" value="'+E(t.reference||'')+'"></div>'+
+  '<div><label>Purpose</label><select id="et_purpose">'+purposeOpts(t.purpose||x.p.purpose)+'</select></div></div>'+
+  '<label>Notes</label><textarea id="et_notes" rows="2">'+E(t.notes||'')+'</textarea>'+
+  '<label>Reason for edit (audit)</label><input id="et_reason">'+
+  '<div class="row" style="margin-top:18px;gap:10px"><button class="btn" onclick="__swBill.saveTxn('+id+')">Save payment</button>'+
+  '<button class="btn ghost" onclick="__swBill.closeModal()">Cancel</button></div>');
+}
+async function saveTxn(id){
+  try{await post('/admin/api/billing/payment/transaction/update',{transaction_id:id,
+    amount:num('et_amt'),paid_date:val('et_date'),method:val('et_method'),
+    reference:val('et_ref'),purpose:val('et_purpose'),notes:val('et_notes'),
+    reason:val('et_reason')});
+    closeModal();toast('Payment updated');loadAdminBilling();}
+  catch(e){toast(e.message,true);}
+}
+async function voidTxn(id){
+  var reason=await __swPrompt('Void this payment? Enter reason (audit). Invoice balance will recalculate.','');if(!reason)return;
+  try{await post('/admin/api/billing/payment/transaction/update',{transaction_id:id,status:'void',reason:reason});
+    toast('Payment voided');loadAdminBilling();}catch(e){toast(e.message,true);}
+}
+async function voidInvoice(id){
+  var reason=await __swPrompt('Void this invoice? Enter reason (audit).','');if(!reason)return;
+  try{await post('/admin/api/billing/invoice/update',{invoice_id:id,status:'void',reason:reason});
+    toast('Invoice voided');loadAdminBilling();}catch(e){toast(e.message,true);}
+}
+function refundPay(id){
+  var p=findPay(id);if(!p)return;
+  modal('<h3>Refund — '+E(p.invoice_number)+'</h3><p style="color:var(--muted)">Net paid '+E(p.paid_amount_fmt)+'. Refund recalculates invoice status/balance.</p>'+
+  '<div class="sw-bill-2"><div><label>Refund amount (AED)</label><input id="rf_amt" type="number" min="0" step="0.01" value="'+(p.paid_amount_fils/100)+'"></div>'+
+  '<div><label>Refund date</label><input id="rf_date" type="date" value="'+BDATA.today+'"></div>'+
+  '<div><label>Method</label><select id="rf_method">'+methodOpts('bank_transfer')+'</select></div>'+
+  '<div><label>Reference</label><input id="rf_ref"></div></div>'+
+  '<label>Reason</label><input id="rf_reason" placeholder="Refund reason">'+
+  '<div class="row" style="margin-top:18px;gap:10px"><button class="btn danger" onclick="__swBill.saveRefund('+id+')">Record refund</button>'+
+  '<button class="btn ghost" onclick="__swBill.closeModal()">Cancel</button></div>');
+}
+async function saveRefund(id){
+  try{await post('/admin/api/billing/payment/refund',{invoice_id:id,amount:num('rf_amt'),
+    paid_date:val('rf_date'),method:val('rf_method'),reference:val('rf_ref'),
+    reason:val('rf_reason')});
+    closeModal();toast('Refund recorded');loadAdminBilling();}
   catch(e){toast(e.message,true);}
 }
 async function act(id,action){
@@ -15379,10 +15528,12 @@ function renderPortalBilling(){
   var _seats=_ent.limits?('<p>👥 Team seats: <b>'+_ent.limits.team_seats_used+' / '+
     E(_ent.limits.team_seats_label)+'</b> used</p>'):'';
   var pays=(BDATA.payments||[]).map(function(p){
-    return '<tr><td><b>'+E(p.invoice_number)+'</b></td><td>'+E(p.paid_date)+'</td><td><b>'+E(p.amount_fmt)+'</b></td>'+
-    '<td>'+E(String(p.method||'').replace(/_/g,' '))+'</td><td>'+E(p.period_start||'—')+' → '+E(p.period_end||'—')+'</td>'+
+    return '<tr><td><b>'+E(p.invoice_number)+'</b><div style="color:var(--muted)">'+E(p.purpose_label||p.purpose||'')+'</div></td>'+
+    '<td>Issued '+E(p.issued_date||p.paid_date||'—')+(p.due_date?'<div>Due '+E(p.due_date)+'</div>':'')+'</td>'+
+    '<td>Total <b>'+E(p.invoice_total_fmt||p.amount_fmt)+'</b><div>Paid '+E(p.paid_amount_fmt||'AED 0.00')+'</div><div>Balance <b>'+E(p.balance_fmt||'AED 0.00')+'</b></div></td>'+
+    '<td><span class="sw-bill-badge '+E(p.status)+'">'+E(p.status_label||p.status)+'</span><div style="color:var(--muted)">'+E(p.period_start||'—')+' → '+E(p.period_end||'—')+'</div></td>'+
     '<td><button class="btn ghost sm" onclick="__swBill.invoice('+p.id+')">Invoice</button></td></tr>';}).join('')
-    ||'<tr><td colspan="6"><div class="empty">No payments yet. Your invoices will appear here after payment.</div></td></tr>';
+    ||'<tr><td colspan="5"><div class="empty">No invoices yet. Your invoices will appear here when generated.</div></td></tr>';
   var planOpts=(BDATA.plans||[]).map(function(p){
     return '<option value="'+p.id+'">'+E(p.name)+' — '+E(p.monthly_fmt)+'/mo · '+E(p.quarterly_fmt)+'/qtr · '+E(p.yearly_fmt)+'/yr</option>';}).join('');
   host.innerHTML=/* v92: plan banner lives once, globally (paintBanner) */
@@ -15407,7 +15558,7 @@ function renderPortalBilling(){
     '<div style="margin-top:12px"><button class="btn" onclick="__swBill.requestPlan()">Request plan change</button></div>'+
     '<p style="color:var(--muted)">ServeWisely confirms the amount and payment details before anything changes. No automatic charge.</p></div>'+
     '<div class="card"><h3>Payment history & invoices</h3><div class="sw-bill-table"><table>'+
-    '<tr><th>Invoice</th><th>Paid</th><th>Amount</th><th>Method</th><th>Period</th><th></th></tr>'+pays+'</table></div></div>';
+    '<tr><th>Invoice</th><th>Issued / Due</th><th>Total / Paid / Balance</th><th>Status / Period</th><th></th></tr>'+pays+'</table></div></div>';
   var reqPlan=$('req_plan');if(reqPlan&&u.plan_id)reqPlan.value=String(u.plan_id);
 }
 async function requestPlan(){
@@ -15448,7 +15599,7 @@ ensureNav();
 try{new MutationObserver(function(){ensureNav();}).observe(document.body,{childList:true});}catch(_){}
 setTimeout(function(){ensureNav();if(!IS_ADMIN)loadPortalBilling(false);},1200);
 window.__swBill={version:'35.0',closeModal:closeModal,editPlan:editPlan,savePlan:savePlan,
-  editSub:editSub,saveSub:saveSub,recordPay:recordPay,savePay:savePay,act:act,
+  editSub:editSub,saveSub:saveSub,recordPay:recordPay,savePay:savePay,renewSub:renewSub,saveRenew:saveRenew,editInvoice:editInvoice,saveInvoice:saveInvoice,editTxn:editTxn,saveTxn:saveTxn,voidTxn:voidTxn,voidInvoice:voidInvoice,refundPay:refundPay,saveRefund:saveRefund,act:act,
   reminder:reminder,sendReminder:sendReminder,resolveReq:resolveReq,invoice:showInvoice,
   requestPlan:requestPlan,
   filter:function(k,v){BFILTER[k]=k==='q'?String(v).toLowerCase():v;renderAdminBilling();
@@ -15952,6 +16103,52 @@ function reqRowAdmin(r){
    (r.decided_at?'<br>Decided '+esc(String(r.decided_at).slice(0,16).replace('T',' '))+(r.effective?' · effective: '+esc(r.effective):''):'')+
    '</div>'+actions+'</div>';
 }
+function revenueKeyAdmin(data){
+  return (data.revenue_by_plan||[]).map(function(r){
+    return encodeURIComponent(r.plan||'')+':'+r.businesses+':'+
+      encodeURIComponent(r.mrr_fmt||'');}).join('|');
+}
+function revenueHtmlAdmin(data){
+  return '<h3 style="margin-top:18px">Revenue by plan (MRR)</h3>'+
+   ((data.revenue_by_plan||[]).map(function(r){
+     return '<div class="row" style="justify-content:space-between;padding:7px 0">'+
+      '<span>'+esc(r.plan)+' · '+r.businesses+' business(es)</span>'+
+      '<b>'+esc(r.mrr_fmt)+'/mo</b></div>';}).join('')||
+    '<div class="empty">No active subscriptions yet.</div>');
+}
+function ensureBillingSections(card,data){
+  /* v140: Plan-change requests and Revenue by plan are permanent sibling
+     sections. This enhancer owns ONLY the requests section; revenue is
+     updated separately, and only when its data actually changed. */
+  var reqSec=card.querySelector('#swPlanChangeRequests');
+  var revSec=card.querySelector('#swRevenueByPlan');
+  if(reqSec&&revSec)return {req:reqSec,rev:revSec};
+  /* Legacy/cached card: preserve the existing Revenue heading and every
+     node after it instead of discarding them in a whole-card rewrite. */
+  var revNodes=[],heads=card.querySelectorAll('h3');
+  heads.forEach(function(h){
+    if(revNodes.length||!/Revenue by plan/.test(h.textContent))return;
+    var n=h;
+    while(n){revNodes.push(n);n=n.nextSibling;}
+  });
+  if(!revSec){
+    revSec=document.createElement('section');
+    revSec.id='swRevenueByPlan';
+    revSec.setAttribute('aria-label','Revenue by plan');
+    if(revNodes.length)revNodes.forEach(function(n){revSec.appendChild(n);});
+    else revSec.innerHTML=revenueHtmlAdmin(data);
+    revSec.dataset.revKey=revenueKeyAdmin(data);
+  }
+  if(!reqSec){
+    reqSec=document.createElement('section');
+    reqSec.id='swPlanChangeRequests';
+    reqSec.setAttribute('aria-label','Plan-change requests');
+  }
+  card.innerHTML='';
+  card.appendChild(reqSec);
+  card.appendChild(revSec);
+  return {req:reqSec,rev:revSec};
+}
 function enhanceAdminRequests(data){
   var reqs=data.requests||[];
   var pending=reqs.filter(function(r){return r.status==='pending';});
@@ -15960,14 +16157,24 @@ function enhanceAdminRequests(data){
     toast('🔔 New plan-change request received — open Billing to review');
   lastPending=pending.length;
   var host=$('billingPage');if(!host)return;
-  var heads=host.querySelectorAll('h3'),card=null;
-  heads.forEach(function(h){if(/Plan-change requests/.test(h.textContent))card=h.parentElement;});
+  var card=host.querySelector('#swBillingRequestsCard');
+  if(!card){
+    var heads=host.querySelectorAll('h3');
+    heads.forEach(function(h){
+      if(/Plan-change requests/.test(h.textContent))card=h.parentElement;});
+  }
   if(!card)return;
+  var sections=ensureBillingSections(card,data);
+  var revKey=revenueKeyAdmin(data);
+  if(sections.rev.dataset.revKey!==revKey){
+    sections.rev.innerHTML=revenueHtmlAdmin(data);
+    sections.rev.dataset.revKey=revKey;
+  }
   var sig=JSON.stringify(reqs.map(function(r){return [r.id,r.status,r.contacted_at,r.admin_note];}));
-  if(card.dataset.reqSig===sig)return;
+  if(card.dataset.reqSig===sig&&sections.req.querySelector('h3'))return;
   card.dataset.reqSig=sig;
   var history=reqs.filter(function(r){return r.status!=='pending';});
-  card.innerHTML='<h3>🔔 Plan-change requests'+(pending.length?' ('+pending.length+' pending)':'')+'</h3>'+
+  sections.req.innerHTML='<h3>🔔 Plan-change requests'+(pending.length?' ('+pending.length+' pending)':'')+'</h3>'+
    (pending.map(reqRowAdmin).join('')||'<div class="empty">No pending plan-change requests. Customer requests will appear here live.</div>')+
    (history.length?'<details style="margin-top:12px"><summary style="cursor:pointer;color:var(--muted);font-weight:700">Request history ('+history.length+')</summary>'+
      history.map(reqRowAdmin).join('')+'</details>':'');
@@ -52614,6 +52821,1047 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V138_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V138_OVERLAY + "</body>"
 APP_VERSION = "138.0"
 
+# ------------------------------------------------------------ v139 guest badge no hiding
+# Screenshot (Admin Conversations, collapsed rail): risk badge clipped
+# to "95% r", "High risk >60% (1)" count clipped, owner tag clipped to
+# "grandpa-chef-restaur...". Root cause: v138 kept phone+badge on one
+# nowrap line inside overflow:hidden, chips/tags used ellipsis, and the
+# 320px guest column is too narrow at zoom. v139: wider guest column,
+# phone on its own line with badges wrapping fully visible below it,
+# tags wrap with no ellipsis, filter chip text/count wrap fully visible.
+# Reserved row heights keep first-open/switch free of layout shift.
+V139_OVERLAY = r"""<style>
+/* ===== v139 guest badges/tags/chips: nothing critical hides ===== */
+.chat-layout,.chatwrap{grid-template-columns:368px minmax(0,1fr) 300px!important}
+.chat-layout.no-details,.chatwrap.no-details{
+  grid-template-columns:368px minmax(0,1fr)!important}
+#convList{min-width:0!important}
+#convList .guest{min-height:172px!important}
+#convList .guest .meta{overflow:visible!important;
+  grid-template-rows:minmax(76px,auto) 22px minmax(56px,auto)!important}
+#convList .guest .name{overflow:visible!important;min-height:76px!important}
+/* phone own line; risk/unread/paused badges wrap below, fully visible */
+#convList .sw138-sub{flex-wrap:wrap!important;overflow:visible!important;
+  row-gap:4px!important;min-height:52px!important;
+  align-content:flex-start!important}
+#convList .sw138-phone{flex:1 1 100%!important}
+#convList .sw138-sub .badge,#convList .sw138-sub .pin-chip{
+  flex:none!important;max-width:none!important;overflow:visible!important;
+  text-overflow:clip!important;white-space:nowrap!important}
+/* assignment tags: wrap fully, never ellipsis a critical tag */
+#convList .guest .assign-tag{overflow:visible!important;
+  min-height:56px!important;align-content:flex-start!important}
+#convList .guest .tagchip{white-space:normal!important;
+  overflow:visible!important;text-overflow:clip!important;
+  overflow-wrap:anywhere!important;max-width:100%!important;
+  flex:0 1 auto!important}
+/* filter chips: label + count wrap fully visible, never clipped */
+#v16Filters .chip{height:auto!important;min-height:44px!important;
+  flex-wrap:wrap!important;white-space:normal!important;
+  overflow:visible!important;text-overflow:clip!important;
+  overflow-wrap:break-word!important;line-height:1.25!important;
+  padding:6px 8px!important}
+#v16Filters .cnt{flex:none!important;white-space:nowrap!important;
+  min-width:0!important}
+#v16Filters #swFilterToggle{height:auto!important;min-height:40px!important;
+  white-space:normal!important;overflow:visible!important;
+  text-overflow:clip!important}
+@media(max-width:1320px){
+  .chat-layout,.chatwrap{
+    grid-template-columns:348px minmax(0,1fr) 284px!important}
+  .chat-layout.no-details,.chatwrap.no-details{
+    grid-template-columns:348px minmax(0,1fr)!important}
+}
+@media(max-width:1180px){
+  .chat-layout,.chatwrap{
+    grid-template-columns:340px minmax(0,1fr)!important}
+  .chat-layout.no-details,.chatwrap.no-details{
+    grid-template-columns:340px minmax(0,1fr)!important}
+}
+@media(max-width:820px){
+  .chat-layout,.chatwrap{grid-template-columns:1fr!important}
+  #convList .guest{min-height:168px!important}
+  #v16Filters .chip{font-size:12.5px!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v139: critical badge/tag/chip labels stay readable
+   CSS above does the layout; this only mirrors full label text into
+   title/aria-label so nothing is hidden from assistive tech either.
+   Idempotent, no scroll/focus theft. */
+(function(){
+"use strict";
+if(window.__sw139)return;
+var stats={ensures:0,labels:0};
+function label(el){
+  var t=(el.textContent||'').replace(/\s+/g,' ').trim();
+  if(!t)return;
+  if(el.title!==t){el.title=t;stats.labels++;}
+  if(el.getAttribute&&el.getAttribute('aria-label')!==t&&
+     el.classList&&el.classList.contains('chip'))
+    el.setAttribute('aria-label',t);
+}
+function ensure(){
+  stats.ensures++;
+  var list=document.getElementById('convList');
+  if(list)list.querySelectorAll(
+    '.sw138-sub .badge,.sw138-sub .pin-chip,.guest .tagchip'
+  ).forEach(label);
+  var bar=document.getElementById('v16Filters');
+  if(bar)bar.querySelectorAll('.chip').forEach(label);
+  return list;
+}
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){
+    queued=false;
+    try{ensure();}catch(_){}
+  });
+}
+try{new MutationObserver(function(muts){
+  for(var i=0;i<muts.length;i++){
+    var t=muts[i].target;
+    if(t&&t.closest&&(t.closest('#convList')||t.closest('#v16Filters'))){
+      queue();return;
+    }
+  }
+}).observe(document.body,{childList:true,subtree:true});}catch(_){}
+ensure();queue();
+window.__sw139={version:'139.0',stats:stats,ensure:ensure};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V139_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V139_OVERLAY + "</body>"
+APP_VERSION = "139.0"
+
+# ------------------------------------------------------------ v140 billing revenue stable
+# Screenshot: Admin Billing showed "Revenue by plan (MRR)" for a few
+# seconds, then it disappeared. Root cause: renderAdminBilling painted
+# Plan-change requests + Revenue by plan inside ONE card, and the v36
+# request enhancer (1.6s timer, then every 12s) replaced that whole
+# card's innerHTML with requests only. Fixed at source: both are now
+# permanent sibling sections (#swPlanChangeRequests / #swRevenueByPlan)
+# in first paint, the enhancer repaints only its own section, and
+# revenue repaints separately only when its data key changes. This
+# layer only reserves section geometry so the card does not jump.
+V140_OVERLAY = r"""<style>
+/* ===== v140 billing: requests + revenue permanent, no shift ===== */
+#swBillingRequestsCard #swPlanChangeRequests{min-height:96px}
+#swBillingRequestsCard #swRevenueByPlan{min-height:88px}
+#swBillingRequestsCard #swRevenueByPlan h3{margin-top:18px}
+</style>
+<script>
+/* ===== ServeWisely v140: billing revenue stable (marker/check) ===== */
+(function(){
+"use strict";
+if(window.__sw140)return;
+var stats={checks:0,stable:0};
+function ensure(){
+  stats.checks++;
+  var card=document.getElementById('swBillingRequestsCard');
+  if(!card)return null;
+  var req=card.querySelector('#swPlanChangeRequests');
+  var rev=card.querySelector('#swRevenueByPlan');
+  var ok=!!(req&&rev&&req.parentElement===card&&rev.parentElement===card&&
+    (req.compareDocumentPosition(rev)&4));
+  if(ok)stats.stable++;
+  return {card:card,requests:req,revenue:rev,stable:ok};
+}
+window.__sw140={version:'140.0',stats:stats,ensure:ensure};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V140_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V140_OVERLAY + "</body>"
+APP_VERSION = "140.0"
+
+
+# ------------------------------------------------------------ v141 billing accurate
+# Invoices and payments are separate concepts. The legacy `payments`
+# table remains the invoice ledger (existing invoice ids/links keep
+# working); each money movement is a billing_transactions row against
+# an invoice. Recording a payment never renews by itself: renewal is
+# applied only by the Renew action, or when admin explicitly ticks
+# "apply renewal" and that invoice becomes fully paid.
+_V141_PURPOSES = {
+    "subscription": "Subscription", "renewal": "Renewal",
+    "setup_fee": "Setup fee", "plan_change": "Plan change",
+    "other": "Other charge", "credit": "Credit / advance",
+    "plan_assignment": "Plan assignment"}
+_V141_METHODS = {"bank_transfer", "cash", "card", "payment_link", "other"}
+_V141_STATUS_LABELS = {"paid": "Paid", "unpaid": "Unpaid",
+                       "partial": "Partially paid", "void": "Void",
+                       "refunded": "Refunded", "due": "Unpaid"}
+
+_v141_orig_billing_init = billing_init
+_V141_MIGRATED = set()
+def _v141_migrate(conn):
+    _v141_orig_billing_init(conn)
+    try:
+        _dbfile = conn.execute("PRAGMA database_list").fetchone()[2] or ":memory:"
+    except Exception:
+        _dbfile = ":memory:"
+    if _dbfile in _V141_MIGRATED:
+        return
+    _V141_MIGRATED.add(_dbfile)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(payments)")}
+    for col, typ in (
+            ("purpose", "TEXT DEFAULT 'subscription'"),
+            ("invoice_amount_fils", "INTEGER"),
+            ("paid_amount_fils", "INTEGER DEFAULT 0"),
+            ("balance_fils", "INTEGER DEFAULT 0"),
+            ("credit_fils", "INTEGER DEFAULT 0"),
+            ("issued_date", "TEXT"), ("apply_renewal", "INTEGER DEFAULT 0"),
+            ("renewal_apply_mode", "TEXT DEFAULT 'none'"),
+            ("renewal_from", "TEXT"), ("renewal_to", "TEXT"),
+            ("renewal_applied_at", "TEXT"), ("voided_at", "TEXT"),
+            ("void_reason", "TEXT DEFAULT ''"),
+            ("updated_at", "TEXT"), ("created_by", "TEXT DEFAULT 'admin'")):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE payments ADD COLUMN {col} {typ}")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS billing_transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            business_id INTEGER NOT NULL, invoice_id INTEGER,
+            subscription_id INTEGER, kind TEXT DEFAULT 'payment',
+            amount_fils INTEGER DEFAULT 0, currency TEXT DEFAULT 'AED',
+            method TEXT DEFAULT 'bank_transfer', reference TEXT DEFAULT '',
+            paid_date TEXT, purpose TEXT DEFAULT 'subscription',
+            notes TEXT DEFAULT '', status TEXT DEFAULT 'posted',
+            void_reason TEXT DEFAULT '', actor TEXT DEFAULT 'admin',
+            legacy_key TEXT UNIQUE, created_at TEXT, updated_at TEXT)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_btxn_invoice "
+                 "ON billing_transactions(invoice_id,status,id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_btxn_biz_date "
+                 "ON billing_transactions(business_id,paid_date)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_pay_status_balance "
+                 "ON payments(business_id,status,balance_fils)")
+    # Backfill legacy rows once (idempotent).
+    rows = conn.execute("SELECT * FROM payments").fetchall()
+    for r in rows:
+        d = dict(r)
+        total = d.get("invoice_amount_fils")
+        if total is None:
+            total = int(d.get("amount_fils") or 0)
+        status = (d.get("status") or "paid").lower()
+        if status == "due":
+            status = "unpaid"
+        issued = d.get("issued_date") or d.get("paid_date") or \
+            d.get("due_date") or str(d.get("created_at") or "")[:10] or \
+            billing_today().isoformat()
+        purpose = d.get("purpose") or "subscription"
+        if "plan change" in str(d.get("notes") or "").lower():
+            purpose = "plan_change"
+        conn.execute(
+            "UPDATE payments SET invoice_amount_fils=?,amount_fils=?,"
+            "issued_date=?,purpose=?,status=? WHERE id=?",
+            (total, total, issued, purpose, status, d["id"]))
+        if status == "paid" and total > 0:
+            conn.execute(
+                "INSERT OR IGNORE INTO billing_transactions "
+                "(business_id,invoice_id,subscription_id,kind,amount_fils,"
+                "currency,method,reference,paid_date,purpose,notes,status,"
+                "actor,legacy_key,created_at,updated_at) "
+                "VALUES (?,?,?,'payment',?,?,?,?,?,?,?,'posted','admin',?,?,?)",
+                (d["business_id"], d["id"], d.get("subscription_id"), total,
+                 d.get("currency") or BILLING_CURRENCY,
+                 d.get("method") or "bank_transfer",
+                 d.get("reference") or "", d.get("paid_date") or issued,
+                 purpose, d.get("notes") or "",
+                 f"legacy-payment:{d['id']}",
+                 d.get("created_at") or now_iso(), now_iso()))
+    for r in conn.execute("SELECT id FROM payments").fetchall():
+        _v141_recalc(conn, r["id"], audit=False)
+    conn.commit()
+
+def billing_init(conn):
+    _v141_migrate(conn)
+
+def _v141_txn_view(row):
+    d = dict(row)
+    d["amount"] = round(int(d.get("amount_fils") or 0) / 100, 2)
+    d["amount_fmt"] = _bfmt(d.get("amount_fils"))
+    d["purpose_label"] = _V141_PURPOSES.get(d.get("purpose"), d.get("purpose"))
+    return d
+
+def _v141_invoice_view(conn, row):
+    d = dict(row)
+    total = int(d.get("invoice_amount_fils")
+                if d.get("invoice_amount_fils") is not None
+                else d.get("amount_fils") or 0)
+    paid = int(d.get("paid_amount_fils") or 0)
+    d["invoice_amount_fils"] = total
+    d["invoice_total_fils"] = total
+    d["amount_fils"] = total
+    d["amount"] = round(total / 100, 2)
+    d["amount_fmt"] = _bfmt(total)
+    d["invoice_total_fmt"] = _bfmt(total)
+    d["paid_amount_fils"] = paid
+    d["paid_amount"] = round(paid / 100, 2)
+    d["paid_amount_fmt"] = _bfmt(paid)
+    d["balance_fils"] = int(d.get("balance_fils") or 0)
+    d["balance_fmt"] = _bfmt(d["balance_fils"])
+    d["credit_fils"] = int(d.get("credit_fils") or 0)
+    d["credit_fmt"] = _bfmt(d["credit_fils"])
+    d["status_label"] = _V141_STATUS_LABELS.get(
+        d.get("status"), str(d.get("status") or "").replace("_", " ").title())
+    d["purpose_label"] = _V141_PURPOSES.get(d.get("purpose"), d.get("purpose"))
+    d["apply_renewal"] = bool(d.get("apply_renewal"))
+    try:
+        txns = conn.execute(
+            "SELECT * FROM billing_transactions WHERE invoice_id=? "
+            "ORDER BY paid_date,id", (d["id"],)).fetchall()
+        d["transactions"] = [_v141_txn_view(t) for t in txns]
+    except Exception:
+        d["transactions"] = []
+    return d
+
+def _v141_recalc(conn, invoice_id, audit=True, actor="admin"):
+    row = conn.execute("SELECT * FROM payments WHERE id=?",
+                       (invoice_id,)).fetchone()
+    if not row:
+        return None
+    inv = dict(row)
+    total = int(inv.get("invoice_amount_fils")
+                if inv.get("invoice_amount_fils") is not None
+                else inv.get("amount_fils") or 0)
+    agg = conn.execute(
+        "SELECT COALESCE(SUM(CASE WHEN kind='payment' THEN amount_fils "
+        "WHEN kind='refund' THEN -amount_fils ELSE 0 END),0) net, "
+        "COALESCE(SUM(CASE WHEN kind='payment' THEN amount_fils ELSE 0 END),0) gross, "
+        "COALESCE(SUM(CASE WHEN kind='refund' THEN amount_fils ELSE 0 END),0) refunds, "
+        "MAX(CASE WHEN kind='payment' THEN paid_date END) last_paid "
+        "FROM billing_transactions WHERE invoice_id=? AND status='posted'",
+        (invoice_id,)).fetchone()
+    net = int(agg["net"] or 0)
+    gross = int(agg["gross"] or 0)
+    refunds = int(agg["refunds"] or 0)
+    if inv.get("voided_at"):
+        status = "void"
+    elif gross > 0 and net <= 0 and refunds >= gross:
+        status = "refunded"
+    elif total <= 0 and net > 0:
+        status = "paid"
+    elif net >= total and total > 0:
+        status = "paid"
+    elif net > 0:
+        status = "partial"
+    else:
+        status = "unpaid"
+    balance = 0 if status == "void" else max(0, total - net)
+    credit = max(0, net - total) if status != "void" else 0
+    conn.execute(
+        "UPDATE payments SET invoice_amount_fils=?,amount_fils=?,"
+        "paid_amount_fils=?,balance_fils=?,credit_fils=?,status=?,"
+        "paid_date=?,updated_at=? WHERE id=?",
+        (total, total, net, balance, credit, status,
+         agg["last_paid"] if net > 0 else None, now_iso(), invoice_id))
+    # Renewal application / rollback, only for invoices explicitly
+    # marked to apply renewal. Never as a side effect of any payment.
+    mode = inv.get("renewal_apply_mode") or "none"
+    fully_paid = status == "paid" and (total == 0 or net >= total)
+    sub_id = inv.get("subscription_id")
+    if sub_id and inv.get("renewal_to") and mode in ("on_paid", "immediate"):
+        sub = conn.execute("SELECT * FROM subscriptions WHERE id=?",
+                           (sub_id,)).fetchone()
+        if sub:
+            should_apply = mode == "immediate" or fully_paid
+            if should_apply and not inv.get("renewal_applied_at"):
+                conn.execute(
+                    "UPDATE subscriptions SET renewal_date=?,trial_end=NULL,"
+                    "status_override='',cancel_at_period_end=0,updated_at=? "
+                    "WHERE id=?",
+                    (inv["renewal_to"], now_iso(), sub_id))
+                conn.execute(
+                    "UPDATE payments SET renewal_applied_at=? WHERE id=?",
+                    (now_iso(), invoice_id))
+                if audit:
+                    _billing_event(
+                        conn, inv["business_id"], sub_id, "renewal_applied",
+                        f"{inv.get('invoice_number')} fully paid/applied · "
+                        f"renewal {inv.get('renewal_from') or '—'} → "
+                        f"{inv['renewal_to']}", actor=actor)
+                invalidate_entitlements(inv["business_id"])
+            elif (not should_apply and inv.get("renewal_applied_at")
+                  and mode == "on_paid"
+                  and sub["renewal_date"] == inv.get("renewal_to")
+                  and inv.get("renewal_from")):
+                conn.execute(
+                    "UPDATE subscriptions SET renewal_date=?,updated_at=? "
+                    "WHERE id=?",
+                    (inv["renewal_from"], now_iso(), sub_id))
+                conn.execute(
+                    "UPDATE payments SET renewal_applied_at=NULL WHERE id=?",
+                    (invoice_id,))
+                if audit:
+                    _billing_event(
+                        conn, inv["business_id"], sub_id, "renewal_rolled_back",
+                        f"{inv.get('invoice_number')} no longer fully paid · "
+                        f"renewal restored to {inv['renewal_from']}",
+                        actor=actor)
+                invalidate_entitlements(inv["business_id"])
+    return _v141_invoice_view(
+        conn, conn.execute("SELECT * FROM payments WHERE id=?",
+                           (invoice_id,)).fetchone())
+
+def _v141_create_invoice(conn, bid, sub, purpose, total_fils, issued,
+                         due, period_start, period_end, notes="",
+                         apply_renewal=False, renewal_mode="none",
+                         renewal_from=None, renewal_to=None,
+                         payment_link=""):
+    inv_no = _next_invoice_number(conn, issued)
+    cur = conn.execute(
+        "INSERT INTO payments (business_id,subscription_id,invoice_number,"
+        "amount_fils,invoice_amount_fils,paid_amount_fils,balance_fils,"
+        "credit_fils,currency,method,reference,paid_date,period_start,"
+        "period_end,notes,payment_link,status,due_date,issued_date,purpose,"
+        "apply_renewal,renewal_apply_mode,renewal_from,renewal_to,"
+        "created_at,updated_at,created_by) "
+        "VALUES (?,?,?,?,?,0,?,0,?,'bank_transfer','',NULL,?,?,?,?,"
+        "'unpaid',?,?,?,?,?,?,?,?,?,'admin')",
+        (bid, sub["id"] if sub else None, inv_no, total_fils, total_fils,
+         total_fils, BILLING_CURRENCY,
+         period_start.isoformat() if period_start else None,
+         period_end.isoformat() if period_end else None,
+         str(notes or "")[:1000], str(payment_link or "")[:500],
+         due.isoformat() if due else None, issued.isoformat(), purpose,
+         1 if apply_renewal else 0, renewal_mode,
+         renewal_from.isoformat() if renewal_from else None,
+         renewal_to.isoformat() if renewal_to else None,
+         now_iso(), now_iso()))
+    return cur.lastrowid, inv_no
+
+def _v141_add_txn(conn, bid, sub, invoice_id, kind, amount_fils, method,
+                  reference, paid_date, purpose, notes=""):
+    cur = conn.execute(
+        "INSERT INTO billing_transactions (business_id,invoice_id,"
+        "subscription_id,kind,amount_fils,currency,method,reference,"
+        "paid_date,purpose,notes,status,actor,created_at,updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,'posted','admin',?,?)",
+        (bid, invoice_id, sub["id"] if sub else None, kind, amount_fils,
+         BILLING_CURRENCY, method, str(reference or "")[:120],
+         paid_date.isoformat(), purpose, str(notes or "")[:1000],
+         now_iso(), now_iso()))
+    return cur.lastrowid
+
+def _v141_method(v):
+    m = str(v or "bank_transfer").strip().lower()
+    return m if m in _V141_METHODS else None
+
+def _v141_enrich_billing(data):
+    if not data:
+        return data
+    try:
+        with _db_lock, db() as conn:
+            billing_init(conn)
+            for _r in conn.execute(
+                    "SELECT id FROM payments WHERE status='due' OR "
+                    "(status IN ('unpaid','partial') AND balance_fils=0 AND "
+                    "COALESCE(invoice_amount_fils,amount_fils,0) > "
+                    "COALESCE(paid_amount_fils,0))").fetchall():
+                _v141_recalc(conn, _r["id"], audit=False)
+            conn.commit()
+            pays = data.get("payments") or []
+            enriched = []
+            for p in pays:
+                row = conn.execute("SELECT * FROM payments WHERE id=?",
+                                   (p["id"],)).fetchone()
+                if row:
+                    v = _v141_invoice_view(conn, row)
+                    if p.get("business_name"):
+                        v["business_name"] = p["business_name"]
+                    enriched.append(v)
+            data["payments"] = enriched
+            # Accurate summary from ledger, not subscription guesses.
+            if "summary" in data:
+                today = billing_today()
+                mp = today.strftime("%Y-%m")
+                collected = conn.execute(
+                    "SELECT COALESCE(SUM(CASE WHEN kind='payment' "
+                    "THEN amount_fils WHEN kind='refund' THEN -amount_fils "
+                    "ELSE 0 END),0) s FROM billing_transactions "
+                    "WHERE status='posted' AND substr(paid_date,1,7)=?",
+                    (mp,)).fetchone()["s"]
+                outstanding = conn.execute(
+                    "SELECT COALESCE(SUM(balance_fils),0) s FROM payments "
+                    "WHERE status IN ('unpaid','partial')").fetchone()["s"]
+                credit = conn.execute(
+                    "SELECT COALESCE(SUM(credit_fils),0) s FROM payments "
+                    "WHERE status!='void'").fetchone()["s"]
+                data["summary"]["collected_month_fils"] = int(collected or 0)
+                data["summary"]["collected_month_fmt"] = _bfmt(collected)
+                data["summary"]["outstanding_fils"] = int(outstanding or 0)
+                data["summary"]["outstanding_fmt"] = _bfmt(outstanding)
+                data["summary"]["credit_fils"] = int(credit or 0)
+                data["summary"]["credit_fmt"] = _bfmt(credit)
+            # Per-business outstanding/credit on subscription view.
+            biz_list = data.get("businesses") or (
+                [data["business"]] if data.get("business") else [])
+            for b in biz_list:
+                bid = b.get("id")
+                if not bid:
+                    continue
+                agg = conn.execute(
+                    "SELECT COALESCE(SUM(CASE WHEN status IN "
+                    "('unpaid','partial') THEN balance_fils ELSE 0 END),0) out_s, "
+                    "COALESCE(SUM(CASE WHEN status!='void' THEN credit_fils "
+                    "ELSE 0 END),0) cred FROM payments WHERE business_id=?",
+                    (bid,)).fetchone()
+                target = b.get("subscription") if b.get("subscription") \
+                    else data.get("subscription")
+                if target is not None:
+                    target["outstanding_fils"] = int(agg["out_s"] or 0)
+                    target["outstanding_fmt"] = _bfmt(agg["out_s"])
+                    target["credit_fils"] = int(agg["cred"] or 0)
+                    target["credit_fmt"] = _bfmt(agg["cred"])
+    except Exception as exc:
+        print("v141 enrich skipped:", repr(exc), flush=True)
+    return data
+
+_v141_orig_admin_billing = admin_billing
+def admin_billing():
+    return _v141_enrich_billing(_v141_orig_admin_billing())
+
+_v141_orig_billing_for_business = billing_for_business
+def billing_for_business(business_id):
+    return _v141_enrich_billing(
+        _v141_orig_billing_for_business(business_id))
+
+_v141_orig_billing_invoice = billing_invoice
+def billing_invoice(business_id, payment_id):
+    d = _v141_orig_billing_invoice(business_id, payment_id)
+    if not d or d == "forbidden":
+        return d
+    with _db_lock, db() as conn:
+        billing_init(conn)
+        row = conn.execute("SELECT * FROM payments WHERE id=?",
+                           (payment_id,)).fetchone()
+        if row:
+            v = _v141_invoice_view(conn, row)
+            for k in ("business_name", "business_location", "plan_name",
+                      "seller"):
+                if k in d:
+                    v[k] = d[k]
+            return v
+    return d
+
+_v141_orig_billing_export_csv = billing_export_csv
+def billing_export_csv():
+    data = admin_billing()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["invoice", "business", "purpose", "issued_date", "due_date",
+                "invoice_total", "paid", "balance", "credit", "status",
+                "period_start", "period_end"])
+    for p in data["payments"]:
+        w.writerow([p.get("invoice_number"), p.get("business_name"),
+                    p.get("purpose_label"), p.get("issued_date"),
+                    p.get("due_date"),
+                    round((p.get("invoice_total_fils") or 0) / 100, 2),
+                    round((p.get("paid_amount_fils") or 0) / 100, 2),
+                    round((p.get("balance_fils") or 0) / 100, 2),
+                    round((p.get("credit_fils") or 0) / 100, 2),
+                    p.get("status"), p.get("period_start"),
+                    p.get("period_end")])
+    w.writerow([])
+    w.writerow(["transaction_id", "invoice", "business", "kind", "date",
+                "amount", "method", "reference", "purpose", "status"])
+    for p in data["payments"]:
+        for t in p.get("transactions") or []:
+            w.writerow([t.get("id"), p.get("invoice_number"),
+                        p.get("business_name"), t.get("kind"),
+                        t.get("paid_date"),
+                        round((t.get("amount_fils") or 0) / 100, 2),
+                        t.get("method"), t.get("reference"),
+                        t.get("purpose_label"), t.get("status")])
+    return buf.getvalue()
+
+_v141_orig_billing_admin_post = billing_admin_post
+def billing_admin_post(path, data):
+    data = dict(data or {})
+    today = billing_today()
+    # --- Assign plan: original assignment + paid/unpaid invoice ---
+    if path == "/admin/api/billing/subscription/save":
+        _ps = str(data.get("payment_status") or "unpaid").lower()
+        if _ps in ("paid", "partial"):
+            if data.get("paid_amount") not in (None, "") and \
+                    _bmoney(data.get("paid_amount")) < 0:
+                return 400, {"error": "Paid amount cannot be negative"}
+            if not _v141_method(data.get("payment_method")):
+                return 400, {"error": "Unknown payment method"}
+        _old_sig = None
+        try:
+            with _db_lock, db() as _c:
+                billing_init(_c)
+                _orow = current_sub_row(_c, int(data.get("business_id") or 0))
+                if _orow and _orow["plan_id"]:
+                    _old_sig = (_orow["plan_id"], _orow["cycle"],
+                                int(_orow["amount_fils"] or 0))
+        except Exception:
+            pass
+        code, obj = _v141_orig_billing_admin_post(path, data)
+        if code != 200 or not data.get("plan_id"):
+            return code, obj
+        if _old_sig and not data.get("generate_invoice"):
+            _new_amt = _bmoney(data.get("amount")) \
+                if data.get("amount") not in (None, "") else _old_sig[2]
+            if _old_sig == (int(data["plan_id"]),
+                            data.get("cycle") or "monthly", _new_amt):
+                return code, obj
+        pay_status = str(data.get("payment_status") or "unpaid").lower()
+        if pay_status == "none":
+            return code, obj
+        bid = int(data["business_id"])
+        with _db_lock, db() as conn:
+            billing_init(conn)
+            sub_row = current_sub_row(conn, bid)
+            sub = dict(sub_row) if sub_row else None
+            if not sub:
+                return code, obj
+            total = int(sub.get("amount_fils") or 0)
+            if data.get("include_setup_fee", True):
+                total += int(sub.get("setup_fee_fils") or 0)
+            start = _bdate(sub.get("start_date"), today)
+            renewal = _bdate(sub.get("renewal_date"))
+            due = _bdate(data.get("due_date")) or \
+                _bdate(sub.get("trial_end")) or start
+            inv_id, inv_no = _v141_create_invoice(
+                conn, bid, sub, "plan_assignment", total, today, due,
+                start, renewal, notes=data.get("notes") or "",
+                payment_link=sub.get("payment_link") or "")
+            # Assignment itself already set the renewal date.
+            conn.execute(
+                "UPDATE payments SET renewal_applied_at=? WHERE id=?",
+                (now_iso(), inv_id))
+            paid_fils = 0
+            if pay_status in ("paid", "partial"):
+                paid_fils = total if data.get("paid_amount") in (None, "") \
+                    else _bmoney(data.get("paid_amount"))
+                if pay_status == "paid" and \
+                        data.get("paid_amount") in (None, ""):
+                    paid_fils = total
+                if paid_fils < 0:
+                    return 400, {"error": "Paid amount cannot be negative"}
+                if paid_fils > 0:
+                    method = _v141_method(data.get("payment_method"))
+                    if not method:
+                        return 400, {"error": "Unknown payment method"}
+                    _v141_add_txn(
+                        conn, bid, sub, inv_id, "payment", paid_fils, method,
+                        data.get("payment_reference"),
+                        _bdate(data.get("paid_date"), today),
+                        "plan_assignment", data.get("notes") or "")
+            inv = _v141_recalc(conn, inv_id)
+            _billing_event(
+                conn, bid, sub["id"], "invoice_created",
+                f"{inv_no} · plan assignment · total {_bfmt(total)} · "
+                f"{inv['status_label']} · paid {_bfmt(inv['paid_amount_fils'])}"
+                f" · balance {_bfmt(inv['balance_fils'])}")
+            conn.commit()
+        notify_business(
+            bid, "invoice_due" if inv["balance_fils"] else "payment_received",
+            "Invoice ready 🧾" if inv["balance_fils"] else "Payment received 💰",
+            f"Invoice {inv_no}: total {_bfmt(total)}, paid "
+            f"{_bfmt(inv['paid_amount_fils'])}, balance "
+            f"{_bfmt(inv['balance_fils'])} ({inv['status_label']}).",
+            link_page="billing", link_params={"invoice_id": inv_id},
+            entity_type="payment", entity_id=inv_id,
+            dedupe_key=f"invoice:{inv_id}:assign")
+        return 200, {"ok": True, "payment": inv, "invoice": inv,
+                     "billing": billing_for_business(bid)}
+    # --- Record payment: ledger only, renewal opt-in ---
+    if path == "/admin/api/billing/payment/record":
+        bid = data.get("business_id")
+        with _db_lock, db() as conn:
+            billing_init(conn)
+            if not bid or not conn.execute(
+                    "SELECT id FROM businesses WHERE id=?", (bid,)).fetchone():
+                return 404, {"error": "business not found"}
+            bid = int(bid)
+            sub_row = current_sub_row(conn, bid)
+            sub = dict(sub_row) if sub_row else None
+            amount_fils = _bmoney(data.get("amount")) \
+                if data.get("amount") not in (None, "") else 0
+            if amount_fils < 0:
+                return 400, {"error": "Payment amount cannot be negative"}
+            method = _v141_method(data.get("method"))
+            if amount_fils > 0 and not method:
+                return 400, {"error": "Unknown payment method"}
+            purpose = str(data.get("purpose") or "subscription").lower()
+            if purpose not in _V141_PURPOSES:
+                return 400, {"error": "Unknown payment purpose"}
+            paid_date = _bdate(data.get("paid_date"), today)
+            invoice_id = data.get("invoice_id")
+            if invoice_id:
+                row = conn.execute(
+                    "SELECT * FROM payments WHERE id=? AND business_id=?",
+                    (invoice_id, bid)).fetchone()
+                if not row:
+                    return 404, {"error": "invoice not found for this business"}
+                if row["voided_at"]:
+                    return 409, {"error": "This invoice is void. "
+                                          "Create a new invoice instead."}
+                invoice_id = int(invoice_id)
+                inv_no = row["invoice_number"]
+                if data.get("apply_renewal"):
+                    renewal = _bdate(sub.get("renewal_date")) if sub else None
+                    base = max(today, renewal) if renewal else today
+                    period_end = _bdate(data.get("period_end")) or \
+                        billing_add_cycle(base, (sub or {}).get("cycle")
+                                          or "monthly",
+                                          (sub or {}).get("custom_days"))
+                    conn.execute(
+                        "UPDATE payments SET apply_renewal=1,"
+                        "renewal_apply_mode='on_paid',renewal_from=?,"
+                        "renewal_to=?,purpose=CASE WHEN purpose='subscription' "
+                        "THEN 'renewal' ELSE purpose END WHERE id=?",
+                        (renewal.isoformat() if renewal else None,
+                         period_end.isoformat(), invoice_id))
+            else:
+                total = _bmoney(data.get("invoice_total")) \
+                    if data.get("invoice_total") not in (None, "") \
+                    else amount_fils
+                if total < 0:
+                    return 400, {"error": "Invoice total cannot be negative"}
+                if total == 0 and amount_fils == 0 and purpose != "credit":
+                    return 400, {"error": "Enter an invoice total or "
+                                          "an amount received"}
+                period_start = _bdate(data.get("period_start"), paid_date)
+                period_end = _bdate(data.get("period_end"))
+                renewal_from = renewal_to = None
+                mode = "none"
+                if data.get("apply_renewal"):
+                    renewal = _bdate(sub.get("renewal_date")) if sub else None
+                    base = max(today, renewal) if renewal else today
+                    renewal_from = renewal
+                    renewal_to = period_end or billing_add_cycle(
+                        base, (sub or {}).get("cycle") or "monthly",
+                        (sub or {}).get("custom_days"))
+                    period_start = period_start or base
+                    period_end = renewal_to
+                    mode = "on_paid"
+                    if purpose == "subscription":
+                        purpose = "renewal"
+                invoice_id, inv_no = _v141_create_invoice(
+                    conn, bid, sub, purpose, total, today,
+                    _bdate(data.get("due_date"), paid_date),
+                    period_start, period_end, notes=data.get("notes") or "",
+                    apply_renewal=bool(data.get("apply_renewal")),
+                    renewal_mode=mode, renewal_from=renewal_from,
+                    renewal_to=renewal_to,
+                    payment_link=(sub or {}).get("payment_link") or "")
+            txn_id = None
+            if amount_fils > 0:
+                txn_id = _v141_add_txn(
+                    conn, bid, sub, invoice_id, "payment", amount_fils,
+                    method, data.get("reference"), paid_date, purpose,
+                    data.get("notes") or "")
+            inv = _v141_recalc(conn, invoice_id)
+            _billing_event(
+                conn, bid, sub["id"] if sub else None, "payment_recorded",
+                f"{inv_no} · {_V141_PURPOSES[purpose]} · received "
+                f"{_bfmt(amount_fils)} · {inv['status_label']} · balance "
+                f"{_bfmt(inv['balance_fils'])}"
+                + (" · renewal applies when fully paid"
+                   if data.get("apply_renewal") else
+                   " · renewal date unchanged"))
+            conn.commit()
+        if amount_fils > 0:
+            notify_business(
+                bid, "payment_received", "Payment received 💰",
+                f"{_bfmt(amount_fils)} recorded against invoice {inv_no} "
+                f"({inv['status_label']}, balance "
+                f"{_bfmt(inv['balance_fils'])}).",
+                link_page="billing", link_params={"invoice_id": invoice_id},
+                entity_type="payment", entity_id=invoice_id,
+                dedupe_key=f"paymenttxn:{txn_id}:portal")
+        publish_entitlements(bid)
+        return 200, {"ok": True, "payment": inv, "invoice": inv,
+                     "transaction_id": txn_id,
+                     "billing": billing_for_business(bid)}
+    # --- Renew: separate explicit action ---
+    if path == "/admin/api/billing/subscription/renew":
+        bid = data.get("business_id")
+        with _db_lock, db() as conn:
+            billing_init(conn)
+            if not bid or not conn.execute(
+                    "SELECT id FROM businesses WHERE id=?", (bid,)).fetchone():
+                return 404, {"error": "business not found"}
+            bid = int(bid)
+            sub_row = current_sub_row(conn, bid)
+            if not sub_row or not sub_row["plan_id"]:
+                return 409, {"error": "Assign a plan before renewing"}
+            sub = dict(sub_row)
+            total = _bmoney(data.get("amount")) \
+                if data.get("amount") not in (None, "") \
+                else int(sub.get("amount_fils") or 0)
+            if total < 0:
+                return 400, {"error": "Renewal amount cannot be negative"}
+            renewal = _bdate(sub.get("renewal_date"))
+            base = max(today, renewal) if renewal else today
+            period_end = billing_add_cycle(
+                base, sub.get("cycle") or "monthly", sub.get("custom_days"))
+            dup = conn.execute(
+                "SELECT id,invoice_number FROM payments WHERE business_id=? "
+                "AND purpose='renewal' AND status IN ('unpaid','partial') "
+                "AND period_start=? AND period_end=? ORDER BY id DESC",
+                (bid, base.isoformat(), period_end.isoformat())).fetchone()
+            if dup and not data.get("force"):
+                return 409, {"error": f"Renewal invoice "
+                                      f"{dup['invoice_number']} already "
+                                      f"exists for this period. Record "
+                                      f"payment against it instead.",
+                             "invoice_id": dup["id"]}
+            pay_status = str(data.get("payment_status") or "paid").lower()
+            apply_now = bool(data.get("apply_now"))
+            mode = "immediate" if apply_now else "on_paid"
+            inv_id, inv_no = _v141_create_invoice(
+                conn, bid, sub, "renewal", total, today, base, base,
+                period_end, notes=data.get("notes") or "",
+                apply_renewal=True, renewal_mode=mode,
+                renewal_from=renewal, renewal_to=period_end,
+                payment_link=sub.get("payment_link") or "")
+            paid_fils = 0
+            if pay_status in ("paid", "partial"):
+                paid_fils = total if data.get("paid_amount") in (None, "") \
+                    else _bmoney(data.get("paid_amount"))
+                if paid_fils < 0:
+                    return 400, {"error": "Paid amount cannot be negative"}
+                if paid_fils > 0:
+                    method = _v141_method(data.get("method"))
+                    if not method:
+                        return 400, {"error": "Unknown payment method"}
+                    _v141_add_txn(
+                        conn, bid, sub, inv_id, "payment", paid_fils, method,
+                        data.get("reference"),
+                        _bdate(data.get("paid_date"), today), "renewal",
+                        data.get("notes") or "")
+            inv = _v141_recalc(conn, inv_id)
+            _billing_event(
+                conn, bid, sub["id"], "renewal_invoice_created",
+                f"{inv_no} · {base.isoformat()} → {period_end.isoformat()} · "
+                f"total {_bfmt(total)} · {inv['status_label']} · balance "
+                f"{_bfmt(inv['balance_fils'])}")
+            conn.commit()
+        notify_business(
+            bid, "invoice_due" if inv["balance_fils"] else "payment_received",
+            "Renewal invoice ready 🧾" if inv["balance_fils"]
+            else "Renewal paid 💰",
+            f"Invoice {inv_no}: total {_bfmt(total)}, paid "
+            f"{_bfmt(inv['paid_amount_fils'])}, balance "
+            f"{_bfmt(inv['balance_fils'])}.",
+            link_page="billing", link_params={"invoice_id": inv_id},
+            entity_type="payment", entity_id=inv_id,
+            dedupe_key=f"invoice:{inv_id}:renew")
+        publish_entitlements(bid)
+        return 200, {"ok": True, "payment": inv, "invoice": inv,
+                     "billing": billing_for_business(bid)}
+    # --- Edit / void invoice ---
+    if path == "/admin/api/billing/invoice/update":
+        with _db_lock, db() as conn:
+            billing_init(conn)
+            row = conn.execute("SELECT * FROM payments WHERE id=?",
+                               (data.get("invoice_id"),)).fetchone()
+            if not row:
+                return 404, {"error": "invoice not found"}
+            inv = dict(row)
+            reason = str(data.get("reason") or "")[:500]
+            if str(data.get("status") or "").lower() == "void":
+                if not reason:
+                    return 400, {"error": "Enter a reason to void the invoice"}
+                net = int(inv.get("paid_amount_fils") or 0)
+                if net > 0:
+                    return 409, {"error": "This invoice has net payments. "
+                                          "Refund or void the payments "
+                                          "first, then void the invoice."}
+                conn.execute(
+                    "UPDATE payments SET voided_at=?,void_reason=?,"
+                    "status='void',balance_fils=0,updated_at=? WHERE id=?",
+                    (now_iso(), reason, now_iso(), inv["id"]))
+                _billing_event(conn, inv["business_id"],
+                               inv.get("subscription_id"), "invoice_voided",
+                               f"{inv['invoice_number']} voided · {reason}")
+                out = _v141_recalc(conn, inv["id"])
+                conn.commit()
+                return 200, {"ok": True, "payment": out, "invoice": out,
+                             "billing": billing_for_business(
+                                 inv["business_id"])}
+            total = _bmoney(data.get("invoice_total")) \
+                if data.get("invoice_total") not in (None, "") \
+                else int(inv.get("invoice_amount_fils") or 0)
+            if total < 0:
+                return 400, {"error": "Invoice total cannot be negative"}
+            purpose = str(data.get("purpose") or inv.get("purpose")
+                          or "subscription").lower()
+            if purpose not in _V141_PURPOSES:
+                return 400, {"error": "Unknown purpose"}
+            before = (f"total {_bfmt(inv.get('invoice_amount_fils'))}, "
+                      f"status {inv.get('status')}, balance "
+                      f"{_bfmt(inv.get('balance_fils'))}")
+            conn.execute(
+                "UPDATE payments SET invoice_amount_fils=?,amount_fils=?,"
+                "purpose=?,issued_date=?,due_date=?,period_start=?,"
+                "period_end=?,notes=?,voided_at=NULL,void_reason='',"
+                "updated_at=? WHERE id=?",
+                (total, total, purpose,
+                 (_bdate(data.get("issued_date")) or
+                  _bdate(inv.get("issued_date"), today)).isoformat(),
+                 _bdate(data.get("due_date")).isoformat()
+                 if _bdate(data.get("due_date")) else inv.get("due_date"),
+                 _bdate(data.get("period_start")).isoformat()
+                 if _bdate(data.get("period_start"))
+                 else inv.get("period_start"),
+                 _bdate(data.get("period_end")).isoformat()
+                 if _bdate(data.get("period_end"))
+                 else inv.get("period_end"),
+                 str(data.get("notes", inv.get("notes") or ""))[:1000],
+                 now_iso(), inv["id"]))
+            out = _v141_recalc(conn, inv["id"])
+            _billing_event(
+                conn, inv["business_id"], inv.get("subscription_id"),
+                "invoice_edited",
+                f"{inv['invoice_number']} edited · before {before} · "
+                f"after total {_bfmt(total)}, {out['status_label']}, "
+                f"balance {_bfmt(out['balance_fils'])}"
+                + (f" · reason: {reason}" if reason else ""))
+            conn.commit()
+            return 200, {"ok": True, "payment": out, "invoice": out,
+                         "billing": billing_for_business(inv["business_id"])}
+    # --- Edit / void payment transaction ---
+    if path == "/admin/api/billing/payment/transaction/update":
+        with _db_lock, db() as conn:
+            billing_init(conn)
+            row = conn.execute(
+                "SELECT * FROM billing_transactions WHERE id=?",
+                (data.get("transaction_id"),)).fetchone()
+            if not row:
+                return 404, {"error": "payment transaction not found"}
+            txn = dict(row)
+            reason = str(data.get("reason") or "")[:500]
+            if str(data.get("status") or "").lower() == "void":
+                if not reason:
+                    return 400, {"error": "Enter a reason to void the payment"}
+                conn.execute(
+                    "UPDATE billing_transactions SET status='void',"
+                    "void_reason=?,updated_at=? WHERE id=?",
+                    (reason, now_iso(), txn["id"]))
+                out = _v141_recalc(conn, txn["invoice_id"])
+                _billing_event(
+                    conn, txn["business_id"], txn.get("subscription_id"),
+                    "payment_voided",
+                    f"Transaction #{txn['id']} {_bfmt(txn['amount_fils'])} "
+                    f"voided · {reason} · invoice now "
+                    f"{out['status_label']}, balance "
+                    f"{_bfmt(out['balance_fils'])}")
+                conn.commit()
+                return 200, {"ok": True, "payment": out, "invoice": out,
+                             "billing": billing_for_business(
+                                 txn["business_id"])}
+            amount = _bmoney(data.get("amount")) \
+                if data.get("amount") not in (None, "") \
+                else int(txn["amount_fils"] or 0)
+            if amount <= 0:
+                return 400, {"error": "Payment amount must be above zero; "
+                                      "void it instead to remove it"}
+            method = _v141_method(data.get("method") or txn.get("method"))
+            if not method:
+                return 400, {"error": "Unknown payment method"}
+            purpose = str(data.get("purpose") or txn.get("purpose")
+                          or "subscription").lower()
+            if purpose not in _V141_PURPOSES:
+                return 400, {"error": "Unknown purpose"}
+            before = (f"{_bfmt(txn['amount_fils'])} {txn.get('method')} "
+                      f"{txn.get('paid_date')}")
+            conn.execute(
+                "UPDATE billing_transactions SET amount_fils=?,paid_date=?,"
+                "method=?,reference=?,purpose=?,notes=?,status='posted',"
+                "void_reason='',updated_at=? WHERE id=?",
+                (amount,
+                 (_bdate(data.get("paid_date")) or
+                  _bdate(txn.get("paid_date"), today)).isoformat(),
+                 method, str(data.get("reference",
+                                      txn.get("reference") or ""))[:120],
+                 purpose,
+                 str(data.get("notes", txn.get("notes") or ""))[:1000],
+                 now_iso(), txn["id"]))
+            out = _v141_recalc(conn, txn["invoice_id"])
+            _billing_event(
+                conn, txn["business_id"], txn.get("subscription_id"),
+                "payment_edited",
+                f"Transaction #{txn['id']} edited · before {before} · "
+                f"after {_bfmt(amount)} {method} · invoice "
+                f"{out['status_label']}, balance {_bfmt(out['balance_fils'])}"
+                + (f" · reason: {reason}" if reason else ""))
+            conn.commit()
+            return 200, {"ok": True, "payment": out, "invoice": out,
+                         "billing": billing_for_business(txn["business_id"])}
+    # --- Refund against invoice ---
+    if path == "/admin/api/billing/payment/refund":
+        with _db_lock, db() as conn:
+            billing_init(conn)
+            row = conn.execute("SELECT * FROM payments WHERE id=?",
+                               (data.get("invoice_id"),)).fetchone()
+            if not row:
+                return 404, {"error": "invoice not found"}
+            inv = dict(row)
+            amount = _bmoney(data.get("amount"))
+            net = int(inv.get("paid_amount_fils") or 0)
+            if amount <= 0:
+                return 400, {"error": "Refund amount must be above zero"}
+            if amount > net:
+                return 400, {"error": f"Refund cannot exceed net paid "
+                                      f"{_bfmt(net)}"}
+            method = _v141_method(data.get("method"))
+            if not method:
+                return 400, {"error": "Unknown refund method"}
+            sub_row = current_sub_row(conn, inv["business_id"])
+            sub = dict(sub_row) if sub_row else None
+            txn_id = _v141_add_txn(
+                conn, inv["business_id"], sub, inv["id"], "refund", amount,
+                method, data.get("reference"),
+                _bdate(data.get("paid_date"), today),
+                inv.get("purpose") or "subscription",
+                data.get("reason") or data.get("notes") or "")
+            out = _v141_recalc(conn, inv["id"])
+            _billing_event(
+                conn, inv["business_id"], inv.get("subscription_id"),
+                "payment_refunded",
+                f"{inv['invoice_number']} refund {_bfmt(amount)} · "
+                f"{method} · {data.get('reason') or ''} · invoice now "
+                f"{out['status_label']}, balance {_bfmt(out['balance_fils'])}")
+            conn.commit()
+            return 200, {"ok": True, "payment": out, "invoice": out,
+                         "transaction_id": txn_id,
+                         "billing": billing_for_business(inv["business_id"])}
+    return _v141_orig_billing_admin_post(path, data)
+
+V141_OVERLAY = r"""<style>
+/* ===== v141 billing accurate ===== */
+.sw-bill-badge.unpaid{background:#fef3c7;color:#92400e}
+.sw-bill-badge.partial{background:#dbeafe;color:#1e40af}
+.sw-bill-badge.void{background:#e5e7eb;color:#374151}
+.sw-bill-badge.refunded{background:#fee2e2;color:#991b1b}
+html[data-theme="dark"] .sw-bill-badge.unpaid{background:#451a03;color:#fcd34d}
+html[data-theme="dark"] .sw-bill-badge.partial{background:#172554;color:#93c5fd}
+html[data-theme="dark"] .sw-bill-badge.void{background:#1f2937;color:#d1d5db}
+html[data-theme="dark"] .sw-bill-badge.refunded{background:#450a0a;color:#fca5a5}
+</style>
+<script>
+/* ===== ServeWisely v141: billing accurate (marker/check) ===== */
+(function(){
+"use strict";
+if(window.__sw141)return;
+window.__sw141={version:'141.0'};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V141_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V141_OVERLAY + "</body>"
+APP_VERSION = "141.0"
+
+
 
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
@@ -56073,9 +57321,9 @@ def init_db():
     except Exception as exc:
         print("v134 index warm-up skipped:", repr(exc), flush=True)
 
-APP_VERSION = "138.0"
+APP_VERSION = "141.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Guest tags compact) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Billing accurate) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
