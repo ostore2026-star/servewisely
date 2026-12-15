@@ -11,9 +11,10 @@ Each business owner logs in at /portal and sees only their own business.
 Environment (Render -> Environment; never commit real values):
   WHATSAPP_TOKEN   Meta access token
   GROQ_API_KEY     Groq key for the AI model
-  VERIFY_TOKEN     Webhook verify token entered in Meta (default servewisely-test)
-  ADMIN_PASSWORD   Admin panel password (default servewisely-admin — CHANGE IT)
-  SESSION_SECRET   Optional secret for signed login sessions (survive redeploy)
+  VERIFY_TOKEN     Webhook verify token entered in Meta (required, no default)
+  ADMIN_PASSWORD   Admin panel password (required, no default)
+  SESSION_SECRET   Secret for signed login sessions (set it so logins survive redeploy)
+  META_APP_SECRET  Meta app secret for webhook signature verification
   PHONE_NUMBER_ID  Demo/first business phone number ID (seed)
   MANAGER_NUMBER   Demo/first business manager number (seed)
   PORT             Provided by Render
@@ -52,9 +53,24 @@ from urllib.parse import urlparse, parse_qs
 
 WHATSAPP_TOKEN = os.environ.get("WHATSAPP_TOKEN", "")
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
-VERIFY_TOKEN = os.environ.get("VERIFY_TOKEN", "servewisely-test")
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "servewisely-admin")
-SESSION_SECRET = os.environ.get("SESSION_SECRET", "") or ("servewisely-session:" + ADMIN_PASSWORD)
+VERIFY_TOKEN = os.environ.get("VERIFY_TOKEN", "").strip()
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "").strip()
+if ADMIN_PASSWORD == "servewisely-admin":
+    ADMIN_PASSWORD = ""  # known default is never accepted
+SESSION_SECRET = os.environ.get("SESSION_SECRET", "").strip() or secrets.token_hex(32)
+META_APP_SECRET = (os.environ.get("META_APP_SECRET", "").strip()
+                   or os.environ.get("WHATSAPP_APP_SECRET", "").strip())
+SETUP_WARNINGS = []
+if not ADMIN_PASSWORD:
+    SETUP_WARNINGS.append("ADMIN_PASSWORD not set: admin login disabled until configured in Render Environment.")
+if not VERIFY_TOKEN:
+    SETUP_WARNINGS.append("VERIFY_TOKEN not set: Meta webhook verification will fail until configured.")
+if not os.environ.get("SESSION_SECRET"):
+    SETUP_WARNINGS.append("SESSION_SECRET not set: logins reset on every restart/redeploy.")
+if not META_APP_SECRET:
+    SETUP_WARNINGS.append("META_APP_SECRET not set: webhook signatures are not verified (test setup only).")
+for _w in SETUP_WARNINGS:
+    print("SETUP WARNING:", _w, flush=True)
 SEED_PHONE_NUMBER_ID = os.environ.get("PHONE_NUMBER_ID", "")
 SEED_MANAGER_NUMBER = os.environ.get("MANAGER_NUMBER", "971562324669")
 GRAPH_BASE = os.environ.get("GRAPH_BASE", "https://graph.facebook.com/v21.0").rstrip("/")
@@ -689,8 +705,8 @@ def get_business_by_phone(phone_number_id):
             row = conn.execute(
                 "SELECT * FROM businesses WHERE phone_number_id=?", (str(phone_number_id),)
             ).fetchone()
-        if row is None:
-            row = conn.execute("SELECT * FROM businesses ORDER BY id LIMIT 1").fetchone()
+        # v118: unknown/missing phone_number_id is rejected, never
+        # routed to the first business.
         return dict(row) if row else None
 
 
@@ -1178,14 +1194,21 @@ def handle_status_webhook(phone_number_id, st):
     if not wamid or status not in _STATUS_RANK:
         return
     biz = get_business_by_phone(phone_number_id)
+    if not biz:
+        print(f"STATUS for unknown phone_number_id={phone_number_id}", flush=True)
+        return
     with _db_lock, db() as conn:
-        row = conn.execute("SELECT * FROM messages WHERE wa_message_id=?",
-                           (wamid,)).fetchone()
+        row = conn.execute("SELECT * FROM messages WHERE wa_message_id=? AND business_id=?",
+                           (wamid, biz["id"])).fetchone()
         if not row:
             print(f"STATUS for unknown wamid={wamid} status={status}", flush=True)
             return
         cur = row["status"] or "sent"
-        if status != "failed" and _STATUS_RANK.get(status, 0) < _STATUS_RANK.get(cur, 0):
+        # v118 monotonic: delivered/read never downgrade to failed;
+        # failed only from sending/sent, and later receipts supersede it.
+        if status == "failed" and cur in ("delivered", "read"):
+            return
+        if status != "failed" and cur != "failed" and _STATUS_RANK.get(status, 0) < _STATUS_RANK.get(cur, 0):
             return
         err = None
         errs = st.get("errors") or []
@@ -1318,6 +1341,23 @@ def process_guest_analysis(ctx):
         publish("risk_update", biz["id"], {"guest": guest, "message_id": mid,
                 "risk": risk, "issue": issue, "business_name": biz["name"],
                 "manual_mode": True, "entitlements_locked": True})
+        if risk >= 60:
+            # Consistent alert record even when the plan locks Radar:
+            # staff still see the unhappy guest in both bells.
+            for _fn, _dk in ((notify_admin, f"radar:{mid}"),
+                             (notify_business, f"radar-biz:{mid}")):
+                _fn(biz["id"], "radar_alert",
+                    f"Radar alert {risk}% risk · {biz['name']}",
+                    f"{issue} — guest +{guest}: \u201c{text[:140]}\u201d",
+                    link_page="alerts",
+                    link_params={"business_id": biz["id"], "guest": guest},
+                    entity_type="message", entity_id=mid,
+                    dedupe_key=_dk, category="radar")
+            publish("radar_alert", biz["id"], {"guest": guest, "text": text,
+                    "message_id": mid, "risk": risk, "issue": issue,
+                    "severity": "critical" if risk >= 85 else "high",
+                    "business_name": biz["name"], "manual_mode": True,
+                    "entitlements_locked": True})
         print(f"ENTITLEMENTS LOCKED biz={biz['name']} status={_ent['status']} "
               f"plan={_ent['plan_name']} - no AI reply, no Radar alert", flush=True)
         return
@@ -1335,6 +1375,13 @@ def process_guest_analysis(ctx):
         print("AI ERROR:", repr(exc), flush=True)
     if not analysis_ok:
         risk, issue, alert_manager = keyword_risk(text)
+        # Never leave the guest in silence when the AI call fails.
+        reply = ("I am very sorry about this. I have alerted our manager "
+                 "and we will fix it for you right away. Please share "
+                 "your order/table details if you can."
+                 if risk >= 60 else
+                 "Thank you for your message. Our team will reply "
+                 "shortly.")
         print(f"RADAR FALLBACK keyword scoring risk={risk} issue={issue}", flush=True)
         publish("ai_error", biz["id"], {"guest": guest, "business_name": biz["name"],
                 "message_id": mid, "risk": risk, "issue": issue, "fallback": True})
@@ -1347,7 +1394,10 @@ def process_guest_analysis(ctx):
             "issue": issue, "business_name": biz["name"], "manual_mode": manual_mode})
 
     amid = None
-    if not manual_mode and analysis_ok and reply:
+    # Takeover race: a human reply during AI generation wins.
+    if is_paused(biz["id"], guest):
+        manual_mode = True
+    if not manual_mode and reply:
         amid = store_message(biz["id"], guest, "assistant", reply, status="sending")
         _row = message_row(amid) or {}
         publish("ai_reply", biz["id"], {"guest": guest, "text": reply, "message_id": amid,
@@ -1359,7 +1409,7 @@ def process_guest_analysis(ctx):
         print("MANUAL MODE (paused/AI off) - Radar analyzed, no auto-reply. "
               f"risk={risk} issue={issue}", flush=True)
 
-    if _radar_on and (alert_manager or risk >= 60):
+    if _radar_on and risk >= 60:
         notify_admin(biz["id"], "radar_alert",
                      f"Radar alert {risk}% risk · {biz['name']}",
                      f"{issue} — guest +{guest}: \u201c{text[:140]}\u201d",
@@ -1367,6 +1417,13 @@ def process_guest_analysis(ctx):
                      link_params={"business_id": biz["id"], "guest": guest},
                      entity_type="message", entity_id=mid,
                      dedupe_key=f"radar:{mid}", category="radar")
+        notify_business(biz["id"], "radar_alert",
+                     f"Radar alert {risk}% risk · {biz['name']}",
+                     f"{issue} — guest +{guest}: \u201c{text[:140]}\u201d",
+                     link_page="alerts",
+                     link_params={"business_id": biz["id"], "guest": guest},
+                     entity_type="message", entity_id=mid,
+                     dedupe_key=f"radar-biz:{mid}", category="radar")
         publish("radar_alert", biz["id"], {"guest": guest, "text": text, "reply": reply if not manual_mode else "",
                 "message_id": mid, "risk": risk, "issue": issue,
                 "severity": "critical" if risk >= 85 else "high",
@@ -1434,9 +1491,9 @@ def check_password(password, stored):
 
 
 def gen_password():
-    words = ["Falcon", "Pearl", "Sahara", "Marina", "Cedar", "Oasis", "Amber", "Dune",
-             "Harbor", "Jasmine", "Quartz", "Saffron", "Willow", "Copper", "Lotus", "Summit"]
-    return f"{secrets.choice(words)}-{secrets.choice(words)}-{secrets.randbelow(90)+10}"
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
+    raw = "".join(secrets.choice(alphabet) for _ in range(16))
+    return f"{raw[:4]}-{raw[4:8]}-{raw[8:12]}-{raw[12:]}"
 
 
 def slugify(name):
@@ -1684,7 +1741,7 @@ def admin_stats(business_id=None):
             "paused_guests":paused,"risk_distribution":dist,"by_business":by_biz,
             "recent_alerts":recent_alerts, **customer_stats(business_id),
             "env":{"WHATSAPP_TOKEN":bool(WHATSAPP_TOKEN),"GROQ_API_KEY":bool(GROQ_API_KEY),
-                   "VERIFY_TOKEN":bool(VERIFY_TOKEN),"ADMIN_PASSWORD":ADMIN_PASSWORD!="servewisely-admin",
+                   "VERIFY_TOKEN":bool(VERIFY_TOKEN),"ADMIN_PASSWORD":bool(ADMIN_PASSWORD),
                    "PHONE_NUMBER_ID":bool(SEED_PHONE_NUMBER_ID),"MANAGER_NUMBER":bool(SEED_MANAGER_NUMBER)}}
 
 
@@ -1713,7 +1770,7 @@ def admin_conversations(business_id=None, reader='admin'):
               SELECT business_id, guest_number, COUNT(*) msg_count,
                      MAX(id) last_id, MAX(risk) max_risk
               FROM messages WHERE role IN ('user','assistant','manual') {bf.replace('m.','')}
-              GROUP BY business_id, guest_number ORDER BY last_id DESC LIMIT 300)
+              GROUP BY business_id, guest_number ORDER BY last_id DESC LIMIT 2000)
             SELECT a.*, b.name business_name, b.ai_enabled,
               lm.text last_text, lm.role last_role, lm.created_at last_at,
               lm.status last_status,
@@ -2766,7 +2823,7 @@ def set_pause(business_id, guest, paused, actor=None, reason=""):
     with _db_lock, db() as conn:
         if paused:
             conn.execute("INSERT OR REPLACE INTO paused_guests VALUES (?,?,?)",
-                         (business_id, guest, time.time() + 24*3600))
+                         (business_id, guest, time.time() + 10*365*24*3600))
         else:
             conn.execute("DELETE FROM paused_guests WHERE business_id=? AND guest_number=?",
                          (business_id, guest))
@@ -2784,8 +2841,6 @@ def maybe_auto_pause(biz, guest, actor):
     """Human reply = takeover. Default ON per business; Radar still monitors.
     Internal notes never call this."""
     if not actor:
-        return is_paused(biz["id"], guest)
-    if not biz.get("auto_pause_on_human_reply", 1):
         return is_paused(biz["id"], guest)
     if is_paused(biz["id"], guest):
         return True
@@ -3261,7 +3316,7 @@ class Handler(BaseHTTPRequestHandler):
         return get_session(self.bearer())
 
     def authed(self):
-        if self.headers.get("X-Admin-Password", "") == ADMIN_PASSWORD:
+        if ADMIN_PASSWORD and hmac.compare_digest(self.headers.get("X-Admin-Password", ""), ADMIN_PASSWORD):
             return True
         sess = self.session()
         return bool(sess and sess["role"] == "admin")
@@ -3290,8 +3345,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if path == "/webhook":
-            if (q.get("hub.mode", [""])[0] == "subscribe"
-                    and q.get("hub.verify_token", [""])[0] == VERIFY_TOKEN):
+            if (VERIFY_TOKEN and q.get("hub.mode", [""])[0] == "subscribe"
+                    and hmac.compare_digest(q.get("hub.verify_token", [""])[0], VERIFY_TOKEN)):
                 return self.send_bytes(200, q.get("hub.challenge", [""])[0])
             return self.send_bytes(403, "Forbidden")
         if path == "/manifest.webmanifest":
@@ -3574,7 +3629,7 @@ class Handler(BaseHTTPRequestHandler):
             ip = self.client_ip()
             if login_rate_limited("admin", ip):
                 return self.send_json(429, {"error": "Too many failed attempts. Try again in 10 minutes."})
-            if data.get("password", "") == ADMIN_PASSWORD:
+            if ADMIN_PASSWORD and hmac.compare_digest(str(data.get("password", "")), ADMIN_PASSWORD):
                 clear_login_fails("admin", ip)
                 print("ADMIN LOGIN", flush=True)
                 return self.send_json(200, {"ok": True, "token": create_session("admin", None, "admin")})
@@ -3689,12 +3744,23 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(400, {"error": err})
                 data["brand_color"] = validate_color(data.get("brand_color"))
                 bid = data.get("id")
-                sets = ",".join(f"{f}=?" for f in BIZ_FIELDS)
-                vals = [data.get(f, "") for f in BIZ_FIELDS]
-                vals[BIZ_FIELDS.index("ai_enabled")] = 1 if data.get("ai_enabled", True) else 0
-                vals[BIZ_FIELDS.index("auto_pause_on_human_reply")] = 1 if data.get("auto_pause_on_human_reply", True) else 0
                 with _db_lock, db() as conn:
                     pos_init(conn)
+                    _old_biz = conn.execute("SELECT * FROM businesses WHERE id=?", (bid,)).fetchone()
+                    if not _old_biz:
+                        return self.send_json(404, {"error": "business not found"})
+                    _caps = {"menu":20000,"policies":20000,"quick_replies":20000,
+                             "logo":300000,"hours":2000,"location":1000,"address":1000}
+                    _fields = [f for f in BIZ_FIELDS if f in data]
+                    if not _fields:
+                        return self.send_json(400, {"error": "nothing to update"})
+                    sets = ",".join(f"{f}=?" for f in _fields)
+                    vals = []
+                    for f in _fields:
+                        if f in ("ai_enabled", "auto_pause_on_human_reply"):
+                            vals.append(1 if data.get(f) in (1, True, "1", "true", "on") else 0)
+                        else:
+                            vals.append(str(data.get(f) or "")[:_caps.get(f, 300)])
                     conn.execute(f"UPDATE businesses SET {sets} WHERE id=?", (*vals, bid))
                     pos_save_print_fields(conn, bid, data); conn.commit()
                 ident = biz_identity(bid)
@@ -4135,7 +4201,7 @@ class Handler(BaseHTTPRequestHandler):
                                 if f in ("ai_enabled", "auto_pause_on_human_reply",
                                          "show_logo", "show_trn", "show_arabic")
                                 else (58 if str(data[f]) == "58" else 80)
-                                if f == "paper_width" else str(data[f]).strip()[:300])
+                                if f == "paper_width" else str(data[f]).strip()[:({"menu":20000,"policies":20000,"quick_replies":20000,"logo":300000,"owner_avatar":300000,"hours":2000,"location":1000,"address":1000}.get(f,300))])
                 if not sets:
                     return self.send_json(400, {"error": "nothing to update"})
                 if "name" in data and not str(data["name"]).strip():
@@ -4358,7 +4424,7 @@ body.sw-booting #loginWrap,body.sw-booting #login,body.sw-booting #shell{display
 <div id="loginWrap" class="hidden">
   <div class="login-card">
     <div class="logo" style="padding:0">Serve<span>Wisely</span><small>Service Rescue Radar · Admin</small></div>
-    <div class="warn">Default password is <b>servewisely-admin</b>. Set <b>ADMIN_PASSWORD</b> in Render Environment to change it.</div>
+    <div class="warn">Use the admin password set in Render Environment (<b>ADMIN_PASSWORD</b>). There is no default password.</div>
     <label for="pw">Admin password</label>
     <input id="pw" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')login()">
     <p id="loginErr" style="color:#f87171;min-height:20px"></p>
@@ -13745,7 +13811,7 @@ def billing_admin_post(path, data):
         billing_init(conn)
         if path == "/admin/api/billing/plan/save":
             name = str(data.get("name") or "").strip()[:80]
-            if not name:
+            if not name and not data.get("id"):
                 return 400, {"error": "Plan name is required"}
             feats = data.get("features")
             if isinstance(feats, str):
@@ -13762,14 +13828,30 @@ def billing_admin_post(path, data):
                 seats_val = max(0, min(999, int(seats_in))) if seats_in not in (None, "") else None
             except Exception:
                 seats_val = None
-            vals = (name, str(data.get("description") or "")[:500],
-                    json.dumps(list(feats or [])[:30]),
-                    _bmoney(data.get("monthly")), _bmoney(data.get("quarterly")),
-                    _bmoney(data.get("yearly")), _bmoney(data.get("setup_fee")),
-                    max(0, min(365, int(data.get("trial_days") or 0))),
-                    1 if data.get("is_active", True) else 0,
-                    int(data.get("sort_order") or 0))
             pid = data.get("id")
+            _old_plan = conn.execute("SELECT * FROM plans WHERE id=?",
+                                     (pid,)).fetchone() if pid else None
+            def _keep(field, col, fn):
+                if field in data and data.get(field) is not None:
+                    return fn(data.get(field))
+                return _old_plan[col] if _old_plan else fn(None)
+            if not name and _old_plan:
+                name = _old_plan["name"]
+            vals = (name,
+                    _keep("description", "description",
+                          lambda v: str(v or "")[:500]),
+                    (json.dumps(list(feats or [])[:30]) if feats is not None
+                     else (_old_plan["features"] if _old_plan else "[]")),
+                    _keep("monthly", "monthly_fils", _bmoney),
+                    _keep("quarterly", "quarterly_fils", _bmoney),
+                    _keep("yearly", "yearly_fils", _bmoney),
+                    _keep("setup_fee", "setup_fee_fils", _bmoney),
+                    _keep("trial_days", "trial_days",
+                          lambda v: max(0, min(365, int(v or 0)))),
+                    _keep("is_active", "is_active",
+                          lambda v: 1 if v is None or v else 0),
+                    _keep("sort_order", "sort_order",
+                          lambda v: int(v or 0)))
             if pid:
                 old = conn.execute("SELECT * FROM plans WHERE id=?", (pid,)).fetchone()
                 if ent_list is None:
@@ -18217,11 +18299,12 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
         if paid > 0:
             # refund remaining paid amount, split by original methods
             _orig = conn.execute(
-                "SELECT method, COALESCE(SUM(amount_fils),0) s FROM pos_payments "
-                "WHERE order_id=? AND kind='payment' GROUP BY method", (oid,)).fetchall()
+                "SELECT method, COALESCE(SUM(CASE WHEN kind='payment' "
+                "THEN amount_fils ELSE -amount_fils END),0) s FROM pos_payments "
+                "WHERE order_id=? GROUP BY method HAVING s>0", (oid,)).fetchall()
             _left = paid
             for _i, _p in enumerate(_orig):
-                _amt = paid if _i == len(_orig) - 1 else min(_left, int(_p["s"] or 0))
+                _amt = min(_left, int(_p["s"] or 0))
                 if _amt > 0:
                     conn.execute(
                         "INSERT INTO pos_payments (order_id,business_id,day_id,method,"
@@ -24225,13 +24308,14 @@ def pos43_action(bid, actor, data):
                     o["refunded_fils"] or 0)
                 if net_paid > 0:
                     orig = conn.execute(
-                        "SELECT method,COALESCE(SUM(amount_fils),0) s FROM "
-                        "pos_payments WHERE order_id=? AND kind='payment' "
-                        "GROUP BY method", (oid,)).fetchall()
+                        "SELECT method,COALESCE(SUM(CASE WHEN "
+                        "kind='payment' THEN amount_fils ELSE "
+                        "-amount_fils END),0) s FROM pos_payments "
+                        "WHERE order_id=? GROUP BY method HAVING s>0",
+                        (oid,)).fetchall()
                     left = net_paid
                     for i, p in enumerate(orig):
-                        amt = (net_paid if i == len(orig) - 1
-                               else min(left, int(p["s"] or 0)))
+                        amt = min(left, int(p["s"] or 0))
                         if amt > 0:
                             conn.execute(
                                 "INSERT INTO pos_payments (order_id,"
@@ -24242,6 +24326,15 @@ def pos43_action(bid, actor, data):
                                  ("Complimentary: " + reason)[:80],
                                  actor_name, now_iso()))
                             left -= amt
+                    if left > 0:
+                        conn.execute(
+                            "INSERT INTO pos_payments (order_id,"
+                            "business_id,day_id,method,amount_fils,"
+                            "reference,kind,created_by,created_at) "
+                            "VALUES (?,?,?,'cash',?,?,'refund',?,?)",
+                            (oid, bid, o["day_id"], left,
+                             ("Complimentary: " + reason)[:80],
+                             actor_name, now_iso()))
                 conn.execute(
                     "UPDATE pos_orders SET status='completed',"
                     "complimentary=1,comp_amount_fils=total_fils,"
@@ -47347,6 +47440,95 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V117_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V117_OVERLAY + "</body>"
 APP_VERSION = "117.0"
 
+# ------------------------------------------------- v118 accuracy (client)
+# No new intervals/observers: stop persisting the raw admin password,
+# sanitize client CSV downloads, use short-lived SSE tickets on
+# reconnect, and expose a duplicate-id audit (no DOM mutation).
+V118_OVERLAY = r"""
+<script>
+/* ===== ServeWisely v118: credential storage + CSV + SSE ticket ===== */
+(function(){
+"use strict";
+var memPw="";
+try{
+  memPw=localStorage.getItem('sw_pw')||"";
+  if(memPw)localStorage.removeItem('sw_pw');
+  var _set=Storage.prototype.setItem,_get=Storage.prototype.getItem,
+      _rem=Storage.prototype.removeItem;
+  Storage.prototype.setItem=function(k,v){
+    if(k==='sw_pw'){memPw=String(v||"");return;}
+    return _set.apply(this,arguments);};
+  Storage.prototype.getItem=function(k){
+    if(k==='sw_pw')return memPw||null;
+    return _get.apply(this,arguments);};
+  Storage.prototype.removeItem=function(k){
+    if(k==='sw_pw'){memPw="";return _rem.apply(this,arguments);}
+    return _rem.apply(this,arguments);};
+}catch(_){}
+function csvSafe(text){
+  return String(text).split(/\r?\n/).map(function(line){
+    return line.replace(/(^|,)([=+\-@\t\r])/g,function(m,p,c){
+      var rest=line.slice(line.indexOf(m)+m.length);
+      if(c==='-'&&/^\d+(\.\d+)?(,|$)/.test(rest))return m;
+      return p+"'"+c;});
+  }).join("\n");
+}
+try{
+  var _Blob=window.Blob;
+  window.Blob=function(parts,opts){
+    try{
+      if(opts&&/text\/csv/i.test(opts.type||"")&&parts){
+        parts=Array.prototype.map.call(parts,function(p){
+          return typeof p==='string'?csvSafe(p):p;});
+      }
+    }catch(_){}
+    return new _Blob(parts,opts);};
+  window.Blob.prototype=_Blob.prototype;
+}catch(_){}
+var sseTicket="";
+function fetchTicket(){
+  try{
+    var tok=localStorage.getItem('sw_admin_token')||
+            localStorage.getItem('sw_portal_token')||"";
+    if(!tok)return;
+    fetch('/api/events/ticket',{method:'POST',
+      headers:{Authorization:'Bearer '+tok,'Content-Type':'application/json'},
+      body:'{}'}).then(function(r){return r.json();})
+      .then(function(d){if(d&&d.ticket)sseTicket=d.ticket;})
+      .catch(function(){});
+  }catch(_){}
+}
+try{
+  var _ES=window.EventSource;
+  window.EventSource=function(url,opts){
+    try{
+      if(sseTicket&&typeof url==='string'&&url.indexOf('/api/events')>=0){
+        url=url.replace(/([?&])token=[^&]*/,'$1ticket='+
+              encodeURIComponent(sseTicket));
+        fetchTicket(); /* refresh for the next reconnect */
+      }
+    }catch(_){}
+    return new _ES(url,opts);};
+  window.EventSource.prototype=_ES.prototype;
+  fetchTicket();
+}catch(_){}
+window.__sw118={version:'118.0',
+  duplicateIds:function(){
+    var seen={},dups=[];
+    document.querySelectorAll('[id]').forEach(function(el){
+      if(seen[el.id])dups.push(el.id);seen[el.id]=1;});
+    return dups;},
+  backupExport:function(){
+    return fetch('/admin/api/backup/export',{headers:{
+      Authorization:'Bearer '+(localStorage.getItem('sw_admin_token')||''),
+      'X-Admin-Password':memPw}}).then(function(r){return r.json();});}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V118_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V118_OVERLAY + "</body>"
+APP_VERSION = "118.0"
+
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
@@ -47901,7 +48083,9 @@ def _v46_state_clear(bid=None):
                 del _V46_STATE_CACHE[k]
 _v46_slim_state = pos_state
 def pos_state(bid, actor):
-    key = (bid, (actor or {}).get("type"), (actor or {}).get("name"),
+    key = (bid, (actor or {}).get("type"), (actor or {}).get("id"),
+           (actor or {}).get("username"), (actor or {}).get("role"),
+           (actor or {}).get("name"),
            tuple(sorted((actor or {}).get("permissions") or [])))
     now = time.time()
     with _V46_STATE_LOCK:
@@ -48264,7 +48448,1639 @@ def _v48_do_get(self):
     return _v48_orig_get(self)
 Handler.do_GET = _v48_do_get
 
+
+
+# ================================================================ v118
+# Comprehensive accuracy fix (full-system review). Internal/code only;
+# external production items (persistent storage, WhatsApp production
+# number/token/verification/templates, domain/trademark, printer
+# hardware) remain documented blockers, not code changes here.
+# Strategy: small source patches at the defect + one outermost layer
+# for cross-cutting guards. No new client intervals/observers.
+APP_VERSION = "118.0"
+import math as _v118_math
+
+_V118_MAX_BODY = 40 * 1024 * 1024
+_V118_OPEN_STATUSES = ("open", "held", "preparing", "ready", "served",
+                       "billing")
+_V118_CLOSED_STATUSES = ("completed", "cancelled", "void", "refunded",
+                         "deleted")
+
+def _v118_schema(conn):
+    conn.execute("CREATE TABLE IF NOT EXISTS customer_tombstones ("
+                 "business_id INTEGER NOT NULL, phone TEXT NOT NULL, "
+                 "deleted_at TEXT, deleted_by TEXT DEFAULT '', "
+                 "PRIMARY KEY(business_id, phone))")
+    conn.execute("CREATE TABLE IF NOT EXISTS revoked_tokens ("
+                 "jti TEXT PRIMARY KEY, revoked_at TEXT)")
+    for ddl in (
+            "CREATE INDEX IF NOT EXISTS idx_v118_msg_guest "
+            "ON messages(business_id,guest_number,id)",
+            "CREATE INDEX IF NOT EXISTS idx_v118_msg_risk "
+            "ON messages(business_id,risk,resolved)",
+            "CREATE INDEX IF NOT EXISTS idx_v118_cust_phone "
+            "ON customers(business_id,phone)",
+            "CREATE INDEX IF NOT EXISTS idx_v118_orders_table "
+            "ON pos_orders(business_id,table_id,status)"):
+        try:
+            conn.execute(ddl)
+        except Exception:
+            pass
+    try:
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS "
+                     "idx_v118_msg_inbound ON messages(wa_inbound_id) "
+                     "WHERE wa_inbound_id IS NOT NULL AND wa_inbound_id!=''")
+    except Exception:
+        pass  # legacy duplicates: dedupe lock below still protects counts
+    try:
+        # Manual takeover pauses until Resume AI, never a silent 24h expiry.
+        conn.execute("UPDATE paused_guests SET paused_until=? "
+                     "WHERE paused_until<?",
+                     (time.time() + 10 * 365 * 24 * 3600,
+                      time.time() + 365 * 24 * 3600))
+    except Exception:
+        pass
+
+_v118_orig_init_db = init_db
+def init_db():
+    _v118_orig_init_db()
+    try:
+        with _db_lock, db() as conn:
+            _v118_schema(conn)
+            conn.commit()
+    except Exception as exc:
+        print("v118 schema ensure skipped:", repr(exc), flush=True)
+
+def _v118_ensure():
+    with _db_lock, db() as conn:
+        _v118_schema(conn)
+        conn.commit()
+
+def _v118_is_manager(actor):
+    """Manager = owner/admin, or a manager-role member who still holds
+    refund + day-close permissions. Cashier/waiter roles never become
+    'manager' through a single permission tick."""
+    if not actor:
+        return False
+    if actor.get("type") in ("owner", "admin") or \
+            actor.get("role") in ("owner", "admin"):
+        return True
+    return bool(actor.get("role") == "manager"
+                and has_perm(actor, "pos.refund")
+                and has_perm(actor, "pos.day_close"))
+
+# Redefine the manager helpers every wrapper looks up globally.
+_v55_is_manager = _v118_is_manager
+_v88_is_manager = _v118_is_manager
+
+def _v118_err(msg, status=400, **kw):
+    return status, dict({"error": msg}, **kw)
+
+# ---------------------------------------------------------- auth/session
+_v118_orig_create_session = create_session
+def create_session(role, business_id=None, username="", member_id=None):
+    token = _v118_orig_create_session(role, business_id, username, member_id)
+    if role != "admin":
+        return token
+    try:
+        _v118_ensure()
+        aver = int(kv_get("admin_session_version", "1") or 1)
+        _, body, _sig = token.split(".", 2)
+        payload = json.loads(_b64d(body))
+        payload["aver"] = aver
+        body = _b64e(json.dumps(payload, separators=(",", ":")).encode())
+        return f"v7.{body}.{_sign(body)}"
+    except Exception:
+        return token
+
+_v118_orig_get_session = get_session
+def get_session(token):
+    sess = _v118_orig_get_session(token)
+    if not sess:
+        return None
+    try:
+        jti = sess.get("jti")
+        if jti:
+            _v118_ensure()
+            with _db_lock, db() as conn:
+                hit = conn.execute(
+                    "SELECT jti FROM revoked_tokens WHERE jti=?",
+                    (str(jti),)).fetchone()
+            if hit:
+                return None
+        if sess.get("role") == "admin" and "aver" in sess:
+            if int(sess.get("aver") or 1) != int(
+                    kv_get("admin_session_version", "1") or 1):
+                return None
+    except Exception:
+        pass
+    return sess
+
+def _v118_revoke_token(token):
+    try:
+        if token and token.startswith("v7."):
+            payload = json.loads(_b64d(token.split(".", 2)[1]))
+            if payload.get("jti"):
+                _v118_ensure()
+                with _db_lock, db() as conn:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO revoked_tokens VALUES (?,?)",
+                        (str(payload["jti"]), now_iso()))
+                    conn.commit()
+                return True
+    except Exception:
+        pass
+    return False
+
+_v118_orig_rate_limited = login_rate_limited
+def login_rate_limited(username, ip):
+    if _v118_orig_rate_limited(username, ip):
+        return True
+    # Username-wide cap: rotating/spoofed IPs cannot reset the limit.
+    now = time.time()
+    with _login_lock:
+        total = sum(1 for (u, _i), ts in _login_fails.items()
+                    if u == username for t in ts if now - t < 600)
+    return total >= 30
+
+# ---------------------------------------------------------- customers
+_v118_orig_backfill = _backfill_customers
+def _backfill_customers(conn):
+    _v118_schema(conn)
+    _v118_orig_backfill(conn)
+    # Deleted customers stay deleted across restarts/backfill.
+    conn.execute("DELETE FROM customers WHERE EXISTS (SELECT 1 FROM "
+                 "customer_tombstones t WHERE t.business_id="
+                 "customers.business_id AND t.phone=customers.phone)")
+
+_v118_orig_upsert_customer = upsert_customer
+def upsert_customer(business_id, phone_raw, *a, **kw):
+    cust, created = _v118_orig_upsert_customer(business_id, phone_raw, *a, **kw)
+    # A genuinely new inbound message / manual re-add clears the tombstone.
+    if cust and (kw.get("count_message") or kw.get("source") in
+                 ("manual", "import")):
+        try:
+            _v118_ensure()
+            with _db_lock, db() as conn:
+                conn.execute("DELETE FROM customer_tombstones WHERE "
+                             "business_id=? AND phone=?",
+                             (business_id, cust.get("phone")))
+                conn.commit()
+        except Exception:
+            pass
+    return cust, created
+
+_v118_orig_customer_post = customer_post
+def customer_post(business_id, path, data, actor=None):
+    if path.endswith("/customers/delete") and business_id:
+        phone = None
+        with _db_lock, db() as conn:
+            row = conn.execute(
+                "SELECT phone FROM customers WHERE id=? AND business_id=?",
+                (data.get("id"), business_id)).fetchone()
+            phone = row["phone"] if row else None
+        code, obj = _v118_orig_customer_post(business_id, path, data, actor)
+        if code == 200 and phone:
+            _v118_ensure()
+            with _db_lock, db() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO customer_tombstones VALUES "
+                    "(?,?,?,?)", (business_id, phone, now_iso(),
+                                  (actor or {}).get("name", "")))
+                conn.commit()
+        return code, obj
+    return _v118_orig_customer_post(business_id, path, data, actor)
+
+def list_customers(business_id=None, q="", tag="", vip=None, opt_in="",
+                   recent=False, high_risk=False, sort="recent",
+                   limit=None, offset=0):
+    """Batched aggregates (no N+1) + optional pagination. Default return
+    shape unchanged for existing callers."""
+    with _db_lock, db() as conn:
+        _v118_schema(conn)
+        if business_id:
+            rows = conn.execute("SELECT * FROM customers WHERE business_id=?",
+                                (business_id,)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM customers").fetchall()
+        agg = {}
+        for r in conn.execute(
+                "SELECT business_id,guest_number,COUNT(*) total,"
+                "AVG(risk) avg_risk,MAX(risk) max_risk,"
+                "MAX(CASE WHEN role='user' THEN created_at END) last_user "
+                "FROM messages WHERE role!='alert' "
+                "GROUP BY business_id,guest_number"):
+            agg[(r["business_id"], r["guest_number"])] = dict(r)
+        issues = {}
+        for r in conn.execute(
+                "SELECT business_id,guest_number,issue FROM messages "
+                "WHERE issue IS NOT NULL AND issue!='No issue' AND id IN "
+                "(SELECT MAX(id) FROM messages WHERE issue IS NOT NULL "
+                "AND issue!='No issue' GROUP BY business_id,guest_number)"):
+            issues[(r["business_id"], r["guest_number"])] = r["issue"]
+        biz_names = {r["id"]: r["name"] for r in conn.execute(
+            "SELECT id,name FROM businesses")}
+        out = []
+        for row in rows:
+            d = dict(row)
+            a = agg.get((d["business_id"], d["phone"])) or {}
+            d["business_name"] = biz_names.get(d["business_id"], "")
+            d["msg_count"] = a.get("total") or 0
+            d["avg_risk"] = round(a.get("avg_risk") or 0)
+            if a.get("max_risk") is not None:
+                d["max_risk"] = a["max_risk"]
+            d["last_issue"] = issues.get((d["business_id"], d["phone"]))
+            d["last_guest_at"] = a.get("last_user")
+            within = False
+            if a.get("last_user"):
+                try:
+                    within = (datetime.now(timezone.utc) -
+                              datetime.fromisoformat(a["last_user"])) < \
+                        timedelta(hours=24)
+                except Exception:
+                    within = False
+            d["within_24h"] = within
+            d["vip"] = bool(d["vip"])
+            out.append(d)
+    q = (q or "").lower()
+    week_ago = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    def keep(c):
+        if q and q not in (c["phone"] + " " + (c["name"] or "") + " " +
+                           (c["email"] or "") + " " + (c["tags"] or "") +
+                           " " + (c["business_name"] or "")).lower():
+            return False
+        if tag and tag.lower() not in [t.strip().lower()
+                                       for t in (c["tags"] or "").split(",")]:
+            return False
+        if vip is not None and c["vip"] != vip:
+            return False
+        if opt_in and c["opt_in"] != opt_in:
+            return False
+        if recent and (c["created_at"] or "") < week_ago:
+            return False
+        if high_risk and (c["max_risk"] or 0) < 60:
+            return False
+        return True
+    out = [c for c in out if keep(c)]
+    if sort == "name":
+        out.sort(key=lambda c: (c["name"] or c["phone"]).lower())
+    elif sort == "risk":
+        out.sort(key=lambda c: -(c["max_risk"] or 0))
+    elif sort == "messages":
+        out.sort(key=lambda c: -c["msg_count"])
+    else:
+        out.sort(key=lambda c: c["last_seen"] or "", reverse=True)
+    try:
+        offset = max(0, int(offset or 0))
+    except Exception:
+        offset = 0
+    if limit is not None:
+        try:
+            limit = max(0, min(5000, int(limit)))
+        except Exception:
+            limit = None
+    if limit is not None or offset:
+        out = out[offset:offset + limit if limit is not None else None]
+    return out
+
+# ---------------------------------------------------------- inbox/Radar
+_v118_orig_admin_conversations = admin_conversations
+def admin_conversations(business_id=None, reader='admin'):
+    rows = _v118_orig_admin_conversations(business_id, reader)
+    try:
+        with _db_lock, db() as conn:
+            unresolved = {}
+            for r in conn.execute(
+                    "SELECT business_id,guest_number,MAX(risk) risk,"
+                    "COUNT(*) n FROM messages WHERE role='user' "
+                    "AND risk>60 AND COALESCE(resolved,0)=0 "
+                    "GROUP BY business_id,guest_number"):
+                unresolved[(r["business_id"], norm_guest(r["guest_number"]))] = \
+                    (r["risk"], r["n"])
+            issues = {}
+            for r in conn.execute(
+                    "SELECT business_id,guest_number,issue,text FROM messages "
+                    "WHERE role='user' AND risk>60 "
+                    "AND COALESCE(resolved,0)=0 AND id IN (SELECT MAX(id) "
+                    "FROM messages WHERE role='user' AND risk>60 "
+                    "AND COALESCE(resolved,0)=0 "
+                    "GROUP BY business_id,guest_number)"):
+                issues[(r["business_id"], norm_guest(r["guest_number"]))] = \
+                    (r["issue"], r["text"])
+            meaningful = {}
+            for r in conn.execute(
+                    "SELECT business_id,guest_number,role,msg_type FROM "
+                    "messages WHERE role IN ('user','assistant','manual') "
+                    "AND COALESCE(msg_type,'text') NOT IN "
+                    "('reaction','system') AND id IN (SELECT MAX(id) FROM "
+                    "messages WHERE role IN ('user','assistant','manual') "
+                    "AND COALESCE(msg_type,'text') NOT IN "
+                    "('reaction','system') "
+                    "GROUP BY business_id,guest_number)"):
+                meaningful[(r["business_id"],
+                            norm_guest(r["guest_number"]))] = r["role"]
+            hay = {}
+            for r in conn.execute(
+                    "SELECT business_id,guest_number,"
+                    "GROUP_CONCAT(text,' ') t,GROUP_CONCAT(issue,' ') i,"
+                    "GROUP_CONCAT(COALESCE(media_filename,''),' ') f,"
+                    "GROUP_CONCAT(COALESCE(media_caption,''),' ') cap "
+                    "FROM messages WHERE role='user' "
+                    "GROUP BY business_id,guest_number"):
+                hay[(r["business_id"], norm_guest(r["guest_number"]))] = \
+                    ((r["t"] or "") + " " + (r["i"] or "") + " " +
+                     (r["f"] or "") + " " + (r["cap"] or "")).lower()
+        for d in rows:
+            key = (d.get("business_id"), norm_guest(d.get("guest_number")))
+            risk, count = unresolved.get(key, (None, 0))
+            d["unresolved_risk"] = risk
+            d["unresolved_alerts"] = count
+            # Strict user rule: High risk = unresolved risk above 60 only.
+            # A later 👍 reaction / low-risk message never hides it.
+            d["high_risk"] = bool(risk is not None and risk > 60)
+            if d["high_risk"]:
+                d["risk"] = risk
+                issue, words = issues.get(key, (None, ""))
+                if issue:
+                    d["latest_issue"] = issue
+                d["unresolved_issue"] = issue or ""
+                d["unresolved_words"] = words or ""
+            last_role = meaningful.get(key, d.get("last_role"))
+            d["needs_reply"] = bool(last_role == "user")
+            d["needs_attention"] = bool(d["needs_reply"] or d["high_risk"])
+            d["_search_hay"] = hay.get(key, "") + " " + " ".join(
+                str(d.get(k) or "") for k in
+                ("guest_name", "guest_wa_name", "tags", "guest_number")).lower()
+    except Exception as exc:
+        print("v118 conversation enrich skipped:", repr(exc), flush=True)
+    return rows
+
+_v118_orig_conv_matches = conv_matches
+def conv_matches(c, f, actor=None):
+    q = (f.get("search") or "").strip().lower()
+    if q and all(w in (c.get("_search_hay") or "") for w in q.split()):
+        return _v118_orig_conv_matches(c, dict(f, search=""), actor)
+    return _v118_orig_conv_matches(c, f, actor)
+
+_v118_orig_filtered = filtered_conversations
+def filtered_conversations(business_id, reader, q, actor=None):
+    out = _v118_orig_filtered(business_id, reader, q, actor)
+    def _one(k, default=""):
+        v = (q or {}).get(k, default)
+        return v[0] if isinstance(v, (list, tuple)) and v else v
+    try:
+        limit = int(_one("limit", 500) or 500)
+    except Exception:
+        limit = 500
+    try:
+        offset = int(_one("offset", 0) or 0)
+    except Exception:
+        offset = 0
+    limit = max(1, min(2000, limit))
+    offset = max(0, offset)
+    matched = out.get("conversations") or []
+    out["total_matched"] = len(matched)
+    out["conversations"] = matched[offset:offset + limit]
+    out["returned"] = len(out["conversations"])
+    out["limit"] = limit
+    out["offset"] = offset
+    out["has_more"] = offset + limit < len(matched)
+    for c in out["conversations"]:
+        c.pop("_search_hay", None)
+    return out
+
+# Concurrent duplicate webhooks: serialize per wamid so the second
+# delivery sees the first stored row before any customer counting.
+_v118_wamid_locks = {}
+_v118_wamid_guard = threading.Lock()
+_v118_orig_prepare = prepare_guest_message
+def prepare_guest_message(phone_number_id, guest, text, wa_inbound_id=None,
+                          **kw):
+    if not wa_inbound_id:
+        return _v118_orig_prepare(phone_number_id, guest, text,
+                                  wa_inbound_id=wa_inbound_id, **kw)
+    with _v118_wamid_guard:
+        lock = _v118_wamid_locks.setdefault(str(wa_inbound_id),
+                                            threading.Lock())
+    with lock:
+        return _v118_orig_prepare(phone_number_id, guest, text,
+                                  wa_inbound_id=wa_inbound_id, **kw)
+
+# ---------------------------------------------------------- media safety
+def _v118_sniff_ok(mime, raw):
+    mime = (mime or "").split(";")[0].strip().lower()
+    head = raw[:16]
+    checks = {
+        "image/jpeg": head.startswith(b"\xff\xd8\xff"),
+        "image/png": head.startswith(b"\x89PNG\r\n\x1a\n"),
+        "image/webp": head[:4] == b"RIFF" and head[8:12] == b"WEBP",
+        "application/pdf": head.startswith(b"%PDF"),
+        "audio/ogg": head.startswith(b"OggS"),
+        "audio/opus": head.startswith(b"OggS"),
+        "audio/mpeg": head.startswith(b"ID3") or
+                      (len(head) > 1 and head[0] == 0xFF and
+                       (head[1] & 0xE0) == 0xE0),
+        "audio/wav": head[:4] == b"RIFF" and head[8:12] == b"WAVE",
+        "audio/x-wav": head[:4] == b"RIFF" and head[8:12] == b"WAVE",
+        "audio/wave": head[:4] == b"RIFF" and head[8:12] == b"WAVE",
+        "audio/webm": head.startswith(b"\x1a\x45\xdf\xa3"),
+        "video/mp4": head[4:8] == b"ftyp",
+        "audio/mp4": head[4:8] == b"ftyp",
+        "audio/x-m4a": head[4:8] == b"ftyp",
+        "application/vnd.openxmlformats-officedocument."
+        "wordprocessingml.document": head.startswith(b"PK\x03\x04"),
+        "application/vnd.openxmlformats-officedocument."
+        "spreadsheetml.sheet": head.startswith(b"PK\x03\x04"),
+        "application/vnd.openxmlformats-officedocument."
+        "presentationml.presentation": head.startswith(b"PK\x03\x04"),
+        "application/msword": head.startswith(b"\xd0\xcf\x11\xe0"),
+        "application/vnd.ms-excel": head.startswith(b"\xd0\xcf\x11\xe0"),
+        "application/vnd.ms-powerpoint": head.startswith(b"\xd0\xcf\x11\xe0"),
+    }
+    if mime in checks:
+        return checks[mime]
+    if mime in ("text/plain", "text/csv"):
+        try:
+            raw[:4096].decode("utf-8")
+            return b"\x00" not in raw[:4096]
+        except Exception:
+            return False
+    return True  # amr/aac/3gpp etc: WhatsApp validates server-side
+
+_v118_orig_send_attachment = send_attachment
+def send_attachment(biz, guest, actor, data):
+    data = dict(data or {})
+    b64 = data.get("data_base64") or ""
+    if isinstance(b64, str) and "," in b64[:80] and b64.startswith("data:"):
+        b64 = b64.split(",", 1)[1]
+    mime = str(data.get("mime") or "").split(";")[0].strip().lower()
+    kind = media_kind(mime, str(data.get("filename") or ""))
+    if kind and isinstance(b64, str):
+        limit = MEDIA_LIMITS[kind][0]
+        # Reject by encoded size BEFORE decoding into memory.
+        if len(b64) > int(limit * 4 / 3) + 1024:
+            return 413, {"error": f"{kind.capitalize()} too large for "
+                                  f"WhatsApp (max {limit // 1048576}MB)"}
+        try:
+            raw = base64.b64decode(b64, validate=True)
+        except Exception:
+            return 400, {"error": "Attachment data is invalid — please "
+                                  "choose the file again"}
+        if raw and not _v118_sniff_ok(mime, raw):
+            return 400, {"error": "File content does not match its type. "
+                                  "Please choose the real file again."}
+    was_paused = is_paused(biz["id"], norm_guest(guest))
+    code, obj = _v118_orig_send_attachment(biz, guest, actor, data)
+    if code == 200 and isinstance(obj, dict) and not obj.get("ok") \
+            and not was_paused and is_paused(biz["id"], norm_guest(guest)):
+        # A failed send never took over the chat.
+        set_pause(biz["id"], guest, False, actor,
+                  "AI resumed — attachment send failed")
+        obj["paused"] = False
+    return code, obj
+
+_v118_orig_deliver_template = deliver_template
+def deliver_template(biz, guest, template="hello_world", language="en_US",
+                     actor=None):
+    was_paused = is_paused(biz["id"], norm_guest(guest))
+    out = _v118_orig_deliver_template(biz, guest, template, language, actor)
+    if isinstance(out, dict) and not out.get("ok") and not was_paused \
+            and is_paused(biz["id"], norm_guest(guest)):
+        set_pause(biz["id"], guest, False, actor,
+                  "AI resumed — template send failed")
+        out["paused"] = False
+    return out
+
+def _graph_raw(method, url, data=None, headers=None, timeout=30):
+    """Capped read: a hostile/huge media URL cannot exhaust memory."""
+    req = urllib.request.Request(url, data=data, method=method, headers={
+        "Authorization": f"Bearer {WHATSAPP_TOKEN}",
+        "User-Agent": "ServeWisely/118.0", **(headers or {})})
+    if USE_SURROGATE:
+        add_surrogate_to_request(
+            req, "custom.whatsapp",
+            allowed_hosts=[urlparse(GRAPH_BASE).hostname or
+                           "graph.facebook.com"])
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            declared = resp.headers.get("Content-Length")
+            if declared and int(declared) > 26 * 1024 * 1024:
+                raise WhatsAppError("Guest attachment larger than 25MB "
+                                    "server cap")
+            raw = resp.read(26 * 1024 * 1024 + 1)
+            if len(raw) > 26 * 1024 * 1024:
+                raise WhatsAppError("Guest attachment larger than 25MB "
+                                    "server cap")
+            return raw, resp.headers.get("Content-Type", "")
+    except urllib.error.HTTPError as exc:
+        raw = exc.read(65536).decode(errors="replace")
+        code, message = None, f"WhatsApp API error (HTTP {exc.code})"
+        try:
+            err = json.loads(raw).get("error", {})
+            code, message = err.get("code"), err.get("message") or message
+        except Exception:
+            if raw:
+                message = raw[:300]
+        raise WhatsAppError(message, code=code, http_status=exc.code,
+                            detail=raw[:1000])
+    except WhatsAppError:
+        raise
+    except Exception as exc:
+        raise WhatsAppError(f"Could not reach WhatsApp: {exc}")
+
+def _v118_transcribe(raw, mime, filename):
+    if not GROQ_API_KEY and not USE_SURROGATE:
+        return ""
+    boundary = "----ServeWisely" + secrets.token_hex(12)
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", filename or "voice.ogg")[:120]
+    parts = []
+    for name, value in (("model", "whisper-large-v3-turbo"),
+                        ("response_format", "json")):
+        parts.append((f"--{boundary}\r\nContent-Disposition: form-data; "
+                      f"name=\"{name}\"\r\n\r\n{value}\r\n").encode())
+    parts.append((f"--{boundary}\r\nContent-Disposition: form-data; "
+                  f"name=\"file\"; filename=\"{safe}\"\r\n"
+                  f"Content-Type: {mime or 'audio/ogg'}\r\n\r\n").encode())
+    body = b"".join(parts) + raw + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(
+        f"{GROQ_BASE}/audio/transcriptions", data=body, method="POST",
+        headers={"Authorization": f"Bearer {GROQ_API_KEY}",
+                 "Content-Type": f"multipart/form-data; boundary={boundary}",
+                 "User-Agent": "ServeWisely/118.0"})
+    if USE_SURROGATE:
+        add_surrogate_to_request(
+            req, "custom.groq",
+            allowed_hosts=[urlparse(GROQ_BASE).hostname or "api.groq.com"])
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        out = json.loads(resp.read(1024 * 1024) or b"{}")
+    return str(out.get("text") or "").strip()[:4000]
+
+_v118_orig_download_media = download_inbound_media
+def download_inbound_media(biz, guest, message_id, wa_media_id, msg_type):
+    _v118_orig_download_media(biz, guest, message_id, wa_media_id, msg_type)
+    if msg_type not in ("audio", "voice"):
+        return
+    try:
+        with _db_lock, db() as conn:
+            row = conn.execute(
+                "SELECT data,mime,filename FROM media_files WHERE "
+                "message_id=? ORDER BY id DESC LIMIT 1",
+                (message_id,)).fetchone()
+        if not row or not row["data"]:
+            return
+        transcript = _v118_transcribe(bytes(row["data"]), row["mime"],
+                                      row["filename"])
+        if transcript:
+            text = f"🎤 Voice note: {transcript}"
+            risk, issue, _alert = keyword_risk(transcript)
+            with _db_lock, db() as conn:
+                conn.execute("UPDATE messages SET text=?,risk=?,issue=? "
+                             "WHERE id=?", (text, risk, issue, message_id))
+                conn.commit()
+            upsert_customer(biz["id"], guest, source="whatsapp", risk=risk)
+            publish("media_ready", biz["id"],
+                    {"guest": guest, "message_id": message_id,
+                     "msg_type": msg_type, "transcript": transcript,
+                     "business_name": biz["name"]})
+            publish("risk_update", biz["id"],
+                    {"guest": guest, "message_id": message_id, "risk": risk,
+                     "issue": issue, "business_name": biz["name"]})
+            ent = entitlements_for_business(biz["id"])
+            if risk >= 60 and ent["features"].get("radar_alerts"):
+                for notify_fn, dedupe in ((notify_admin, f"radar:{message_id}"),
+                                          (notify_business,
+                                           f"radar-biz:{message_id}")):
+                    notify_fn(biz["id"], "radar_alert",
+                              f"Radar alert {risk}% risk · {biz['name']}",
+                              f"{issue} — guest +{guest}: "
+                              f"“{transcript[:140]}”",
+                              link_page="alerts",
+                              link_params={"business_id": biz["id"],
+                                           "guest": guest},
+                              entity_type="message", entity_id=message_id,
+                              dedupe_key=dedupe, category="radar")
+                publish("radar_alert", biz["id"],
+                        {"guest": guest, "text": text,
+                         "message_id": message_id, "risk": risk,
+                         "issue": issue, "business_name": biz["name"]})
+        else:
+            with _db_lock, db() as conn:
+                conn.execute(
+                    "UPDATE messages SET text=? WHERE id=? AND text=?",
+                    ("🎤 Voice note (not transcribed — please listen)",
+                     message_id, "🎤 Voice note"))
+                conn.commit()
+    except Exception as exc:
+        print("v118 voice transcription skipped:", repr(exc), flush=True)
+        try:
+            with _db_lock, db() as conn:
+                conn.execute(
+                    "UPDATE messages SET text=? WHERE id=? AND text=?",
+                    ("🎤 Voice note (not transcribed — please listen)",
+                     message_id, "🎤 Voice note"))
+                conn.commit()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------- POS guards
+def _v118_order_row(conn, bid, oid):
+    if not oid:
+        return None
+    try:
+        return conn.execute(
+            "SELECT * FROM pos_orders WHERE id=? AND business_id=?",
+            (oid, bid)).fetchone()
+    except Exception:
+        return None
+
+def _v118_sanitize_items(conn, bid, actor, data, existing_order_id=None):
+    """Server-authoritative menu prices/modifiers. Returns error tuple
+    or None; rewrites data['items'] with trusted snapshots only."""
+    items = data.get("items")
+    if items is None:
+        return None
+    if not isinstance(items, list) or len(items) > 200:
+        return _v118_err("Order items are not valid.")
+    existing_units = {}
+    existing_mods = set()
+    if existing_order_id:
+        for r in conn.execute(
+                "SELECT item_id,name,unit_price_fils,modifiers "
+                "FROM pos_order_items WHERE order_id=?",
+                (existing_order_id,)):
+            existing_units.setdefault(r["item_id"], set()).add(
+                int(r["unit_price_fils"] or 0))
+            try:
+                for m in json.loads(r["modifiers"] or "[]"):
+                    existing_mods.add((r["item_id"],
+                                       str(m.get("name") or ""),
+                                       int(m.get("price_fils") or 0)))
+            except Exception:
+                pass
+    can_custom = bool(_v118_is_manager(actor)
+                      or has_perm(actor, "pos.manage_menu")
+                      or has_perm(actor, "pos.refund"))
+    total_qty = 0.0
+    for entry in items:
+        if not isinstance(entry, dict):
+            return _v118_err("Order items are not valid.")
+        try:
+            qty = float(entry.get("qty") if entry.get("qty") is not None else 1)
+        except Exception:
+            return _v118_err("Item quantity is not valid.")
+        if not _v118_math.isfinite(qty) or qty <= 0 or qty > 999:
+            return _v118_err("Item quantity must be between 0 and 999.")
+        entry["qty"] = qty
+        total_qty += qty
+        if total_qty > 9999:
+            return _v118_err("Order quantity is too large.")
+        iid = entry.get("item_id")
+        if iid:
+            item = conn.execute(
+                "SELECT * FROM pos_items WHERE id=? AND business_id=?",
+                (iid, bid)).fetchone()
+            if not item:
+                return _v118_err("One item is no longer on the menu. "
+                                 "Refresh and try again.", 409)
+            entry["name"] = item["name"]
+            snap = entry.get("unit_price_fils")
+            try:
+                snap = int(snap) if snap is not None else None
+            except Exception:
+                snap = None
+            # A saved bill keeps its snapshot; a new line always pays the
+            # current menu price, whatever the client sent.
+            if snap is not None and snap in existing_units.get(iid, set()):
+                entry["unit_price_fils"] = snap
+            else:
+                entry["unit_price_fils"] = int(item["price_fils"] or 0)
+            entry.pop("price", None)
+            db_mods = {}
+            for m in conn.execute(
+                    "SELECT * FROM pos_modifiers WHERE business_id=? "
+                    "AND (item_id=? OR item_id IS NULL) AND is_active=1",
+                    (bid, iid)):
+                db_mods.setdefault(str(m["name"]).strip().lower(), []).append(m)
+            clean_mods = []
+            for m in entry.get("modifiers") or []:
+                if not isinstance(m, dict):
+                    return _v118_err(f"Modifier for {item['name']} is not "
+                                     "valid. Refresh the menu.")
+                name = str(m.get("name") or "").strip()
+                group = str(m.get("group_name") or "").strip()
+                candidates = db_mods.get(name.lower()) or []
+                match = None
+                for cand in candidates:
+                    if not group or cand["group_name"] == group:
+                        match = cand
+                        break
+                if match is not None:
+                    clean_mods.append({
+                        "name": match["name"],
+                        "group_name": match["group_name"],
+                        "name_ar": match["name_ar"] or "",
+                        "price_fils": int(match["price_fils"] or 0)})
+                    continue
+                try:
+                    mprice = int(m.get("price_fils") or 0)
+                except Exception:
+                    mprice = -1
+                if (iid, name, mprice) in existing_mods:
+                    clean_mods.append({
+                        "name": name, "group_name": group,
+                        "name_ar": str(m.get("name_ar") or "")[:80],
+                        "price_fils": mprice})
+                    continue
+                return _v118_err(
+                    f"Modifier '{name}' is not on the menu for "
+                    f"{item['name']}. Refresh and choose again.", 409)
+            entry["modifiers"] = clean_mods
+        else:
+            name = str(entry.get("name") or "").strip()
+            if not name:
+                continue
+            if not can_custom:
+                return _v118_err(
+                    "Custom items need manager permission. Choose the "
+                    "item from the menu.", 403)
+            price_fils = entry.get("unit_price_fils")
+            if price_fils is None:
+                price_fils = _pos_money(entry.get("price"))
+            try:
+                price_fils = int(price_fils)
+            except Exception:
+                return _v118_err("Custom item price is not valid.")
+            if price_fils < 0 or price_fils > 100000:
+                return _v118_err("Custom item price must be between "
+                                 "AED 0 and AED 1,000.")
+            entry["unit_price_fils"] = price_fils
+            entry.pop("price", None)
+            for m in entry.get("modifiers") or []:
+                if isinstance(m, dict):
+                    try:
+                        mp = int(m.get("price_fils") or 0)
+                    except Exception:
+                        return _v118_err("Modifier price is not valid.")
+                    if mp < 0 or mp > 100000:
+                        return _v118_err("Modifier price is not valid.")
+                    m["price_fils"] = mp
+                    m.pop("price", None)
+    fee = data.get("delivery_fee")
+    if fee is not None:
+        try:
+            fee_fils = _pos_money(fee)
+        except Exception:
+            return _v118_err("Delivery fee is not valid.")
+        if fee_fils < 0 or fee_fils > 100000:
+            return _v118_err("Delivery fee must be between AED 0 and "
+                             "AED 1,000.")
+    return None
+
+_V118_MANAGER_ACTIONS = {
+    "expense_edit", "expense_cancel", "expense_restore",
+    "expense_adjustment", "cash_move_edit", "cash_move_cancel",
+    "cash_move_restore", "cash_move_adjustment"}
+_V118_DAY_READ_ACTIONS = {
+    "expense_list", "expense_history", "cash_move_list",
+    "cash_move_history", "day_history"}
+_V118_SETTLED_BLOCKED = {
+    "order_update", "order_items", "order_amend_items", "order_pay",
+    "order_settle", "order_transfer", "order_merge",
+    "order_split_items", "order_hold"}
+
+_v118_orig_pos_action = pos_action
+def pos_action(bid, actor, data):
+    data = dict(data or {})
+    action = str(data.get("action") or "")
+    # Day reopen can never be bypassed through day_open.
+    data.pop("allow_same_date", None)
+    if action in ("table_save", "table_delete", "table_restore"):
+        allowed, reason, _st, _ent = pos_access(bid)
+        if not allowed:
+            return 403, {"error": reason, "code": "pos_locked"}
+        if not has_perm(actor, "pos.manage_menu"):
+            return _v118_err("You need the 'pos.manage_menu' permission "
+                             "for this POS action.", 403,
+                             code="permission_denied")
+    if action in _V118_MANAGER_ACTIONS and not _v118_is_manager(actor):
+        return _v118_err("Only a manager can edit or cancel expenses / "
+                         "cash entries.", 403, code="permission_denied")
+    if action in _V118_DAY_READ_ACTIONS and not (
+            has_perm(actor, "pos.day_close")
+            or has_perm(actor, "pos.reports") or _v118_is_manager(actor)):
+        return _v118_err("You do not have permission to view day "
+                         "expenses / cash / history.", 403,
+                         code="permission_denied")
+    if action == "z_report" and not (
+            has_perm(actor, "pos.reports")
+            or has_perm(actor, "pos.day_close") or _v118_is_manager(actor)):
+        return _v118_err("You do not have permission to view the "
+                         "Z report.", 403, code="permission_denied")
+    if action == "printer_payload":
+        kind = str(data.get("kind") or "").lower()
+        if kind in ("z", "z_report", "day", "day_report", "closing",
+                    "opening") and not (
+                has_perm(actor, "pos.reports")
+                or has_perm(actor, "pos.day_close")
+                or _v118_is_manager(actor)):
+            return _v118_err("You do not have permission to print the "
+                             "day / Z report.", 403,
+                             code="permission_denied")
+        if kind in ("bill", "kot", "cancel", "receipt") and not (
+                has_perm(actor, "pos.order") or _v118_is_manager(actor)):
+            return _v118_err("You do not have permission to print bills.",
+                             403, code="permission_denied")
+    if action == "day_open" and data.get("business_date"):
+        try:
+            with _db_lock, db() as conn:
+                info = v55_period_info(conn, bid)
+            allowed_dates = {info.get("business_date"),
+                             info.get("next_business_date")}
+            allowed_dates.discard(None)
+            if str(data["business_date"])[:10] not in allowed_dates:
+                return _v118_err(
+                    "That business date cannot be opened. Open the "
+                    "current business date, or reopen a closed day "
+                    "with a reason (owner only).", 409,
+                    code="day_date_not_allowed")
+        except Exception:
+            pass
+    oid = data.get("order_id") or data.get("id")
+    if action in _V118_SETTLED_BLOCKED or action in (
+            "order_status", "order_create", "order_update",
+            "order_items", "order_amend_items"):
+        with _db_lock, db() as conn:
+            order = _v118_order_row(conn, bid, oid) \
+                if action != "order_create" else None
+            if action in _V118_SETTLED_BLOCKED and order and \
+                    order["status"] in _V118_CLOSED_STATUSES:
+                return _v118_err(
+                    "This bill is already settled/closed and cannot be "
+                    "changed this way. Use Cancel / Refund with reason "
+                    "if money must move.", 409, code="order_closed")
+            if action == "order_merge" and order:
+                target = _v118_order_row(conn, bid,
+                                         data.get("target_order_id"))
+                if target and target["status"] in _V118_CLOSED_STATUSES:
+                    return _v118_err(
+                        "Cannot merge into a settled/closed bill.", 409,
+                        code="order_closed")
+            if action == "order_transfer" and order and \
+                    data.get("table_id"):
+                occ = conn.execute(
+                    "SELECT id FROM pos_orders WHERE business_id=? "
+                    "AND table_id=? AND id!=? AND status IN "
+                    "('open','held','preparing','ready','served','billing') "
+                    "LIMIT 1", (bid, data["table_id"], oid)).fetchone()
+                if occ:
+                    return _v118_err(
+                        "That table already has an open order. Open it "
+                        "or merge the bills instead.", 409,
+                        code="occupied_table", order_id=occ["id"])
+            if action in ("order_create", "order_update", "order_items",
+                          "order_amend_items"):
+                if action == "order_create" and not _pos_effective_items(
+                        data.get("items")):
+                    return _v118_err(
+                        "Add at least one item before saving the bill.")
+                err = _v118_sanitize_items(
+                    conn, bid, actor, data,
+                    existing_order_id=oid if action != "order_create"
+                    else None)
+                if err:
+                    return err
+    if action in ("order_status", "order_hold"):
+        status = "held" if action == "order_hold" else str(
+            data.get("status") or "")
+        if status in ("cancelled", "void", "refunded", "deleted"):
+            return _v118_err(
+                "Use Cancel order / Refund / Void with a reason — "
+                "status cannot be set to cancelled/refunded directly.",
+                409, code="use_cancel_flow")
+        if status == "completed" and not has_perm(actor, "pos.order"):
+            return _v118_err("You do not have permission to complete "
+                             "orders.", 403, code="permission_denied")
+    code, obj = _v118_orig_pos_action(bid, actor, data)
+    if isinstance(obj, dict):
+        if not (has_perm(actor, "pos.reports")
+                or has_perm(actor, "pos.day_close")
+                or _v118_is_manager(actor)):
+            obj.pop("z_report", None)
+            obj.pop("opening_report", None)
+        if not has_perm(actor, "customers.view"):
+            _v118_strip_contact(obj.get("order"))
+            if action == "customer_lookup":
+                for c in obj.get("customers") or []:
+                    if isinstance(c, dict):
+                        c.pop("address", None)
+                        c.pop("customer_address", None)
+    return code, obj
+
+def _v118_strip_contact(node):
+    if isinstance(node, dict):
+        for k in ("guest_phone", "customer_phone", "customer_address",
+                  "address", "phone"):
+            if k in node and isinstance(node[k], str):
+                node[k] = ""
+        for v in node.values():
+            _v118_strip_contact(v)
+    elif isinstance(node, list):
+        for v in node:
+            _v118_strip_contact(v)
+
+_v118_orig_pos_state = pos_state
+def pos_state(bid, actor):
+    base = _v118_orig_pos_state(bid, actor)
+    if not isinstance(base, dict):
+        return base
+    base["version"] = APP_VERSION
+    # Identity always from the current actor, never a cached peer.
+    if actor:
+        base["actor_name"] = actor.get("name") or base.get("actor_name")
+        base["permissions"] = list(actor.get("permissions") or [])
+        if isinstance(base.get("actor"), dict):
+            base["actor"] = dict(base["actor"],
+                                 id=actor.get("id"),
+                                 key=actor.get("key"),
+                                 name=actor.get("name"),
+                                 username=actor.get("username"),
+                                 role=actor.get("role"),
+                                 type=actor.get("type"))
+        base["can_reopen_day"] = bool(
+            actor.get("type") in ("owner", "admin")
+            or has_perm(actor, "pos.day_reopen"))
+    if not base.get("allowed"):
+        return base
+    can_day = bool(has_perm(actor, "pos.day_close")
+                   or _v118_is_manager(actor))
+    can_reports = bool(has_perm(actor, "pos.reports")
+                       or _v118_is_manager(actor))
+    can_customers = bool(has_perm(actor, "customers.view"))
+    if not can_day:
+        base["expenses"] = []
+        base["days"] = []
+        v88 = base.get("v88")
+        if isinstance(v88, dict):
+            v88["history"] = []
+            v88["history_current"] = []
+            v88["history_years"] = []
+            v88["closed_kpis"] = {}
+            v88["dashboard"] = {}
+            v88["last_day"] = None
+            if isinstance(v88.get("whatsapp"), dict):
+                v88["whatsapp"] = {}
+        for key in ("v89", "v98"):
+            if isinstance(base.get(key), dict):
+                base[key] = {"can_manage": False, "methods": [],
+                             "reasons": [], "summary": {}}
+        if isinstance(base.get("v43"), dict):
+            base["v43"]["day_report"] = {}
+            base["v43"]["expense_categories"] = []
+    if not can_reports:
+        adv = base.get("advanced")
+        if isinstance(adv, dict):
+            adv["advanced_reports"] = {}
+            adv["report_sends"] = []
+            if not can_day:
+                adv["accounts"] = []
+            if not has_perm(actor, "pos.shift"):
+                adv["shifts"] = []
+            s42 = adv.get("settings42")
+            if isinstance(s42, dict) and not can_day:
+                for k in list(s42):
+                    if any(s in k.lower() for s in
+                           ("manager", "owner", "recipient", "whatsapp",
+                            "number", "phone")):
+                        s42[k] = "" if isinstance(s42[k], str) else []
+        if isinstance(base.get("v43"), dict):
+            base["v43"]["day_report"] = {}
+        if not has_perm(actor, "stats.view"):
+            ov = base.get("overview")
+            if isinstance(ov, dict):
+                for k in ("sales_fils", "sales_fmt", "avg_ticket_fils",
+                          "avg_ticket_fmt", "by_method", "by_method_fmt",
+                          "hourly_fils", "top_items", "recent_orders"):
+                    ov.pop(k, None)
+    if not can_day and not can_reports:
+        printer = base.get("printer")
+        if isinstance(printer, dict):
+            for k in ("manager_whatsapp", "owner_whatsapp",
+                      "whatsapp_sender_number"):
+                printer[k] = ""
+        settings = base.get("settings")
+        if isinstance(settings, dict) and isinstance(
+                settings.get("printer"), dict):
+            for k in ("manager_whatsapp", "owner_whatsapp",
+                      "whatsapp_sender_number"):
+                settings["printer"][k] = ""
+    if not has_perm(actor, "billing.view"):
+        base.pop("billing", None)
+    if not can_customers:
+        for key in ("orders", "history", "boards", "unpaid", "advanced",
+                    "v43", "overview"):
+            _v118_strip_contact(base.get(key))
+    return base
+
+
+# ---------------------------------------------------------- backup
+_V118_BACKUP_EXCLUDE = {"sessions", "revoked_tokens", "sqlite_sequence"}
+
+def _v118_backup_export():
+    _v118_ensure()
+    with _db_lock, db() as conn:
+        # Make sure lazily-created tables exist in the bundle.
+        for fn_name in ("billing_init", "notifications_init", "pos_init",
+                        "pos42_init", "pos43_init", "v55_init", "v56_init",
+                        "v88_init", "v89_init"):
+            fn = globals().get(fn_name)
+            if fn:
+                try:
+                    fn(conn)
+                except Exception:
+                    pass
+        try:
+            v98_init(conn)
+        except Exception:
+            pass
+        conn.commit()
+        tables = {}
+        names = [r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "ORDER BY name") if r[0] not in _V118_BACKUP_EXCLUDE]
+        for name in names:
+            rows = []
+            for r in conn.execute(f'SELECT * FROM "{name}"'):
+                d = {}
+                for k in r.keys():
+                    v = r[k]
+                    if isinstance(v, (bytes, bytearray)):
+                        d[k] = {"__b64__": base64.b64encode(
+                            bytes(v)).decode()}
+                    else:
+                        d[k] = v
+                rows.append(d)
+            tables[name] = rows
+    canonical = json.dumps(tables, sort_keys=True, separators=(",", ":"),
+                           default=str)
+    return {"format": "servewisely-backup-v118",
+            "created_at": now_iso(), "version": APP_VERSION,
+            "warning": "Contains password hashes (never plaintext) and "
+                       "customer/business data. Store privately.",
+            "table_counts": {k: len(v) for k, v in tables.items()},
+            "checksum": hashlib.sha256(canonical.encode()).hexdigest(),
+            "tables": tables}
+
+def _v118_backup_import(payload):
+    if not isinstance(payload, dict) or \
+            payload.get("format") != "servewisely-backup-v118":
+        return _v118_err("This is not a ServeWisely v118 backup file.")
+    if payload.get("confirm") != "RESTORE":
+        return _v118_err("Type RESTORE to confirm replacing current data.",
+                         409, code="confirm_required")
+    tables = payload.get("tables")
+    if not isinstance(tables, dict):
+        return _v118_err("Backup has no tables.")
+    canonical = json.dumps(tables, sort_keys=True, separators=(",", ":"),
+                           default=str)
+    if payload.get("checksum") != hashlib.sha256(
+            canonical.encode()).hexdigest():
+        return _v118_err("Backup checksum does not match — file is "
+                         "damaged or edited. Nothing was restored.", 409)
+    _v118_ensure()
+    restored, skipped = {}, []
+    with _db_lock, db() as conn:
+        for fn_name in ("billing_init", "notifications_init", "pos_init",
+                        "pos42_init", "pos43_init", "v55_init", "v56_init",
+                        "v88_init", "v89_init"):
+            fn = globals().get(fn_name)
+            if fn:
+                try:
+                    fn(conn)
+                except Exception:
+                    pass
+        try:
+            v98_init(conn)
+        except Exception:
+            pass
+        conn.commit()
+        existing = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        try:
+            conn.execute("PRAGMA foreign_keys=OFF")
+            conn.execute("BEGIN")
+            for name in sorted(existing - _V118_BACKUP_EXCLUDE):
+                conn.execute(f'DELETE FROM "{name}"')
+            for name, rows in tables.items():
+                if name not in existing or name in _V118_BACKUP_EXCLUDE:
+                    skipped.append(name)
+                    continue
+                cols = [r[1] for r in conn.execute(
+                    f'PRAGMA table_info("{name}")')]
+                count = 0
+                for row in rows or []:
+                    if not isinstance(row, dict):
+                        continue
+                    use = [c for c in cols if c in row]
+                    if not use:
+                        continue
+                    vals = []
+                    for c in use:
+                        v = row[c]
+                        if isinstance(v, dict) and "__b64__" in v:
+                            v = base64.b64decode(v["__b64__"])
+                        vals.append(v)
+                    conn.execute(
+                        f'INSERT INTO "{name}" ({",".join(use)}) VALUES '
+                        f'({",".join("?" * len(use))})', vals)
+                    count += 1
+                restored[name] = count
+            conn.execute("DELETE FROM sessions")
+            conn.commit()
+        except Exception as exc:
+            conn.rollback()
+            return _v118_err("Restore failed and was rolled back. "
+                             "Current data is unchanged.", 500)
+        finally:
+            try:
+                conn.execute("PRAGMA foreign_keys=ON")
+            except Exception:
+                pass
+    try:
+        _v46_state_clear()
+    except Exception:
+        pass
+    try:
+        invalidate_entitlements()
+    except Exception:
+        pass
+    # Every pre-restore admin session is invalidated.
+    kv_set("admin_session_version",
+           str(int(kv_get("admin_session_version", "1") or 1) + 1))
+    return 200, {"ok": True, "restored": restored, "skipped": skipped,
+                 "note": "Log in again. Team/owner passwords are the "
+                         "restored hashes; reset any you do not know."}
+
+# ---------------------------------------------------------- HTTP layer
+Handler.server_version = "ServeWisely"
+Handler.sys_version = ""
+
+_v118_orig_end_headers = Handler.end_headers
+def _v118_end_headers(self):
+    if not getattr(self, "_v118_headers_sent", False):
+        self._v118_headers_sent = True
+        try:
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self' 'unsafe-inline' "
+                "'unsafe-eval'; style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data: blob: https:; "
+                "media-src 'self' blob: data:; connect-src 'self'; "
+                "font-src 'self' data:; manifest-src 'self'; "
+                "object-src 'none'; base-uri 'self'; "
+                "form-action 'self'; frame-ancestors 'none'")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Permissions-Policy",
+                             "camera=(self), microphone=(self), "
+                             "geolocation=()")
+            if (self.headers.get("X-Forwarded-Proto", "").lower()
+                    == "https"):
+                self.send_header("Strict-Transport-Security",
+                                 "max-age=31536000; includeSubDomains")
+            for name, value in getattr(self, "_v118_extra_headers", []):
+                self.send_header(name, value)
+        except Exception:
+            pass
+    return _v118_orig_end_headers(self)
+Handler.end_headers = _v118_end_headers
+
+_v118_orig_log_message = Handler.log_message
+def _v118_log_message(self, fmt, *args):
+    try:
+        msg = fmt % args
+        msg = re.sub(r"([?&](?:token|ticket)=)[^&\s\"]+",
+                     r"\1[redacted]", msg)
+        print("HTTP", msg, flush=True)
+    except Exception:
+        pass
+Handler.log_message = _v118_log_message
+
+def _v118_read_json(self):
+    if (self.headers.get("Transfer-Encoding", "").lower()
+            not in ("", "identity")):
+        self.close_connection = True
+        raise ValueError("chunked request bodies are not supported")
+    raw_len = self.headers.get("Content-Length", 0)
+    try:
+        length = int(raw_len or 0)
+    except Exception:
+        self.close_connection = True
+        raise ValueError("invalid Content-Length")
+    if length < 0 or length > _V118_MAX_BODY:
+        self.close_connection = True
+        raise OverflowError("request body too large")
+    raw = self.rfile.read(length) if length else b"{}"
+    self._v118_raw_body = raw
+    try:
+        out = json.loads(raw or b"{}")
+        return out if isinstance(out, dict) else {}
+    except Exception:
+        return {}
+Handler.read_json = _v118_read_json
+
+def _v118_csv_safe(data):
+    try:
+        text = data.decode("utf-8", errors="replace") \
+            if isinstance(data, (bytes, bytearray)) else str(data)
+        rows = list(csv.reader(io.StringIO(text)))
+        out = io.StringIO()
+        writer = csv.writer(out)
+        for row in rows:
+            clean = []
+            for cell in row:
+                s = str(cell)
+                if s[:1] in ("=", "+", "@", "\t", "\r") or (
+                        s[:1] == "-" and not re.fullmatch(
+                            r"-\d+(\.\d+)?", s.strip())):
+                    s = "'" + s
+                clean.append(s)
+            writer.writerow(clean)
+        return out.getvalue()
+    except Exception:
+        return data
+
+_v118_orig_send_bytes = Handler.send_bytes
+def _v118_send_bytes(self, code, data, ctype="text/plain; charset=utf-8"):
+    if ctype.startswith("text/csv"):
+        data = _v118_csv_safe(data)
+        extra = getattr(self, "_v118_extra_headers", [])
+        if not any(k.lower() == "content-disposition" for k, _v in extra):
+            extra.append(("Content-Disposition",
+                          'attachment; filename="servewisely-export.csv"'))
+            self._v118_extra_headers = extra
+    return _v118_orig_send_bytes(self, code, data, ctype)
+Handler.send_bytes = _v118_send_bytes
+
+_v118_orig_send_json = Handler.send_json
+def _v118_send_json(self, code, obj):
+    if code >= 500 and isinstance(obj, dict):
+        obj = dict(obj)
+        original = obj.get("error") or obj.get("detail") or ""
+        if original:
+            print(f"v118 API {code}: {str(original)[:500]}", flush=True)
+        for key in ("detail", "traceback", "exception"):
+            obj.pop(key, None)
+        err = str(obj.get("error") or "")
+        if (not err or "Traceback" in err or "sqlite" in err.lower()
+                or re.search(r"\b\w+(Error|Exception)\b", err)):
+            obj["error"] = ("Something went wrong on the server. "
+                            "Wait a few seconds and try again.")
+        obj.setdefault("code", "server_error")
+    return _v118_orig_send_json(self, code, obj)
+Handler.send_json = _v118_send_json
+
+_v118_orig_client_ip = Handler.client_ip
+def _v118_client_ip(self):
+    # Behind Render's proxy the real client is the LAST XFF entry;
+    # earlier entries are client-supplied and spoofable.
+    xff = [p.strip() for p in
+           self.headers.get("X-Forwarded-For", "").split(",") if p.strip()]
+    if xff and os.environ.get("TRUST_PROXY", "1") == "1":
+        return xff[-1]
+    return self.client_address[0]
+Handler.client_ip = _v118_client_ip
+
+def _v118_setup_status():
+    return {
+        "admin_password_configured": bool(ADMIN_PASSWORD),
+        "verify_token_configured": bool(VERIFY_TOKEN),
+        "session_secret_configured": bool(
+            os.environ.get("SESSION_SECRET")),
+        "meta_app_secret_configured": bool(META_APP_SECRET),
+        "whatsapp_token_configured": bool(WHATSAPP_TOKEN),
+        "groq_configured": bool(GROQ_API_KEY),
+        "warnings": SETUP_WARNINGS,
+    }
+
+
+def _v118_body_too_large(self):
+    try:
+        length = int(self.headers.get("Content-Length", 0) or 0)
+    except Exception:
+        length = 0
+    if length <= _V118_MAX_BODY:
+        return False
+    # Drain modest oversize bodies so the client sees a clean 413;
+    # truly huge bodies are cut off.
+    if length <= 64 * 1024 * 1024:
+        remaining = length
+        while remaining > 0:
+            chunk = self.rfile.read(min(1024 * 1024, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+    self.close_connection = True
+    self.send_json(413, {"error": "Request too large."})
+    return True
+
+_v118_orig_do_get = Handler.do_GET
+def _v118_do_get(self):
+    path = urlparse(self.path).path
+    if _v118_body_too_large(self):
+        return
+    try:
+        if path in ("/health", "/healthz"):
+            return self.send_json(200, {
+                "ok": True, "version": APP_VERSION,
+                "uptime_s": round(time.time() - _V48_STARTED, 1),
+                "setup": _v118_setup_status()})
+        if path == "/admin/api/backup/export":
+            if not self.authed():
+                return self.send_json(401, {"error": "unauthorized"})
+            self._v118_extra_headers = [(
+                "Content-Disposition",
+                'attachment; filename="servewisely-backup.json"')]
+            return self.send_json(200, _v118_backup_export())
+        if path == "/admin/api/backup/info":
+            if not self.authed():
+                return self.send_json(401, {"error": "unauthorized"})
+            bundle = _v118_backup_export()
+            return self.send_json(200, {
+                "version": APP_VERSION, "setup": _v118_setup_status(),
+                "table_counts": bundle["table_counts"]})
+        if path == "/api/events":
+            q = parse_qs(urlparse(self.path).query)
+            ticket = (q.get("ticket") or [""])[0]
+            if ticket:
+                sess = _v118_verify_ticket(ticket)
+                if not sess:
+                    return self.send_json(401, {"error": "unauthorized"})
+                fresh = create_session(sess.get("role"),
+                                       sess.get("business_id"),
+                                       sess.get("username") or "",
+                                       sess.get("member_id"))
+                self.path = "/api/events?token=" + fresh
+        return _v118_orig_do_get(self)
+    except OverflowError:
+        return self.send_json(413, {"error": "Request too large."})
+    except ValueError:
+        return self.send_json(400, {"error": "Bad request."})
+Handler.do_GET = _v118_do_get
+
+def _v118_make_ticket(sess):
+    payload = {"role": sess.get("role"),
+               "business_id": sess.get("business_id"),
+               "username": sess.get("username") or "",
+               "member_id": sess.get("member_id"),
+               "exp": time.time() + 120, "purpose": "sse"}
+    body = _b64e(json.dumps(payload, separators=(",", ":")).encode())
+    return f"{body}.{_sign(body)}"
+
+def _v118_verify_ticket(ticket):
+    try:
+        body, sig = ticket.split(".", 1)
+        if not hmac.compare_digest(sig, _sign(body)):
+            return None
+        payload = json.loads(_b64d(body))
+        if payload.get("purpose") != "sse" or \
+                payload.get("exp", 0) < time.time():
+            return None
+        return payload
+    except Exception:
+        return None
+
+_v118_orig_do_post = Handler.do_POST
+def _v118_do_post(self):
+    path = urlparse(self.path).path
+    if _v118_body_too_large(self):
+        return
+    try:
+        if path == "/webhook":
+            # Read raw first so Meta's signature covers exact bytes.
+            data = self.read_json()
+            raw = getattr(self, "_v118_raw_body", b"")
+            if META_APP_SECRET:
+                sig = self.headers.get("X-Hub-Signature-256", "")
+                expected = "sha256=" + hmac.new(
+                    META_APP_SECRET.encode(), raw,
+                    hashlib.sha256).hexdigest()
+                if not hmac.compare_digest(sig, expected):
+                    print("WEBHOOK REJECTED: bad Meta signature",
+                          flush=True)
+                    return self.send_json(
+                        403, {"error": "invalid webhook signature"})
+            else:
+                print("WEBHOOK WARNING: META_APP_SECRET not set — "
+                      "signature not verified (test setup only)",
+                      flush=True)
+            self.read_json = lambda: data
+            return _v118_orig_do_post(self)
+        if path == "/api/events/ticket":
+            sess = self.session()
+            if not sess and self.authed():
+                sess = {"role": "admin", "username": "admin"}
+            if not sess:
+                return self.send_json(401, {"error": "unauthorized"})
+            return self.send_json(200, {"ok": True,
+                                        "ticket": _v118_make_ticket(sess),
+                                        "expires_in": 120})
+        if path in ("/admin/api/logout", "/portal/api/logout"):
+            _v118_revoke_token(self.bearer())
+            return _v118_orig_do_post(self)
+        if path == "/admin/api/revoke-sessions":
+            if not self.authed():
+                return self.send_json(401, {"error": "unauthorized"})
+            kv_set("admin_session_version",
+                   str(int(kv_get("admin_session_version", "1") or 1) + 1))
+            _v118_revoke_token(self.bearer())
+            return self.send_json(200, {"ok": True,
+                                        "note": "All admin sessions "
+                                                "revoked. Log in again."})
+        if path == "/admin/api/backup/import":
+            if not self.authed():
+                return self.send_json(401, {"error": "unauthorized"})
+            code, obj = _v118_backup_import(self.read_json())
+            return self.send_json(code, obj)
+        if path == "/portal/api/profile/update":
+            data = self.read_json()
+            for _f, _v in data.items():
+                if isinstance(_v, (dict, list)) or _v is None:
+                    return self.send_json(400, {
+                        "error": f"Profile field '{_f}' is not valid."})
+            self.read_json = lambda: data
+            return _v118_orig_do_post(self)
+        if path == "/admin/api/login" and not ADMIN_PASSWORD:
+            return self.send_json(503, {
+                "error": "Admin password is not configured. Set "
+                         "ADMIN_PASSWORD in Render Environment, then "
+                         "redeploy.",
+                "code": "setup_required"})
+        return _v118_orig_do_post(self)
+    except OverflowError:
+        return self.send_json(413, {"error": "Request too large."})
+    except ValueError:
+        return self.send_json(400, {"error": "Bad request."})
+Handler.do_POST = _v118_do_post
+
+_v118_orig_do_head = Handler.do_HEAD
+def _v118_do_head(self):
+    return _v118_orig_do_head(self)
+Handler.do_HEAD = _v118_do_head
+
+APP_VERSION = "118.0"
+
+
+
+# ---- v118b: research-handoff hardening (team subset, idempotency
+# replay, refund method cap, charges/tip, state allowlist extras) ----
+_v118b_orig_team_post = team_post
+def team_post(business_id, path, data, actor):
+    data = dict(data or {})
+    if actor and actor.get("type") == "member":
+        # A team manager can never grant permissions they do not hold,
+        # grant owner-only permissions, or edit/reset/delete themselves.
+        owner_only = {"billing.view", "pos.day_reopen", "team.manage"}
+        requested = data.get("permissions")
+        if requested is None and data.get("role") in ROLE_PRESETS:
+            requested = ROLE_PRESETS[data["role"]]
+        if requested:
+            req = set(clean_permissions(requested, data.get("role")))
+            mine = set(actor.get("permissions") or [])
+            if req & owner_only or not req.issubset(mine):
+                return 403, {"error": "You cannot grant permissions you "
+                                      "do not hold. Ask the owner.",
+                             "code": "permission_denied"}
+        if path.endswith(("/team/update", "/team/reset-password",
+                          "/team/toggle", "/team/delete")) and \
+                str(data.get("id")) == str(actor.get("id")):
+            return 403, {"error": "You cannot change your own team "
+                                  "account. Ask the owner.",
+                         "code": "permission_denied"}
+    return _v118b_orig_team_post(business_id, path, data, actor)
+
+_v118b_orig_billing_admin_post = billing_admin_post
+def billing_admin_post(path, data):
+    data = dict(data or {})
+    if path == "/admin/api/billing/plan/save":
+        if data.get("id"):
+            with _db_lock, db() as conn:
+                billing_init(conn)
+                if not conn.execute("SELECT id FROM plans WHERE id=?",
+                                    (data["id"],)).fetchone():
+                    return 404, {"error": "plan not found"}
+        for field in ("monthly", "quarterly", "yearly", "setup_fee"):
+            if data.get(field) is not None:
+                try:
+                    if float(data[field]) < 0:
+                        return 400, {"error": "Plan prices cannot be "
+                                              "negative."}
+                except Exception:
+                    return 400, {"error": "Plan price is not valid."}
+    return _v118b_orig_billing_admin_post(path, data)
+
+_v118b_v118_pos_action = pos_action
+def pos_action(bid, actor, data):
+    data = dict(data or {})
+    action = str(data.get("action") or "")
+    # Idempotent replay must reach the replay cache untouched, even if
+    # the bill has since settled (legitimate retry, not a new action).
+    idem = str(data.get("idempotency_key") or "")[:120]
+    if idem and action in ("order_settle", "order_pay", "order_create",
+                           "order_cancel"):
+        try:
+            with _db_lock, db() as conn:
+                hit = conn.execute(
+                    "SELECT 1 FROM pos_idempotency WHERE business_id=? "
+                    "AND idem_key=?", (bid, idem)).fetchone()
+            if hit:
+                return _v118_orig_pos_action(bid, actor, data)
+        except Exception:
+            pass
+    for field in ("charges", "tip", "cancel_charge"):
+        if data.get(field) is not None:
+            try:
+                val = float(data[field])
+            except Exception:
+                return _v118_err(f"{field} is not valid.")
+            if val < 0 or val > 1000:
+                return _v118_err(f"{field} must be between AED 0 and "
+                                 "AED 1,000.")
+    if action == "order_refund":
+        method = data.get("method")
+        if method is not None and method not in POS_PAY_METHODS:
+            return _v118_err(f"Unknown payment method '{method}'.")
+        oid = data.get("order_id") or data.get("id")
+        if oid and method:
+            with _db_lock, db() as conn:
+                row = conn.execute(
+                    "SELECT COALESCE(SUM(CASE WHEN kind='payment' THEN "
+                    "amount_fils ELSE -amount_fils END),0) net "
+                    "FROM pos_payments WHERE order_id=? AND method=?",
+                    (oid, method)).fetchone()
+            net = int(row["net"] or 0) if row else 0
+            amt = _pos_money(data.get("amount")) \
+                if data.get("amount") is not None else net
+            if amt > net:
+                return _v118_err(
+                    f"Refund by {method} cannot exceed the "
+                    f"{_pos_fmt(net)} paid by {method}. Refund each "
+                    "method separately.", 409)
+    if action == "order_complimentary":
+        oid = data.get("order_id") or data.get("id")
+        with _db_lock, db() as conn:
+            order = _v118_order_row(conn, bid, oid)
+        if order and order["status"] in ("refunded", "deleted",
+                                         "cancelled", "void"):
+            return _v118_err("Cancelled/refunded bills cannot be "
+                             "complimentary.", 409)
+    if action == "day_reopen" and actor and \
+            has_perm(actor, "pos.day_reopen") and \
+            not has_perm(actor, "pos.day_close"):
+        # Ticked reopen permission is enough; core also demands
+        # day_close, so lend it for this one action only.
+        actor = dict(actor)
+        actor["permissions"] = list(actor.get("permissions") or []) + \
+            ["pos.day_close"]
+    return _v118b_v118_pos_action(bid, actor, data)
+
+_v118b_orig_pos_state = pos_state
+def pos_state(bid, actor):
+    base = _v118b_orig_pos_state(bid, actor)
+    if not isinstance(base, dict) or not base.get("allowed"):
+        return base
+    adv = base.get("advanced")
+    if isinstance(adv, dict):
+        if not has_perm(actor, "pos.promotions"):
+            adv["promotions"] = []
+        if not has_perm(actor, "pos.inventory"):
+            adv["stock_movements"] = []
+        if not has_perm(actor, "customers.view"):
+            adv["accounts"] = []
+            adv["reservations"] = []
+            _v118_strip_contact(adv.get("scheduled"))
+            _v118_strip_contact(adv.get("kds_completed"))
+    if isinstance(base.get("v43"), dict) and \
+            not has_perm(actor, "customers.view"):
+        base["v43"]["recent_customers"] = []
+    if not (has_perm(actor, "pos.inventory")
+            or has_perm(actor, "pos.manage_menu")):
+        for item in base.get("items") or []:
+            if isinstance(item, dict):
+                item.pop("stock_qty", None)
+                item.pop("low_stock", None)
+    settings = base.get("settings")
+    if isinstance(settings, dict) and not (
+            has_perm(actor, "profile.view")
+            or has_perm(actor, "pos.manage_menu")):
+        for k in ("phone_number_id", "trn", "contact_email"):
+            settings.pop(k, None)
+    return base
+
+APP_VERSION = "118.0"
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Stable System) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Accuracy) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()

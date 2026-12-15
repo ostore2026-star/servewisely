@@ -3,16 +3,22 @@ services:
     name: servewisely
     runtime: python
     plan: free
-    buildCommand: echo "no dependencies"
+    buildCommand: pip install -r requirements.txt
     startCommand: python3 server.py
     envVars:
       - key: PHONE_NUMBER_ID
-        value: "1506502719211409"
+        sync: false
       - key: VERIFY_TOKEN
-        value: servewisely-test
+        sync: false
       - key: MANAGER_NUMBER
-        value: "971562324669"
+        sync: false
       - key: WHATSAPP_TOKEN
         sync: false
       - key: GROQ_API_KEY
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: SESSION_SECRET
+        sync: false
+      - key: META_APP_SECRET
         sync: false
