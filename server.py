@@ -12876,7 +12876,7 @@ V32_OVERLAY = r"""
 @media(max-width:820px){
   html{-webkit-text-size-adjust:100%}
   body{overflow-x:hidden}
-  #shell aside{display:none!important}
+  #shell>aside{display:none!important}
   main{padding:64px 12px calc(84px + env(safe-area-inset-bottom))!important;max-width:100vw}
   .topbar{flex-wrap:wrap;gap:8px}
   .topbar h1{font-size:22px}
@@ -17241,7 +17241,7 @@ setInterval(function(){if(!document.hidden)refresh(false);},15000);
 setTimeout(function(){ensureBells();refresh(false);},1200);
 document.addEventListener('visibilitychange',function(){
   if(!document.hidden)refresh(false);});
-window.__swV37={version:'146.0',refresh:refresh,toggle:togglePanel,
+window.__swV37={version:'147.0',refresh:refresh,toggle:togglePanel,
   state:function(){return state;},openItem:openItem,
   ensurePanel:ensurePanel,
   setTab:function(t){state.tab=t;renderPanel(true);},
@@ -28448,7 +28448,7 @@ def pos_action(bid, actor, data):
     return code, obj
 
 
-V49_OVERLAY = '<style>\n/* ===== v49 POS Backend + understandable reports/advanced ===== */\n.sw49-tabs{display:flex;gap:8px;overflow-x:auto;padding:4px 0 12px;flex-wrap:nowrap;overscroll-behavior-x:contain}\n.sw49-tabs button{flex:none;border:1px solid var(--line,#24344f);background:#0f1a2e;color:var(--text,#e8eefc);border-radius:999px;padding:11px 18px;font-weight:800;min-height:46px;cursor:pointer;white-space:nowrap}\n.sw49-tabs button.active{background:#14d3a2;color:#04241a;border-color:#14d3a2}\n.sw49-sum{border:1px solid #1f4d3a;background:linear-gradient(135deg,rgba(20,211,162,.12),rgba(56,189,248,.06));border-radius:16px;padding:16px;margin:0 0 14px}\n.sw49-sum h3{margin:0 0 8px}.sw49-sum p{margin:5px 0;line-height:1.65;color:var(--text,#e8eefc)}\n.sw49-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(170px,100%),1fr));gap:10px;margin:12px 0}\n.sw49-card{border:1px solid var(--line,#24344f);background:#0f1a2e;border-radius:14px;padding:13px;min-width:0}\n.sw49-card small{display:block;color:var(--muted,#93a4c4);font-weight:700;margin-bottom:5px}\n.sw49-card b{font-size:20px;overflow-wrap:anywhere}\n.sw49-card span{display:block;color:var(--muted,#93a4c4);font-size:12.5px;margin-top:4px;line-height:1.45}\n.sw49-secnav{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 12px}\n.sw49-secnav button{border:1px solid var(--line,#24344f);background:#0b1424;color:#cfe3ff;border-radius:999px;padding:8px 13px;font-weight:700;cursor:pointer;min-height:40px}\n.sw49-explain{color:var(--muted,#93a4c4);line-height:1.55;margin:4px 0 12px;font-size:13.5px}\n.sw49-collapse{float:right}\n.sw49-wa{border:1px solid #14532d;background:rgba(37,211,102,.07);border-radius:14px;padding:13px;margin:12px 0}\n.sw49-wa .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:9px}\n.sw49-range-active{background:#14d3a2!important;color:#04241a!important;border-color:#14d3a2!important}\n@media(max-width:820px){.sw49-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}\n@media(max-width:420px){.sw49-cards{grid-template-columns:minmax(0,1fr)}}\n</style>\n<script>\n/* ===== ServeWisely v49: cash shortage popup, Chrome password-prompt fix,\n   WhatsApp report/receipt deep links, POS Backend page, clear reports ===== */\n(function(){\n"use strict";\nvar IS_ADMIN=!!document.querySelector(\'nav button[data-view]\');\nfunction $(id){return document.getElementById(id);}\nfunction E(s){return String(s==null?\'\':s).replace(/[&<>"]/g,function(c){\n  return {\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\'}[c];});}\nfunction money(f){return \'AED \'+(Number(f||0)/100).toFixed(2);}\nfunction toast49(m,err){if(window.toast)toast(m,err);else __swAlert(m);}\nvar BACKEND_TAB=\'reportcenter\';\n\n/* ---------- 2. Chrome "Update password?" fix ----------\n   Root cause: the hidden login username+password pair stayed filled in the\n   DOM while SPA actions changed many inputs, so Chrome\'s password manager\n   heuristically offered to update the saved password. Fix (v120): login inputs are never\n   mutated; autocomplete=off everywhere except real\n   login/change-password, buttons type=button, no form submits. */\nvar PW_OK={pw:1,li_pass:1,cp_cur:1,cp_new:1,cp_new2:1};\nfunction hardenForms(root){\n  try{\n    (root||document).querySelectorAll(\'form\').forEach(function(f){\n      f.setAttribute(\'autocomplete\',\'off\');\n      if(!f.dataset.sw49){f.dataset.sw49=\'1\';\n        f.addEventListener(\'submit\',function(e){e.preventDefault();});}\n    });\n    (root||document).querySelectorAll(\'button:not([type])\').forEach(function(b){\n      b.type=\'button\';});\n    (root||document).querySelectorAll(\'input,select,textarea\').forEach(function(inp){\n      var id=inp.id||\'\';\n      if(id===\'pw\'||id===\'li_user\'||id===\'li_pass\')return; /* v120: login inputs never mutated */\n      if(inp.type===\'password\'&&PW_OK[id]){\n        inp.setAttribute(\'autocomplete\',id.indexOf(\'cp_new\')===0?\'new-password\':\'current-password\');\n        return;\n      }\n      if(inp.type===\'password\'){inp.type=\'text\';inp.setAttribute(\'autocomplete\',\'new-password\');return;}\n      if(id===\'cl_user\')inp.setAttribute(\'autocomplete\',\'username\');\n      else if(id===\'cl_pass\')inp.setAttribute(\'autocomplete\',\'new-password\');\n      else if(!inp.getAttribute(\'autocomplete\'))inp.setAttribute(\'autocomplete\',\'off\');\n      if(/user|login/i.test(id)&&id!==\'li_user\'&&id!==\'cl_user\')\n        inp.setAttribute(\'autocomplete\',\'off\');\n    });\n  }catch(_){}\n}\n\n/* ---------- fetch wrapper: cash variance popup + report capture ---------- */\nvar origFetch=window.fetch.bind(window);\nwindow.__sw49Reports={};\nasync function cashPopup(d){\n  var v=d.variance_fils||0,short=v<0;\n  var msg=(short?\'⚠️ Cash shortage \'+money(-v):\'⚠️ Cash excess \'+money(v))+\n    \'\\n\\nExpected cash: \'+money(d.expected_cash_fils)+\n    \'\\nCounted cash: \'+money(d.counted_cash_fils)+\n    \'\\nDifference: \'+(v<0?\'−\':\'+\')+money(Math.abs(v))+\n    \'\\n\\n\'+(short?\'The drawer has \'+money(-v)+\' LESS than expected.\':\n      \'The drawer has \'+money(v)+\' MORE than expected.\')+\n    \'\\nClose anyway? A comment will be asked next.\';\n  if(!await __swConfirm(msg))return null;\n  var comment=await __swPrompt(\'Comment for \'+(short?\'shortage\':\'excess\')+\' of \'+\n    money(Math.abs(v))+\' (required):\',\'\')||\'\';\n  if(!comment.trim()){toast49(\'Comment is required to close with a cash difference\',true);return null;}\n  return comment.trim();\n}\nif(origFetch)window.fetch=async function(input,opts){\n  opts=opts||{};\n  var url=typeof input===\'string\'?input:(input&&input.url)||\'\';\n  var res=await origFetch(input,opts);\n  try{\n    if(/\\/pos\\/(advanced-)?reports/.test(url)&&res.ok){\n      res.clone().json().then(function(j){\n        window.__sw49Reports[url.indexOf(\'advanced\')>=0?\'advanced\':\'simple\']=j;\n        setTimeout(injectSummary,60);\n      }).catch(function(){});\n    }\n    if(res.status===409&&/\\/pos\\/action/.test(url)&&opts.body){\n      var data={};try{data=JSON.parse(opts.body);}catch(_){}\n      if((data.action===\'day_close\'||data.action===\'shift_close\')&&\n         !data.cash_variance_confirmed){\n        var d=await res.clone().json().catch(function(){return{};});\n        if(d.code===\'cash_variance\'){\n          var comment=await cashPopup(d);\n          if(comment==null)return res; /* user cancelled: original 409 surfaces */\n          data.cash_variance_confirmed=true;\n          data.cash_variance_comment=comment;\n          data.notes=((data.notes||data.handover_note||\'\')+\n            \' Cash difference comment: \'+comment).trim();\n          if(data.action===\'shift_close\')data.handover_note=data.notes;\n          return origFetch(input,Object.assign({},opts,{body:JSON.stringify(data)}));\n        }\n      }\n    }\n  }catch(_){}\n  return res;\n};\n\n/* ---------- POS Backend page ---------- */\nfunction ensureBackendNav(){\n  if(IS_ADMIN)return;\n  try{if(window.TITLES)TITLES.posbackend=[\'POS Backend\',\n    \'Report Center and Advanced POS — organised and easy\'];}catch(_){}\n  var nav=$(\'nav\');\n  if(nav&&!nav.querySelector(\'[data-page="posbackend"]\')){\n    var b=document.createElement(\'button\');b.type=\'button\';\n    b.dataset.page=\'posbackend\';b.textContent=\'🗄 POS Backend\';\n    b.onclick=function(){showBackend(BACKEND_TAB);};\n    var pos=nav.querySelector(\'[data-page="pos"]\');\n    if(pos&&pos.nextSibling)nav.insertBefore(b,pos.nextSibling);\n    else if(pos)nav.appendChild(b);else nav.appendChild(b);\n  }\n  var sheet=$(\'swMoreSheet\');\n  if(sheet&&!sheet.querySelector(\'[data-more="posbackend"]\')){\n    var mb=document.createElement(\'button\');mb.type=\'button\';\n    mb.dataset.more=\'posbackend\';mb.textContent=\'🗄 POS Backend\';\n    mb.onclick=function(){if(window.__swV32)__swV32.closeMore();\n      showBackend(BACKEND_TAB);};\n    var posM=sheet.querySelector(\'[data-more="pos"]\');\n    if(posM&&posM.nextSibling)sheet.insertBefore(mb,posM.nextSibling);\n    else sheet.appendChild(mb);\n  }\n}\nfunction backendShell(){\n  return \'<div class="sw49-tabs" role="tablist">\'+\n    [[\'reportcenter\',\'📈 Report Center\'],[\'advanced\',\'⚙ Advanced POS\']].map(function(t){\n      return \'<button type="button" role="tab" data-backend-tab="\'+t[0]+\'" class="\'+\n        (BACKEND_TAB===t[0]?\'active\':\'\')+\'" onclick="__sw49.backend(\\\'\'+t[0]+\'\\\')">\'+\n        t[1]+\'</button>\';}).join(\'\')+\'</div>\'+\n    \'<div id="sw49BackendBody"><div class="card empty">Loading…</div></div>\';\n}\nvar BACKEND_SEQ=0,BACKEND_CACHE={};\nasync function showBackend(tab){\n  BACKEND_TAB=(tab===\'advanced\')?\'advanced\':\'reportcenter\';window.__sw54BackendTab=BACKEND_TAB;\n  window.__sw49Backend=true;window.__sw59Page=\'posbackend\';window.__sw53Page=\'posbackend\';\n  var mySeq=++BACKEND_SEQ;\n  document.querySelectorAll(\'#nav button\').forEach(function(b){\n    b.classList.toggle(\'active\',b.dataset.page===\'posbackend\');});\n  var t=$(\'pageTitle\'),sub=$(\'pageSub\'),page=$(\'page\');\n  if(t)t.textContent=\'POS Backend\';\n  if(sub)sub.textContent=\'Report Center and Advanced POS — organised and easy\';\n  try{localStorage.setItem(\'sw_portal_page\',\'posbackend\');}catch(_){}\n  var existing=$(\'sw49BackendBody\');\n  if(existing&&page&&page.querySelector(\'[data-backend-tab]\')){\n    page.querySelectorAll(\'[data-backend-tab]\').forEach(function(b){b.classList.toggle(\'active\',b.dataset.backendTab===BACKEND_TAB);});\n    if(BACKEND_CACHE[BACKEND_TAB])existing.innerHTML=BACKEND_CACHE[BACKEND_TAB];\n  }else if(page){delete page.dataset.htmlSig;page.innerHTML=backendShell();\n    if(BACKEND_CACHE[BACKEND_TAB])$(\'sw49BackendBody\').innerHTML=BACKEND_CACHE[BACKEND_TAB];}\n  if(BACKEND_TAB===\'reportcenter\'&&window.__sw42)await __sw42.reports();\n  else if(BACKEND_TAB===\'advanced\'&&window.__sw42)await __sw42.ops();\n  if(mySeq!==BACKEND_SEQ||!window.__sw49Backend)return;\n  var bb=$(\'sw49BackendBody\');if(bb&&bb.innerHTML&&bb.innerHTML.indexOf(\'Loading\')<0)BACKEND_CACHE[BACKEND_TAB]=bb.innerHTML;\n  /* v54: no Reports tab in Backend; Yesterday lives in Report Center */\n  setTimeout(function(){injectSummary();organizeAdvanced();injectWaSettings();},80);\n}\nfunction leaveBackend(){window.__sw49Backend=false;if(window.__sw59Page===\'posbackend\')window.__sw59Page=null;BACKEND_SEQ++;}\n/* leaving via any other nav clears backend mode */\ndocument.addEventListener(\'click\',async function(e){\n  var b=e.target.closest&&e.target.closest(\'#nav button[data-page],#swBottomNav button[data-mpage],[data-more]\');\n  if(b){var p=b.dataset.page||b.dataset.mpage||b.dataset.more;\n    if(p&&p!==\'posbackend\'&&p!==\'__more\')leaveBackend();}\n},true);\n/* deep links: old POS tabs redirect to Backend */\nfunction hookPosTabs(){\n  if(window.__sw44&&!__sw44.__sw49){\n    var orig=__sw44.tab;\n    __sw44.tab=function(t,ev){\n      if(t===\'reportcenter\'||t===\'advanced\'){showBackend(t);return;}\n      leaveBackend();return orig(t,ev);};\n    __sw44.__sw49=true;\n  }\n}\n\n/* ---------- understandable summary (plain English first) ---------- */\nfunction summaryHtml(rep,kind){\n  if(!rep)return \'\';\n  var t=rep.totals||{};\n  var pays={};(rep.by_payment||[]).forEach(function(r){pays[r.key]=r.sales_fils;});\n  var top=(rep.top_items||[])[0];\n  var sales=t.sales_fils||0,orders=t.orders_count||t.orders||0;\n  var avg=t.avg_ticket_fils||(orders?Math.round(sales/orders):0);\n  var cards=[\n    [\'💰 Sales\',money(sales),orders+\' completed order(s)\'],\n    [\'🧾 Orders\',orders,\'average bill \'+money(avg)],\n    [\'💵 Cash\',money(pays.cash||0),\'collected in cash\'],\n    [\'💳 Card\',money(pays.card||0),\'collected by card\'],\n    [\'🌐 Online\',money(pays.online||0),\'online / aggregator\'],\n    [\'🏷 Discount given\',money(t.discount_fils||0),\'including promotions\'],\n    [\'🧾 VAT\',money(t.tax_fils||0),\'tax included in prices\'],\n    [\'📤 Expenses\',money(t.expenses_fils||0),\'recorded expenses\'],\n    [\'📈 Profit (est.)\',money(t.net_profit_fils!=null?t.net_profit_fils:\n      (t.gross_profit_fils||0)),\'after food cost & expenses\'],\n    [\'⭐ Top item\',top?E(top.name):\'—\',top?(\'sold ×\'+top.qty):\'no sales yet\'],\n    [\'🕐 Peak hour\',t.peak_hour==null?\'—\':t.peak_hour+\':00\',\'busiest sales hour\']\n  ];\n  return \'<div class="sw49-sum" data-sw49-summary="\'+kind+\'">\'+\n    \'<h3>📌 Simple summary · \'+E(rep.from||\'\')+\' → \'+E(rep.to||\'\')+\'</h3>\'+\n    \'<p>You sold <b>\'+money(sales)+\'</b> in <b>\'+orders+\' order(s)</b>\'+\n    (orders?\', average bill <b>\'+money(avg)+\'</b>\':\'\')+\'. \'+\n    \'Cash \'+money(pays.cash||0)+\' · Card \'+money(pays.card||0)+\n    \' · Online \'+money(pays.online||0)+\'.\'+\n    (top?\' Best seller: <b>\'+E(top.name)+\'</b> (×\'+top.qty+\').\':\'\')+\'</p>\'+\n    \'<div class="sw49-cards">\'+cards.map(function(c){\n      return \'<div class="sw49-card"><small>\'+c[0]+\'</small><b>\'+c[1]+\n        \'</b><span>\'+c[2]+\'</span></div>\';}).join(\'\')+\'</div>\'+\n    \'<p style="color:var(--muted);font-size:13px">Profit is an estimate from item costs. \'+\n    \'VAT is already included in menu prices. Details are below.</p></div>\';\n}\nfunction injectSummary(){\n  try{\n    var adv=window.__sw49Reports.advanced,sim=window.__sw49Reports.simple;\n    var hostEl=$(\'sw49BackendBody\')||$(\'sw44Body\');\n    if(hostEl&&adv&&BACKEND_TAB===\'reportcenter\'&&window.__sw49Backend&&\n       !hostEl.querySelector(\'[data-sw49-summary="advanced"]\')){\n      var bar=hostEl.querySelector(\'.sw-pos-bar\');\n      var div=document.createElement(\'div\');div.innerHTML=summaryHtml(adv,\'advanced\');\n      if(bar&&bar.nextSibling)hostEl.insertBefore(div.firstChild,bar.nextSibling);\n      else hostEl.insertBefore(div.firstChild,hostEl.firstChild);\n    }\n    if(hostEl&&sim&&!hostEl.querySelector(\'[data-sw49-summary="simple"]\')&&\n       document.querySelector(\'[data-rep-range]\')){\n      var bar2=hostEl.querySelector(\'.sw-pos-bar\');\n      var d2=document.createElement(\'div\');d2.innerHTML=summaryHtml(sim,\'simple\');\n      if(bar2&&bar2.nextSibling)hostEl.insertBefore(d2.firstChild,bar2.nextSibling);\n    }\n    /* range buttons: clear active state */\n    document.querySelectorAll(\'button\').forEach(function(b){\n      var m=/__sw42\\.range\\(\'(\\w+)\'\\)/.exec(b.getAttribute(\'onclick\')||\'\');\n      if(m&&adv){\n        var span=(new Date(adv.to)-new Date(adv.from))/864e5+1;\n        var on=(m[1]===\'today\'&&span===1)||(m[1]===\'week\'&&span===7)||\n               (m[1]===\'month\'&&(span===30||span>=28));\n        b.classList.toggle(\'sw49-range-active\',!!on);\n        b.textContent={today:\'Today\',yesterday:\'Yesterday\',week:\'Week\',month:\'Month\'}[m[1]];\n      }\n    });\n  }catch(_){}\n}\nasync function renderSimpleReports(){\n  var body=$(\'sw49BackendBody\');if(!body)return;\n  body.innerHTML=\'<div class="card empty">Loading reports…</div>\';\n  try{\n    var to=new Date().toISOString().slice(0,10);\n    var rep=await api(\'/portal/api/pos/reports?from=\'+to+\'&to=\'+to);\n    window.__sw49Reports.simple=rep;\n    body.innerHTML=\'<div class="sw-pos-bar">\'+\n      [\'today\',\'yesterday\',\'week\',\'month\'].map(function(r){\n        return \'<button type="button" class="btn ghost sm" data-sw49-simple-range="\'+r+\n          \'" onclick="__sw49.simpleRange(\\\'\'+r+\'\\\')">\'+\n          {today:\'Today\',yesterday:\'Yesterday\',week:\'Week\',month:\'Month\'}[r]+\'</button>\';}).join(\'\')+\n      \'<button type="button" class="btn ghost sm" onclick="window.print()">🖨 Print</button></div>\'+\n      summaryHtml(rep,\'simple\')+\n      \'<div class="card"><h3>Daily sales</h3>\'+(rep.daily||[]).map(function(d){\n        return \'<div class="sw-pos-total"><span>\'+E(d.date)+\'</span><b>\'+E(d.sales_fmt)+\'</b></div>\';\n      }).join(\'\')+\'</div>\'+\n      \'<div class="cols"><div class="card"><h3>By payment</h3>\'+(rep.by_payment||[]).map(function(r){\n        return \'<div class="sw-pos-total"><span>\'+E(r.key)+\'</span><b>\'+E(r.sales_fmt)+\'</b></div>\';\n      }).join(\'\')+\'</div><div class="card"><h3>Top items</h3>\'+(rep.top_items||[]).map(function(r){\n        return \'<div class="sw-pos-total"><span>\'+E(r.name)+\' ×\'+r.qty+\'</span><b>\'+E(r.sales_fmt)+\'</b></div>\';\n      }).join(\'\')+\'</div></div>\';\n    markSimpleRange(\'today\');\n  }catch(e){body.innerHTML=\'<div class="card empty">Could not load reports: \'+E(e.message)+\'</div>\';}\n}\nfunction markSimpleRange(r){\n  document.querySelectorAll(\'[data-sw49-simple-range]\').forEach(function(b){\n    b.classList.toggle(\'sw49-range-active\',b.dataset.sw49SimpleRange===r);});\n}\nasync function simpleRange(r){\n  markSimpleRange(r);\n  var now=new Date(),to=now.toISOString().slice(0,10),from=to;\n  if(r===\'yesterday\'){to=new Date(now-864e5).toISOString().slice(0,10);from=to;}\n  if(r===\'week\')from=new Date(now-6*864e5).toISOString().slice(0,10);\n  if(r===\'month\')from=to.slice(0,8)+\'01\';\n  var rep=await api(\'/portal/api/pos/reports?from=\'+from+\'&to=\'+to);\n  window.__sw49Reports.simple=rep;\n  var body=$(\'sw49BackendBody\');\n  if(body){var old=body.querySelector(\'[data-sw49-summary="simple"]\');\n    if(old){var d=document.createElement(\'div\');d.innerHTML=summaryHtml(rep,\'simple\');\n      old.replaceWith(d.firstChild);}}\n}\n\n/* ---------- Advanced POS: organised sections ---------- */\nvar ADV_EXPLAIN=[\n  [/Promotion/,\'🎟 Promotions\',\'Coupons, happy hour and deals that discount bills automatically or by code.\'],\n  [/Loyalty/,\'⭐ Loyalty & Credit\',\'Customer points and khata (credit) balances.\'],\n  [/Inventory/,\'📦 Inventory\',\'Stock in, wastage, favorites, SKU and kitchen station per item.\'],\n  [/Shifts/,\'🕐 Shifts & Cash\',\'Cashier shifts, cash in/out and drawer closing with shortage popup.\'],\n  [/Reservations/,\'📅 Reservations\',\'Table bookings and scheduled future orders.\'],\n  [/WhatsApp reports/,\'📲 WhatsApp Reports & Printer\',\'Owner/manager report numbers, auto reports and print copies.\']];\nfunction organizeAdvanced(){\n  try{\n    var hostEl=$(\'sw49BackendBody\')||$(\'sw44Body\');\n    if(!hostEl||hostEl.querySelector(\'[data-sw49-secnav]\'))return;\n    var cards=Array.prototype.slice.call(hostEl.querySelectorAll(\'.card\'));\n    var found=[];\n    cards.forEach(function(card,i){\n      var h=card.querySelector(\'h3\');if(!h)return;\n      ADV_EXPLAIN.forEach(function(x){\n        if(x[0].test(h.textContent)&&!card.dataset.sw49Sec){\n          card.dataset.sw49Sec=\'1\';card.id=\'sw49Sec\'+i;\n          h.textContent=x[1];\n          var p=document.createElement(\'p\');p.className=\'sw49-explain\';\n          p.textContent=x[2];h.after(p);\n          var btn=document.createElement(\'button\');btn.type=\'button\';\n          btn.className=\'btn ghost sm sw49-collapse\';btn.textContent=\'Hide\';\n          btn.onclick=function(){\n            var hide=card.classList.toggle(\'sw49-collapsed\');\n            Array.prototype.forEach.call(card.children,function(ch){\n              if(ch!==h&&ch!==p&&ch!==btn)ch.style.display=hide?\'none\':\'\';});\n            btn.textContent=hide?\'Show\':\'Hide\';};\n          card.insertBefore(btn,card.firstChild);\n          found.push({id:card.id,label:x[1]});\n        }});\n    });\n    if(found.length>1){\n      var nav=document.createElement(\'div\');nav.className=\'sw49-secnav\';\n      nav.dataset.sw49Secnav=\'1\';\n      nav.innerHTML=found.map(function(f){\n        return \'<button type="button" onclick="document.getElementById(\\\'\'+f.id+\n          \'\\\').scrollIntoView({behavior:\\\'smooth\\\',block:\\\'start\\\'})">\'+f.label+\'</button>\';\n      }).join(\'\');\n      hostEl.insertBefore(nav,hostEl.firstChild);\n    }\n  }catch(_){}\n}\n\n/* ---------- WhatsApp numbers settings + deep links ---------- */\nfunction posApi(data){\n  return api(IS_ADMIN?\'/admin/api/pos/action\':\'/portal/api/pos/action\',\n    {method:\'POST\',body:JSON.stringify(data)});\n}\nasync function waSettings(){\n  var st=await api(\'/portal/api/pos/state\');\n  return ((st.advanced||{}).settings42)||{};\n}\nfunction injectWaSettings(){\n  try{\n    var hostEl=$(\'sw49BackendBody\')||$(\'sw44Body\');\n    if(!hostEl||hostEl.querySelector(\'[data-sw49-wa-settings]\'))return;\n    if(!hostEl.querySelector(\'#rpRecips\'))return;\n    var div=document.createElement(\'div\');div.className=\'sw49-wa\';\n    div.dataset.sw49WaSettings=\'1\';\n    div.innerHTML=\'<h4 style="margin:0">📲 WhatsApp report numbers</h4>\'+\n      \'<p class="sw49-explain">Closing/opening reports open in WhatsApp for the \'+\n      \'manager and owner. WhatsApp sends from the account logged in on this \'+\n      \'device/browser — log in with the business number below.</p>\'+\n      \'<div class="sw-pos-form"><div class="sw-pos-2">\'+\n      \'<div><label>Business WhatsApp (sender)</label><input id="wa49Sender" placeholder="+971563005790"></div>\'+\n      \'<div><label>Manager WhatsApp</label><input id="wa49Manager" placeholder="+9715…"></div></div>\'+\n      \'<div class="sw-pos-2"><div><label>Owner WhatsApp</label><input id="wa49Owner" placeholder="+9715…"></div>\'+\n      \'<div><label>&nbsp;</label><button type="button" class="btn" onclick="__sw49.saveWaNumbers()">Save WhatsApp numbers</button></div></div></div>\'+\n      \'<div class="row">\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'closing\\\',\\\'manager\\\')">📲 Closing report to Manager</button>\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'closing\\\',\\\'owner\\\')">📲 Closing report to Owner</button>\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'opening\\\',\\\'manager\\\')">📲 Opening report to Manager</button>\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'opening\\\',\\\'owner\\\')">📲 Opening report to Owner</button></div>\';\n    var card=hostEl.querySelector(\'#rpRecips\').closest(\'.card\');\n    if(card)card.insertBefore(div,card.firstChild.nextSibling);\n    waSettings().then(function(cfg){\n      if($(\'wa49Sender\'))$(\'wa49Sender\').value=cfg.whatsapp_sender_number?(\'+\'+cfg.whatsapp_sender_number):\'\';\n      if($(\'wa49Manager\'))$(\'wa49Manager\').value=cfg.manager_whatsapp?(\'+\'+cfg.manager_whatsapp):\'\';\n      if($(\'wa49Owner\'))$(\'wa49Owner\').value=cfg.owner_whatsapp?(\'+\'+cfg.owner_whatsapp):\'\';\n    }).catch(function(){});\n  }catch(_){}\n}\nasync function saveWaNumbers(){\n  var v=function(id){return ($(id)||{}).value||\'\';};\n  await posApi({action:\'adv_settings_save\',\n    whatsapp_sender_number:v(\'wa49Sender\'),manager_whatsapp:v(\'wa49Manager\'),\n    owner_whatsapp:v(\'wa49Owner\')});\n  toast49(\'WhatsApp numbers saved ✅\');\n}\nasync function ensureNumber(role,cfg){\n  var num=role===\'manager\'?cfg.manager_whatsapp:cfg.owner_whatsapp;\n  if(num)return num;\n  var entered=await __swPrompt(\'Add \'+role+\' WhatsApp number (with country code):\',\'+971\');\n  if(!entered)return null;\n  var data={action:\'adv_settings_save\'};\n  data[role===\'manager\'?\'manager_whatsapp\':\'owner_whatsapp\']=entered;\n  await posApi(data);\n  return entered.replace(/\\D/g,\'\');\n}\nasync function waReport(kind,role){\n  try{\n    var r=await posApi({action:\'wa_report_links\',kind:kind});\n    var res=r.result||r;\n    var target=(res.recipients||[]).filter(function(x){return x.role===role;})[0];\n    if(!target||!target.phone){\n      var cfg=res.settings||await waSettings();\n      var num=await ensureNumber(role,cfg);\n      if(!num)return;\n      r=await posApi({action:\'wa_report_links\',kind:kind});res=r.result||r;\n      target=(res.recipients||[]).filter(function(x){return x.role===role;})[0];\n    }\n    if(!target){toast49(\'No \'+role+\' number saved yet\',true);return;}\n    var full=await __swConfirm(\'Send FULL \'+kind+\' report to \'+role+\' (+\'+target.phone+\')?\\n\\n\'+\n      \'OK = full report\\nCancel = short summary\\n\\n\'+\n      \'WhatsApp will open — send from business number +\'+\n      (res.sender||\'971563005790\')+\' (account logged in on this device).\');\n    var link=full?target.wa_link:target.summary_link;\n    window.open(link,\'_blank\',\'noopener\');\n    posApi({action:\'wa_link_opened\',kind:kind,recipient:target.phone,\n      wa_link:link}).catch(function(){});\n    toast49(\'WhatsApp opened for \'+role+\' — press Send in WhatsApp 📲\');\n  }catch(e){toast49(e.message,true);}\n}\nasync function waReceipt(orderId,phoneHint){\n  try{\n    var phone=phoneHint||await __swPrompt(\'Customer WhatsApp number (with country code):\',\'+971\');\n    if(!phone)return;\n    var r=await posApi({action:\'wa_receipt_link\',order_id:orderId,phone:phone});\n    var res=r.result||r;\n    window.open(res.wa_link,\'_blank\',\'noopener\');\n    posApi({action:\'wa_link_opened\',kind:\'receipt\',recipient:res.phone,\n      wa_link:res.wa_link,order_id:orderId}).catch(function(){});\n    toast49(\'WhatsApp opened for customer — send from business number +\'+\n      (res.sender||\'971563005790\'));\n  }catch(e){toast49(e.message,true);}\n}\n/* intercept old WhatsApp buttons -> deep-link flow */\ndocument.addEventListener(\'click\',async function(e){\n  var b=e.target.closest&&e.target.closest(\'button\');\n  if(!b)return;\n  var oc=b.getAttribute(\'onclick\')||\'\';\n  var m=/waReceiptId\\((\\d+)\\)/.exec(oc);\n  if(m){e.preventDefault();e.stopPropagation();waReceipt(parseInt(m[1],10));return;}\n  if(/sendZ\\(\\)|sendReport\\(\'closing\'\\)/.test(oc)){\n    e.preventDefault();e.stopPropagation();\n    var role=await __swPrompt(\'Send closing report to manager or owner? Type: manager / owner\',\'manager\');\n    if(role)waReport(\'closing\',/owner/i.test(role)?\'owner\':\'manager\');\n    return;}\n  if(/sendOpening\\(\\)|sendReport\\(\'opening\'\\)/.test(oc)){\n    e.preventDefault();e.stopPropagation();\n    var role2=await __swPrompt(\'Send opening report to manager or owner? Type: manager / owner\',\'manager\');\n    if(role2)waReport(\'opening\',/owner/i.test(role2)?\'owner\':\'manager\');\n  }\n},true);\n\nwindow.__sw49={version:\'49.0\',backend:showBackend,simpleRange:simpleRange,\n  waReport:waReport,waReceipt:waReceipt,saveWaNumbers:saveWaNumbers,\n  hardenForms:hardenForms,summaryHtml:summaryHtml};\nfunction tick(){\n  hardenForms();ensureBackendNav();hookPosTabs();\n  if(window.__sw49Backend){injectSummary();organizeAdvanced();injectWaSettings();}\n  var b=$(\'swVersionBadge\');\n  if(b&&b.textContent!==\'ServeWisely v49 · POS Backend\')\n    b.textContent=\'ServeWisely v49 · POS Backend\';\n}\ntick();setInterval(tick,1200);\ntry{new MutationObserver(function(){hardenForms();}).observe(document.body,\n  {childList:true,subtree:true});}catch(_){}\n})();\n</script>\n'
+V49_OVERLAY = '<style>\n/* ===== v49 POS Backend + understandable reports/advanced ===== */\n.sw49-tabs{display:flex;gap:8px;overflow-x:auto;padding:4px 0 12px;flex-wrap:nowrap;overscroll-behavior-x:contain}\n.sw49-tabs button{flex:none;border:1px solid var(--line,#24344f);background:#0f1a2e;color:var(--text,#e8eefc);border-radius:999px;padding:11px 18px;font-weight:800;min-height:46px;cursor:pointer;white-space:nowrap}\n.sw49-tabs button.active{background:#14d3a2;color:#04241a;border-color:#14d3a2}\n.sw49-sum{border:1px solid #1f4d3a;background:linear-gradient(135deg,rgba(20,211,162,.12),rgba(56,189,248,.06));border-radius:16px;padding:16px;margin:0 0 14px}\n.sw49-sum h3{margin:0 0 8px}.sw49-sum p{margin:5px 0;line-height:1.65;color:var(--text,#e8eefc)}\n.sw49-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(170px,100%),1fr));gap:10px;margin:12px 0}\n.sw49-card{border:1px solid var(--line,#24344f);background:#0f1a2e;border-radius:14px;padding:13px;min-width:0}\n.sw49-card small{display:block;color:var(--muted,#93a4c4);font-weight:700;margin-bottom:5px}\n.sw49-card b{font-size:20px;overflow-wrap:anywhere}\n.sw49-card span{display:block;color:var(--muted,#93a4c4);font-size:12.5px;margin-top:4px;line-height:1.45}\n.sw49-secnav{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 12px}\n.sw49-secnav button{border:1px solid var(--line,#24344f);background:#0b1424;color:#cfe3ff;border-radius:999px;padding:8px 13px;font-weight:700;cursor:pointer;min-height:40px}\n.sw49-explain{color:var(--muted,#93a4c4);line-height:1.55;margin:4px 0 12px;font-size:13.5px}\n.sw49-collapse{float:right}\n.sw49-wa{border:1px solid #14532d;background:rgba(37,211,102,.07);border-radius:14px;padding:13px;margin:12px 0}\n.sw49-wa .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:9px}\n.sw49-range-active{background:#14d3a2!important;color:#04241a!important;border-color:#14d3a2!important}\n@media(max-width:820px){.sw49-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}\n@media(max-width:420px){.sw49-cards{grid-template-columns:minmax(0,1fr)}}\n</style>\n<script>\n/* ===== ServeWisely v49: cash shortage popup, Chrome password-prompt fix,\n   WhatsApp report/receipt deep links, POS Backend page, clear reports ===== */\n(function(){\n"use strict";\nvar IS_ADMIN=!!document.querySelector(\'nav button[data-view]\');\nfunction $(id){return document.getElementById(id);}\nfunction E(s){return String(s==null?\'\':s).replace(/[&<>"]/g,function(c){\n  return {\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\'}[c];});}\nfunction money(f){return \'AED \'+(Number(f||0)/100).toFixed(2);}\nfunction toast49(m,err){if(window.toast)toast(m,err);else __swAlert(m);}\nvar BACKEND_TAB=\'reportcenter\';\n\n/* ---------- 2. Chrome "Update password?" fix ----------\n   Root cause: the hidden login username+password pair stayed filled in the\n   DOM while SPA actions changed many inputs, so Chrome\'s password manager\n   heuristically offered to update the saved password. Fix (v120): login inputs are never\n   mutated; autocomplete=off everywhere except real\n   login/change-password, buttons type=button, no form submits. */\nvar PW_OK={pw:1,li_pass:1,cp_cur:1,cp_new:1,cp_new2:1};\nfunction hardenForms(root){\n  try{\n    (root||document).querySelectorAll(\'form\').forEach(function(f){\n      f.setAttribute(\'autocomplete\',\'off\');\n      if(!f.dataset.sw49){f.dataset.sw49=\'1\';\n        f.addEventListener(\'submit\',function(e){e.preventDefault();});}\n    });\n    (root||document).querySelectorAll(\'button:not([type])\').forEach(function(b){\n      b.type=\'button\';});\n    (root||document).querySelectorAll(\'input,select,textarea\').forEach(function(inp){\n      var id=inp.id||\'\';\n      if(id===\'pw\'||id===\'li_user\'||id===\'li_pass\')return; /* v120: login inputs never mutated */\n      if(inp.type===\'password\'&&PW_OK[id]){\n        inp.setAttribute(\'autocomplete\',id.indexOf(\'cp_new\')===0?\'new-password\':\'current-password\');\n        return;\n      }\n      if(inp.type===\'password\'){inp.type=\'text\';inp.setAttribute(\'autocomplete\',\'new-password\');return;}\n      if(id===\'cl_user\')inp.setAttribute(\'autocomplete\',\'username\');\n      else if(id===\'cl_pass\')inp.setAttribute(\'autocomplete\',\'new-password\');\n      else if(!inp.getAttribute(\'autocomplete\'))inp.setAttribute(\'autocomplete\',\'off\');\n      if(/user|login/i.test(id)&&id!==\'li_user\'&&id!==\'cl_user\')\n        inp.setAttribute(\'autocomplete\',\'off\');\n    });\n  }catch(_){}\n}\n\n/* ---------- fetch wrapper: cash variance popup + report capture ---------- */\nvar origFetch=window.fetch.bind(window);\nwindow.__sw49Reports={};\nasync function cashPopup(d){\n  var v=d.variance_fils||0,short=v<0;\n  var msg=(short?\'⚠️ Cash shortage \'+money(-v):\'⚠️ Cash excess \'+money(v))+\n    \'\\n\\nExpected cash: \'+money(d.expected_cash_fils)+\n    \'\\nCounted cash: \'+money(d.counted_cash_fils)+\n    \'\\nDifference: \'+(v<0?\'−\':\'+\')+money(Math.abs(v))+\n    \'\\n\\n\'+(short?\'The drawer has \'+money(-v)+\' LESS than expected.\':\n      \'The drawer has \'+money(v)+\' MORE than expected.\')+\n    \'\\nClose anyway? A comment will be asked next.\';\n  if(!await __swConfirm(msg))return null;\n  var comment=await __swPrompt(\'Comment for \'+(short?\'shortage\':\'excess\')+\' of \'+\n    money(Math.abs(v))+\' (required):\',\'\')||\'\';\n  if(!comment.trim()){toast49(\'Comment is required to close with a cash difference\',true);return null;}\n  return comment.trim();\n}\nif(origFetch)window.fetch=async function(input,opts){\n  opts=opts||{};\n  var url=typeof input===\'string\'?input:(input&&input.url)||\'\';\n  var res=await origFetch(input,opts);\n  try{\n    if(/\\/pos\\/(advanced-)?reports/.test(url)&&res.ok){\n      res.clone().json().then(function(j){\n        window.__sw49Reports[url.indexOf(\'advanced\')>=0?\'advanced\':\'simple\']=j;\n        setTimeout(injectSummary,60);\n      }).catch(function(){});\n    }\n    if(res.status===409&&/\\/pos\\/action/.test(url)&&opts.body){\n      var data={};try{data=JSON.parse(opts.body);}catch(_){}\n      if((data.action===\'day_close\'||data.action===\'shift_close\')&&\n         !data.cash_variance_confirmed){\n        var d=await res.clone().json().catch(function(){return{};});\n        if(d.code===\'cash_variance\'){\n          var comment=await cashPopup(d);\n          if(comment==null)return res; /* user cancelled: original 409 surfaces */\n          data.cash_variance_confirmed=true;\n          data.cash_variance_comment=comment;\n          data.notes=((data.notes||data.handover_note||\'\')+\n            \' Cash difference comment: \'+comment).trim();\n          if(data.action===\'shift_close\')data.handover_note=data.notes;\n          return origFetch(input,Object.assign({},opts,{body:JSON.stringify(data)}));\n        }\n      }\n    }\n  }catch(_){}\n  return res;\n};\n\n/* ---------- POS Backend page ---------- */\nfunction ensureBackendNav(){\n  if(IS_ADMIN)return;\n  try{if(window.TITLES)TITLES.posbackend=[\'POS Backend\',\n    \'Report Center and Advanced POS — organised and easy\'];}catch(_){}\n  var nav=$(\'nav\');\n  if(nav&&!nav.querySelector(\'[data-page="posbackend"]\')){\n    var b=document.createElement(\'button\');b.type=\'button\';\n    b.dataset.page=\'posbackend\';b.textContent=\'🗄 POS Backend\';\n    b.onclick=function(){showBackend(BACKEND_TAB);};\n    var pos=nav.querySelector(\'[data-page="pos"]\');\n    if(pos&&pos.nextSibling)nav.insertBefore(b,pos.nextSibling);\n    else if(pos)nav.appendChild(b);else nav.appendChild(b);\n  }\n  var sheet=$(\'swMoreSheet\');\n  if(sheet&&!sheet.querySelector(\'[data-more="posbackend"]\')){\n    var mb=document.createElement(\'button\');mb.type=\'button\';\n    mb.dataset.more=\'posbackend\';mb.textContent=\'🗄 POS Backend\';\n    mb.onclick=function(){if(window.__swV32)__swV32.closeMore();\n      showBackend(BACKEND_TAB);};\n    var posM=sheet.querySelector(\'[data-more="pos"]\');\n    if(posM&&posM.nextSibling)sheet.insertBefore(mb,posM.nextSibling);\n    else sheet.appendChild(mb);\n  }\n}\nfunction backendShell(){\n  return \'<div class="sw49-tabs" role="tablist">\'+\n    [[\'reportcenter\',\'📈 Report Center\'],[\'advanced\',\'⚙ Advanced POS\']].map(function(t){\n      return \'<button type="button" role="tab" data-backend-tab="\'+t[0]+\'" class="\'+\n        (BACKEND_TAB===t[0]?\'active\':\'\')+\'" onclick="__sw49.backend(\\\'\'+t[0]+\'\\\')">\'+\n        t[1]+\'</button>\';}).join(\'\')+\'</div>\'+\n    \'<div id="sw49BackendBody"><div class="card empty">Loading…</div></div>\';\n}\nvar BACKEND_SEQ=0,BACKEND_CACHE={};\nasync function showBackend(tab){\n  BACKEND_TAB=(tab===\'advanced\')?\'advanced\':\'reportcenter\';window.__sw54BackendTab=BACKEND_TAB;\n  window.__sw49Backend=true;window.__sw59Page=\'posbackend\';window.__sw53Page=\'posbackend\';\n  var mySeq=++BACKEND_SEQ;\n  document.querySelectorAll(\'#nav button\').forEach(function(b){\n    b.classList.toggle(\'active\',b.dataset.page===\'posbackend\');});\n  var t=$(\'pageTitle\'),sub=$(\'pageSub\'),page=$(\'page\');\n  if(t)t.textContent=\'POS Backend\';\n  if(sub)sub.textContent=\'Report Center and Advanced POS — organised and easy\';\n  try{localStorage.setItem(\'sw_portal_page\',\'posbackend\');}catch(_){}\n  var existing=$(\'sw49BackendBody\');\n  if(existing&&page&&page.querySelector(\'[data-backend-tab]\')){\n    page.querySelectorAll(\'[data-backend-tab]\').forEach(function(b){b.classList.toggle(\'active\',b.dataset.backendTab===BACKEND_TAB);});\n    if(BACKEND_CACHE[BACKEND_TAB])existing.innerHTML=BACKEND_CACHE[BACKEND_TAB];\n  }else if(page){delete page.dataset.htmlSig;page.innerHTML=backendShell();\n    if(BACKEND_CACHE[BACKEND_TAB])$(\'sw49BackendBody\').innerHTML=BACKEND_CACHE[BACKEND_TAB];}\n  if(BACKEND_TAB===\'reportcenter\'&&window.__sw42)await __sw42.reports();\n  else if(BACKEND_TAB===\'advanced\'&&window.__sw42)await __sw42.ops();\n  if(mySeq!==BACKEND_SEQ||!window.__sw49Backend)return;\n  var bb=$(\'sw49BackendBody\');if(bb&&bb.innerHTML&&bb.innerHTML.indexOf(\'Loading\')<0)BACKEND_CACHE[BACKEND_TAB]=bb.innerHTML;\n  /* v54: no Reports tab in Backend; Yesterday lives in Report Center */\n  setTimeout(function(){injectSummary();organizeAdvanced();injectWaSettings();},80);\n}\nfunction leaveBackend(){window.__sw49Backend=false;if(window.__sw59Page===\'posbackend\')window.__sw59Page=null;BACKEND_SEQ++;}\n/* leaving via any other nav clears backend mode */\ndocument.addEventListener(\'click\',async function(e){\n  var b=e.target.closest&&e.target.closest(\'#nav button[data-page],#swBottomNav button[data-mpage],[data-more]\');\n  if(b){var p=b.dataset.page||b.dataset.mpage||b.dataset.more;\n    if(p&&p!==\'posbackend\'&&p!==\'__more\')leaveBackend();}\n},true);\n/* deep links: old POS tabs redirect to Backend */\nfunction hookPosTabs(){\n  if(window.__sw44&&!__sw44.__sw49){\n    var orig=__sw44.tab;\n    __sw44.tab=function(t,ev){\n      if(t===\'reportcenter\'||t===\'advanced\'){showBackend(t);return;}\n      leaveBackend();return orig(t,ev);};\n    __sw44.__sw49=true;\n  }\n}\n\n/* ---------- understandable summary (plain English first) ---------- */\nfunction summaryHtml(rep,kind){\n  if(!rep)return \'\';\n  var t=rep.totals||{};\n  var pays={};(rep.by_payment||[]).forEach(function(r){pays[r.key]=r.sales_fils;});\n  var top=(rep.top_items||[])[0];\n  var sales=t.sales_fils||0,orders=t.orders_count||t.orders||0;\n  var avg=t.avg_ticket_fils||(orders?Math.round(sales/orders):0);\n  var cards=[\n    [\'💰 Sales\',money(sales),orders+\' completed order(s)\'],\n    [\'🧾 Orders\',orders,\'average bill \'+money(avg)],\n    [\'💵 Cash\',money(pays.cash||0),\'collected in cash\'],\n    [\'💳 Card\',money(pays.card||0),\'collected by card\'],\n    [\'🌐 Online\',money(pays.online||0),\'online / aggregator\'],\n    [\'🏷 Discount given\',money(t.discount_fils||0),\'including promotions\'],\n    [\'🧾 VAT\',money(t.tax_fils||0),\'tax included in prices\'],\n    [\'📤 Expenses\',money(t.expenses_fils||0),\'recorded expenses\'],\n    [\'📈 Profit (est.)\',money(t.net_profit_fils!=null?t.net_profit_fils:\n      (t.gross_profit_fils||0)),\'after food cost & expenses\'],\n    [\'⭐ Top item\',top?E(top.name):\'—\',top?(\'sold ×\'+top.qty):\'no sales yet\'],\n    [\'🕐 Peak hour\',t.peak_hour==null?\'—\':t.peak_hour+\':00\',\'busiest sales hour\']\n  ];\n  return \'<div class="sw49-sum" data-sw49-summary="\'+kind+\'">\'+\n    \'<h3>📌 Simple summary · \'+E(rep.from||\'\')+\' → \'+E(rep.to||\'\')+\'</h3>\'+\n    \'<p>You sold <b>\'+money(sales)+\'</b> in <b>\'+orders+\' order(s)</b>\'+\n    (orders?\', average bill <b>\'+money(avg)+\'</b>\':\'\')+\'. \'+\n    \'Cash \'+money(pays.cash||0)+\' · Card \'+money(pays.card||0)+\n    \' · Online \'+money(pays.online||0)+\'.\'+\n    (top?\' Best seller: <b>\'+E(top.name)+\'</b> (×\'+top.qty+\').\':\'\')+\'</p>\'+\n    \'<div class="sw49-cards">\'+cards.map(function(c){\n      return \'<div class="sw49-card"><small>\'+c[0]+\'</small><b>\'+c[1]+\n        \'</b><span>\'+c[2]+\'</span></div>\';}).join(\'\')+\'</div>\'+\n    \'<p style="color:var(--muted);font-size:13px">Profit is an estimate from item costs. \'+\n    \'VAT is already included in menu prices. Details are below.</p></div>\';\n}\nfunction injectSummary(){\n  try{\n    /* v147: Simple summary belongs ONLY to POS Reports tab and\n       POS Backend Report Center. The old check merely looked for\n       a [data-rep-range] button anywhere in the DOM and inserted\n       into #sw44Body (outside the tab pane), so the section leaked\n       into T/D/T, Orders/Billing and every other Reception tab and\n       survived tab switches. Gate on the ACTIVE tab and insert\n       inside the pane that owns the range bar. */\n    var adv=window.__sw49Reports.advanced,sim=window.__sw49Reports.simple;\n    var inBackend=!!window.__sw49Backend&&BACKEND_TAB===\'reportcenter\';\n    var curTab=(window.__sw44&&__sw44.current)?__sw44.current():\'\';\n    var inReports=!window.__sw49Backend&&curTab===\'reports\';\n    var hostEl=inBackend?$(\'sw49BackendBody\'):\n      (inReports?$(\'sw44Body\'):null);\n    if(!hostEl){\n      document.querySelectorAll(\'[data-sw49-summary]\').forEach(\n        function(s){s.remove();});\n      return;\n    }\n    var pane=hostEl.querySelector(\'.sw44-tabpane\')||hostEl;\n    if(adv&&inBackend&&\n       !pane.querySelector(\'[data-sw49-summary="advanced"]\')){\n      var bar=pane.querySelector(\'.sw-pos-bar\');\n      var div=document.createElement(\'div\');div.innerHTML=summaryHtml(adv,\'advanced\');\n      if(bar&&bar.parentNode===pane&&bar.nextSibling)\n        pane.insertBefore(div.firstChild,bar.nextSibling);\n      else pane.insertBefore(div.firstChild,pane.firstChild);\n    }\n    if(sim&&(inReports||inBackend)&&\n       !pane.querySelector(\'[data-sw49-summary="simple"]\')&&\n       pane.querySelector(\'[data-rep-range]\')){\n      var bar2=pane.querySelector(\'.sw-pos-bar\');\n      var d2=document.createElement(\'div\');d2.innerHTML=summaryHtml(sim,\'simple\');\n      if(bar2&&bar2.parentNode===pane)\n        pane.insertBefore(d2.firstChild,bar2.nextSibling);\n    }\n    /* range buttons: clear active state */\n    document.querySelectorAll(\'button\').forEach(function(b){\n      var m=/__sw42\\.range\\(\'(\\w+)\'\\)/.exec(b.getAttribute(\'onclick\')||\'\');\n      if(m&&adv){\n        var span=(new Date(adv.to)-new Date(adv.from))/864e5+1;\n        var on=(m[1]===\'today\'&&span===1)||(m[1]===\'week\'&&span===7)||\n               (m[1]===\'month\'&&(span===30||span>=28));\n        b.classList.toggle(\'sw49-range-active\',!!on);\n        b.textContent={today:\'Today\',yesterday:\'Yesterday\',week:\'Week\',month:\'Month\'}[m[1]];\n      }\n    });\n  }catch(_){}\n}\nasync function renderSimpleReports(){\n  var body=$(\'sw49BackendBody\');if(!body)return;\n  body.innerHTML=\'<div class="card empty">Loading reports…</div>\';\n  try{\n    var to=new Date().toISOString().slice(0,10);\n    var rep=await api(\'/portal/api/pos/reports?from=\'+to+\'&to=\'+to);\n    window.__sw49Reports.simple=rep;\n    body.innerHTML=\'<div class="sw-pos-bar">\'+\n      [\'today\',\'yesterday\',\'week\',\'month\'].map(function(r){\n        return \'<button type="button" class="btn ghost sm" data-sw49-simple-range="\'+r+\n          \'" onclick="__sw49.simpleRange(\\\'\'+r+\'\\\')">\'+\n          {today:\'Today\',yesterday:\'Yesterday\',week:\'Week\',month:\'Month\'}[r]+\'</button>\';}).join(\'\')+\n      \'<button type="button" class="btn ghost sm" onclick="window.print()">🖨 Print</button></div>\'+\n      summaryHtml(rep,\'simple\')+\n      \'<div class="card"><h3>Daily sales</h3>\'+(rep.daily||[]).map(function(d){\n        return \'<div class="sw-pos-total"><span>\'+E(d.date)+\'</span><b>\'+E(d.sales_fmt)+\'</b></div>\';\n      }).join(\'\')+\'</div>\'+\n      \'<div class="cols"><div class="card"><h3>By payment</h3>\'+(rep.by_payment||[]).map(function(r){\n        return \'<div class="sw-pos-total"><span>\'+E(r.key)+\'</span><b>\'+E(r.sales_fmt)+\'</b></div>\';\n      }).join(\'\')+\'</div><div class="card"><h3>Top items</h3>\'+(rep.top_items||[]).map(function(r){\n        return \'<div class="sw-pos-total"><span>\'+E(r.name)+\' ×\'+r.qty+\'</span><b>\'+E(r.sales_fmt)+\'</b></div>\';\n      }).join(\'\')+\'</div></div>\';\n    markSimpleRange(\'today\');\n  }catch(e){body.innerHTML=\'<div class="card empty">Could not load reports: \'+E(e.message)+\'</div>\';}\n}\nfunction markSimpleRange(r){\n  document.querySelectorAll(\'[data-sw49-simple-range]\').forEach(function(b){\n    b.classList.toggle(\'sw49-range-active\',b.dataset.sw49SimpleRange===r);});\n}\nasync function simpleRange(r){\n  markSimpleRange(r);\n  var now=new Date(),to=now.toISOString().slice(0,10),from=to;\n  if(r===\'yesterday\'){to=new Date(now-864e5).toISOString().slice(0,10);from=to;}\n  if(r===\'week\')from=new Date(now-6*864e5).toISOString().slice(0,10);\n  if(r===\'month\')from=to.slice(0,8)+\'01\';\n  var rep=await api(\'/portal/api/pos/reports?from=\'+from+\'&to=\'+to);\n  window.__sw49Reports.simple=rep;\n  var body=$(\'sw49BackendBody\');\n  if(body){var old=body.querySelector(\'[data-sw49-summary="simple"]\');\n    if(old){var d=document.createElement(\'div\');d.innerHTML=summaryHtml(rep,\'simple\');\n      old.replaceWith(d.firstChild);}}\n}\n\n/* ---------- Advanced POS: organised sections ---------- */\nvar ADV_EXPLAIN=[\n  [/Promotion/,\'🎟 Promotions\',\'Coupons, happy hour and deals that discount bills automatically or by code.\'],\n  [/Loyalty/,\'⭐ Loyalty & Credit\',\'Customer points and khata (credit) balances.\'],\n  [/Inventory/,\'📦 Inventory\',\'Stock in, wastage, favorites, SKU and kitchen station per item.\'],\n  [/Shifts/,\'🕐 Shifts & Cash\',\'Cashier shifts, cash in/out and drawer closing with shortage popup.\'],\n  [/Reservations/,\'📅 Reservations\',\'Table bookings and scheduled future orders.\'],\n  [/WhatsApp reports/,\'📲 WhatsApp Reports & Printer\',\'Owner/manager report numbers, auto reports and print copies.\']];\nfunction organizeAdvanced(){\n  try{\n    var hostEl=$(\'sw49BackendBody\')||$(\'sw44Body\');\n    if(!hostEl||hostEl.querySelector(\'[data-sw49-secnav]\'))return;\n    var cards=Array.prototype.slice.call(hostEl.querySelectorAll(\'.card\'));\n    var found=[];\n    cards.forEach(function(card,i){\n      var h=card.querySelector(\'h3\');if(!h)return;\n      ADV_EXPLAIN.forEach(function(x){\n        if(x[0].test(h.textContent)&&!card.dataset.sw49Sec){\n          card.dataset.sw49Sec=\'1\';card.id=\'sw49Sec\'+i;\n          h.textContent=x[1];\n          var p=document.createElement(\'p\');p.className=\'sw49-explain\';\n          p.textContent=x[2];h.after(p);\n          var btn=document.createElement(\'button\');btn.type=\'button\';\n          btn.className=\'btn ghost sm sw49-collapse\';btn.textContent=\'Hide\';\n          btn.onclick=function(){\n            var hide=card.classList.toggle(\'sw49-collapsed\');\n            Array.prototype.forEach.call(card.children,function(ch){\n              if(ch!==h&&ch!==p&&ch!==btn)ch.style.display=hide?\'none\':\'\';});\n            btn.textContent=hide?\'Show\':\'Hide\';};\n          card.insertBefore(btn,card.firstChild);\n          found.push({id:card.id,label:x[1]});\n        }});\n    });\n    if(found.length>1){\n      var nav=document.createElement(\'div\');nav.className=\'sw49-secnav\';\n      nav.dataset.sw49Secnav=\'1\';\n      nav.innerHTML=found.map(function(f){\n        return \'<button type="button" onclick="document.getElementById(\\\'\'+f.id+\n          \'\\\').scrollIntoView({behavior:\\\'smooth\\\',block:\\\'start\\\'})">\'+f.label+\'</button>\';\n      }).join(\'\');\n      hostEl.insertBefore(nav,hostEl.firstChild);\n    }\n  }catch(_){}\n}\n\n/* ---------- WhatsApp numbers settings + deep links ---------- */\nfunction posApi(data){\n  return api(IS_ADMIN?\'/admin/api/pos/action\':\'/portal/api/pos/action\',\n    {method:\'POST\',body:JSON.stringify(data)});\n}\nasync function waSettings(){\n  var st=await api(\'/portal/api/pos/state\');\n  return ((st.advanced||{}).settings42)||{};\n}\nfunction injectWaSettings(){\n  try{\n    var hostEl=$(\'sw49BackendBody\')||$(\'sw44Body\');\n    if(!hostEl||hostEl.querySelector(\'[data-sw49-wa-settings]\'))return;\n    if(!hostEl.querySelector(\'#rpRecips\'))return;\n    var div=document.createElement(\'div\');div.className=\'sw49-wa\';\n    div.dataset.sw49WaSettings=\'1\';\n    div.innerHTML=\'<h4 style="margin:0">📲 WhatsApp report numbers</h4>\'+\n      \'<p class="sw49-explain">Closing/opening reports open in WhatsApp for the \'+\n      \'manager and owner. WhatsApp sends from the account logged in on this \'+\n      \'device/browser — log in with the business number below.</p>\'+\n      \'<div class="sw-pos-form"><div class="sw-pos-2">\'+\n      \'<div><label>Business WhatsApp (sender)</label><input id="wa49Sender" placeholder="+971563005790"></div>\'+\n      \'<div><label>Manager WhatsApp</label><input id="wa49Manager" placeholder="+9715…"></div></div>\'+\n      \'<div class="sw-pos-2"><div><label>Owner WhatsApp</label><input id="wa49Owner" placeholder="+9715…"></div>\'+\n      \'<div><label>&nbsp;</label><button type="button" class="btn" onclick="__sw49.saveWaNumbers()">Save WhatsApp numbers</button></div></div></div>\'+\n      \'<div class="row">\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'closing\\\',\\\'manager\\\')">📲 Closing report to Manager</button>\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'closing\\\',\\\'owner\\\')">📲 Closing report to Owner</button>\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'opening\\\',\\\'manager\\\')">📲 Opening report to Manager</button>\'+\n      \'<button type="button" class="btn ghost" onclick="__sw49.waReport(\\\'opening\\\',\\\'owner\\\')">📲 Opening report to Owner</button></div>\';\n    var card=hostEl.querySelector(\'#rpRecips\').closest(\'.card\');\n    if(card)card.insertBefore(div,card.firstChild.nextSibling);\n    waSettings().then(function(cfg){\n      if($(\'wa49Sender\'))$(\'wa49Sender\').value=cfg.whatsapp_sender_number?(\'+\'+cfg.whatsapp_sender_number):\'\';\n      if($(\'wa49Manager\'))$(\'wa49Manager\').value=cfg.manager_whatsapp?(\'+\'+cfg.manager_whatsapp):\'\';\n      if($(\'wa49Owner\'))$(\'wa49Owner\').value=cfg.owner_whatsapp?(\'+\'+cfg.owner_whatsapp):\'\';\n    }).catch(function(){});\n  }catch(_){}\n}\nasync function saveWaNumbers(){\n  var v=function(id){return ($(id)||{}).value||\'\';};\n  await posApi({action:\'adv_settings_save\',\n    whatsapp_sender_number:v(\'wa49Sender\'),manager_whatsapp:v(\'wa49Manager\'),\n    owner_whatsapp:v(\'wa49Owner\')});\n  toast49(\'WhatsApp numbers saved ✅\');\n}\nasync function ensureNumber(role,cfg){\n  var num=role===\'manager\'?cfg.manager_whatsapp:cfg.owner_whatsapp;\n  if(num)return num;\n  var entered=await __swPrompt(\'Add \'+role+\' WhatsApp number (with country code):\',\'+971\');\n  if(!entered)return null;\n  var data={action:\'adv_settings_save\'};\n  data[role===\'manager\'?\'manager_whatsapp\':\'owner_whatsapp\']=entered;\n  await posApi(data);\n  return entered.replace(/\\D/g,\'\');\n}\nasync function waReport(kind,role){\n  try{\n    var r=await posApi({action:\'wa_report_links\',kind:kind});\n    var res=r.result||r;\n    var target=(res.recipients||[]).filter(function(x){return x.role===role;})[0];\n    if(!target||!target.phone){\n      var cfg=res.settings||await waSettings();\n      var num=await ensureNumber(role,cfg);\n      if(!num)return;\n      r=await posApi({action:\'wa_report_links\',kind:kind});res=r.result||r;\n      target=(res.recipients||[]).filter(function(x){return x.role===role;})[0];\n    }\n    if(!target){toast49(\'No \'+role+\' number saved yet\',true);return;}\n    var full=await __swConfirm(\'Send FULL \'+kind+\' report to \'+role+\' (+\'+target.phone+\')?\\n\\n\'+\n      \'OK = full report\\nCancel = short summary\\n\\n\'+\n      \'WhatsApp will open — send from business number +\'+\n      (res.sender||\'971563005790\')+\' (account logged in on this device).\');\n    var link=full?target.wa_link:target.summary_link;\n    window.open(link,\'_blank\',\'noopener\');\n    posApi({action:\'wa_link_opened\',kind:kind,recipient:target.phone,\n      wa_link:link}).catch(function(){});\n    toast49(\'WhatsApp opened for \'+role+\' — press Send in WhatsApp 📲\');\n  }catch(e){toast49(e.message,true);}\n}\nasync function waReceipt(orderId,phoneHint){\n  try{\n    var phone=phoneHint||await __swPrompt(\'Customer WhatsApp number (with country code):\',\'+971\');\n    if(!phone)return;\n    var r=await posApi({action:\'wa_receipt_link\',order_id:orderId,phone:phone});\n    var res=r.result||r;\n    window.open(res.wa_link,\'_blank\',\'noopener\');\n    posApi({action:\'wa_link_opened\',kind:\'receipt\',recipient:res.phone,\n      wa_link:res.wa_link,order_id:orderId}).catch(function(){});\n    toast49(\'WhatsApp opened for customer — send from business number +\'+\n      (res.sender||\'971563005790\'));\n  }catch(e){toast49(e.message,true);}\n}\n/* intercept old WhatsApp buttons -> deep-link flow */\ndocument.addEventListener(\'click\',async function(e){\n  var b=e.target.closest&&e.target.closest(\'button\');\n  if(!b)return;\n  var oc=b.getAttribute(\'onclick\')||\'\';\n  var m=/waReceiptId\\((\\d+)\\)/.exec(oc);\n  if(m){e.preventDefault();e.stopPropagation();waReceipt(parseInt(m[1],10));return;}\n  if(/sendZ\\(\\)|sendReport\\(\'closing\'\\)/.test(oc)){\n    e.preventDefault();e.stopPropagation();\n    var role=await __swPrompt(\'Send closing report to manager or owner? Type: manager / owner\',\'manager\');\n    if(role)waReport(\'closing\',/owner/i.test(role)?\'owner\':\'manager\');\n    return;}\n  if(/sendOpening\\(\\)|sendReport\\(\'opening\'\\)/.test(oc)){\n    e.preventDefault();e.stopPropagation();\n    var role2=await __swPrompt(\'Send opening report to manager or owner? Type: manager / owner\',\'manager\');\n    if(role2)waReport(\'opening\',/owner/i.test(role2)?\'owner\':\'manager\');\n  }\n},true);\n\nwindow.__sw49={version:\'49.0\',backend:showBackend,simpleRange:simpleRange,\n  waReport:waReport,waReceipt:waReceipt,saveWaNumbers:saveWaNumbers,\n  hardenForms:hardenForms,summaryHtml:summaryHtml};\nfunction tick(){\n  hardenForms();ensureBackendNav();hookPosTabs();\n  if(window.__sw49Backend){injectSummary();organizeAdvanced();injectWaSettings();}\n  var b=$(\'swVersionBadge\');\n  if(b&&b.textContent!==\'ServeWisely v49 · POS Backend\')\n    b.textContent=\'ServeWisely v49 · POS Backend\';\n}\ntick();setInterval(tick,1200);\ntry{new MutationObserver(function(){hardenForms();}).observe(document.body,\n  {childList:true,subtree:true});}catch(_){}\n})();\n</script>\n'
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V49_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V49_OVERLAY + "</body>"
 
@@ -28748,22 +28748,13 @@ if(origFetch)window.fetch=function(input,opts){
 
 /* ---------- notifications: header badge + clean rows ---------- */
 function fixNotifications(){
+  /* v147: the v37/v145 header already owns the single
+     #swNotifUnreadN "· n unread" tag. v50 appended a second
+     .sw50-unread span beside it -> "10 unread · 10 unread".
+     Never create it again; strip any stale copy from cached DOM. */
   var p=$('swNotifPanel');if(!p)return;
   p.classList.add('sw50-notif');
-  var head=p.querySelector('.sw-notif-head');
-  if(head&&!head.dataset.sw50){
-    head.dataset.sw50='1';
-    var b=head.querySelector('b');
-    if(b&&!b.querySelector('.sw50-unread')){
-      var s=document.createElement('span');s.className='sw50-unread';
-      s.style.cssText='color:#5eead4;font-size:12.5px;font-weight:800';
-      b.appendChild(s);
-    }
-  }
-  var unread=document.querySelectorAll('#swNotifList .sw-notif-item.unread').length;
-  var tag=p.querySelector('.sw50-unread');
-  var tagText=unread?(' · '+unread+' unread'):'';
-  if(tag&&tag.textContent!==tagText)tag.textContent=tagText;
+  p.querySelectorAll('.sw50-unread').forEach(function(s){s.remove();});
 }
 
 /* ---------- cart: head / scroll body / sticky footer ---------- */
@@ -34870,34 +34861,34 @@ html[data-theme="light"] #sw66Loading{background:rgba(232,238,247,.62)}
 
 /* ===== v129: slim icon-only sidebar rail (collapsed state) ===== */
 @media(min-width:821px){
- body.sw102-side-hidden aside{display:flex!important;width:70px!important;
+ body.sw102-side-hidden #shell>aside{display:flex!important;width:70px!important;
   flex:0 0 70px!important;padding:14px 8px!important;align-items:center}
  body.sw102-side-hidden #sw102SideToggle{left:70px!important}
- body.sw102-side-hidden aside .logo{font-size:0!important;text-align:center;
+ body.sw102-side-hidden #shell>aside .logo{font-size:0!important;text-align:center;
   padding:0!important}
- body.sw102-side-hidden aside .logo span,
- body.sw102-side-hidden aside .logo small{display:none!important}
- body.sw102-side-hidden aside .logo::before{content:'S';display:inline-flex;
+ body.sw102-side-hidden #shell>aside .logo span,
+ body.sw102-side-hidden #shell>aside .logo small{display:none!important}
+ body.sw102-side-hidden #shell>aside .logo::before{content:'S';display:inline-flex;
   align-items:center;justify-content:center;width:42px;height:42px;
   border-radius:13px;background:var(--brand-button,var(--accent,#14d3a2));
   color:var(--brand-on-button,#04241a);font-size:21px;font-weight:900}
- body.sw102-side-hidden aside .bizhead{padding:4px!important;border:0!important;
+ body.sw102-side-hidden #shell>aside .bizhead{padding:4px!important;border:0!important;
   background:transparent!important;margin:6px 0!important;text-align:center}
- body.sw102-side-hidden aside .bizhead>b,
- body.sw102-side-hidden aside .bizhead>div:not(.crm-biz-logo){display:none!important}
+ body.sw102-side-hidden #shell>aside .bizhead>b,
+ body.sw102-side-hidden #shell>aside .bizhead>div:not(.crm-biz-logo){display:none!important}
  body.sw102-side-hidden .crm-biz-logo{margin:0!important}
  body.sw102-side-hidden .crm-biz-logo>*{width:44px!important;height:44px!important;
   font-size:15px!important}
- body.sw102-side-hidden aside nav{width:100%}
- body.sw102-side-hidden aside nav button{position:relative;
+ body.sw102-side-hidden #shell>aside nav{width:100%}
+ body.sw102-side-hidden #shell>aside nav button{position:relative;
   justify-content:center!important;padding:11px 0!important;min-height:46px;
   border-radius:13px}
  body.sw102-side-hidden .sw129-navlabel{display:none!important}
  body.sw102-side-hidden .sw129-navicon{font-size:20px;line-height:1}
- body.sw102-side-hidden aside nav button .count{position:absolute;top:3px;
+ body.sw102-side-hidden #shell>aside nav button .count{position:absolute;top:3px;
   right:3px;font-size:10px!important;min-width:17px;padding:0 4px;
   border-radius:999px;z-index:2}
- body.sw102-side-hidden aside nav button.active{
+ body.sw102-side-hidden #shell>aside nav button.active{
   background:var(--brand-button,var(--accent,#14d3a2))!important;
   color:var(--brand-on-button,#04241a)!important}
  body.sw102-side-hidden .side-foot{align-items:center;text-align:center;
@@ -48356,44 +48347,47 @@ V111_OVERLAY = r"""<style>
 /* ===== v111: sidebar scrolls at any Chrome zoom (80-200%) ===== */
 @media(min-width:821px){
  #shell{min-height:100dvh}
- aside{height:100dvh!important;max-height:100dvh!important;
+ /* v147: shell sidebar ONLY. Bare `aside` also matched the POS Menu
+    category column (.sw129-side), forcing it to 100dvh tall with its
+    own scroll region -- the blank overlay column in the screenshot. */
+ #shell>aside{height:100dvh!important;max-height:100dvh!important;
   overflow-y:auto!important;overflow-x:hidden!important;
   overscroll-behavior-y:auto!important;
   scrollbar-width:thin;scrollbar-color:rgba(120,140,180,.45) transparent}
- aside::-webkit-scrollbar,aside nav::-webkit-scrollbar{width:6px}
- aside::-webkit-scrollbar-thumb,aside nav::-webkit-scrollbar-thumb{
+ #shell>aside::-webkit-scrollbar,#shell>aside nav::-webkit-scrollbar{width:6px}
+ #shell>aside::-webkit-scrollbar-thumb,#shell>aside nav::-webkit-scrollbar-thumb{
   background:rgba(120,140,180,.45);border-radius:99px}
- aside::-webkit-scrollbar-track,aside nav::-webkit-scrollbar-track{
+ #shell>aside::-webkit-scrollbar-track,#shell>aside nav::-webkit-scrollbar-track{
   background:transparent}
  /* identity + footer never shrink or clip: always reachable */
- aside>.logo,aside>.bizhead,aside>.side-foot,
- aside>.sw55-theme-btn{flex:0 0 auto!important}
+ #shell>aside>.logo,#shell>aside>.bizhead,#shell>aside>.side-foot,
+ #shell>aside>.sw55-theme-btn{flex:0 0 auto!important}
  /* nav is the scroll region between identity and footer */
- aside nav{flex:1 1 auto!important;min-height:64px!important;
+ #shell>aside nav{flex:1 1 auto!important;min-height:64px!important;
   overflow-y:auto!important;overflow-x:hidden!important;
   overscroll-behavior-y:auto!important;-webkit-overflow-scrolling:touch;
   scrollbar-width:thin;scrollbar-color:rgba(120,140,180,.45) transparent;
   padding-right:2px}
- aside .side-foot{margin-top:auto}
+ #shell>aside .side-foot{margin-top:auto}
  /* collapse arrow stays lower-left, above the sidebar edge */
  #sw102SideToggle{bottom:96px!important;z-index:90!important}
 }
 /* short viewport / large zoom: compact spacing so more nav fits */
 @media(min-width:821px) and (max-height:760px){
- aside{padding:12px 10px!important;gap:4px!important}
- aside .logo{font-size:18px;padding:0 8px 2px}
- aside nav button{padding:8px 10px!important}
- aside .side-foot{padding:8px!important}
+ #shell>aside{padding:12px 10px!important;gap:4px!important}
+ #shell>aside .logo{font-size:18px;padding:0 8px 2px}
+ #shell>aside nav button{padding:8px 10px!important}
+ #shell>aside .side-foot{padding:8px!important}
 }
 @media(min-width:821px) and (max-height:560px){
- aside .logo small{display:none}
- aside nav button{padding:6px 10px!important}
+ #shell>aside .logo small{display:none}
+ #shell>aside nav button{padding:6px 10px!important}
 }
 /* mobile bottom bar unchanged: never a tall scroll column */
 @media(max-width:820px){
- aside{height:auto!important;max-height:none!important;
+ #shell>aside{height:auto!important;max-height:none!important;
   overflow:visible!important}
- aside nav{overflow:visible!important;min-height:0!important}
+ #shell>aside nav{overflow:visible!important;min-height:0!important}
 }
 </style>
 <script>
@@ -51392,11 +51386,11 @@ nav .count{font-size:12px;padding:2px 8px}
 .logo small{font-size:12px;color:var(--muted)}
 /* ===== v130 slim rail: ALWAYS visible when collapsed ===== */
 @media(min-width:821px){
- aside{width:248px;flex:0 0 248px}
+ #shell>aside{width:248px;flex:0 0 248px}
  #sw102SideToggle{left:248px;width:34px;height:56px;font-size:24px;
   font-weight:900;z-index:120;border:1.5px solid var(--line);border-left:0;
   box-shadow:3px 6px 18px rgba(0,0,0,.35)}
- body.sw102-side-hidden #shell aside{display:flex!important;
+ body.sw102-side-hidden #shell>aside{display:flex!important;
   visibility:visible!important;opacity:1!important;transform:none!important;
   width:80px!important;min-width:80px!important;max-width:80px!important;
   flex:0 0 80px!important;padding:16px 10px!important;align-items:center;
@@ -51405,20 +51399,20 @@ nav .count{font-size:12px;padding:2px 8px}
   height:60px;font-size:26px;
   background:var(--brand-button,var(--accent,#14d3a2))!important;
   color:var(--brand-on-button,#04241a)!important}
- body.sw102-side-hidden aside nav{width:100%}
- body.sw102-side-hidden aside nav button{width:56px;min-height:53px;
+ body.sw102-side-hidden #shell>aside nav{width:100%}
+ body.sw102-side-hidden #shell>aside nav button{width:56px;min-height:53px;
   margin:2px auto;justify-content:center!important;padding:12px 0!important;
   border-radius:14px}
  body.sw102-side-hidden .sw129-navicon{font-size:23px}
- body.sw102-side-hidden aside nav button .count{top:2px;right:2px;
+ body.sw102-side-hidden #shell>aside nav button .count{top:2px;right:2px;
   font-size:11px!important;min-width:19px;padding:1px 5px}
  body.sw102-side-hidden .sw-foot-logout,
  body.sw102-side-hidden .sw55-theme-btn{width:50px;min-height:48px}
- body.sw102-side-hidden aside .logo::before{width:48px;height:48px;
+ body.sw102-side-hidden #shell>aside .logo::before{width:48px;height:48px;
   font-size:23px;border-radius:14px}
  /* true fullscreen still hides everything, rail included */
- body.sw102-fullscreen #shell aside,body.sw-fullscreen #shell aside,
- :root:fullscreen #shell aside{display:none!important}
+ body.sw102-fullscreen #shell>aside,body.sw-fullscreen #shell>aside,
+ :root:fullscreen #shell>aside{display:none!important}
  body.sw102-fullscreen #sw102SideToggle,body.sw-fullscreen #sw102SideToggle,
  :root:fullscreen #sw102SideToggle{display:none!important}
 }
@@ -52198,19 +52192,19 @@ html[data-theme="light"] [style*="color:#5eead4"]{color:#15803d!important}
   bottom:min(96px,calc(100dvh - 72px))!important}
 }
 @media(min-width:821px) and (max-height:760px){
- body.sw102-side-hidden #shell aside{padding:10px 8px!important;gap:4px!important}
- body.sw102-side-hidden #shell aside nav button{min-height:44px!important;
+ body.sw102-side-hidden #shell>aside{padding:10px 8px!important;gap:4px!important}
+ body.sw102-side-hidden #shell>aside nav button{min-height:44px!important;
   padding:8px 0!important;margin:1px auto}
- body.sw102-side-hidden #shell aside .logo::before{width:40px;height:40px}
+ body.sw102-side-hidden #shell>aside .logo::before{width:40px;height:40px}
  body.sw102-side-hidden #shell .side-foot{padding:6px 2px!important}
  body.sw102-side-hidden #shell .sw-foot-logout,
  body.sw102-side-hidden #shell .sw55-theme-btn{width:44px;min-height:44px!important}
  body.sw102-side-hidden #shell .sw55-theme-btn{margin-top:6px!important}
 }
 @media(min-width:821px) and (max-height:560px){
- body.sw102-side-hidden #shell aside .bizhead,
+ body.sw102-side-hidden #shell>aside .bizhead,
  body.sw102-side-hidden #shell .sw-foot-status{display:none!important}
- body.sw102-side-hidden #shell aside .logo::before{width:36px;height:36px}
+ body.sw102-side-hidden #shell>aside .logo::before{width:36px;height:36px}
  #sw102SideToggle{height:48px;bottom:min(84px,calc(100dvh - 60px))!important}
 }
 }
@@ -52305,15 +52299,15 @@ V134_OVERLAY = r"""<style>
 @media screen{
 /* ===== v134 rail: no label text can leak, footer aligned ===== */
 @media(min-width:821px){
- body.sw102-side-hidden #shell aside nav button{
+ body.sw102-side-hidden #shell>aside nav button{
   font-size:0!important;line-height:1!important;
   display:flex!important;align-items:center!important;
   justify-content:center!important;gap:0!important}
- body.sw102-side-hidden #shell aside nav button .sw129-navicon{
+ body.sw102-side-hidden #shell>aside nav button .sw129-navicon{
   font-size:23px!important;line-height:1!important}
- body.sw102-side-hidden #shell aside nav button .sw129-navlabel{
+ body.sw102-side-hidden #shell>aside nav button .sw129-navlabel{
   display:none!important}
- body.sw102-side-hidden #shell aside nav button .count{
+ body.sw102-side-hidden #shell>aside nav button .count{
   font-size:11px!important;line-height:1.4!important}
  /* footer: status dot, logout, theme share one centered column */
  body.sw102-side-hidden #shell .side-foot{
@@ -52524,15 +52518,15 @@ aside .bizhead .crm-biz-logo>img{display:block;object-fit:cover;
 aside .bizhead .crm-biz-logo>span{display:flex!important;
   align-items:center;justify-content:center}
 @media(min-width:821px){
- body.sw102-side-hidden aside .bizhead{width:48px!important;
+ body.sw102-side-hidden #shell>aside .bizhead{width:48px!important;
   height:48px!important;min-width:48px;min-height:48px;
   padding:0!important;margin:6px auto!important;border:0!important;
   background:transparent!important;box-shadow:none!important;
   overflow:hidden;border-radius:14px;flex:none}
- body.sw102-side-hidden aside .bizhead .crm-biz-logo{
+ body.sw102-side-hidden #shell>aside .bizhead .crm-biz-logo{
   width:100%!important;height:100%!important;margin:0!important;
   border-radius:14px}
- body.sw102-side-hidden aside .bizhead .crm-biz-logo>*{
+ body.sw102-side-hidden #shell>aside .bizhead .crm-biz-logo>*{
   width:100%!important;height:100%!important;margin:0!important}
 }
 </style>
@@ -53161,9 +53155,12 @@ V137_OVERLAY = r"""<style>
 #swNotifPanel .sw-notif-item.unread{background:rgba(20,211,162,.07)!important}
 #swNotifPanel .sw-notif-item.read{opacity:.82}
 #swNotifPanel .sw-notif-tabs{display:flex!important;gap:6px!important;
+  flex:1 1 100%!important;width:100%!important;min-width:0!important;
   margin-top:10px!important;border-radius:12px!important;padding:4px!important;
   box-sizing:border-box!important}
-#swNotifPanel .sw-notif-tabs button{flex:1 1 0!important;min-height:38px!important;
+#swNotifPanel .sw-notif-tabs button{flex:1 1 0!important;min-width:0!important;
+  min-height:38px!important;padding:6px 2px!important;font-size:13px!important;
+  overflow:visible!important;text-overflow:clip!important;
   border-radius:9px!important;white-space:nowrap!important;cursor:pointer!important}
 #swNotifPanel .sw-notif-actions{display:flex!important;flex-wrap:wrap!important;
   gap:4px!important;margin-top:6px!important}
@@ -55524,6 +55521,144 @@ window.__sw146={version:"146.0",stats:stats,sync:sync,
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V146_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V146_OVERLAY + "</body>"
 APP_VERSION = "146.0"
+
+# ------------------------------------------------------------ v147
+# Screenshot errors: (1) notifications header "10 unread · 10 unread"
+# + tab count clipped; (2) Simple summary leaking into POS Reception
+# T/D/T, Orders/Billing and Reports; (3) Menu category column clipped
+# under a blank overlay column.
+# Root causes fixed at source above: v50 appended a second unread tag
+# beside the v145 header tag; v49 injectSummary gated only on a
+# [data-rep-range] button existing anywhere and inserted outside the
+# tab pane; shell-sidebar CSS used bare `aside` / `#shell aside`,
+# which also matched the Menu category <aside class="sw129-side"> --
+# collapsed rail squeezed it to 80px and v111 forced it 100dvh tall,
+# leaving the blank column over the items. v147 scopes those rules to
+# #shell>aside and adds this guard layer for cached/legacy DOM.
+V147_OVERLAY = r"""<style>
+/* v147: one unread tag only, tabs never clip their counts */
+#swNotifPanel .sw50-unread{display:none!important}
+#swNotifPanel .sw-notif-head b{overflow:visible!important;
+  white-space:normal!important}
+#swNotifPanel .sw-notif-tabs{flex:1 1 100%!important;width:100%!important;
+  min-width:0!important;box-sizing:border-box!important}
+#swNotifPanel .sw-notif-tabs button{flex:1 1 0!important;
+  min-width:0!important;width:auto!important;max-width:none!important;
+  padding:6px 2px!important;font-size:13px!important;
+  overflow:visible!important;text-overflow:clip!important;
+  white-space:nowrap!important}
+#swNotifPanel .sw-notif-actions{flex:1 1 100%!important;width:100%!important}
+/* v147: Menu category column is a normal grid column, never a rail */
+.sw129-layout{display:grid!important;
+  grid-template-columns:240px minmax(0,1fr)!important;gap:16px!important;
+  align-items:start!important;width:100%!important;max-width:100%!important;
+  box-sizing:border-box!important}
+.sw129-side{width:100%!important;min-width:0!important;max-width:none!important;
+  height:auto!important;max-height:none!important;flex:none!important;
+  position:sticky!important;top:12px!important;align-self:start!important;
+  overflow:visible!important;transform:none!important;z-index:1!important;
+  box-sizing:border-box!important}
+body.sw102-side-hidden .sw129-side{width:100%!important;
+  min-width:0!important;max-width:none!important;flex:none!important;
+  padding:12px!important;align-items:stretch!important}
+.sw129-tab{width:100%!important;min-width:0!important;max-width:100%!important;
+  box-sizing:border-box!important;white-space:normal!important}
+.sw129-tab>span:first-child{min-width:0!important;overflow-wrap:anywhere}
+.sw129-tab .sw129-n{flex:none!important}
+.sw129-content{min-width:0!important;width:100%!important;
+  max-width:100%!important;box-sizing:border-box!important;z-index:0}
+.sw129-panel{width:100%!important;max-width:100%!important;
+  box-sizing:border-box!important;overflow:visible!important}
+.sw129-row{min-width:0!important;max-width:100%!important;
+  box-sizing:border-box!important}
+.sw129-main{min-width:0!important}
+@media(max-width:900px){
+  .sw129-layout{grid-template-columns:minmax(0,1fr)!important}
+  .sw129-side{position:static!important;flex-direction:row!important;
+    flex-wrap:nowrap!important;overflow-x:auto!important;
+    overflow-y:hidden!important}
+  .sw129-tab{width:auto!important;white-space:nowrap!important;flex:none!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v147: screenshot-error guards ===== */
+(function(){
+"use strict";
+if(window.__sw147)return;
+var stats={dupUnreadRemoved:0,summariesRemoved:0,summariesKept:0,
+  menuRepaired:0,checks:0};
+function cleanNotif(){
+  document.querySelectorAll("#swNotifPanel .sw50-unread")
+    .forEach(function(s){s.remove();stats.dupUnreadRemoved++;});
+  var tags=document.querySelectorAll("#swNotifUnreadN");
+  for(var i=1;i<tags.length;i++){tags[i].remove();
+    stats.dupUnreadRemoved++;}
+}
+function backendReportCenter(){
+  if(!window.__sw49Backend)return false;
+  if(window.__sw54BackendTab)return window.__sw54BackendTab==="reportcenter";
+  var b=document.querySelector('[data-backend-tab="reportcenter"]');
+  return !!(b&&b.classList.contains("active"));
+}
+function currentPosTab(){
+  try{
+    if(window.__sw44&&__sw44.current)return __sw44.current();
+  }catch(_){}
+  var b=document.querySelector("[data-pos-tab].active");
+  return b?b.dataset.posTab:"";
+}
+function summaryAllowed(el){
+  var inBackend=!!(el.closest&&el.closest("#sw49BackendBody"));
+  var inPos=!!(el.closest&&el.closest("#sw44Body"));
+  if(inBackend)return backendReportCenter();
+  if(inPos)return !window.__sw49Backend&&currentPosTab()==="reports";
+  return false;
+}
+function cleanSummary(){
+  var kept={};
+  document.querySelectorAll("[data-sw49-summary]").forEach(function(el){
+    var kind=el.getAttribute("data-sw49-summary")||"";
+    if(!summaryAllowed(el)||kept[kind]){
+      el.remove();stats.summariesRemoved++;
+    }else{kept[kind]=1;stats.summariesKept++;}
+  });
+}
+function menuFix(){
+  document.querySelectorAll(".sw129-side").forEach(function(side){
+    var bad=false;
+    ["width","height","maxHeight","minWidth","maxWidth","overflow",
+     "overflowY","position","transform","flex"].forEach(function(k){
+      if(side.style&&side.style[k]){side.style[k]="";bad=true;}
+    });
+    if(bad)stats.menuRepaired++;
+  });
+}
+function check(){stats.checks++;cleanNotif();cleanSummary();menuFix();}
+document.addEventListener("click",function(e){
+  if(e.target.closest&&e.target.closest(
+    "[data-pos-tab],[data-backend-tab],#nav button,[data-mpage]"))
+    setTimeout(check,60);
+},true);
+var queued=false;
+try{
+  new MutationObserver(function(){
+    if(queued)return;queued=true;
+    requestAnimationFrame(function(){queued=false;check();});
+  }).observe(document.body,{childList:true,subtree:true});
+}catch(_){}
+setInterval(check,2000);
+setTimeout(check,400);
+window.__sw147={version:"147.0",stats:stats,check:check,
+  cleanNotif:cleanNotif,cleanSummary:cleanSummary,menuFix:menuFix,
+  summaryAllowed:summaryAllowed,currentPosTab:currentPosTab,
+  backendReportCenter:backendReportCenter};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V147_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V147_OVERLAY + "</body>"
+APP_VERSION = "147.0"
+
 
 
 def _v46_entry(data, ctype, cache):
@@ -59236,7 +59371,7 @@ def pos_action(bid, actor, data):
             return 400, {"error": str(exc)}
     return _v146_orig_pos_action(bid, actor, data)
 
-APP_VERSION = "146.0"
+APP_VERSION = "147.0"
 
 if __name__ == "__main__":
     init_db()
