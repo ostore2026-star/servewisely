@@ -18880,7 +18880,7 @@ function tabsHtml(){
    their work already present and stay quiet. Full innerHTML only on
    tab change (intentional navigation paint, once). */
 var MORPH115={renders:0,full:0,mutations:0,zero:0,kept:0,last:0};
-var MORPH_KEEP_CLS=/^sw(49|51|60|66|74|89|92|94|96|98|100|101|102|103|105|107|108|109|110|111|113|114|115)-/;
+var MORPH_KEEP_CLS=/^sw(49|51|60|66|74|89|92|94|96|98|100|101|102|103|105|107|108|109|110|111|113|114|115|116|117)-/;
 var MORPH_CORE_ID={swPosCart:1,swCartLines:1,swCartTotals:1,sw45Chips:1,
   posGuest:1,posPhone:1,posType:1,posTable:1,sw45CustSlot:1};
 function morphKey115(el,textIdx){
@@ -18902,6 +18902,19 @@ function morphKey115(el,textIdx){
 }
 function morphKeep115(el){
   if(el.nodeType!==1)return false;
+  /* v117 authoritative zones: cart lines/totals/head, open-order cards,
+     bill-history rows and table cards are core truth. Enhancer classes
+     added to them (animation/restructure markers) must never preserve
+     a stale row the new body removed — settled bill left its Butter
+     Chicken line beside "No items yet" with AED 0 totals. */
+  var d117=el.dataset||{};
+  if(d117.cartLine!=null||d117.openOrder||d117.billNo||d117.tableCard)
+    return false;
+  if(el.classList&&(el.classList.contains('sw-pos-line')||
+     el.classList.contains('sw67-line')))return false;
+  if(el.closest&&el.closest('#swCartLines,#swCartTotals,'+
+     '.sw50-cart-head,[data-open-order],[data-bill-no],[data-table-card]'))
+    return false;
   if(el.classList&&el.classList.contains('sw66-skel-bars'))return false;
   if(el.id&&!MORPH_CORE_ID[el.id])return true; /* enhancer banner/widget */
   var cls=typeof el.className==='string'?el.className:'';
@@ -19053,6 +19066,38 @@ function render(){
   });
   if(TAB==='reportcenter'||TAB==='kds'||TAB==='advanced'){
     BODY_SIG='';return;} /* v42 owns body; v80: force repaint on return */
+  if(TAB==='day'&&!IS_ADMIN){
+    /* v116: the new Day module (v88 hero/tabs, v89 expenses, v92
+       Open/Close/Expenses/History, v96 year/month history, v98 cash
+       in/out) is the ONLY Day renderer in the portal. Core used to
+       paint the legacy viewDay() cards first, v88 replaced the pane,
+       then the v115 morph kept #sw88Day and re-inserted the legacy
+       cards above it on the next sync — extra old section above the
+       new one until refresh. Core now never paints a Day body: it
+       hands the pane to v88 once and leaves it alone. */
+    var dayBodyEl=shell.querySelector('#sw44Body');
+    var dayNode=dayBodyEl.firstElementChild;
+    if(!dayNode||dayNode.className!=='sw44-tabpane'){
+      dayNode=document.createElement('div');
+      dayNode.className='sw44-tabpane';
+      dayBodyEl.replaceChildren(dayNode);
+    }
+    dayNode.dataset.sw115Tab='day';
+    var dayModule=dayNode.querySelector('#sw88Day');
+    if(dayModule){
+      /* drop any legacy sibling a cached/morph paint left behind */
+      Array.prototype.slice.call(dayNode.children).forEach(function(ch){
+        if(ch!==dayModule)ch.remove();});
+      BODY_SIG='day|sw88';
+      return;
+    }
+    dayNode.innerHTML='<div data-sw116-day="1" '+
+      'style="min-height:380px"></div>';
+    BODY_SIG='day|sw88-loading';
+    if(window.__sw88&&__sw88.render){
+      try{__sw88.render();}catch(_){}}
+    return;
+  }
   /* v80 blink fix: STATE_VER changed on EVERY state load/action, so the
      cache key changed and the whole pane node was swapped (then every
      enhancer repainted it) even when nothing visible changed — the
@@ -19104,6 +19149,7 @@ function render(){
     catch(e){console.warn('[ServeWisely v115] morph fallback',e);
       node.innerHTML=body;MORPH115.full++;}
   }
+  if(TAB==='orders')reconcileCart117();
   scrollers.forEach(function(sc){
     var el=bodyEl.querySelector('.'+sc[0].split(' ').join('.'));
     if(el){el.scrollTop=sc[1];el.scrollLeft=sc[2];}});
@@ -19605,10 +19651,10 @@ function cartHtml(){
         'title="'+_tip82+'" onclick="__swPos.saveOrder()">💾 Save only</button>';
     })()+
     (CART.id?'<button class="btn ghost" onclick="__swPos.receipt('+CART.id+')">🧾 Receipt</button>':'')+
-    '</div><div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">'+
+    '</div>'+(CART.id?'<div class="row sw117-statuschips" style="gap:8px;flex-wrap:wrap;margin-top:8px">'+
     ['preparing','ready','served','billing','held'].map(function(s){
       return '<button class="btn ghost sm" onclick="__swPos.status(\''+s+'\')">'+s+'</button>';
-    }).join('')+'</div>'+
+    }).join('')+'</div>':'')+
     (CART.id?'<details style="margin-top:8px"><summary style="cursor:pointer;color:var(--muted)">More actions</summary>'+
       '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">'+
       '<button class="btn ghost sm" onclick="__swPos.transfer()">Transfer table</button>'+
@@ -19619,6 +19665,41 @@ function cartHtml(){
       '</div></details>':'')+
     (_linesN?'<button type="button" class="btn ghost sm sw50-clear" onclick="__swPos.clearCart()">🗑 Clear cart ('+_linesN+' item'+(_linesN>1?'s':'')+')</button>':'')+
     '</div></div>';
+}
+function reconcileCart117(){
+  /* v117 belt-and-braces after any morph: cart DOM must equal CART.
+     Empty cart => only the empty state, no stale lines, save/settle
+     disabled, no status chips/More actions/clear. Non-empty => no
+     empty state, exactly one line per item index. */
+  var linesEl=document.getElementById('swCartLines');
+  if(!linesEl||typeof CART==='undefined'||!CART)return 0;
+  var removed=0,items=CART.items||[];
+  var seen={};
+  linesEl.querySelectorAll('[data-cart-line]').forEach(function(el){
+    var idx=el.getAttribute('data-cart-line');
+    if(!items.length||seen[idx]||+idx>=items.length){
+      el.remove();removed++;}else seen[idx]=1;});
+  var empties=linesEl.querySelectorAll('.empty');
+  if(items.length){empties.forEach(function(el){el.remove();removed++;});}
+  else if(!empties.length){
+    linesEl.innerHTML='<div class="empty">No items yet — tap menu items.</div>';
+    removed++;}
+  else if(empties.length>1){
+    for(var i=1;i<empties.length;i++){empties[i].remove();removed++;}}
+  if(!items.length||!CART.id){
+    var cart=document.getElementById('swPosCart');
+    if(cart){
+      if(!CART.id)cart.querySelectorAll('.sw117-statuschips,details')
+        .forEach(function(el){el.remove();removed++;});
+      if(!items.length){
+        cart.querySelectorAll('.sw50-clear').forEach(function(el){
+          el.remove();removed++;});
+        cart.querySelectorAll('.sw74-saveprint,.sw47-settle,.sw74-saveonly')
+          .forEach(function(b){if(!b.disabled){b.disabled=true;removed++;}});
+      }
+    }
+  }
+  return removed;
 }
 function patchCartOnly(){
   /* v67: add/qty/note/modifier changes patch ONLY cart lines+totals.
@@ -19645,6 +19726,7 @@ function patchCartOnly(){
     catch(_){return false;}}
   /* v115: do NOT clear BODY_SIG — clearing forced the next sync to
      regenerate + repaint the pane even when nothing else changed */
+  reconcileCart117();
   if(bodyEl&&scroll)bodyEl.scrollTop=scroll;
   if(window.__sw66&&__sw66.restructureCartNow)__sw66.restructureCartNow();
   if(window.__sw66&&__sw66.animateCart)__sw66.animateCart();
@@ -19688,6 +19770,10 @@ function viewMenu(){
     '<div class="card"><h3>Modifiers & add-ons</h3>'+(mods||'<div class="empty">No modifiers yet. Example: Extra cheese +AED 5.</div>')+'</div>';
 }
 function viewDay(){
+  /* v116: portal Day is owned by the v88 module; never emit the
+     legacy Day open/Expenses payouts/Branch closing/Close day/Day
+     history cards there. Admin keeps the legacy oversight body. */
+  if(!IS_ADMIN)return '<div data-sw116-day="1"></div>';
   var d=S.day,o=S.overview||{};
   var exp=(S.expenses||[]).map(function(e){
     return '<div class="sw-pos-total"><span>'+E(e.label)+' ('+E(e.method)+')</span><b>−'+money(e.amount_fils)+'</b></div>';
@@ -20083,7 +20169,7 @@ window.__swPos={
       REP={from:d,to:d,totals:{}};loadReports(d,d);}render();},
   _getTab:function(){return TAB;},
   _setTab:function(t){TAB=t;},
-  _render:render,_patchCart:patchCartOnly,_morph115:MORPH115,_state:function(){return S;},_cart:function(){return CART;},_setCart:function(c){CART=c;},
+  _render:render,_patchCart:patchCartOnly,_morph115:MORPH115,_reconcile117:reconcileCart117,_morphKeep115:morphKeep115,_state:function(){return S;},_cart:function(){return CART;},_setCart:function(c){CART=c;},
   _openOrder:openOrder,_intent:function(){return OPEN_INTENT;},
   _dirty82:cartDirty82,_markSaved82:markSaved82,_sig82:cartSig82,
   _blockEmpty84:blockEmpty84,_savedCart84:savedCart84,
@@ -30573,9 +30659,16 @@ function injectDayCard(){
     var closeHead=null;
     heads.forEach(function(h){
       if(/Close day \(Z-report\)/.test(h.textContent||''))closeHead=h;});
-    if(!closeHead)return;
-    var host=closeHead.parentElement;
+    var host=closeHead?closeHead.parentElement:null;
     var p=period();
+    if(!host){
+      /* v116: legacy Day body retired in portal — branch closing /
+         extend card lives at the top of the new Close Day panel */
+      var panel=document.querySelector(
+        '#sw88Day .sw92-panel[data-sw92-panel="close"]');
+      if(!panel||!p||!p.day_open)return;
+      host=panel;closeHead=panel.firstChild;
+    }
     var card=host.querySelector('[data-sw56-day]');
     if(!card){
       card=document.createElement('div');card.className='sw56-day-card';
@@ -30672,7 +30765,8 @@ window.__sw56={version:'56.0',panel:PANEL,themeKey:THEME_KEY,
     closePopup();
     try{if(window.__sw44)__sw44.tab('day');}catch(_){}
     setTimeout(function(){
-      var el=document.getElementById('dayCounted');
+      var el=document.getElementById('sw88Counted')||
+        document.getElementById('dayCounted');
       if(el){el.scrollIntoView({block:'center'});el.focus();}
     },350);},
   kdsTab:setKdsTab,
@@ -30682,7 +30776,8 @@ window.__sw56={version:'56.0',panel:PANEL,themeKey:THEME_KEY,
       toast56('↩ KOT back to Ready in Active');
       await refreshState();lastDoneSig='';enhanceKds56();}
     catch(e){toast56(e.message,true);}},
-  checkClosing:checkClosing,showClosingPopup:showClosingPopup};
+  checkClosing:checkClosing,showClosingPopup:showClosingPopup,
+  injectDayCard:injectDayCard};
 function tick56(){
   enhanceKds56();injectDayCard();checkClosing();
   /* business default applies to portal only, only when user never chose */
@@ -47136,6 +47231,123 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V115_OVERLAY + "</body>"
 APP_VERSION = "115.0"
 
 
+# ------------------------------------------------- v116 single Day module
+# Video: Day Open/Close showed an extra old-version section (legacy
+# Day open / Expenses payouts / Branch closing / Close day / Day
+# history cards) above the new hero/tabs; refresh made the old part
+# go away. Root cause: core render() painted legacy viewDay() first,
+# v88 replaced the pane with the new module, then the next core sync
+# morph (v115) kept #sw88Day as an enhancer node and re-inserted the
+# legacy cards above it. On refresh no second sync had run yet, so
+# only the new module showed. Fix at source (core render + viewDay):
+# portal core never paints a Day body again — v88 owns the pane.
+# This overlay is the safety net for any cached/morph legacy sibling
+# and keeps the branch-closing extend card alive inside the new
+# Close Day panel (report/cash buttons already attach to the new
+# module's Close day button).
+V116_OVERLAY = r"""
+<script>
+/* ===== ServeWisely v116: one Day module, no legacy section ===== */
+(function(){
+"use strict";
+if(document.querySelector('nav button[data-view]'))return; /* portal */
+var stats={cleaned:0,legacyRemoved:0,dupModules:0,hostsRemoved:0};
+var applying=false,queued=false;
+function clean(){
+  if(applying)return;
+  var body=document.getElementById('sw44Body');if(!body)return;
+  var pane=body.querySelector('.sw44-tabpane');if(!pane)return;
+  var modules=pane.querySelectorAll('#sw88Day');
+  if(!modules.length)return;
+  applying=true;
+  try{
+    var keep=modules[0];
+    for(var i=1;i<modules.length;i++){
+      /* keep the module that actually has steps */
+      if(!keep.querySelector('.sw88-step')&&
+         modules[i].querySelector('.sw88-step')){
+        keep.remove();keep=modules[i];stats.dupModules++;
+      }else{modules[i].remove();stats.dupModules++;}
+    }
+    Array.prototype.slice.call(pane.children).forEach(function(ch){
+      if(ch===keep)return;
+      if(ch.hasAttribute&&ch.hasAttribute('data-sw116-day'))
+        stats.hostsRemoved++;
+      else stats.legacyRemoved++;
+      ch.remove();stats.cleaned++;
+    });
+    if(window.__sw56&&window.__sw56.injectDayCard){
+      try{window.__sw56.injectDayCard();}catch(_){}}
+  }catch(_){}
+  applying=false;
+}
+function queue(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;clean();});
+}
+try{new MutationObserver(queue).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+queue();setInterval(queue,2000);
+window.__sw116={version:'116.0',clean:clean,
+  stats:function(){return stats;}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V116_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V116_OVERLAY + "</body>"
+APP_VERSION = "116.0"
+
+
+# ------------------------------------------------- v117 settled cart ghost
+# Screenshot: bill saved/printed/settled, cart head "New order", totals
+# AED 0, "No items yet" — but the settled Butter Chicken line and the
+# preparing/ready/served chips remained. Root cause: v115 morph
+# enhancer-preservation kept the stale cart line (enhancer classes on
+# it matched MORPH_KEEP_CLS) while placing the new empty state beside
+# it; status chips were core-rendered even for a fresh unsaved cart.
+# Fix at source (core): morphKeep115 never preserves authoritative
+# zones (cart lines/totals/head, open-order cards, bill rows, table
+# cards), status chips render only for a saved order, and
+# reconcileCart117() after every render/cart-patch forces cart DOM ==
+# CART (empty exclusive, one line per item, buttons disabled fresh).
+# This overlay is the safety net for any already-ghosted DOM.
+V117_OVERLAY = r"""
+<script>
+/* ===== ServeWisely v117: settled cart leaves no ghost line ===== */
+(function(){
+"use strict";
+var stats={cleaned:0,runs:0};
+var applying=false,queued=false;
+function clean(){
+  if(applying)return;
+  var lines=document.getElementById('swCartLines');
+  if(!lines)return;
+  var cart=(window.__swPos&&__swPos._cart)?__swPos._cart():null;
+  if(!cart)return;
+  applying=true;stats.runs++;
+  try{
+    if(window.__swPos&&__swPos._reconcile117)
+      stats.cleaned+=__swPos._reconcile117()||0;
+  }catch(_){}
+  applying=false;
+}
+function queue(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;clean();});
+}
+try{new MutationObserver(queue).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+queue();
+window.__sw117={version:'117.0',clean:clean,
+  stats:function(){return stats;}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V117_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V117_OVERLAY + "</body>"
+APP_VERSION = "117.0"
+
+
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
    Root causes of Page Unresponsive: ~60 setInterval injectors (several
@@ -48038,7 +48250,7 @@ def _v112_wrap_handler(name):
     setattr(Handler, name, wrapped)
 _v112_wrap_handler("do_POST")
 _v112_wrap_handler("do_GET")
-APP_VERSION = "115.0"
+APP_VERSION = "117.0"
 
 
 # v48: fast health endpoint (no DB, no auth) + startup self-check.
