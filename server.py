@@ -16487,6 +16487,8 @@ def pos_init(conn):
             ("pos_orders", "saved_at", "TEXT"),
             ("pos_orders", "settled_at", "TEXT"),
             ("pos_orders", "cancel_reason", "TEXT DEFAULT ''"),
+            ("pos_orders", "cancel_charge_fils", "INTEGER DEFAULT 0"),
+            ("pos_orders", "cancel_charge_method", "TEXT DEFAULT ''"),
             ("pos_orders", "amended", "INTEGER DEFAULT 0"),
             ("pos_orders", "amendment_note", "TEXT DEFAULT ''"),
             ("pos_orders", "discount_reason", "TEXT DEFAULT ''"),
@@ -17060,11 +17062,31 @@ def pos_order_view(conn, row, with_items=True):
     if _cancelled86:
         d["cancelled_by"] = d.get("cancelled_by") or ""
         d["cancelled_at"] = d.get("cancelled_at") or d.get("updated_at") or ""
+    # v123: cancellation charge amount + how it was collected.
+    _cc86 = int(d.get("cancel_charge_fils") or 0)
+    _ccm86 = str(d.get("cancel_charge_method") or "")
+    _cc_labels86 = {"cash": "Cash", "card": "Card", "online": "Online",
+                    "deducted_from_refund": "Deducted from refund",
+                    "not_collected": "Not collected"}
+    d["cancel_charge_fils"] = _cc86
+    d["cancel_charge_fmt"] = _pos_fmt(_cc86)
+    d["cancel_charge_method"] = _ccm86
+    d["cancel_charge_method_label"] = _cc_labels86.get(
+        _ccm86, "Method not recorded" if _cc86 else "")
+    d["cancel_charge_collected_fils"] = (
+        _cc86 if _ccm86 in ("cash", "card", "online",
+                             "deducted_from_refund") else 0)
+    d["cancel_charge_collected_fmt"] = _pos_fmt(
+        d["cancel_charge_collected_fils"])
+    d["net_refund_fils"] = _ref86
+    d["net_refund_fmt"] = _pos_fmt(_ref86)
     d["paid_gross_fils"] = _paid86
     d["paid_gross_fmt"] = _pos_fmt(_paid86)
     d["refunded_total_fils"] = _ref86
     d["refunded_total_fmt"] = _pos_fmt(_ref86)
-    d["refund_pending_fils"] = max(0, _paid86 - _ref86) if _cancelled86 else 0
+    d["refund_pending_fils"] = max(
+        0, _paid86 - _ref86 - (_cc86 if _ccm86 == "deducted_from_refund"
+                               else 0)) if _cancelled86 else 0
     d["refund_pending_fmt"] = _pos_fmt(d["refund_pending_fils"])
     d["refund_methods"] = sorted({x["method"] for x in pays
                                    if x.get("kind") == "refund"})
@@ -17706,11 +17728,13 @@ def pos_day_summary(conn, bid, day):
         pays.setdefault(p["method"], {})[p["kind"]] = int(p["s"])
     cash_in = pays.get("cash", {}).get("payment", 0)
     cash_refund = pays.get("cash", {}).get("refund", 0)
+    cash_cancel_charge = pays.get("cash", {}).get("cancel_charge", 0)
     expenses = conn.execute(
         "SELECT COALESCE(SUM(amount_fils),0) s FROM pos_expenses "
         "WHERE business_id=? AND day_id=? AND method='cash' "
         "AND COALESCE(status,'active')!='cancelled'", (bid, did)).fetchone()["s"]
-    expected = int(day["opening_float_fils"] or 0) + cash_in - cash_refund - int(expenses)
+    expected = (int(day["opening_float_fils"] or 0) + cash_in - cash_refund
+                + cash_cancel_charge - int(expenses))
     return {"business_date": day["business_date"], "orders": len(orders),
             "sales_fils": sum(int(o["total_fils"] or 0) for o in orders),
             "discount_fils": sum(int(o["discount_fils"] or 0) for o in orders),
@@ -18296,21 +18320,65 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
         if order["status"] in ("cancelled", "void", "refunded"):
             return _pos_err("Bill is already cancelled.", 409)
         paid = int(order["paid_fils"] or 0) - int(order["refunded_fils"] or 0)
-        if paid > 0:
-            # refund remaining paid amount, split by original methods
+        # v123: cancellation charge + collection method.
+        _cc = (_pos_money(data.get("cancel_charge"))
+               if data.get("cancel_charge") is not None
+               else int(data.get("cancel_charge_fils") or 0))
+        _ccm = str(data.get("cancel_charge_method") or "").strip().lower()
+        _cc_methods = ("cash", "card", "online", "deducted_from_refund",
+                       "not_collected")
+        if _cc < 0:
+            return _pos_err("Cancel charge cannot be negative.")
+        if _cc > 0 and _ccm not in _cc_methods:
+            return _pos_err(
+                "Choose how the cancel charge was collected: Cash, Card, "
+                "Online, Deducted from refund, or Not collected.")
+        if _cc == 0:
+            _ccm = ""
+        _total_cc = int(order["total_fils"] or 0)
+        if _ccm == "deducted_from_refund" and _cc > paid:
+            return _pos_err(
+                f"Cancel charge deducted from refund cannot exceed the "
+                f"{_pos_fmt(paid)} paid. Collect the rest separately or "
+                f"lower the charge.", 409)
+        if _ccm != "deducted_from_refund" and _cc > max(_total_cc, paid):
+            return _pos_err(
+                f"Cancel charge cannot exceed the bill total "
+                f"{_pos_fmt(max(_total_cc, paid))}.", 409)
+        _refund_due = paid - (_cc if _ccm == "deducted_from_refund" else 0)
+        if _refund_due > 0:
+            # Refund net paid split by original methods. A charge
+            # deducted from the refund is retained cash-first, then
+            # card/online, so the drawer keeps the charge in cash
+            # whenever cash was paid (expected cash stays truthful).
             _orig = conn.execute(
                 "SELECT method, COALESCE(SUM(CASE WHEN kind='payment' "
                 "THEN amount_fils ELSE -amount_fils END),0) s FROM pos_payments "
-                "WHERE order_id=? GROUP BY method HAVING s>0", (oid,)).fetchall()
-            _left = paid
-            for _i, _p in enumerate(_orig):
-                _amt = min(_left, int(_p["s"] or 0))
+                "WHERE order_id=? AND kind IN ('payment','refund') "
+                "GROUP BY method HAVING s>0", (oid,)).fetchall()
+            _net_by = {str(_p["method"]): int(_p["s"] or 0) for _p in _orig}
+            _retain = _cc if _ccm == "deducted_from_refund" else 0
+            for _m in ("cash", "card", "online", "other", "credit"):
+                if _retain <= 0:
+                    break
+                _take = min(_retain, _net_by.get(_m, 0))
+                _net_by[_m] = _net_by.get(_m, 0) - _take
+                _retain -= _take
+            for _m in sorted(_net_by):
+                if _retain <= 0:
+                    break
+                _take = min(_retain, _net_by.get(_m, 0))
+                _net_by[_m] -= _take
+                _retain -= _take
+            _left = _refund_due
+            for _m, _amt0 in _net_by.items():
+                _amt = min(_left, int(_amt0 or 0))
                 if _amt > 0:
                     conn.execute(
                         "INSERT INTO pos_payments (order_id,business_id,day_id,method,"
                         "amount_fils,reference,kind,created_by,created_at) "
                         "VALUES (?,?,?,?,?,?, 'refund',?,?)",
-                        (oid, bid, order["day_id"], _p["method"], _amt,
+                        (oid, bid, order["day_id"], _m, _amt,
                          ("Cancel: " + reason)[:80], actor_name, now_iso()))
                     _left -= _amt
             if _left > 0:
@@ -18320,6 +18388,15 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
                     "VALUES (?,?,?,'cash',?,?,'refund',?,?)",
                     (oid, bid, order["day_id"], _left,
                      ("Cancel: " + reason)[:80], actor_name, now_iso()))
+        if _cc > 0 and _ccm in ("cash", "card", "online"):
+            # Collected separately (also on unpaid bills): its own
+            # payment row so collection + expected cash count it once.
+            conn.execute(
+                "INSERT INTO pos_payments (order_id,business_id,day_id,method,"
+                "amount_fils,reference,kind,created_by,created_at) "
+                "VALUES (?,?,?,?,?,?, 'cancel_charge',?,?)",
+                (oid, bid, order["day_id"], _ccm, _cc,
+                 ("Cancel charge: " + reason)[:80], actor_name, now_iso()))
         if order["status"] != "completed":
             for _old in conn.execute("SELECT * FROM pos_order_items WHERE order_id=?",
                                      (oid,)).fetchall():
@@ -18331,13 +18408,20 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
             pos43_init(conn)
         except Exception:
             pass
+        try:
+            pos43_init(conn)
+        except Exception:
+            pass
         conn.execute("UPDATE pos_orders SET status='cancelled',cancel_reason=?,"
-                     "void_reason=?,cancelled_by=?,cancelled_at=?,updated_at=? "
+                     "void_reason=?,cancelled_by=?,cancelled_at=?,"
+                     "cancel_charge_fils=?,cancel_charge_method=?,updated_at=? "
                      "WHERE id=?",
                      (reason[:300], reason[:300], actor_name, now_iso(),
-                      now_iso(), oid))
+                      _cc, _ccm, now_iso(), oid))
         _pos_audit(conn, bid, actor_name, "order_cancel",
-                   f"order {oid} paid_refunded={paid}: {reason[:200]}")
+                   f"order {oid} paid_refunded={_refund_due} "
+                   f"cancel_charge={_cc} method={_ccm or '-'}: "
+                   f"{reason[:200]}")
         row = pos_recalc_order(conn, bid, oid)
         pos_sync_table(conn, bid, order["table_id"])
     elif action == "order_amend_payment":
@@ -19493,7 +19577,8 @@ function historyRows(){
       ' '+(o.table_name||'')+' bill '+(o.bill_no||'')+' #'+(o.bill_no||'')+
       ' '+(o.bill_no||'')+' '+(o.status||'')+' '+
       (o.status_label||'')+' '+(o.cancel_reason||'')+' '+(o.void_reason||'')+
-      ' '+(o.cancelled_by||'')+' '+(o.refund_method_label||'')
+      ' '+(o.cancelled_by||'')+' '+(o.refund_method_label||'')+
+      ' cancel charge '+(o.cancel_charge_method_label||'')
       ).toLowerCase().indexOf(HIST_Q)<0))return false;
     return true;
   });
@@ -19522,6 +19607,11 @@ function historyHtml(){
             (o.cancelled_at?' · '+E(String(o.cancelled_at).slice(0,16).replace('T',' ')):'')+
             '</span>':'')
       :'';
+    var _cc123=(o.cancel_charge_fils||0)>0
+      ?' · <b class="sw123-cancel-charge">Cancel charge '+
+        money(o.cancel_charge_fils)+' · '+
+        E(o.cancel_charge_method_label||'Method not recorded')+'</b>'
+      :'';
     var _money;
     if(_cancelled&&(o.paid_gross_fils||o.paid_fils)){
       _money='<span>Total <b>'+E(o.total_fmt)+'</b> · Paid '+
@@ -19532,11 +19622,11 @@ function historyHtml(){
           :' · <b class="sw86-refunded">Refunded '+
             E(o.refunded_total_fmt||o.refunded_fmt||'')+
             (o.refund_method_label?' · '+E(o.refund_method_label):'')+'</b>')+
-        ' · <s>Due '+money(o.original_due_fils||0)+'</s> · Collectable <b>'+money(0)+'</b></span>';
+        ' · <s>Due '+money(o.original_due_fils||0)+'</s> · Collectable <b>'+money(0)+'</b>'+_cc123+'</span>';
     }else if(_cancelled){
       _money='<span>Total <b>'+E(o.total_fmt)+'</b> · '+
         '<s>Due '+money(o.original_due_fils!=null?o.original_due_fils:(o.total_fils||0))+
-        '</s> · Collectable <b>'+money(0)+'</b> · unpaid cancelled</span>';
+        '</s> · Collectable <b>'+money(0)+'</b> · unpaid cancelled'+_cc123+'</span>';
     }else{
       _money='<span>Total <b>'+E(o.total_fmt)+'</b>'+(due?' · Due <b>'+money(due)+'</b>':'')+
         ' · '+E(o.method_label||'unpaid')+'</span>';
@@ -20082,6 +20172,15 @@ function billHtml(o,st,duplicate){
   var _refundLines86=(o.payments||[]).filter(function(p){return p.kind==='refund';})
     .map(function(p){return '<tr><td>Refunded · '+E(p.method)+'</td><td class="r">'+
       amt(p.amount_fils)+'</td></tr>';}).join('');
+  var _ccLines123=(o.cancel_charge_fils||0)>0
+    ?'<tr><td><b>Cancel charge</b></td><td class="r"><b>'+
+      amt(o.cancel_charge_fils)+'</b></td></tr>'+
+     '<tr><td>Charge collected via</td><td class="r">'+
+      E(o.cancel_charge_method_label||'Method not recorded')+'</td></tr>'+
+     '<tr><td><b>Net refund</b></td><td class="r"><b>'+
+      amt(o.net_refund_fils!=null?o.net_refund_fils:(o.refunded_total_fils||0))+
+      '</b></td></tr>'
+    :'';
   return '<div class="sw-thermal'+(st.paper_width===58?' w58':'')+'">'+
     (duplicate?'<div class="dup">DUPLICATE</div>':'')+(o.amended?'<div class="dup">AMENDED</div>':'')+
     (_cancelled86?'<div class="dup sw86-cancel-watermark">✕ CANCELLED'+
@@ -20128,9 +20227,9 @@ function billHtml(o,st,duplicate){
     E(st.vat_pct)+'% '+(st.tax_inclusive?'Incl.':'Excl.')+') '+amt(o.tax_fils)+'</td></tr>'+
     '<tr class="grand"><td>Grand Total'+arHtml(st,'المجموع الإجمالي:')+
     '</td><td></td><td class="r">'+amt(o.total_fils)+'</td></tr></table>'+
-    (payLines?'<div class="rule"></div><table class="tot avoid">'+payLines+
+    ((payLines||_ccLines123)?'<div class="rule"></div><table class="tot avoid">'+payLines+
       (change?'<tr><td>Change</td><td class="r">'+amt(change)+'</td></tr>':'')+
-      _refundLines86+
+      _refundLines86+_ccLines123+
       ((o.refund_pending_fils||0)>0?'<tr><td><b>Refund pending</b></td><td class="r"><b>'+
         amt(o.refund_pending_fils)+'</b></td></tr>':'')+
       (!_cancelled86&&o.balance_fils?'<tr><td><b>Balance</b></td><td class="r"><b>'+
@@ -20361,7 +20460,20 @@ window.__swPos={
         .map(function(r){return '<option>'+r+'</option>';}).join('')+
       '</select>'+
       '<label>Custom reason (required if Other)</label>'+
-      '<input id="cbReason" placeholder="Type the exact reason\u2026"></div>'+
+      '<input id="cbReason" placeholder="Type the exact reason\u2026">'+
+      '<label>Cancel charge (AED, optional)</label>'+
+      '<input type="number" step="0.01" min="0" id="cbCharge" placeholder="0.00">'+
+      '<label>Cancel charge collected via</label>'+
+      '<select id="cbChargeMethod">'+
+      '<option value="deducted_from_refund">Deducted from refund</option>'+
+      '<option value="cash">Cash</option>'+
+      '<option value="card">Card</option>'+
+      '<option value="online">Online</option>'+
+      '<option value="not_collected">Not collected</option></select>'+
+      '<p style="color:#94a3b8;font-size:13px">Bill total '+E(o.total_fmt||'')+
+      ' · Paid '+E(o.paid_gross_fmt||o.paid_fmt||'AED 0.00')+
+      '. Deducted from refund reduces the refund; Cash/Card/Online '+
+      'collects the charge separately. Cancellation slip auto-prints.</p></div>'+
       '<div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">'+
       '<button class="btn" id="cbConfirm84" style="background:#dc2626;color:#fff" '+
       'onclick="__swPos.doCancelBill('+id+')">\u2715 Confirm cancel order</button>'+
@@ -20370,6 +20482,10 @@ window.__swPos={
   doCancelBill:async function(id){
     var preset=val('cbPreset'),custom=val('cbReason');
     var reason=custom||(preset&&preset.indexOf('Other')!==0?preset:'');
+    var _ccAmt=num('cbCharge'),_ccMethod=val('cbChargeMethod');
+    if(_ccAmt<0){toast('Cancel charge cannot be negative',true);return;}
+    if(_ccAmt>0&&!_ccMethod){
+      toast('Choose how the cancel charge was collected',true);return;}
     if(!reason){
       toast('Reason is required to cancel the order',true);
       var inp=document.getElementById('cbReason');if(inp)inp.focus();
@@ -20379,7 +20495,8 @@ window.__swPos={
     if(btn){if(btn.disabled)return;btn.disabled=true;
       btn.textContent='Cancelling\u2026';}
     try{
-      await act({action:'order_cancel',order_id:id,reason:reason},true,
+      await act({action:'order_cancel',order_id:id,reason:reason,
+        cancel_charge:_ccAmt,cancel_charge_method:_ccAmt>0?_ccMethod:''},true,
         {deferRender:true});
       if(CART&&CART.id===id){if(window.__sw73)__sw73.settled(id);
         CART=freshCart76();}
@@ -22391,7 +22508,7 @@ def pos42_action(bid, actor, data):
                 return _pos_err("Open shift not found", 404)
             cash_sales = conn.execute(
                 "SELECT COALESCE(SUM(amount_fils),0) s FROM pos_payments WHERE business_id=? "
-                "AND kind='payment' AND method='cash' AND created_by=? AND created_at>=?",
+                "AND kind IN ('payment','cancel_charge') AND method='cash' AND created_by=? AND created_at>=?",
                 (bid, shift["cashier"], shift["opened_at"])).fetchone()["s"]
             cash_refunds = conn.execute(
                 "SELECT COALESCE(SUM(amount_fils),0) s FROM pos_payments WHERE business_id=? "
@@ -22804,6 +22921,7 @@ def pos43_init(conn):
             ("pos_orders", "cancelled_by", "TEXT DEFAULT ''"),
             ("pos_orders", "cancelled_at", "TEXT"),
             ("pos_orders", "cancel_charge_fils", "INTEGER DEFAULT 0"),
+            ("pos_orders", "cancel_charge_method", "TEXT DEFAULT ''"),
             ("pos_days", "start_comment", "TEXT DEFAULT ''"),
             ("pos_days", "close_comment", "TEXT DEFAULT ''"),
             ("pos_days", "username", "TEXT DEFAULT ''"),
@@ -23313,6 +23431,14 @@ def pos43_cancel_slip(conn, bid, order_id, duplicate=False, mark_print=False):
         "total_fmt": _pos_fmt(o.get("total_fils")),
         "paid_fils": paid, "paid_fmt": _pos_fmt(paid),
         "refund_fils": refunded, "refund_fmt": _pos_fmt(refunded),
+        "cancel_charge_fils": int(o.get("cancel_charge_fils") or 0),
+        "cancel_charge_fmt": _pos_fmt(o.get("cancel_charge_fils")),
+        "cancel_charge_method": o.get("cancel_charge_method") or "",
+        "cancel_charge_method_label":
+            o.get("cancel_charge_method_label") or "",
+        "cancel_charge_collected_fils":
+            int(o.get("cancel_charge_collected_fils") or 0),
+        "net_refund_fils": refunded, "net_refund_fmt": _pos_fmt(refunded),
         "reason": o.get("cancel_reason") or o.get("void_reason") or "",
         "cancelled_by": o.get("cancelled_by") or "",
         "cancelled_at": o.get("cancelled_at") or o.get("updated_at") or "",
@@ -23353,8 +23479,10 @@ def pos43_cancel_slip(conn, bid, order_id, duplicate=False, mark_print=False):
             + _p43_kv([
                 ("Bill Total", _p43_money(slip["total_fils"])),
                 ("Paid", _p43_money(paid)),
-                ("Refund", _p43_money(refunded)),
-                ("Cancel Charge", _p43_money(o.get("cancel_charge_fils"))),
+                ("Cancel Charge", _p43_money(slip["cancel_charge_fils"])),
+                ("Charge Collected Via",
+                 slip["cancel_charge_method_label"] or "-"),
+                ("Net Refund", _p43_money(refunded)),
             ])
             + '<div class="rule"></div>'
             '<div class="c">Powered by ServeWisely</div></div>')
@@ -23466,6 +23594,39 @@ def pos43_day_report(conn, bid, day=None, printed_by=""):
     pay_rows = [p for p in pays if p.get("kind") == "payment"]
     refund_rows = [p for p in pays if p.get("kind") == "refund"]
     tip_rows = [p for p in pays if p.get("kind") == "tip"]
+    # v123: cancellation charges by collection method. Separate
+    # Cash/Card/Online collection has its own payment rows;
+    # deducted-from-refund is retained from the refund (already in
+    # cash sales via the reduced refund); not-collected is record only.
+    _cc_labels = {"cash": "Cash", "card": "Card", "online": "Online",
+                  "deducted_from_refund": "Deducted from refund",
+                  "not_collected": "Not collected",
+                  "": "Method not recorded"}
+    _cc_by = {}
+    for o in cancelled:
+        _amt = int(o.get("cancel_charge_fils") or 0)
+        if _amt <= 0:
+            continue
+        _m = str(o.get("cancel_charge_method") or "")
+        if _m not in _cc_labels:
+            _m = ""
+        _r = _cc_by.setdefault(_m, {"method": _m or "not_recorded",
+                                    "label": _cc_labels[_m],
+                                    "count": 0, "amount_fils": 0,
+                                    "collected_fils": 0})
+        _r["count"] += 1
+        _r["amount_fils"] += _amt
+        if _m in ("cash", "card", "online", "deducted_from_refund"):
+            _r["collected_fils"] += _amt
+    cancel_charge_summary = [_cc_by[k] for k in
+                             ("cash", "card", "online",
+                              "deducted_from_refund", "not_collected", "")
+                             if k in _cc_by]
+    cancel_charge_cash = sum(
+        int(x["amount_fils"] or 0) for x in pays
+        if x.get("kind") == "cancel_charge" and x.get("method") == "cash")
+    cancel_charge_collected = sum(r["collected_fils"]
+                                  for r in cancel_charge_summary)
     tips = s(tip_rows, "amount_fils") or s(fulfilled, "tip_fils")
     collection = sum(int(p["amount_fils"] or 0) for p in pay_rows
                      if p.get("method") != "credit")
@@ -23646,7 +23807,10 @@ def pos43_day_report(conn, bid, day=None, printed_by=""):
                                or o.get("total_fils") or 0)
             if o["_bucket"] == "complimentary"
             else int(o.get("total_fils") or 0),
-            "status": status, "pay_mode": pay_mode})
+            "status": status, "pay_mode": pay_mode,
+            "cancel_charge_fils": int(o.get("cancel_charge_fils") or 0),
+            "cancel_charge_method": str(
+                o.get("cancel_charge_method") or "")})
     # ---- expenses ----
     exp_summary = {}
     for e in expenses:
@@ -23675,8 +23839,9 @@ def pos43_day_report(conn, bid, day=None, printed_by=""):
                   if m.get("kind") == "in")
     cash_out = sum(int(m["amount_fils"] or 0) for m in moves
                    if m.get("kind") == "out")
-    expected = (opening + cash_sales + cash_in + due_received_cash
-                + wallet_credited_cash - cash_out - cash_expenses)
+    expected = (opening + cash_sales + cancel_charge_cash + cash_in
+                + due_received_cash + wallet_credited_cash
+                - cash_out - cash_expenses)
     counted = day.get("counted_cash_fils")
     counted = int(counted) if counted is not None else None
     revenue_id = day.get("revenue_id") or hashlib.sha256(
@@ -23709,6 +23874,8 @@ def pos43_day_report(conn, bid, day=None, printed_by=""):
             "tips_fils": tips, "discount_fils": discount,
             "charges_fils": charges, "tax_on_charges_fils": tax_on_charges,
             "cancelled_charges_fils": s(cancelled, "cancel_charge_fils"),
+            "cancelled_charges_collected_fils": cancel_charge_collected,
+            "cancel_charge_summary": cancel_charge_summary,
             "complimentary_fils": comp_amount,
             "complimentary_count": len(comp),
             "pending_fils": s(pending, "total_fils"),
@@ -23737,6 +23904,7 @@ def pos43_day_report(conn, bid, day=None, printed_by=""):
         },
         "cash_audit": {
             "opening_cash_fils": opening, "cash_sales_fils": cash_sales,
+            "cancel_charges_cash_fils": cancel_charge_cash,
             "cash_in_fils": cash_in,
             "due_settlements_fils": due_received_cash,
             "wallet_credits_fils": wallet_credited_cash,
@@ -23763,6 +23931,7 @@ def pos43_day_report(conn, bid, day=None, printed_by=""):
             "more than one method. Sold Items/Category/Kitchen amounts "
             "are gross line totals before discount."),
     }
+    report["cancel_charge_summary"] = cancel_charge_summary
     report["sold_total"] = {
         "qty": sum(x["qty"] for x in report["sold_items"]),
         "amount_fils": sum(x["amount_fils"] for x in report["sold_items"])}
@@ -23822,6 +23991,8 @@ def pos43_report_html(conn, bid, report, duplicate=False):
     html += _p43_kv([
         ("Opening Cash", m(ca["opening_cash_fils"])),
         ("Cash Sales", m(ca["cash_sales_fils"])),
+        ("Cancel Charges (cash collected)",
+         "+" + m(ca.get("cancel_charges_cash_fils") or 0)),
         ("Cash In", "+" + m(ca["cash_in_fils"])),
         ("Due Bill Settlements", "+" + m(ca["due_settlements_fils"])),
         ("POS Wallet Credits", "+" + m(ca["wallet_credits_fils"])),
@@ -23843,6 +24014,20 @@ def pos43_report_html(conn, bid, report, duplicate=False):
          for r in report["payment_summary"]]
         + [["Total", report["payment_total"]["count"],
             m(report["payment_total"]["amount_fils"])]])
+    html += _p43_section("Cancellation Charges Summary")
+    html += _p43_table(
+        ["Collected Via", "Bills", "Charge", "Collected"],
+        [[r["label"], r["count"], m(r["amount_fils"]),
+          m(r["collected_fils"])]
+         for r in report.get("cancel_charge_summary") or []]
+        or [["-", 0, "0.00", "0.00"]])
+    html += _p43_kv([
+        ("Total Cancelled Order Charges",
+         m(sm["cancelled_charges_fils"])),
+        ("Collected", m(sm.get("cancelled_charges_collected_fils") or 0)),
+        ("Not Collected",
+         m(sm["cancelled_charges_fils"]
+           - (sm.get("cancelled_charges_collected_fils") or 0)))])
     html += _p43_section("Expense Summary")
     html += _p43_table(
         ["Category", "Sub-category", "Amount", "Pay Mode"],
@@ -23957,6 +24142,8 @@ def pos43_report_text(report):
           "", "*Cash Audit Summary*",
           f"Opening Cash: {m(ca['opening_cash_fils'])}",
           f"Cash Sales: {m(ca['cash_sales_fils'])}",
+          "Cancel Charges (cash collected): +"
+          + m(ca.get('cancel_charges_cash_fils') or 0),
           f"Cash In: +{m(ca['cash_in_fils'])}",
           f"Due Bill Settlements: +{m(ca['due_settlements_fils'])}",
           f"POS Wallet Credits: +{m(ca['wallet_credits_fils'])}",
@@ -23974,6 +24161,13 @@ def pos43_report_text(report):
         L.append(f"{r['label']} | {r['count']} | {m(r['amount_fils'])}")
     L.append(f"Total | {report['payment_total']['count']} | "
              f"{m(report['payment_total']['amount_fils'])}")
+    L += ["", "*Cancellation Charges Summary*",
+          "Collected Via | Bills | Charge | Collected"]
+    for r in report.get("cancel_charge_summary") or []:
+        L.append(f"{r['label']} | {r['count']} | {m(r['amount_fils'])} | "
+                 f"{m(r['collected_fils'])}")
+    if not report.get("cancel_charge_summary"):
+        L.append("- | 0 | AED 0.00 | AED 0.00")
     L += ["", "*Expense Summary*", "Category | Sub-category | Amount | Pay Mode"]
     for r in report["expense_summary"]:
         L.append(f"{r['category']} | {r['subcategory']} | "
@@ -24794,11 +24988,21 @@ def _pos44_dispatch(bid, actor, data):
                         obj["order"] = pos_order_view(conn, row)
             # ---- cancel: stamp + slip for auto-print ----
             if action == "order_cancel" and oid:
-                conn.execute(
-                    "UPDATE pos_orders SET cancelled_by=?,cancelled_at=?,"
-                    "cancel_charge_fils=? WHERE id=?",
-                    (actor_name, now_iso(),
-                     _pos_money(data.get("cancel_charge")), oid))
+                _cc43 = (_pos_money(data.get("cancel_charge"))
+                         if data.get("cancel_charge") is not None else None)
+                _ccm43 = str(data.get("cancel_charge_method")
+                             or "").strip().lower()
+                if _cc43 is not None:
+                    conn.execute(
+                        "UPDATE pos_orders SET cancelled_by=?,cancelled_at=?,"
+                        "cancel_charge_fils=?,cancel_charge_method="
+                        "CASE WHEN ?<>'' THEN ? ELSE cancel_charge_method END "
+                        "WHERE id=?",
+                        (actor_name, now_iso(), _cc43, _ccm43, _ccm43, oid))
+                else:
+                    conn.execute(
+                        "UPDATE pos_orders SET cancelled_by=?,cancelled_at=? "
+                        "WHERE id=?", (actor_name, now_iso(), oid))
                 conn.commit()
                 slip = pos43_cancel_slip(conn, bid, oid, duplicate=False,
                                          mark_print=False)
@@ -25570,7 +25774,8 @@ window.fetch=function(input,opts){
         }
         if(data.action==='day_open')data.start_comment=val('sw43StartComment')||data.notes||'';
         if(data.action==='day_close')data.close_comment=val('sw43CloseComment')||data.notes||'';
-        if(data.action==='order_cancel')data.cancel_charge=num('cbCharge');
+        if(data.action==='order_cancel'){data.cancel_charge=num('cbCharge');
+          data.cancel_charge_method=data.cancel_charge>0?val('cbChargeMethod'):'';}
         opts=Object.assign({},opts,{body:JSON.stringify(data)});
       }catch(e){console.error('[ServeWisely v43 augment]',e);}
     }
@@ -26759,7 +26964,7 @@ def _v49_cash_expected(conn, bid, data):
             return None
         cash_sales = conn.execute(
             "SELECT COALESCE(SUM(amount_fils),0) s FROM pos_payments WHERE "
-            "business_id=? AND kind='payment' AND method='cash' AND "
+            "business_id=? AND kind IN ('payment','cancel_charge') AND method='cash' AND "
             "created_by=? AND created_at>=?",
             (bid, shift["cashier"], shift["opened_at"])).fetchone()["s"]
         cash_refunds = conn.execute(
@@ -35079,6 +35284,17 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
                   if x.get("kind") == "refund"]:
             esc.pair("Refunded " + str(p.get("method") or "").title(),
                      _v72_money(p.get("amount_fils"), cur))
+        if int(o.get("cancel_charge_fils") or 0) > 0:
+            esc.pair("Cancel charge",
+                     _v72_money(o["cancel_charge_fils"], cur), bold=True)
+            esc.pair("Charge collected via",
+                     str(o.get("cancel_charge_method_label")
+                         or "Method not recorded"))
+            esc.pair("Net refund",
+                     _v72_money(o.get("net_refund_fils")
+                                if o.get("net_refund_fils") is not None
+                                else o.get("refunded_total_fils"), cur),
+                     bold=True)
         if o.get("refund_pending_fils"):
             esc.pair("Refund pending",
                      _v72_money(o["refund_pending_fils"], cur), bold=True)
@@ -35326,6 +35542,18 @@ def _v72_bill_pdf(conn, bid, order_row, duplicate=False):
     for p in [x for x in o.get("payments") or [] if x.get("kind") == "refund"]:
         lines.append((f"{'Refunded ' + str(p.get('method') or '').title():<52} "
                       f"{_v72_money(p.get('amount_fils'), cur):>16}", 10, False, "l"))
+    if int(o.get("cancel_charge_fils") or 0) > 0:
+        lines.append((f"{'Cancel charge':<52} "
+                      f"{_v72_money(o['cancel_charge_fils'], cur):>16}",
+                      11, True, "l"))
+        lines.append(("Charge collected via: "
+                      + str(o.get("cancel_charge_method_label")
+                            or "Method not recorded"), 10, False, "l"))
+        _net123 = (o.get('net_refund_fils')
+                   if o.get('net_refund_fils') is not None
+                   else o.get('refunded_total_fils'))
+        lines.append((f"{'Net refund':<52} "
+                      f"{_v72_money(_net123, cur):>16}", 11, True, "l"))
     if o.get("refund_pending_fils"):
         lines.append((f"{'Refund pending':<52} "
                       f"{_v72_money(o['refund_pending_fils'], cur):>16}", 11, True, "l"))
@@ -38822,6 +39050,10 @@ def _v88_cash(conn, bid, day):
     cash_tip = q("SELECT COALESCE(SUM(amount_fils),0) s FROM pos_payments "
                  "WHERE business_id=? AND day_id=? AND kind='tip' "
                  "AND method='cash'")
+    cash_cancel_charge = q(
+        "SELECT COALESCE(SUM(amount_fils),0) s FROM pos_payments "
+        "WHERE business_id=? AND day_id=? AND kind='cancel_charge' "
+        "AND method='cash'")
     cash_in = q("SELECT COALESCE(SUM(amount_fils),0) s FROM "
                 "pos_cash_movements WHERE business_id=? AND day_id=? "
                 "AND kind='in'")
@@ -38840,9 +39072,10 @@ def _v88_cash(conn, bid, day):
                  "COALESCE(NULLIF(pay_mode,''),method,'cash')='cash'")
     opening = int(day["opening_float_fils"] or 0)
     cash_sales = cash_pay - cash_ref + cash_tip
-    expected = (opening + cash_sales + cash_in + due_cash + wallet_cash
-                - cash_out - cash_exp)
+    expected = (opening + cash_sales + cash_cancel_charge + cash_in
+                + due_cash + wallet_cash - cash_out - cash_exp)
     return {"opening_float_fils": opening, "cash_sales_fils": cash_sales,
+            "cancel_charges_cash_fils": cash_cancel_charge,
             "cash_payments_fils": cash_pay, "cash_refunds_fils": cash_ref,
             "cash_tips_fils": cash_tip, "cash_in_fils": cash_in,
             "cash_out_fils": cash_out, "due_received_cash_fils": due_cash,
@@ -50518,9 +50751,49 @@ def pos_state(bid, actor):
             settings.pop(k, None)
     return base
 
-APP_VERSION = "122.0"
+
+# ------------------------------------------------------------ v123 cancel charges
+# Cancel dialog asks charge amount + collection method (Cash / Card /
+# Online / Deducted from refund / Not collected). Server stores amount +
+# method, refunds net of a deducted charge, records separate collection
+# as a cancel_charge payment row, and history / receipt / cancel slip /
+# PDF / ESC-POS / Z report all show amount + method. Expected cash adds
+# separately-collected cash charges once; deducted charges are already
+# retained through the reduced refund, so they are never double-counted.
+V123_OVERLAY = r"""<style>
+.sw123-cancel-charge{color:#fbbf24}
+</style>
+<script>
+/* ===== ServeWisely v123: cancellation charges with collection method ===== */
+(function(){
+"use strict";
+function ensure(){
+  var cb=document.getElementById('cbCharge');
+  if(cb&&!document.getElementById('cbChargeMethod')){
+    var wrap=document.createElement('div');
+    wrap.innerHTML='<label>Cancel charge collected via</label>'+
+      '<select id="cbChargeMethod">'+
+      '<option value="deducted_from_refund">Deducted from refund</option>'+
+      '<option value="cash">Cash</option>'+
+      '<option value="card">Card</option>'+
+      '<option value="online">Online</option>'+
+      '<option value="not_collected">Not collected</option></select>';
+    cb.parentNode.insertBefore(wrap,cb.nextSibling);
+  }
+}
+try{new MutationObserver(ensure).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+ensure();
+window.__sw123={version:'123.0',
+  methods:['cash','card','online','deducted_from_refund','not_collected']};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V123_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V123_OVERLAY + "</body>"
+APP_VERSION = "123.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Brand Repeated Attempts) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Cancellation Charges) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
