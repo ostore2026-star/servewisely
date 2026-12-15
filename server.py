@@ -18803,6 +18803,7 @@ async function load(force){
     else{var st=await api('/portal/api/pos/state');
       if(seq!==LOAD_SEQ)return;S=st;LOAD_AT=Date.now();STATE_VER++;BODY_CACHE={};
       if(window.__sw44)__sw44.onState(S);
+      if(window.__sw45&&__sw45.note)__sw45.note(S);
       render();
       /* v76: reload while an occupied order was explicitly open ->
          restore that exact order into the cart (authoritative detail).
@@ -18823,7 +18824,7 @@ async function load(force){
       ' <button class="btn sm" onclick="__swPos.load(true)">Retry</button></div>';
   }
 }
-async function act(data,keepCart){
+async function act(data,keepCart,opts115){
   var key=JSON.stringify(data);
   if(ACT_INFLIGHT[key])return ACT_INFLIGHT[key]; /* one click = one action */
   var payload=Object.assign({},data);
@@ -18835,8 +18836,14 @@ async function act(data,keepCart){
     try{
       var r=await post('/portal/api/pos/action',payload);
       if(r.state){S=r.state;LOAD_AT=Date.now();STATE_VER++;BODY_CACHE={};
-        if(window.__sw44)__sw44.onState(S);}
-      if(r.order&&r.order.id&&!keepCart&&TAB==='orders'&&
+        if(window.__sw44)__sw44.onState(S);
+        /* v115: record our own action state so the SSE echo sync
+           recognises it as unchanged and paints nothing */
+        if(window.__sw45&&__sw45.note)__sw45.note(S);}
+      if(opts115&&opts115.deferRender){
+        /* v115: caller patches once with final cart truth — no
+           intermediate paint with stale cart/buttons */
+      }else if(r.order&&r.order.id&&!keepCart&&TAB==='orders'&&
          r.order.status!=='completed'&&r.order.status!=='cancelled'&&
          r.order.status!=='void')openOrder(r.order);
       else render(); /* v45: actions never jump tabs; v73: settled never reopens */
@@ -18857,6 +18864,154 @@ function tabsHtml(){
     return '<button type="button" role="tab" data-pos-tab="'+t[0]+'" class="'+
       (TAB===t[0]?'active':'')+'" onclick="__sw44.tab(\''+t[0]+'\',event)">'+t[1]+'</button>';
   }).join('')+'</div>';
+}
+
+/* ===== v115 no-blink morph patch =====
+   Repeat defect: Save/Settle/status repainted the WHOLE Orders pane
+   (node.innerHTML=body) — menu images, cart, open strip and history
+   were destroyed and recreated, then ~60 enhancers re-injected their
+   bits staggered over the next second: the mini-second blink/refresh
+   Usama kept seeing, plus scroll shift after settle. Fix at source:
+   render() now morphs the existing pane against the new body string —
+   keyed nodes (open-order cards, bill rows, cart lines, menu items,
+   tables, KPIs) are reused, only changed text/attrs/sections mutate,
+   unchanged sections (menu grid incl. images) get ZERO mutations.
+   Enhancer-owned nodes/attrs/classes are preserved so injectors find
+   their work already present and stay quiet. Full innerHTML only on
+   tab change (intentional navigation paint, once). */
+var MORPH115={renders:0,full:0,mutations:0,zero:0,kept:0,last:0};
+var MORPH_KEEP_CLS=/^sw(49|51|60|66|74|89|92|94|96|98|100|101|102|103|105|107|108|109|110|111|113|114|115)-/;
+var MORPH_CORE_ID={swPosCart:1,swCartLines:1,swCartTotals:1,sw45Chips:1,
+  posGuest:1,posPhone:1,posType:1,posTable:1,sw45CustSlot:1};
+function morphKey115(el,textIdx){
+  if(el.nodeType===3)return '#text'+textIdx;
+  if(el.nodeType!==1)return '#node'+textIdx;
+  if(el.id)return 'id:'+el.id;
+  var d=el.dataset||{};
+  if(d.openOrder)return 'open:'+d.openOrder;
+  if(d.billNo)return 'bill:'+d.billNo;
+  if(d.cartLine!=null)return 'line:'+d.cartLine;
+  if(d.tableCard)return 'table:'+d.tableCard;
+  if(d.kitchenBtn)return 'kbtn:'+d.kitchenBtn;
+  if(d.kitchenPill)return 'kpill:'+d.kitchenPill;
+  if(d.sw45Panel)return 'panel:'+d.sw45Panel;
+  if(d.sw45Icon)return 'icon:'+d.sw45Icon;
+  var oc=el.getAttribute&&el.getAttribute('onclick');
+  if(oc)return el.tagName+':'+oc;
+  return el.tagName+':'+(typeof el.className==='string'?el.className:'');
+}
+function morphKeep115(el){
+  if(el.nodeType!==1)return false;
+  if(el.classList&&el.classList.contains('sw66-skel-bars'))return false;
+  if(el.id&&!MORPH_CORE_ID[el.id])return true; /* enhancer banner/widget */
+  var cls=typeof el.className==='string'?el.className:'';
+  return cls.split(/\s+/).some(function(c){return MORPH_KEEP_CLS.test(c);});
+}
+function morphAttrs115(o,n){
+  var i,a,name,val;
+  var panelOpen=o.dataset&&o.dataset.sw45Panel&&o.style&&
+    o.style.display==='block';
+  var detailsOpen=o.tagName==='DETAILS'&&o.hasAttribute('open');
+  for(i=0;i<n.attributes.length;i++){
+    a=n.attributes[i];name=a.name;val=a.value;
+    if(name==='value'&&(o.tagName==='INPUT'||o.tagName==='TEXTAREA'))continue;
+    if(name==='style'&&panelOpen)continue;
+    if(name==='open'&&detailsOpen)continue;
+    if(name==='class'){
+      var extra=(o.className||'').split(/\s+/).filter(function(c){
+        return c&&MORPH_KEEP_CLS.test(c)&&
+          (' '+val+' ').indexOf(' '+c+' ')<0;});
+      if(extra.length)val=val+' '+extra.join(' ');
+    }
+    if(o.getAttribute(name)!==val){o.setAttribute(name,val);
+      MORPH115.mutations++;}
+  }
+  for(i=o.attributes.length-1;i>=0;i--){
+    name=o.attributes[i].name;
+    if(n.hasAttribute(name))continue;
+    if(name.indexOf('data-sw')===0)continue; /* enhancer markers stay */
+    if(name==='style'&&panelOpen)continue;
+    if(name==='open'&&detailsOpen)continue;
+    o.removeAttribute(name);MORPH115.mutations++;
+  }
+  /* form state: never clobber typed/focused values */
+  if(o.tagName==='INPUT'||o.tagName==='TEXTAREA'||o.tagName==='SELECT'){
+    var nv=n.getAttribute('value');
+    if(o.type==='checkbox'||o.type==='radio'){
+      var nc=n.hasAttribute('checked');
+      if(o.checked!==nc){o.checked=nc;MORPH115.mutations++;}
+    }else if(document.activeElement!==o&&nv!=null){
+      var typed=o.value!==(o.getAttribute('value')||'');
+      if(!typed&&o.value!==nv){o.value=nv;MORPH115.mutations++;}
+    }
+  }
+  if(o.tagName==='OPTION'){
+    var ns=n.hasAttribute('selected');
+    if(o.selected!==ns){o.selected=ns;MORPH115.mutations++;}
+  }
+}
+function morphNode115(o,n){
+  if(o.nodeType===3&&n.nodeType===3){
+    if(o.nodeValue!==n.nodeValue){o.nodeValue=n.nodeValue;
+      MORPH115.mutations++;}
+    return o;
+  }
+  if(o.nodeType!==1||n.nodeType!==1||o.tagName!==n.tagName){
+    var rep=n.cloneNode(true);
+    if(o.parentNode)o.parentNode.replaceChild(rep,o);
+    MORPH115.mutations++;return rep;
+  }
+  if(o.outerHTML===n.outerHTML)return o; /* identical: zero mutation */
+  morphAttrs115(o,n);
+  if(o.tagName!=='TEXTAREA')morphKids115(o,n);
+  return o;
+}
+function morphKids115(o,n){
+  var oldKids=Array.prototype.slice.call(o.childNodes);
+  var newKids=Array.prototype.slice.call(n.childNodes);
+  var pool={},ti=0;
+  oldKids.forEach(function(k){
+    var key=morphKey115(k,k.nodeType===3?ti++:0);
+    (pool[key]=pool[key]||[]).push(k);
+  });
+  ti=0;var placed=[],used=[];
+  newKids.forEach(function(nk){
+    var key=morphKey115(nk,nk.nodeType===3?ti++:0);
+    var cand=(pool[key]||[]).shift();
+    if(cand){used.push(cand);placed.push(morphNode115(cand,nk));}
+    else{var clone=nk.cloneNode(true);placed.push(clone);
+      MORPH115.mutations++;}
+  });
+  /* unmatched old: enhancer nodes stay (injectors then no-op),
+     everything else is genuinely gone from the new body */
+  oldKids.forEach(function(k){
+    if(used.indexOf(k)>=0)return;
+    if(morphKeep115(k)){MORPH115.kept++;return;}
+    if(k.parentNode===o){o.removeChild(k);MORPH115.mutations++;}
+  });
+  /* order: insert/move only when relative order is actually wrong;
+     kept enhancer nodes may sit between placed nodes untouched */
+  var prev=null;
+  placed.forEach(function(node){
+    var ok=node.parentNode===o&&(!prev||
+      (prev.compareDocumentPosition(node)&
+        Node.DOCUMENT_POSITION_FOLLOWING));
+    if(!ok){
+      if(prev&&prev.nextSibling)o.insertBefore(node,prev.nextSibling);
+      else if(prev)o.appendChild(node);
+      else o.insertBefore(node,o.firstChild);
+      MORPH115.mutations++;
+    }
+    prev=node;
+  });
+}
+function morphBody115(node,body){
+  var tmp=document.createElement('div');tmp.innerHTML=body;
+  var before=MORPH115.mutations;
+  morphKids115(node,tmp);
+  MORPH115.last=MORPH115.mutations-before;
+  if(!MORPH115.last)MORPH115.zero++;
+  return MORPH115.last;
 }
 function render(){
   /* v59 single render owner: Reception never paints over another page.
@@ -18940,7 +19095,15 @@ function render(){
   bodyEl.querySelectorAll('.sw47-menu,.sw47-cart,.sw47-open-row').forEach(
     function(el){if(el.scrollTop||el.scrollLeft)
       scrollers.push([el.className,el.scrollTop,el.scrollLeft]);});
-  node.innerHTML=body;
+  /* v115: targeted morph patch — full wipe only on tab change */
+  MORPH115.renders++;
+  if(node.dataset.sw115Tab!==TAB||!node.firstChild){
+    node.innerHTML=body;node.dataset.sw115Tab=TAB;MORPH115.full++;
+  }else{
+    try{morphBody115(node,body);}
+    catch(e){console.warn('[ServeWisely v115] morph fallback',e);
+      node.innerHTML=body;MORPH115.full++;}
+  }
   scrollers.forEach(function(sc){
     var el=bodyEl.querySelector('.'+sc[0].split(' ').join('.'));
     if(el){el.scrollTop=sc[1];el.scrollLeft=sc[2];}});
@@ -19470,12 +19633,18 @@ function patchCartOnly(){
   var nl=tmp.querySelector('#swCartLines'),nt=tmp.querySelector('#swCartTotals');
   if(!nl||!nt)return false;
   try{
-    if(linesEl.innerHTML!==nl.innerHTML)linesEl.innerHTML=nl.innerHTML;
-    if(totalsEl.innerHTML!==nt.innerHTML)totalsEl.innerHTML=nt.innerHTML;
+    /* v115: morph lines/totals/head — unchanged rows keep their nodes;
+       head patch carries Bill no/title/kitchen tag after Save */
+    morphKids115(linesEl,nl);
+    morphKids115(totalsEl,nt);
+    var headEl=cart.querySelector('.sw50-cart-head');
+    var nh=tmp.querySelector('.sw50-cart-head');
+    if(headEl&&nh)morphKids115(headEl,nh);
   }catch(e){console.warn('[ServeWisely v69] cart patch recovered',e);
     try{linesEl.innerHTML=nl.innerHTML;totalsEl.innerHTML=nt.innerHTML;}
     catch(_){return false;}}
-  BODY_SIG='';BODY_CACHE={};BODY_NODES={};
+  /* v115: do NOT clear BODY_SIG — clearing forced the next sync to
+     regenerate + repaint the pane even when nothing else changed */
   if(bodyEl&&scroll)bodyEl.scrollTop=scroll;
   if(window.__sw66&&__sw66.restructureCartNow)__sw66.restructureCartNow();
   if(window.__sw66&&__sw66.animateCart)__sw66.animateCart();
@@ -19914,7 +20083,7 @@ window.__swPos={
       REP={from:d,to:d,totals:{}};loadReports(d,d);}render();},
   _getTab:function(){return TAB;},
   _setTab:function(t){TAB=t;},
-  _render:render,_patchCart:patchCartOnly,_state:function(){return S;},_cart:function(){return CART;},_setCart:function(c){CART=c;},
+  _render:render,_patchCart:patchCartOnly,_morph115:MORPH115,_state:function(){return S;},_cart:function(){return CART;},_setCart:function(c){CART=c;},
   _openOrder:openOrder,_intent:function(){return OPEN_INTENT;},
   _dirty82:cartDirty82,_markSaved82:markSaved82,_sig82:cartSig82,
   _blockEmpty84:blockEmpty84,_savedCart84:savedCart84,
@@ -19928,7 +20097,8 @@ window.__swPos={
     SEARCH_TIMER=setTimeout(function(){
       var menu=document.querySelector('.sw-pos-menu');
       if(menu){var tmp=document.createElement('div');tmp.innerHTML=viewOrders();
-        var nm=tmp.querySelector('.sw-pos-menu');if(nm)menu.innerHTML=nm.innerHTML;}
+        var nm=tmp.querySelector('.sw-pos-menu');
+        if(nm)morphKids115(menu,nm);}
       else render();},120);},
   newOrder:function(type){setOpenIntent(null);CART={order_type:type||'dine_in',items:[],guest_count:0,
       delivery_fee:(type==='delivery'?(S.settings.delivery_fee||0):0)};TAB='orders';render();},
@@ -19968,7 +20138,7 @@ window.__swPos={
       if(window.__sw47)__sw47.set(id,prevK);
       document.querySelectorAll('[data-kitchen-pill="'+id+'"]').forEach(function(el){
         if(prev!==null)el.textContent=prev;});
-      BODY_SIG='';BODY_CACHE={};render();
+      render(); /* v115 morph rollback paint */
     }finally{
       document.querySelectorAll('[data-kitchen-btn^="'+id+':"]').forEach(function(b){
         b.disabled=false;});
@@ -20040,10 +20210,11 @@ window.__swPos={
     if(btn){if(btn.disabled)return;btn.disabled=true;
       btn.textContent='Cancelling\u2026';}
     try{
-      await act({action:'order_cancel',order_id:id,reason:reason},true);
+      await act({action:'order_cancel',order_id:id,reason:reason},true,
+        {deferRender:true});
       if(CART&&CART.id===id){if(window.__sw73)__sw73.settled(id);
         CART=freshCart76();}
-      closeModal();BODY_SIG='';BODY_CACHE={};BODY_NODES={};render();
+      closeModal();render(); /* v115 single morph patch */
       toast('\u2715 Order cancelled \u00b7 table freed \u00b7 cancel slip printing');
     }catch(e){
       if(btn){btn.disabled=false;
@@ -20310,9 +20481,10 @@ window.__swPos={
       window.__sw74SuppressAutoKot=Date.now()+15000;
       if(existingId){
         r=await act(Object.assign({action:'order_update',
-          order_id:existingId},payload),true);
+          order_id:existingId},payload),true,{deferRender:true});
       }else{
-        r=await act(Object.assign({action:'order_create'},payload),true);
+        r=await act(Object.assign({action:'order_create'},payload),true,
+          {deferRender:true});
       }
       var o=r.order||{};
       var oid=o.id||existingId;
@@ -20332,14 +20504,16 @@ window.__swPos={
       CART.guest_name=payload.guest_name;CART.guest_phone=payload.guest_phone;
       markSaved82(); /* saved baseline advances (Save only too) */
       setOpenIntent(oid);
-      TAB='orders';BODY_SIG='';BODY_CACHE={};BODY_NODES={};
+      TAB='orders';
       if(opts.stay){
+        /* v115: one targeted patch with final truth (open strip +
+           history morph, cart buttons clean) — no double paint */
         render();
         toast('✅ Order saved · '+(o.bill_no?'Bill '+o.bill_no+' · ':'')+(o.token_code||'')+
           ' · '+(o.total_fmt||money(cartTotals().total))+' due');
         return r;
       }
-      render(); /* clean state paints: both save buttons disabled */
+      render(); /* v115: single morph patch: buttons disabled clean */
       if(opts.printKot&&oid){
         try{
           if(!window.__sw72||!__sw72.directPrint)
@@ -20356,7 +20530,7 @@ window.__swPos={
             :(printRes&&printRes.kot_title&&
               printRes.kot_title.indexOf('Correction')>=0)
             ?'NEW KOT printed (removed items strikethrough)':'KOT printed';
-          BODY_SIG='';render();
+          if(!patchCartOnly())render();
           toast('✅ Order saved · '+kotLbl+' · '+
             (o.bill_no?'Bill '+o.bill_no+' · ':'')+(o.token_code||''));
         }catch(printErr){
@@ -20367,7 +20541,7 @@ window.__swPos={
             {id:oid,token:o.token_code||('#'+(o.order_no||'')),
              board:board}));}catch(_){}
           if(window.__sw74)__sw74.banner();
-          BODY_SIG='';render();
+          if(!patchCartOnly())render();
           toast('Order saved, but KOT print failed: '+
             ((printErr&&printErr.message)||'printer error')+
             ' — tap Save & Print New KOT to retry',true);
@@ -20378,7 +20552,8 @@ window.__swPos={
         if(S.settings.print_on_save&&oid)this.receipt(oid);
       }
       return r;
-    }catch(e){render();} /* act() already toasted the error */
+    }catch(e){if(!patchCartOnly())render();}
+    /* act() already toasted; patch re-enables save buttons */
   },
   status:async function(s){
     if(!CART||!CART.id){await this.saveOrder({stay:true});if(!CART||!CART.id)return;}
@@ -20430,7 +20605,8 @@ window.__swPos={
     if(num('payCard')>0)pays.push({method:'card',amount:num('payCard'),reference:val('payRef')});
     if(num('payOnline')>0)pays.push({method:'online',amount:num('payOnline'),reference:val('payRef')});
     if(!pays.length){toast('Enter a payment amount',true);return;}
-    try{var r=await act({action:'order_settle',order_id:CART.id,payments:pays});
+    try{var r=await act({action:'order_settle',order_id:CART.id,payments:pays},
+        true,{deferRender:true});
       closeModal();
       var o=r.order;
       var change=(o.payments||[]).reduce(function(a,p){return a+(p.change_fils||0);},0);
@@ -20444,14 +20620,14 @@ window.__swPos={
         CART=freshCart76();
         /* v78: normal POS — stay on Orders/Billing with a fresh empty
            cart; bill preview opens on top, closing it leaves fresh. */
-        BOARD=o.board||BOARD;TAB='orders';BODY_SIG='';BODY_CACHE={};
-        BODY_NODES={};render();
+        BOARD=o.board||BOARD;TAB='orders';
+        render(); /* v115: one morph patch, scroll held by v114 */
         this.receipt(o.id);
       }else{
         /* partial: keep the open cart, refresh paid/balance truth */
         CART.paid_fils=o.paid_fils||CART.paid_fils||0;
         CART.status=o.status;CART.token_code=o.token_code||CART.token_code;
-        render();
+        if(!patchCartOnly())render();
       }
     }catch(e){}
   },
@@ -25895,6 +26071,7 @@ function syncSoon(ms){
 window.__sw45PosEvent=function(){syncSoon(120);}; /* SSE pos_updated */
 window.__sw45={
   sync:sync,syncSoon:syncSoon,
+  note:function(st){sig=sigOf(st);}, /* v115 own-action echo guard */
   lastSync:function(){return lastSync;},
   panel:function(name){
     var open=null;
@@ -25909,11 +26086,13 @@ window.__sw45={
       if(inp&&inp.type!=='hidden')setTimeout(function(){inp.focus();},30);}
   },
   chips:function(){
-    /* light chip refresh without rerendering the cart */
-    if(window.__swPos&&__swPos._render&&!document.querySelector('.sw-pos-modal')){
+    /* v115: patch cart only — chips live in the cart head; a full
+       render here blinked the pane on every customer-field change */
+    if(window.__swPos&&!document.querySelector('.sw-pos-modal')){
       var ae=document.activeElement;
-      __swPos._render();
-      if(ae&&ae.id&&$(ae.id))$(ae.id).focus();
+      if(!__swPos._patchCart||!__swPos._patchCart())__swPos._render();
+      if(ae&&ae.id&&$(ae.id)&&document.activeElement!==ae)
+        $(ae.id).focus({preventScroll:true});
     }
   },
   splitPay:function(){
@@ -33193,7 +33372,8 @@ function animateCart(){
     }
   });
   var grand=cart.querySelector('.sw47-grand span:last-child');
-  if(grand){
+  if(false&&grand){ /* v115: total count-up/pulse read as flashing;
+    total now updates instantly in the morph patch */
     var val=parseFloat((grand.textContent||'').replace(/[^0-9.]/g,''))||0;
     if(!reduced&&prevTotal!==null&&val!==prevTotal){
       var from=prevTotal,t0=performance.now();
@@ -46918,6 +47098,44 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V114_OVERLAY + "</body>"
 APP_VERSION = "114.0"
 
 
+# ------------------------------------------------- v115 no-blink POS actions
+# Repeat defect (v80/v94/v103/v114 all bounded it, none removed it):
+# Save only / Save & Print KOT / Settle blinked the whole screen for a
+# mini-second and settle shifted scroll. Root cause was in the core
+# render path, not the guards: every action replaced the entire Orders
+# pane via node.innerHTML=body (menu images + cart + open strip +
+# history destroyed/recreated), Save/Settle painted 2-3 times (act()
+# render + caller render + print render, BODY_SIG force-cleared), the
+# SSE echo of our own action repainted again, and enhancers then
+# re-injected staggered. v115 fixes at source (see morph115 in core):
+# keyed morph patch reuses nodes, unchanged sections mutate zero,
+# act() defers so Save/Settle/Cancel paint exactly once with final
+# cart truth, own-action SSE echo is recognised unchanged, cart patch
+# no longer clears BODY_SIG, total count-up animation removed. This
+# overlay only removes remaining POS/toast motion and exposes stats.
+V115_OVERLAY = r"""
+<style>
+/* v115: no flashing motion inside POS actions */
+#sw44Body *,#sw44Body *::before,#sw44Body *::after,
+.sw-pos-modal *,#toasts .toast,.toast{
+  animation:none!important;transition:none!important}
+#sw44Body img{content-visibility:auto}
+</style>
+<script>
+/* ===== ServeWisely v115: no-blink POS actions (stats) ===== */
+(function(){
+"use strict";
+window.__sw115={version:'115.0',
+  stats:function(){
+    return (window.__swPos&&__swPos._morph115)||null;}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V115_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V115_OVERLAY + "</body>"
+APP_VERSION = "115.0"
+
+
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
    Root causes of Page Unresponsive: ~60 setInterval injectors (several
@@ -47820,7 +48038,7 @@ def _v112_wrap_handler(name):
     setattr(Handler, name, wrapped)
 _v112_wrap_handler("do_POST")
 _v112_wrap_handler("do_GET")
-APP_VERSION = "114.0"
+APP_VERSION = "115.0"
 
 
 # v48: fast health endpoint (no DB, no auth) + startup self-check.
