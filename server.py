@@ -11512,7 +11512,7 @@ function decorateCustomerForm(){
 /* ---- My Profile card (portal password/profile pages) ---- */
 function decorateMyProfile(){
   if(IS_ADMIN||$('swMyProfile'))return;
-  if(!$('cp_cur')&&!$('p_name'))return;
+  if(!$('p_name'))return; /* v113: My Business only, not Password page */
   var page=$('page');if(!page)return;
   var actor=DIR.me&&DIR.me.actor;if(!actor){loadDir(false);return;}
   var card=document.createElement('div');card.className='card';card.id='swMyProfile';
@@ -32823,7 +32823,15 @@ function inputSig(){
   return KEYS.map(function(k){var el=$('sw63Pal_'+k);
     return el?el.value:'';}).join('|');
 }
+var _sw65SyncedEditors=(typeof WeakSet!=='undefined')?new WeakSet():null;
 function syncInputsFromCache(){
+  /* v113 root fix: sync from cache ONLY when an editor is first inserted.
+     Before, every DOM mutation re-ran this and reverted preset/picker
+     edits back to the cached palette before the user could save. */
+  var ed=$('sw60BrandEditor');
+  if(ed&&_sw65SyncedEditors){
+    if(_sw65SyncedEditors.has(ed))return false;
+    _sw65SyncedEditors.add(ed);}
   var pal=cachedPal();if(!pal)return false;
   var active=document.activeElement;
   if(active&&active.type==='color'&&active.closest&&
@@ -46387,6 +46395,529 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V111_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V111_OVERLAY + "</body>"
 APP_VERSION = "111.0"
 
+
+# ---------------------------------------------------------------------------
+# v112: Cash In/Out HTTP 502. Root cause: v104 wrapped v98_init as
+# once-per-process, but its first call ran before pos_cash_movements
+# existed, so it returned early and was marked done — method/status/
+# reason_type/audit columns were never added. With a day open,
+# cash_move_list totals then crashed on the missing columns, the
+# handler connection closed, and Render showed HTTP 502. Fix: robust
+# idempotent schema ensure on startup + every cash action (server part
+# after v104 below), JSON errors instead of dropped connections, and
+# client retry/backoff for the read-only list (Render waking up).
+V112_OVERLAY = r"""<script>
+/* ===== ServeWisely v112: Cash In/Out retry (Render wake-up) =====
+   Only read-only cash list/history requests retry — never add/edit/
+   cancel, so a retry can never duplicate an entry. */
+(function(){
+"use strict";
+if(document.querySelector('nav button[data-view]'))return; /* portal only */
+var stats={retries:0,recovered:0,plainErrors:0};
+function isCashRead(input,opts){
+  try{
+    var url=typeof input==='string'?input:(input&&input.url)||'';
+    if(url.indexOf('/portal/api/pos/action')<0)return false;
+    var body=(opts&&opts.body)||'';
+    if(typeof body!=='string')return false;
+    var d=JSON.parse(body);
+    return d.action==='cash_move_list'||d.action==='cash_move_history';
+  }catch(_){return false;}
+}
+function waking(attempt){
+  var b=document.getElementById('sw98Body');
+  if(b&&b.style.display!=='none')
+    b.innerHTML='<div class="empty">⏳ Server is waking up or busy — '+
+      'retrying automatically ('+attempt+'/3)…</div>';
+}
+function plain503(){
+  stats.plainErrors++;
+  return new Response(JSON.stringify({
+    error:'Server is waking up or busy. Wait a few seconds and tap Retry.',
+    code:'server_waking',retry:true}),
+    {status:503,headers:{'Content-Type':'application/json'}});
+}
+var origFetch=window.fetch.bind(window);
+window.fetch=async function(input,opts){
+  if(!isCashRead(input,opts))return origFetch(input,opts);
+  var delays=[1500,3000,6000],lastErr=null;
+  for(var attempt=0;attempt<=delays.length;attempt++){
+    try{
+      var res=await origFetch(input,opts);
+      if(res.status!==502&&res.status!==503&&res.status!==504)
+        return res;
+      /* our own JSON 503 already has a plain message: still retry,
+         the server may just be waking */
+      if(attempt===delays.length)return plain503();
+    }catch(e){
+      lastErr=e;
+      if(attempt===delays.length)return plain503();
+    }
+    stats.retries++;waking(attempt+1);
+    await new Promise(function(r){setTimeout(r,delays[attempt]);});
+    stats.recovered++;
+  }
+  return plain503();
+};
+window.__sw112={version:'112.0',stats:stats,cashRetry:'list-only'};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V112_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V112_OVERLAY + "</body>"
+APP_VERSION = "112.0"
+
+# ------------------------------------------------------------ v113 brand editor works
+# Video: portal My Business brand presets (Sunset Orange/Rose/Royal Purple)
+# clicked, pickers + dark/light preview never changed. Root cause: the v65
+# cache-sync ran on EVERY DOM mutation and reverted the editor inputs to
+# the cached palette immediately after a preset/picker edit (fixed at
+# source above: once per editor). Remaining reverters: v64/v67 fetch
+# layers re-apply the server palette on pos/state polls and call
+# setEditorInputs, which can overwrite unsaved edits. v113: dirty-editor
+# protection (unsaved preset/picker values are the truth until Save/Reset),
+# direct preset/picker/save/reset/auto-fix handling incl. Prices, legacy
+# single "Brand color" picker hidden (duplicate of the shared editor; the
+# hidden input stays synced for profile save), one editor only, and the
+# My Profile card removed from the Password page (it lives in My Business).
+V113_OVERLAY = r"""
+<style>
+/* v113: legacy single brand-color row hidden; shared editor is the one */
+.sw113-legacy-brand{display:none!important}
+#sw60BrandEditor .sw63-brand-grid input[type=color]{cursor:pointer}
+#sw60BrandEditor button[data-sw113-preset].sw113-on{
+  outline:2px solid var(--brand-primary,#14d3a2);outline-offset:1px;
+  font-weight:800}
+</style>
+<script>
+/* ===== ServeWisely v113: brand editor edits stick until Save ===== */
+(function(){
+"use strict";
+var IS_ADMIN=/\/admin/.test(location.pathname);
+function $(id){return document.getElementById(id);}
+var stats={presetClicks:0,pickerEdits:0,dirtyRestores:0,legacyHidden:0,
+  profileRemoved:0,saves:0,resets:0};
+window.__sw113stats=stats;
+var KEYS=['primary','accent','sidebar','background','button','text','price'];
+var PRESETS=[
+  ['ServeWisely Teal',{primary:'#14d3a2',accent:'#38bdf8',sidebar:'#0b1424',
+    background:'#0a1120',button:'#14d3a2',text:'#e8eefc',price:'#14d3a2'}],
+  ['Royal Purple',{primary:'#a78bfa',accent:'#f472b6',sidebar:'#1e1433',
+    background:'#140f24',button:'#8b5cf6',text:'#f3efff',price:'#c084fc'}],
+  ['Sunset Orange',{primary:'#fb923c',accent:'#facc15',sidebar:'#2a1608',
+    background:'#1c1007',button:'#ea580c',text:'#fff4e5',price:'#fb923c'}],
+  ['Ocean Blue',{primary:'#38bdf8',accent:'#2dd4bf',sidebar:'#082338',
+    background:'#061826',button:'#0284c7',text:'#e6f5ff',price:'#38bdf8'}],
+  ['Rose',{primary:'#fb7185',accent:'#fbbf24',sidebar:'#2b1018',
+    background:'#1d0a10',button:'#e11d48',text:'#fff0f3',price:'#fb7185'}],
+  ['Forest',{primary:'#4ade80',accent:'#a3e635',sidebar:'#0c2417',
+    background:'#081a10',button:'#16a34a',text:'#ecfdf0',price:'#4ade80'}]];
+var dirty=null; /* unsaved editor values = truth until Save/Reset */
+function editor(){return $('sw60BrandEditor');}
+function readInputs(){var pal={};KEYS.forEach(function(k){
+  var el=$('sw63Pal_'+k);if(el)pal[k]=el.value;});return pal;}
+function writeInputs(pal){KEYS.forEach(function(k){
+  var el=$('sw63Pal_'+k);
+  if(el&&pal[k]&&el.value!==pal[k])el.value=pal[k];});
+  var bc=$('f_brand_color');
+  if(bc&&pal.primary&&bc.value!==pal.primary)bc.value=pal.primary;}
+function refreshPreview(){
+  if(window.__sw63&&__sw63.preview)__sw63.preview();
+  if(window.__sw64&&__sw64.previewPrice)__sw64.previewPrice();}
+function markDirty(){
+  dirty=readInputs();
+  var ed=editor();if(ed)ed.dataset.sw113Dirty='1';}
+function clearDirty(){
+  dirty=null;
+  var ed=editor();if(ed)delete ed.dataset.sw113Dirty;
+  document.querySelectorAll('#sw60BrandEditor .sw113-on').forEach(
+    function(b){b.classList.remove('sw113-on');});}
+/* preset buttons: direct handling in capture phase so no legacy layer
+   can swallow or revert the click */
+document.addEventListener('click',function(e){
+  var ed=editor();if(!ed||!e.target.closest)return;
+  var btn=e.target.closest('#sw60BrandEditor button');
+  if(!btn||btn.disabled)return;
+  var label=(btn.textContent||'').trim();
+  for(var i=0;i<PRESETS.length;i++){
+    if(label===PRESETS[i][0]){
+      e.preventDefault();e.stopPropagation();
+      writeInputs(PRESETS[i][1]);
+      markDirty();stats.presetClicks++;
+      ed.querySelectorAll('button').forEach(function(b){
+        b.classList.toggle('sw113-on',b===btn);});
+      refreshPreview();
+      return;}}
+  if(/Auto-fix colors/.test(label)){
+    e.preventDefault();e.stopPropagation();
+    if(window.__sw63&&__sw63.autoFix)__sw63.autoFix();
+    markDirty();refreshPreview();return;}
+  if(/Save brand colors/.test(label))stats.saves++;
+  if(/Reset to ServeWisely/.test(label))stats.resets++;
+},true);
+/* picker edits: remember as dirty truth + live preview */
+document.addEventListener('input',function(e){
+  var t=e.target;
+  if(!t||!t.id||t.id.indexOf('sw63Pal_')!==0)return;
+  if(!editor()||!editor().contains(t))return;
+  markDirty();stats.pickerEdits++;
+  refreshPreview();
+},true);
+/* dirty protection: if a background layer (cache sync / state poll /
+   broadcast) rewrites inputs while unsaved edits exist, restore them */
+var queued=false;
+function tick(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{
+      hideLegacyBrandRow();
+      removeProfileFromPassword();
+      var ed=editor();
+      if(ed&&dirty){
+        var now=readInputs(),changed=false;
+        KEYS.forEach(function(k){
+          if(dirty[k]&&now[k]&&now[k]!==dirty[k])changed=true;});
+        if(changed){writeInputs(dirty);stats.dirtyRestores++;
+          refreshPreview();}}
+    }catch(_){}});}
+function hideLegacyBrandRow(){
+  var bc=$('f_brand_color');if(!bc)return;
+  var row=bc.closest('.row')||bc.parentElement;
+  if(!row||row.classList.contains('sw113-legacy-brand'))return;
+  /* only hide when the shared editor exists (portal + admin) */
+  if(!editor())return;
+  row.classList.add('sw113-legacy-brand');
+  stats.legacyHidden++;}
+function removeProfileFromPassword(){
+  if(IS_ADMIN)return;
+  /* Password page has cp_cur and no My Business p_name field */
+  if($('cp_cur')&&!$('p_name')){
+    var card=$('swMyProfile');
+    if(card){card.remove();stats.profileRemoved++;}}}
+/* Save/Reset success clears dirty so server palette becomes truth again.
+   Wrap fetch: on brand save/reset response, adopt returned palette. */
+var origFetch=window.fetch.bind(window);
+window.fetch=async function(input,opts){
+  opts=opts||{};
+  var body=null;
+  if(opts.body&&typeof opts.body==='string'){
+    try{body=JSON.parse(opts.body);}catch(_){}}
+  var res=await origFetch(input,opts);
+  try{
+    if(res.ok&&body&&(body.action==='brand_palette_save'||
+        body.action==='brand_palette_reset')){
+      res.clone().json().then(function(j){
+        var pal=(j&&j.result&&j.result.brand_palette)||
+          (j&&j.brand_palette);
+        clearDirty();
+        if(pal){writeInputs(pal);refreshPreview();}
+      }).catch(function(){});}}
+  catch(_){}
+  return res;};
+try{new MutationObserver(tick).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+tick();
+window.__sw113={version:'113.0',stats:stats,presets:PRESETS,
+  dirty:function(){return dirty;},clearDirty:clearDirty,
+  readInputs:readInputs,writeInputs:writeInputs};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V113_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V113_OVERLAY + "</body>"
+APP_VERSION = "113.0"
+
+
+
+
+# ------------------------------------------------- v114 scroll stability
+# Video: Save only / Save & Print KOT / Settle click -> background
+# scrolls a little up or down after the action. Root causes: render()
+# preserved window.scrollY only synchronously, then async enhancers /
+# open-orders strip / cart / history height changes above the viewport
+# shifted content (browser scroll anchoring compounded it), modal
+# open/close toggled body overflow + focus, and legacy focus() /
+# scrollIntoView() calls could jump the page. v114 is the outermost
+# scroll authority for POS actions: capture exact window/main scroll +
+# clicked element viewport position BEFORE the handler runs, compensate
+# any height change above it during fetch/rerender/toast/modal, block
+# POS scrollIntoView, force focus preventScroll, reserve open-strip /
+# cart heights, disable browser scroll anchoring. User wheel/touch
+# cancels the anchor immediately (never fights the cashier).
+V114_OVERLAY = r"""
+<style>
+/* v114: no browser scroll-anchoring jumps; stable gutter; reserved
+   heights so open-orders/cart changes do not shift the page */
+html{scrollbar-gutter:stable;overflow-anchor:none}
+body,main,#page,#sw44Body,.sw44-tabpane{overflow-anchor:none}
+.sw47-open-strip{min-height:124px}
+.sw47-open-row{min-height:92px}
+.sw47-open-card{min-height:88px}
+.sw78-open-empty{min-height:92px;display:flex;align-items:center}
+#swPosCart,.sw47-cart{min-height:360px}
+#swPosCart .btn{min-height:44px}
+.sw47-open-head{min-height:34px}
+@media(max-width:820px){
+  .sw47-open-strip{min-height:118px}
+  #swPosCart,.sw47-cart{min-height:0}
+}
+</style>
+<script>
+/* ===== ServeWisely v114: POS scroll stability =====
+   Capture before the click handler, hold through fetch + rerender +
+   enhancers + toast + modal open/close, restore exact position.
+   Anchor = clicked element's viewport top (compensates height
+   changes above it); fallback = exact scrollY. */
+(function(){
+"use strict";
+var stats={captures:0,restores:0,compensations:0,userCancels:0,
+  sivBlocked:0,focusGuarded:0,modalHolds:0,fetchHolds:0};
+var anchor=null,restoreQueued=false;
+var MODAL_SEL='.sw89-modal,.sw-pos-modal,.sw43-modal,.sw56-modal-back,'+
+  '.sw60-dlg-back,.sw51-modal,.sw51-cust-modal,.overlay.show,'+
+  '.modal.show,dialog[open]';
+function modalOpen(){
+  var els=document.querySelectorAll(MODAL_SEL);
+  for(var i=0;i<els.length;i++){
+    var el=els[i];
+    if(el.classList&&el.classList.contains('overlay')&&
+       !el.classList.contains('show')&&
+       getComputedStyle(el).display==='none')continue;
+    return true;
+  }
+  return false;
+}
+function scrollers(){
+  var out=[{el:null,y:window.scrollY||0,x:window.scrollX||0}];
+  ['main','#page'].forEach(function(sel){
+    var el=document.querySelector(sel);
+    if(el&&(el.scrollTop||el.scrollLeft||
+       el.scrollHeight>el.clientHeight+2))
+      out.push({el:el,y:el.scrollTop,x:el.scrollLeft});
+  });
+  return out;
+}
+function anchorKey(el){
+  if(!el||!el.getAttribute)return null;
+  return {onclick:el.getAttribute('onclick')||'',
+    id:el.id||'',
+    openOrder:el.getAttribute('data-open-order')||'',
+    kitchen:el.getAttribute('data-kitchen-btn')||'',
+    table:el.getAttribute('data-table-card')||''};
+}
+function findAnchorEl(key){
+  if(!key)return null;
+  if(key.id){var byId=document.getElementById(key.id);
+    if(byId)return byId;}
+  var sels=[];
+  if(key.openOrder)sels.push('[data-open-order="'+key.openOrder+'"]');
+  if(key.kitchen)sels.push('[data-kitchen-btn="'+key.kitchen+'"]');
+  if(key.table)sels.push('[data-table-card="'+key.table+'"]');
+  for(var i=0;i<sels.length;i++){
+    var hit=document.querySelector(sels[i]);if(hit)return hit;}
+  if(key.onclick){
+    var btns=document.querySelectorAll('#sw44Body button,'+
+      '.sw-pos-modal button,#swPosCart button');
+    for(var j=0;j<btns.length;j++)
+      if(btns[j].getAttribute('onclick')===key.onclick)
+        return btns[j];
+  }
+  return null;
+}
+function capture(el,why,holdMs){
+  var rect=null;
+  try{rect=el&&el.getBoundingClientRect?
+    el.getBoundingClientRect():null;}catch(_){}
+  anchor={why:why||'pos',at:Date.now(),
+    until:Date.now()+(holdMs||2600),
+    scroll:scrollers(),
+    key:anchorKey(el),
+    top:rect?rect.top:null,
+    cartTop:null,modalWas:modalOpen(),userMoved:false};
+  try{
+    var cart=document.getElementById('swPosCart');
+    if(cart)anchor.cartTop=cart.getBoundingClientRect().top;
+  }catch(_){}
+  stats.captures++;
+  scheduleRestores();
+  return anchor;
+}
+function extend(ms){
+  if(!anchor)return;
+  anchor.until=Math.max(anchor.until,Date.now()+(ms||1500));
+}
+function restore(){
+  if(!anchor||anchor.userMoved)return false;
+  if(Date.now()>anchor.until&&!modalOpen()){anchor=null;return false;}
+  var moved=false;
+  /* 1) exact scroll for every scroller */
+  anchor.scroll.forEach(function(s){
+    if(!s.el){
+      if(Math.abs((window.scrollY||0)-s.y)>1||
+         Math.abs((window.scrollX||0)-s.x)>1){
+        window.scrollTo(s.x,s.y);moved=true;}
+    }else if(document.contains(s.el)){
+      if(Math.abs(s.el.scrollTop-s.y)>1)s.el.scrollTop=s.y;
+      if(Math.abs(s.el.scrollLeft-s.x)>1)s.el.scrollLeft=s.x;
+    }
+  });
+  /* 2) compensate height change above the clicked element / cart:
+     keep it at the exact viewport position it had at click time */
+  if(!modalOpen()){
+    var el=findAnchorEl(anchor.key),want=anchor.top;
+    if(!el||want==null){
+      el=document.getElementById('swPosCart');want=anchor.cartTop;
+    }
+    if(el&&want!=null&&document.contains(el)){
+      var drift=el.getBoundingClientRect().top-want;
+      if(Math.abs(drift)>1){
+        window.scrollTo(window.scrollX||0,
+          Math.max(0,(window.scrollY||0)+drift));
+        stats.compensations++;moved=true;
+        /* new exact position after compensation */
+        anchor.scroll=scrollers();
+      }
+    }
+  }
+  if(moved)stats.restores++;
+  return moved;
+}
+function queueRestore(){
+  if(restoreQueued||!anchor)return;
+  restoreQueued=true;
+  /* microtask-ish: run before paint when possible */
+  Promise.resolve().then(function(){
+    restoreQueued=false;restore();
+    requestAnimationFrame(restore);
+  });
+}
+function scheduleRestores(){
+  [0,50,150,350,700,1200,2000].forEach(function(ms){
+    setTimeout(restore,ms);});
+}
+/* capture BEFORE any POS action handler runs (capture phase) */
+document.addEventListener('click',function(e){
+  try{
+    var t=e.target;
+    if(!t||!t.closest)return;
+    /* intentional navigation: never anchor */
+    if(t.closest('#nav,[data-pos-tab],[data-backend-tab],'+
+        '#swBottomNav,.sw92-tabs,.sw49-tabs'))return;
+    var btn=t.closest('button,a,input,select,textarea,label');
+    var oc=btn&&btn.getAttribute?btn.getAttribute('onclick')||'':'';
+    /* tab/board switches are intentional navigation, not actions */
+    if(/tableTap|newBoardOrder|__sw44\.tab|__swPos\.board\(|show\(/.test(oc))return;
+    var inPos=t.closest('#sw44Body,#swPosCart,.sw47-open-strip,'+
+      '.sw-pos-modal,.sw51-modal,.sw60-dlg-back,.sw89-modal');
+    if(btn&&inPos)capture(btn,'click',2600);
+  }catch(_){}
+},true);
+/* keyboard-triggered POS actions (Enter/Space on focused button,
+   Ctrl+S save) capture too */
+document.addEventListener('keydown',function(e){
+  try{
+    if(e.key==='PageDown'||e.key==='PageUp'||e.key==='Home'||
+       e.key==='End'||e.key===' '&&e.target===document.body){
+      if(anchor&&!modalOpen()){anchor.userMoved=true;
+        stats.userCancels++;}
+      return;
+    }
+    if((e.ctrlKey||e.metaKey)&&/^[sS]$/.test(e.key||'')){
+      capture(document.activeElement,'ctrl-s',2600);return;
+    }
+    if((e.key==='Enter'||e.key===' ')&&document.activeElement&&
+       document.activeElement.closest&&
+       document.activeElement.closest('#sw44Body,.sw-pos-modal'))
+      capture(document.activeElement,'key',2600);
+  }catch(_){}
+},true);
+/* user scroll always wins: cancel anchor (modal internal scroll
+   does not cancel the background hold) */
+['wheel','touchmove'].forEach(function(ev){
+  window.addEventListener(ev,function(e){
+    if(!anchor||anchor.userMoved)return;
+    if(modalOpen())return;
+    anchor.userMoved=true;stats.userCancels++;
+  },{passive:true,capture:true});
+});
+/* POS mutations via fetch: hold through response + rerender */
+var origFetch=window.fetch?window.fetch.bind(window):null;
+if(origFetch)window.fetch=async function(input,opts){
+  var url=typeof input==='string'?input:(input&&input.url)||'';
+  var isPosAction=/\/pos\/action/.test(url);
+  var isPosState=/\/pos\/state/.test(url);
+  if(isPosAction){
+    if(!anchor||anchor.userMoved)
+      capture(document.activeElement,'fetch',4000);
+    else extend(4000);
+    stats.fetchHolds++;
+  }else if(isPosState&&anchor&&!anchor.userMoved){
+    extend(1500);
+  }
+  try{
+    var res=await origFetch(input,opts);
+    if(isPosAction||isPosState){
+      extend(1600);scheduleRestores();
+    }
+    return res;
+  }catch(err){
+    if(isPosAction){extend(1200);scheduleRestores();}
+    throw err;
+  }
+};
+/* any DOM change during the hold: restore before paint */
+try{
+  new MutationObserver(function(){
+    if(!anchor||anchor.userMoved)return;
+    var open=modalOpen();
+    if(open&&!anchor.modalWas){
+      anchor.modalWas=true;stats.modalHolds++;
+      extend(60000); /* hold background while modal is open */
+    }else if(!open&&anchor.modalWas){
+      anchor.modalWas=false;
+      anchor.until=Date.now()+1800; /* exact restore after close */
+      scheduleRestores();
+    }
+    queueRestore();
+  }).observe(document.body,{childList:true,subtree:true,
+    attributes:true,attributeFilter:['class','style']});
+}catch(_){}
+/* focus never scrolls the page */
+try{
+  var _focus=HTMLElement.prototype.focus;
+  HTMLElement.prototype.focus=function(opts){
+    var o={};
+    if(opts&&typeof opts==='object')
+      for(var k in opts)o[k]=opts[k];
+    if(o.preventScroll!==true){o.preventScroll=true;
+      stats.focusGuarded++;}
+    return _focus.call(this,o);
+  };
+}catch(_){}
+/* scrollIntoView never jumps POS content */
+try{
+  var _siv=Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView=function(){
+    try{
+      if(anchor&&!anchor.userMoved){stats.sivBlocked++;return;}
+      if(this.closest&&this.closest('#sw44Body,#swPosCart,'+
+          '.sw47-open-strip,.sw-pos-modal')){
+        stats.sivBlocked++;return;}
+    }catch(_){}
+    return _siv.apply(this,arguments);
+  };
+}catch(_){}
+window.__sw114={version:'114.0',stats:stats,capture:capture,
+  restore:restore,extend:extend,
+  anchor:function(){return anchor;},
+  cancel:function(){if(anchor)anchor.userMoved=true;}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V114_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V114_OVERLAY + "</body>"
+APP_VERSION = "114.0"
+
+
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
    Root causes of Page Unresponsive: ~60 setInterval injectors (several
@@ -47103,6 +47634,194 @@ def init_db():
             conn.commit()
     except Exception as exc:
         print("v104 index warm-up skipped:", repr(exc), flush=True)
+
+
+# ---- v112: Cash In/Out schema truth + JSON errors (no dropped conn) ----
+# Replaces the once-wrapped v98_init with a robust idempotent ensure:
+# creates missing tables, adds missing legacy core + v98 columns,
+# normalizes nulls, and never lets a bad index block the migration.
+_V112_CASH_COLS = (
+    ("business_id", "INTEGER DEFAULT 0"), ("shift_id", "INTEGER"),
+    ("day_id", "INTEGER"), ("kind", "TEXT DEFAULT 'in'"),
+    ("amount_fils", "INTEGER DEFAULT 0"), ("reason", "TEXT DEFAULT ''"),
+    ("created_by", "TEXT DEFAULT ''"), ("created_at", "TEXT"),
+    ("method", "TEXT DEFAULT 'cash'"), ("reason_type", "TEXT DEFAULT ''"),
+    ("note", "TEXT DEFAULT ''"), ("reference", "TEXT DEFAULT ''"),
+    ("status", "TEXT DEFAULT 'active'"), ("source", "TEXT DEFAULT ''"),
+    ("edited_by", "TEXT DEFAULT ''"), ("edited_at", "TEXT"),
+    ("edit_reason", "TEXT DEFAULT ''"),
+    ("cancelled_by", "TEXT DEFAULT ''"), ("cancelled_at", "TEXT"),
+    ("cancel_reason", "TEXT DEFAULT ''"),
+    ("restored_by", "TEXT DEFAULT ''"), ("restored_at", "TEXT"),
+    ("is_adjustment", "INTEGER DEFAULT 0"), ("adjustment_of", "INTEGER"),
+)
+_V112_AUDIT_COLS = (
+    ("business_id", "INTEGER DEFAULT 0"), ("movement_id", "INTEGER"),
+    ("action", "TEXT DEFAULT ''"), ("actor", "TEXT DEFAULT ''"),
+    ("reason", "TEXT DEFAULT ''"), ("before_json", "TEXT DEFAULT ''"),
+    ("after_json", "TEXT DEFAULT ''"), ("created_at", "TEXT"),
+)
+_V112_DAY_COLS = (
+    ("business_id", "INTEGER DEFAULT 0"),
+    ("business_date", "TEXT DEFAULT ''"), ("status", "TEXT DEFAULT 'open'"),
+    ("opening_float_fils", "INTEGER DEFAULT 0"),
+    ("counted_cash_fils", "INTEGER"), ("expected_cash_fils", "INTEGER"),
+    ("variance_fils", "INTEGER"), ("opened_by", "TEXT DEFAULT ''"),
+    ("closed_by", "TEXT DEFAULT ''"), ("opened_at", "TEXT"),
+    ("closed_at", "TEXT"), ("notes", "TEXT DEFAULT ''"),
+    ("z_report", "TEXT DEFAULT ''"),
+)
+
+def _v112_ensure_table(conn, table, cols):
+    conn.execute(
+        f"CREATE TABLE IF NOT EXISTS {table} "
+        "(id INTEGER PRIMARY KEY AUTOINCREMENT)")
+    have = {r[1] for r in conn.execute(
+        f"PRAGMA table_info({table})").fetchall()}
+    for col, ddl in cols:
+        if col not in have:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+
+def v112_cash_schema(conn):
+    _v112_ensure_table(conn, "pos_days", _V112_DAY_COLS)
+    _v112_ensure_table(conn, "pos_cash_movements", _V112_CASH_COLS)
+    _v112_ensure_table(conn, "pos_cash_audit", _V112_AUDIT_COLS)
+    conn.execute("UPDATE pos_cash_movements SET status='active' "
+                 "WHERE status IS NULL OR status=''")
+    conn.execute("UPDATE pos_cash_movements SET method='cash' "
+                 "WHERE method IS NULL OR method=''")
+    conn.execute("UPDATE pos_cash_movements SET kind='in' "
+                 "WHERE kind IS NULL OR kind=''")
+    conn.execute("UPDATE pos_cash_movements SET amount_fils=0 "
+                 "WHERE amount_fils IS NULL")
+    conn.execute("UPDATE pos_cash_movements SET source='shift' "
+                 "WHERE (source IS NULL OR source='') "
+                 "AND shift_id IS NOT NULL")
+    conn.execute("UPDATE pos_cash_movements SET source='day' "
+                 "WHERE source IS NULL OR source=''")
+    for ddl in (
+            "CREATE INDEX IF NOT EXISTS idx_pos_cash98 "
+            "ON pos_cash_movements(business_id, day_id, kind, status)",
+            "CREATE INDEX IF NOT EXISTS idx_pos_cash_audit "
+            "ON pos_cash_audit(business_id, movement_id, id)",
+            "CREATE INDEX IF NOT EXISTS idx_v104_cash_day "
+            "ON pos_cash_movements(business_id, day_id, status)"):
+        try:
+            conn.execute(ddl)
+        except Exception:
+            pass  # an index must never block the migration
+    return True
+
+# Runtime callers (_v88_cash, reports, pos_state, v98 pos_action) look
+# up the global v98_init: point it at the robust ensure, unwrapped.
+v98_init = v112_cash_schema
+
+def _v112_amount(v):
+    try:
+        return int(float(v or 0))
+    except Exception:
+        return 0
+
+_v112_orig_kind = _v98_kind
+def _v98_kind(v):
+    return "out" if "out" in str(v or "").strip().lower() else "in"
+
+_v112_orig_view = _v98_view
+def _v98_view(m):
+    m = dict(m)
+    m["amount_fils"] = _v112_amount(m.get("amount_fils"))
+    return _v112_orig_view(m)
+
+_v112_orig_totals = _v98_totals
+def _v98_totals(conn, bid, day):
+    v112_cash_schema(conn)
+    return _v112_orig_totals(conn, bid, day)
+
+_v112_orig_list = _v98_list
+def _v98_list(conn, bid, actor, data):
+    v112_cash_schema(conn)
+    return _v112_orig_list(conn, bid, actor, data)
+
+_V112_CASH_ACTIONS = ("cash_move_add", "cash_move_edit",
+                      "cash_move_cancel", "cash_move_restore",
+                      "cash_move_list", "cash_move_history",
+                      "cash_move_adjustment")
+_v112_stats = {"ensured": 0, "json_errors": 0}
+_v112_orig_action = pos_action
+def pos_action(bid, actor, data):
+    data = dict(data or {})
+    action = str(data.get("action") or "")
+    if action in _V112_CASH_ACTIONS:
+        try:
+            with _db_lock, db() as conn:
+                v112_cash_schema(conn)
+                conn.commit()
+            _v112_stats["ensured"] += 1
+        except Exception as exc:
+            print("v112 cash schema ensure failed:", repr(exc),
+                  flush=True)
+            _v112_stats["json_errors"] += 1
+            return 503, {
+                "error": "Cash In/Out is not ready yet — the server "
+                         "may still be waking up. Wait a few seconds "
+                         "and tap Retry.",
+                "code": "cash_unavailable", "retry": True}
+    try:
+        return _v112_orig_action(bid, actor, data)
+    except Exception as exc:
+        print("v112 pos_action error:", action, repr(exc), flush=True)
+        _v112_stats["json_errors"] += 1
+        if action in ("cash_move_list", "cash_move_history"):
+            return 503, {
+                "error": "Cash In/Out could not load. Wait a few "
+                         "seconds and tap Retry.",
+                "code": "cash_unavailable", "retry": True}
+        return 500, {
+            "error": "Something went wrong on the server. Refresh "
+                     "the page to check before trying again — do "
+                     "not repeat a save blindly.",
+            "code": "server_error", "retry": False}
+
+_v112_orig_init_db = init_db
+def init_db():
+    _v112_orig_init_db()
+    try:
+        with _db_lock, db() as conn:
+            v112_cash_schema(conn)
+            conn.commit()
+    except Exception as exc:
+        print("v112 cash schema warm-up failed (will retry on first "
+              "cash action):", repr(exc), flush=True)
+
+# Last line of defence: API exceptions return JSON, never a dropped
+# connection (which Render surfaces as HTTP 502).
+def _v112_wrap_handler(name):
+    orig = getattr(Handler, name)
+    def wrapped(self):
+        try:
+            return orig(self)
+        except (BrokenPipeError, ConnectionResetError):
+            return None
+        except Exception as exc:
+            path = urlparse(getattr(self, "path", "") or "").path
+            print("v112 handler error:", name, path, repr(exc),
+                  flush=True)
+            _v112_stats["json_errors"] += 1
+            try:
+                if "/api/" in path:
+                    return self.send_json(500, {
+                        "error": "Something went wrong on the server. "
+                                 "Wait a few seconds and try again.",
+                        "code": "server_error", "retry": True})
+                return self.send_bytes(
+                    500, "Something went wrong. Please refresh.")
+            except Exception:
+                return None
+    setattr(Handler, name, wrapped)
+_v112_wrap_handler("do_POST")
+_v112_wrap_handler("do_GET")
+APP_VERSION = "114.0"
+
 
 # v48: fast health endpoint (no DB, no auth) + startup self-check.
 _V48_STARTED = time.time()
