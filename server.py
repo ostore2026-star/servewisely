@@ -4893,7 +4893,7 @@ function renderConversations(){
     <div class="guest ${current&&current.bid===c.business_id&&current.guest===c.guest_number?'sel':''}" tabindex="0" data-bid="${c.business_id}" data-guest="${c.guest_number}"
       onclick="openThread(${c.business_id},'${c.guest_number}')" onkeydown="if(event.key==='Enter')openThread(${c.business_id},'${c.guest_number}')">
       <div class="avatar">${esc(String(c.guest_number||'').slice(-2))}${c.needs_attention?'<span class="unread"></span>':''}</div>
-      <div class="meta"><div class="name">${c.vip?'⭐ ':''}${c.guest_name?esc(c.guest_name)+' · ':''}+${esc(c.guest_number)} ${riskBadge(c.latest_risk)} ${c.unread?`<span class="badge red">${c.unread} new</span>`:''} ${c.paused?'<span class="badge off">AI paused</span>':''}</div>
+      <div class="meta"><div class="name"><span class="sw138-who">${c.vip?'⭐ ':''}${c.guest_name?esc(c.guest_name):'+'+esc(c.guest_number)}</span><span class="sw138-sub">${c.guest_name?'<span class="sw138-phone">+'+esc(c.guest_number)+'</span>':''}${riskBadge(c.latest_risk)}${c.unread?`<span class="badge red">${c.unread} new</span>`:''}${c.paused?'<span class="badge off">AI paused</span>':''}</span></div>
       <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':esc(c.business_name||'')+' · '+(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(String(c.last_text||'').replace(/^\[Template sent: (.+)\]$/,'Template: $1'))}</div><div class="assign-tag" data-sig="${esc((c.assigned_key||'')+'|'+(c.chat_status||c.status||'open')+'|'+(c.priority||'normal')+'|'+(c.last_actor_name||''))}">${c.assigned_name?'<span class="tagchip">'+esc(c.assigned_name)+'</span>':'<span class="tagchip" style="opacity:.65">Unassigned</span>'}${(c.chat_status||c.status)==='resolved'?'<span class="tagchip resolved">✅ Resolved</span>':''}${(c.priority==='urgent'||c.priority==='high')?'<span class="tagchip pri-'+esc(c.priority)+'">'+esc(c.priority)+'</span>':''}${c.last_actor_name?'<span class="tagchip">↩️ '+esc(c.last_actor_name)+'</span>':''}</div></div>
       <span class="when" data-time="${c.last_at}">${fmtTime(c.last_at)}</span></div>`).join('')
     :(convs.length?'<div class="empty"><div class="big">💬</div>No chats available for these filters.<br><button class="btn ghost sm" style="margin-top:10px" onclick="var b=document.getElementById(\'v16Clear\');if(b)b.click();">Clear filters</button></div>'
@@ -6898,9 +6898,7 @@ function renderConvList(){
     <div class="guest ${current&&current.guest===c.guest_number?'sel':''}" tabindex="0" data-bid="${c.business_id||''}" data-guest="${c.guest_number}"
       onclick="openGuest('${c.guest_number}')" onkeydown="if(event.key==='Enter')openGuest('${c.guest_number}')">
       <div class="avatar">${esc(c.guest_number.slice(-2))}${c.needs_attention?'<span class="unread"></span>':''}</div>
-      <div class="meta"><div class="name">${c.vip?'⭐ ':''}${c.guest_name?esc(c.guest_name)+' · ':''}+${esc(c.guest_number)} ${riskBadge(c.latest_risk)}
-        ${c.unread?`<span class="badge red">${c.unread} new</span>`:''}
-        ${c.paused?'<span class="badge off">AI paused</span>':''}</div>
+      <div class="meta"><div class="name"><span class="sw138-who">${c.vip?'⭐ ':''}${c.guest_name?esc(c.guest_name):'+'+esc(c.guest_number)}</span><span class="sw138-sub">${c.guest_name?'<span class="sw138-phone">+'+esc(c.guest_number)+'</span>':''}${riskBadge(c.latest_risk)}${c.unread?`<span class="badge red">${c.unread} new</span>`:''}${c.paused?'<span class="badge off">AI paused</span>':''}</span></div>
       <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(String(c.last_text||'').replace(/^\[Template sent: (.+)\]$/,'Template: $1'))}</div><div class="assign-tag" data-sig="${esc((c.assigned_key||'')+'|'+(c.chat_status||c.status||'open')+'|'+(c.priority||'normal')+'|'+(c.last_actor_name||''))}">${c.assigned_name?'<span class="tagchip">'+esc(c.assigned_name)+'</span>':'<span class="tagchip" style="opacity:.65">Unassigned</span>'}${(c.chat_status||c.status)==='resolved'?'<span class="tagchip resolved">✅ Resolved</span>':''}${(c.priority==='urgent'||c.priority==='high')?'<span class="tagchip pri-'+esc(c.priority)+'">'+esc(c.priority)+'</span>':''}${c.last_actor_name?'<span class="tagchip">↩️ '+esc(c.last_actor_name)+'</span>':''}</div></div>
       <span class="when" data-time="${c.last_at}">${fmtTime(c.last_at)}</span></div>`).join('')
     :(convs.length?'<div class="empty"><div class="big">💬</div>No chats available for these filters.<br><button class="btn ghost sm" style="margin-top:10px" onclick="var b=document.getElementById(\'v16Clear\');if(b)b.click();">Clear filters</button></div>'
@@ -12329,12 +12327,14 @@ function rowHTML(c){
     '" data-v28="1" onclick="'+open+'" onkeydown="if(event.key===\'Enter\')'+open+'">'+
     '<div class="avatar">'+esc(String(c.guest_number||'?').slice(-2))+
     (c.needs_reply||c.needs_attention?'<span class="unread"></span>':'')+'</div>'+
-    '<div class="meta"><div class="name">'+(c.vip?'⭐ ':'')+
-    (c.guest_name?esc(c.guest_name)+' · ':'')+'+'+esc(c.guest_number)+' '+
+    '<div class="meta"><div class="name"><span class="sw138-who">'+
+    (c.vip?'⭐ ':'')+(c.guest_name?esc(c.guest_name):'+'+esc(c.guest_number))+
+    '</span><span class="sw138-sub">'+
+    (c.guest_name?'<span class="sw138-phone">+'+esc(c.guest_number)+'</span>':'')+
     badge(c.risk!=null?c.risk:c.latest_risk)+
-    (c.pinned?' <span class="pin-chip" title="Pinned chat">📌</span>':'')+
-    (c.unread?' <span class="badge red">'+c.unread+' new</span>':'')+
-    (c.ai_paused?' <span class="badge off">AI paused</span>':'')+'</div>'+
+    (c.pinned?'<span class="pin-chip" title="Pinned chat">📌</span>':'')+
+    (c.unread?'<span class="badge red">'+c.unread+' new</span>':'')+
+    (c.ai_paused?'<span class="badge off">AI paused</span>':'')+'</span></div>'+
     '<div class="last">'+last+'</div>'+tag+'</div>'+
     '<span class="when" data-time="'+esc(c.last_at||'')+'">'+fmt(c.last_at)+'</span></div>';
 }
@@ -52106,11 +52106,12 @@ V136_OVERLAY = r"""<style>
 #convList .guest.sel{border:1px solid var(--teal,var(--accent,#14d3a2))!important;
   padding:11px 10px!important;box-shadow:inset 0 0 0 1px var(--teal,var(--accent,#14d3a2))}
 #convList .guest .meta{display:grid!important;
+  grid-template-columns:minmax(0,1fr);
   grid-template-rows:minmax(52px,auto) 22px minmax(36px,auto);
   align-content:start;min-width:0}
 #convList .guest .name{min-height:52px;align-content:flex-start}
 #convList .guest .last{height:22px;line-height:22px;margin-top:0!important}
-#convList .guest .assign-tag{grid-column:2;min-height:36px;
+#convList .guest .assign-tag{grid-column:1;min-height:36px;
   align-content:flex-start;margin-top:6px!important;min-width:0}
 #convList .guest>.assign-tag{grid-column:2}
 #convList .guest .tagchip{max-width:100%;overflow:hidden;
@@ -52246,6 +52247,372 @@ window.__sw136={version:'136.0',stats:stats,stabilize:stabilize,
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V136_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V136_OVERLAY + "</body>"
 APP_VERSION = "136.0"
+
+
+# ------------------------------------------------------------ v137 portal notifications
+# Portal panel rows overlapped (header + titles/bodies/times squeezed at
+# the top, blank list below) while Admin rendered correctly, although the
+# v37/v50/v53 notification CSS is shared. Portal-only layers (POS/topbar/
+# readability) therefore win somewhere in the cascade. v137 makes the
+# panel layout authoritative for BOTH panels with id-scoped rules that
+# reset every geometry property legacy layers can disturb, and repairs
+# the DOM (single panel on <body>, header/actions order, row children
+# ico/main/dot with title/body/time inside main) whenever realtime
+# arrival re-renders it. Layout is exactly the Admin panel Usama
+# approved: header title+unread, Mark all read / Clear read, scrolling
+# rows (icon, title, body, time, unread dot), prefs footer.
+V137_OVERLAY = r"""<style>
+/* ===== v137 notifications: one authoritative panel layout ===== */
+#swNotifPanel.sw-notif-panel{position:fixed!important;top:74px!important;
+  right:max(12px,env(safe-area-inset-right))!important;left:auto!important;
+  bottom:auto!important;z-index:320!important;
+  width:min(430px,calc(100vw - 20px))!important;height:auto!important;
+  max-height:min(680px,calc(100dvh - 92px))!important;
+  display:none!important;flex-direction:column!important;
+  overflow:hidden!important;contain:none!important;transform:none!important;
+  background:var(--panel,#101a2e)!important;color:var(--text,#e8eefc)!important;
+  border:1px solid var(--line,#22304d)!important;border-radius:18px!important;
+  box-shadow:0 28px 70px rgba(0,0,0,.45)!important;box-sizing:border-box!important}
+#swNotifPanel.sw-notif-panel.open{display:flex!important}
+#swNotifPanel .sw-notif-head{flex:none!important;display:flex!important;
+  flex-wrap:wrap!important;align-items:center!important;gap:2px 8px!important;
+  position:static!important;height:auto!important;min-height:0!important;
+  max-height:none!important;overflow:visible!important;
+  padding:14px 16px 8px!important;
+  border-bottom:1px solid var(--line,#22304d)!important;box-sizing:border-box!important}
+#swNotifPanel .sw-notif-head b{flex:1 1 100%!important;display:block!important;
+  position:static!important;height:auto!important;font-size:16px!important;
+  line-height:1.3!important;overflow-wrap:anywhere;min-width:0!important}
+#swNotifPanel .sw-notif-head button{flex:none!important;position:static!important;
+  height:auto!important;min-height:36px!important;max-height:none!important;
+  white-space:nowrap!important;background:none!important;border:0!important;
+  color:var(--ok,#0b7a5c)!important;font-size:13px!important;font-weight:750!important;
+  padding:4px 6px!important;cursor:pointer!important}
+#swNotifPanel .sw-notif-list{flex:1 1 auto!important;display:block!important;
+  position:static!important;height:auto!important;min-height:0!important;
+  max-height:none!important;overflow-y:auto!important;overflow-x:hidden!important;
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+  scrollbar-width:thin;box-sizing:border-box!important}
+#swNotifPanel .sw-notif-item{display:grid!important;position:static!important;
+  grid-template-columns:36px minmax(0,1fr) 10px!important;gap:11px!important;
+  align-items:start!important;width:100%!important;height:auto!important;
+  min-height:72px!important;max-height:none!important;margin:0!important;
+  padding:13px 16px!important;overflow:visible!important;transform:none!important;
+  content-visibility:visible!important;text-align:left!important;
+  background:none;border:0!important;
+  border-bottom:1px solid rgba(148,163,184,.16)!important;
+  color:var(--text,#e8eefc)!important;cursor:pointer!important;
+  box-sizing:border-box!important;font:inherit!important}
+#swNotifPanel .sw-notif-item.unread{background:rgba(20,211,162,.06)!important}
+#swNotifPanel .sw-notif-item:hover{background:rgba(20,211,162,.09)!important}
+#swNotifPanel .sw-notif-item:focus-visible{outline:2px solid var(--accent,#14d3a2)!important;
+  outline-offset:-2px!important}
+#swNotifPanel .sw-notif-ico{display:flex!important;position:static!important;
+  align-items:center!important;justify-content:center!important;flex:none!important;
+  width:36px!important;height:36px!important;min-height:36px!important;
+  border-radius:11px!important;font-size:19px!important;line-height:1!important;
+  background:var(--panel2,#16223c)!important;overflow:hidden!important}
+#swNotifPanel .sw-notif-main{display:block!important;position:static!important;
+  height:auto!important;min-height:0!important;max-height:none!important;
+  min-width:0!important;overflow:visible!important}
+#swNotifPanel .sw-notif-title{display:block!important;position:static!important;
+  height:auto!important;max-height:none!important;font-weight:750!important;
+  font-size:14.5px!important;line-height:1.4!important;white-space:normal!important;
+  overflow-wrap:anywhere;word-break:break-word}
+#swNotifPanel .sw-notif-body{display:block!important;position:static!important;
+  height:auto!important;max-height:none!important;margin-top:2px!important;
+  color:var(--muted,#5b6f92)!important;font-size:13.5px!important;
+  line-height:1.5!important;white-space:normal!important;
+  overflow-wrap:anywhere;word-break:break-word}
+#swNotifPanel .sw-notif-time{display:block!important;position:static!important;
+  height:auto!important;max-height:none!important;margin-top:4px!important;
+  color:var(--muted,#5b6f92)!important;font-size:12px!important;
+  line-height:1.4!important;white-space:normal!important}
+#swNotifPanel .sw-notif-dot{display:block!important;position:static!important;
+  width:9px!important;height:9px!important;min-height:9px!important;flex:none!important;
+  margin-top:7px!important;border-radius:99px!important;
+  background:var(--accent,#14d3a2)!important;visibility:hidden}
+#swNotifPanel .sw-notif-item.unread .sw-notif-dot{visibility:visible}
+#swNotifPanel .sw-notif-empty{display:block!important;position:static!important;
+  height:auto!important;padding:34px 20px!important;text-align:center!important;
+  color:var(--muted,#5b6f92)!important;line-height:1.55!important}
+#swNotifPanel .sw-notif-skel{display:block!important;position:static!important;
+  height:auto!important;padding:14px 16px!important}
+#swNotifPanel .sw-notif-prefs{flex:none!important;display:flex!important;
+  flex-wrap:wrap!important;gap:6px 16px!important;position:static!important;
+  height:auto!important;min-height:0!important;max-height:none!important;
+  overflow:visible!important;padding:10px 16px 14px!important;
+  border-top:1px solid var(--line,#22304d)!important;
+  color:var(--muted,#5b6f92)!important;font-size:13px!important;
+  box-sizing:border-box!important}
+#swNotifPanel .sw-notif-prefs label{display:inline-flex!important;
+  align-items:center!important;gap:6px!important;position:static!important;
+  height:auto!important;min-height:36px!important;cursor:pointer!important}
+#swNotifPanel .sw-notif-prefs input{width:18px!important;height:18px!important;
+  min-height:18px!important;flex:none!important;accent-color:var(--accent,#14d3a2)}
+html[data-theme="light"] #swNotifPanel.sw-notif-panel{
+  background:#ffffff!important;color:#12233d!important;border-color:#d7e1ef!important}
+html[data-theme="light"] #swNotifPanel .sw-notif-item{color:#12233d!important}
+html[data-theme="light"] #swNotifPanel .sw-notif-body,
+html[data-theme="light"] #swNotifPanel .sw-notif-time,
+html[data-theme="light"] #swNotifPanel .sw-notif-prefs,
+html[data-theme="light"] #swNotifPanel .sw-notif-empty{color:#43597a!important}
+html[data-theme="light"] #swNotifPanel .sw-notif-ico{background:#eef3fa!important}
+html[data-theme="dark"] #swNotifPanel .sw-notif-body,
+html[data-theme="dark"] #swNotifPanel .sw-notif-time,
+html[data-theme="dark"] #swNotifPanel .sw-notif-prefs,
+html[data-theme="dark"] #swNotifPanel .sw-notif-empty{color:#a9bcd9!important}
+@media(max-width:820px){
+  #swNotifPanel.sw-notif-panel{top:calc(62px + env(safe-area-inset-top))!important;
+    left:8px!important;right:8px!important;width:auto!important;
+    max-height:calc(100dvh - 150px)!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v137: portal notifications = admin panel =====
+   Single panel, on <body>, header/actions/rows/footer in admin order.
+   Normalizes after every realtime re-render (arrival, mark read,
+   clear, prefs) without stealing scroll or focus. */
+(function(){
+"use strict";
+if(window.__sw137)return;
+var stats={normalizes:0,panelsRemoved:0,rowsRepaired:0,reparented:0};
+var busy=false;
+function panel(){return document.getElementById('swNotifPanel');}
+function normalize(){
+  if(busy)return null;
+  var p=panel();if(!p)return null;
+  busy=true;
+  try{
+    /* one panel only: duplicates overlap exactly like the screenshot */
+    document.querySelectorAll('.sw-notif-panel').forEach(function(el){
+      if(el!==p){el.remove();stats.panelsRemoved++;}
+    });
+    if(p.parentElement!==document.body){
+      document.body.appendChild(p);stats.reparented++;
+    }
+    var list=document.getElementById('swNotifList');
+    var scroll=list?list.scrollTop:0;
+    /* header: title first, then Mark all read / Clear read */
+    var head=p.querySelector('.sw-notif-head');
+    if(head){
+      var b=head.querySelector('b');
+      if(b&&head.firstChild!==b)head.insertBefore(b,head.firstChild);
+      ['swNotifReadAll','swNotifClear'].forEach(function(id){
+        var btn=document.getElementById(id);
+        if(btn&&btn.parentElement===head)head.appendChild(btn);
+      });
+    }
+    /* rows: ico / main(title,body,time) / dot, in that order */
+    if(list)list.querySelectorAll('.sw-notif-item').forEach(function(item){
+      var ico=item.querySelector('.sw-notif-ico');
+      var main=item.querySelector('.sw-notif-main');
+      var dot=item.querySelector('.sw-notif-dot');
+      if(!main){
+        main=document.createElement('span');main.className='sw-notif-main';
+        item.appendChild(main);stats.rowsRepaired++;
+      }
+      ['.sw-notif-title','.sw-notif-body','.sw-notif-time'].forEach(
+        function(sel){
+          var el=item.querySelector(sel);
+          if(el&&el.parentElement!==main){
+            main.appendChild(el);stats.rowsRepaired++;
+          }else if(el)main.appendChild(el);
+        });
+      if(ico)item.insertBefore(ico,item.firstChild);
+      item.appendChild(main);
+      if(dot)item.appendChild(dot);
+      if(item.style.height||item.style.maxHeight){
+        item.style.height='';item.style.maxHeight='';
+      }
+    });
+    /* footer last */
+    var prefs=document.getElementById('swNotifPrefs');
+    if(prefs&&p.lastChild!==prefs)p.appendChild(prefs);
+    if(list&&list.scrollTop!==scroll)list.scrollTop=scroll;
+    stats.normalizes++;
+    return p;
+  }finally{busy=false;}
+}
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){
+    queued=false;
+    try{normalize();}catch(_){}
+  });
+}
+try{new MutationObserver(function(muts){
+  var p=panel();if(!p)return;
+  for(var i=0;i<muts.length;i++){
+    if(p.contains(muts[i].target)||
+       document.querySelectorAll('.sw-notif-panel').length>1){
+      queue();return;
+    }
+  }
+}).observe(document.body,{childList:true,subtree:true});}catch(_){}
+document.addEventListener('click',function(e){
+  if(e.target.closest&&e.target.closest('.sw-notif-bell'))queue();
+},true);
+normalize();queue();
+window.__sw137={version:'137.0',stats:stats,normalize:normalize};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V137_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V137_OVERLAY + "</body>"
+APP_VERSION = "137.0"
+
+# ------------------------------------------------------------ v138 guest tags compact
+# Screenshot (Admin Conversations): Unassigned/owner tag chips were
+# shifted right and clipped, the phone number wrapped mid-number, and
+# the quick-filter chips were tall/stretched. Root causes: v136 put
+# .assign-tag in grid-column:2 INSIDE .meta's grid (fixed at source
+# above), the name line was one wrapping flex row of name+phone+badges
+# with overflow-wrap:anywhere, and readability layers inflated chips
+# to 44-48px. v138: compact two-line guest rows (who ellipsis /
+# phone-one-line + risk badge), tag chips inline-wrap at natural width
+# inside the meta column, 2-column compact filter chips. Reserved
+# heights keep first-open/switch free of layout shift (v136 contract).
+V138_OVERLAY = r"""<style>
+/* ===== v138 guest rows: compact, no stretched/clipped tags ===== */
+#convList .guest{grid-template-columns:42px minmax(0,1fr) auto!important;
+  gap:9px!important;padding:10px!important;min-height:126px!important;
+  align-content:start!important;box-sizing:border-box!important}
+#convList .guest.sel{padding:10px!important}
+#convList .guest .avatar{width:42px!important;height:42px!important;flex:none}
+#convList .guest .when{font-size:11.5px!important;padding-top:3px!important;
+  white-space:nowrap!important}
+#convList .guest .meta{display:flex!important;flex-direction:column!important;
+  gap:2px!important;min-width:0!important;overflow:hidden!important}
+#convList .guest .name{display:flex!important;flex-direction:column!important;
+  align-items:stretch!important;gap:2px!important;min-height:0!important;
+  min-width:0!important;overflow:hidden!important;
+  overflow-wrap:normal!important;word-break:normal!important;line-height:1.3!important}
+#convList .sw138-who{display:block!important;min-width:0!important;
+  font-size:15px!important;font-weight:800!important;line-height:1.3!important;
+  white-space:nowrap!important;overflow:hidden!important;
+  text-overflow:ellipsis!important;color:var(--text,#e8eefc)!important}
+#convList .sw138-sub{display:flex!important;align-items:center!important;
+  gap:6px!important;flex-wrap:nowrap!important;min-width:0!important;
+  min-height:24px!important;overflow:hidden!important}
+#convList .sw138-phone{flex:none!important;white-space:nowrap!important;
+  font-size:13px!important;font-weight:650!important;
+  font-variant-numeric:tabular-nums;color:var(--muted,#93a4c4)!important}
+#convList .sw138-sub .badge,#convList .sw138-sub .pin-chip{flex:none!important;
+  white-space:nowrap!important;font-size:11.5px!important;font-weight:800!important;
+  padding:2px 8px!important;line-height:1.35!important;margin:0!important}
+#convList .guest .last{height:20px!important;line-height:20px!important;
+  font-size:13px!important;margin-top:0!important;white-space:nowrap!important;
+  overflow:hidden!important;text-overflow:ellipsis!important}
+#convList .guest .assign-tag{display:flex!important;flex-wrap:wrap!important;
+  justify-content:flex-start!important;align-items:center!important;
+  gap:5px!important;width:100%!important;max-width:100%!important;
+  min-width:0!important;min-height:26px!important;margin-top:3px!important;
+  grid-column:1!important;box-sizing:border-box!important}
+#convList .guest .tagchip{display:inline-flex!important;align-items:center!important;
+  gap:4px!important;flex:0 1 auto!important;width:auto!important;
+  max-width:100%!important;min-height:24px!important;height:auto!important;
+  padding:2px 9px!important;margin:0!important;font-size:11.5px!important;
+  font-weight:750!important;line-height:1.3!important;white-space:nowrap!important;
+  overflow:hidden!important;text-overflow:ellipsis!important;
+  box-sizing:border-box!important;vertical-align:top!important}
+#convList .guest .tagchip .sw-ava{flex:none!important;
+  width:16px!important;height:16px!important}
+html[data-theme="light"] #convList .sw138-who{color:#12233d!important}
+html[data-theme="light"] #convList .sw138-phone{color:#43597a!important}
+html[data-theme="dark"] #convList .sw138-phone{color:#a9bcd9!important}
+/* quick-filter chips: compact 2-column grid, Filters slim full row */
+#v16Filters{padding:8px!important}
+#v16Filters .row1{display:grid!important;
+  grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:6px!important;
+  min-height:0!important;margin-bottom:0!important;align-content:start!important}
+#v16Filters .chip{display:inline-flex!important;align-items:center!important;
+  justify-content:center!important;gap:4px!important;width:100%!important;
+  min-width:0!important;min-height:38px!important;height:38px!important;
+  padding:5px 10px!important;font-size:13px!important;font-weight:750!important;
+  line-height:1.2!important;white-space:nowrap!important;overflow:hidden!important;
+  text-overflow:ellipsis!important;box-sizing:border-box!important}
+#v16Filters .cnt{display:inline-block!important;min-width:0!important;
+  margin-left:2px!important;font-size:11.5px!important;
+  font-variant-numeric:tabular-nums}
+#v16Filters #swFilterToggle{grid-column:1/-1!important;width:100%!important;
+  min-height:36px!important;height:36px!important;padding:5px 10px!important;
+  font-size:13px!important;font-weight:750!important;box-sizing:border-box!important}
+#v16Filters .row2{min-height:0!important}
+@media(max-width:820px){
+  #convList .guest{min-height:122px!important}
+  #v16Filters .chip{font-size:12.5px!important;padding:5px 8px!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v138: compact guest rows =====
+   New paints already carry .sw138-who/.sw138-sub; this repairs any
+   legacy/keep-alive row still in the old one-line name format and
+   keeps assign-tag inside .meta. Idempotent, no scroll/focus theft. */
+(function(){
+"use strict";
+if(window.__sw138)return;
+var stats={compacts:0,rowsRepaired:0,tagsMoved:0};
+var busy=false;
+function compactRow(item){
+  var meta=item.querySelector('.meta');if(!meta)return;
+  var tag=item.querySelector('.assign-tag');
+  if(tag&&tag.parentElement!==meta){meta.appendChild(tag);stats.tagsMoved++;}
+  var name=meta.querySelector('.name');
+  if(!name||name.querySelector('.sw138-who'))return;
+  var badges=[].slice.call(name.querySelectorAll('.badge,.pin-chip'));
+  var text='';
+  [].slice.call(name.childNodes).forEach(function(n){
+    if(n.nodeType===3)text+=n.textContent;});
+  text=text.replace(/\s+/g,' ').trim();
+  var m=text.match(/\+\d[\d\s]{6,}\d/);
+  var phone=m?m[0].replace(/\s+/g,''):'';
+  var who=(m?text.slice(0,m.index):text).replace(/[\s·]+$/,'').trim();
+  if(!who)who=phone;
+  var whoEl=document.createElement('span');whoEl.className='sw138-who';
+  whoEl.textContent=who;whoEl.title=who;
+  var sub=document.createElement('span');sub.className='sw138-sub';
+  if(phone&&who!==phone){
+    var ph=document.createElement('span');ph.className='sw138-phone';
+    ph.textContent=phone;ph.title=phone;sub.appendChild(ph);
+  }
+  badges.forEach(function(b){sub.appendChild(b);});
+  name.textContent='';name.appendChild(whoEl);name.appendChild(sub);
+  stats.rowsRepaired++;
+}
+function compact(){
+  if(busy)return null;
+  var list=document.getElementById('convList');if(!list)return null;
+  busy=true;
+  try{
+    list.querySelectorAll(':scope > .guest').forEach(compactRow);
+    stats.compacts++;
+    return list;
+  }finally{busy=false;}
+}
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){
+    queued=false;
+    try{compact();}catch(_){}
+  });
+}
+try{new MutationObserver(function(muts){
+  var list=document.getElementById('convList');if(!list)return;
+  for(var i=0;i<muts.length;i++){
+    if(list.contains(muts[i].target)){queue();return;}
+  }
+}).observe(document.body,{childList:true,subtree:true});}catch(_){}
+compact();queue();
+window.__sw138={version:'138.0',stats:stats,compact:compact};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V138_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V138_OVERLAY + "</body>"
+APP_VERSION = "138.0"
 
 
 def _v46_entry(data, ctype, cache):
@@ -55706,9 +56073,9 @@ def init_db():
     except Exception as exc:
         print("v134 index warm-up skipped:", repr(exc), flush=True)
 
-APP_VERSION = "136.0"
+APP_VERSION = "138.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Inbox first-open stability + true counts) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Guest tags compact) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
