@@ -13877,7 +13877,7 @@ def admin_billing():
         payments = [payment_view(r) for r in conn.execute(
             "SELECT p.*, b.name AS business_name FROM payments p "
             "LEFT JOIN businesses b ON b.id=p.business_id "
-            "ORDER BY p.paid_date DESC,p.id DESC LIMIT 100").fetchall()]
+            "ORDER BY p.paid_date DESC,p.id DESC LIMIT 1000").fetchall()]
         requests = [plan_request_view(conn, r) for r in conn.execute(
             "SELECT r.*, b.name AS business_name, b.owner_name, b.owner_phone, "
             "b.owner_email, b.manager_number, p.name AS requested_plan_name, "
@@ -15020,8 +15020,168 @@ function closeModal(){var m=$('swBillModal');if(m)m.remove();}
 function val(id){var e=$(id);return e?e.value.trim():'';}
 function num(id){var v=parseFloat(val(id));return isNaN(v)?0:v;}
 async function post(path,data){return api(path,{method:'POST',body:JSON.stringify(data||{})});}
+function invStamp(p,sm){
+  var st=String((p&&p.status)||'').toLowerCase();if(st==='due')st='unpaid';
+  var label=(p&&p.stamp)||{paid:'PAID',unpaid:'UNPAID',partial:'PARTIALLY PAID',void:'VOID',refunded:'REFUNDED'}[st]
+    ||String((p&&p.status_label)||st).toUpperCase();
+  return '<span class="sw-inv-stamp'+(sm?' sm':'')+' st-'+E(st)+'" role="img" aria-label="Invoice status: '+E(label)+'">'+E(label)+'</span>';
+}
+
+/* v143: Recent payments & invoices status tabs + business filter.
+   Tabs All/Paid/Unpaid/Partially Paid/Cancelled (Void/Refunded) with
+   counts; Admin business dropdown = All businesses + each business,
+   plus search. Portal shows the same tabs/search scoped to its own
+   business only (server already returns only that business). */
+var PFILTER={tab:'all',biz:'all',q:''};
+function payStatusKey(p){
+  var s=String((p&&p.status)||'').toLowerCase();
+  if(s==='due')s='unpaid';
+  if(s==='void'||s==='refunded')return 'cancelled';
+  return s||'unpaid';
+}
+function payBase(){
+  var list=((BDATA&&BDATA.payments)||[]).slice();
+  if(IS_ADMIN&&PFILTER.biz!=='all')list=list.filter(function(p){
+    return String(p.business_id)===String(PFILTER.biz);});
+  if(PFILTER.q)list=list.filter(function(p){
+    var refs=((p.transactions||[]).map(function(t){
+      return t.reference||'';}).join(' '));
+    return ((p.invoice_number||'')+' '+(p.business_name||'')+' '+
+      (p.purpose_label||p.purpose||'')+' '+(p.status_label||'')+' '+refs)
+      .toLowerCase().indexOf(PFILTER.q)>=0;});
+  return list;
+}
+function payCounts(){
+  var c={all:0,paid:0,unpaid:0,partial:0,cancelled:0};
+  payBase().forEach(function(p){c.all++;
+    var k=payStatusKey(p);if(c[k]!=null)c[k]++;});
+  return c;
+}
+function payFiltered(){
+  var list=payBase();
+  if(PFILTER.tab!=='all')list=list.filter(function(p){
+    return payStatusKey(p)===PFILTER.tab;});
+  return list;
+}
+function payTabsHtml(){
+  var c=payCounts();
+  return [['all','All'],['paid','Paid'],['unpaid','Unpaid'],
+    ['partial','Partially Paid'],['cancelled','Cancelled']].map(function(t){
+    var on=PFILTER.tab===t[0];
+    return '<button type="button" class="btn sm'+(on?'':' ghost')+
+      '" aria-pressed="'+on+'"'+
+      (t[0]==='cancelled'?' title="Void / Refunded invoices"':'')+
+      ' onclick="__swBill.payFilter(\'tab\',\''+t[0]+'\')">'+t[1]+
+      ' ('+c[t[0]]+')</button>';}).join('');
+}
+function payControlsHtml(){
+  var search='<input id="swPayQ" type="search" value="'+E(PFILTER.q)+
+    '" placeholder="Search invoice, business, reference…" '+
+    'aria-label="Search payments and invoices" '+
+    'oninput="__swBill.payFilter(\'q\',this.value)" style="width:230px">';
+  if(!IS_ADMIN){
+    var b=(BDATA&&BDATA.business)||{};
+    return '<span class="row" style="gap:8px;flex-wrap:wrap;align-items:center">'+
+      '<span style="color:var(--muted)">'+E(b.name||'Your business')+
+      ' invoices</span>'+search+'</span>';
+  }
+  var opts='<option value="all"'+(PFILTER.biz==='all'?' selected':'')+
+    '>All businesses</option>'+
+    ((BDATA&&BDATA.businesses)||[]).filter(Boolean).map(function(b){
+      return '<option value="'+b.id+'"'+
+        (String(PFILTER.biz)===String(b.id)?' selected':'')+'>'+
+        E(b.name)+'</option>';}).join('');
+  return '<span class="row" style="gap:8px;flex-wrap:wrap;align-items:center">'+
+    '<label style="color:var(--muted)">Business</label>'+
+    '<select id="swPayBiz" aria-label="Filter invoices by business" '+
+    'onchange="__swBill.payFilter(\'biz\',this.value)" style="width:auto">'+
+    opts+'</select>'+search+'</span>';
+}
+function payEmptyTxt(){
+  if(!((BDATA&&BDATA.payments)||[]).length)return IS_ADMIN
+    ?'No invoices yet. Assign a plan or record the first payment from a business row above.'
+    :'No invoices yet. Your invoices will appear here when generated.';
+  var label={all:'',paid:'paid ',unpaid:'unpaid ',partial:'partially paid ',
+    cancelled:'cancelled (void/refunded) '}[PFILTER.tab]||'';
+  return 'No '+label+'invoices match this filter.';
+}
+
+function invOverdue(p){
+  if(!p||!(p.balance_fils>0)||!p.due_date)return '';
+  var k=payStatusKey(p);
+  if(k!=='unpaid'&&k!=='partial')return '';
+  var today=(BDATA&&BDATA.today)||'';
+  return (today&&String(p.due_date)<today)
+    ?' <span style="color:#f87171;font-weight:800">· Overdue</span>':'';
+}
+function payBtnHtml(p){
+  var k=payStatusKey(p);
+  if(!(p.balance_fils>0)||(k!=='unpaid'&&k!=='partial'))return '';
+  var link=p.payment_link||((BDATA.subscription||{}).payment_link)||'';
+  if(link)return ' <a class="btn sm" target="_blank" rel="noopener" href="'+
+    E(link)+'">💳 Pay '+E(p.balance_fmt||'')+'</a>';
+  var wa=((BDATA.contact||{}).whatsapp)||'';
+  var b=(BDATA.business||{});
+  var txt='Hello ServeWisely, we are '+(b.name||'')+'. We would like to pay '+
+    'invoice '+p.invoice_number+' balance '+(p.balance_fmt||'')+
+    '. Please share payment details.';
+  return ' <a class="btn sm" target="_blank" rel="noopener" href="https://wa.me/'+
+    E(wa)+'?text='+encodeURIComponent(txt)+'">💬 Pay '+
+    E(p.balance_fmt||'')+'</a>';
+}
+function payShowBiz(id){
+  PFILTER.biz=String(id);PFILTER.tab='unpaid';PFILTER.q='';
+  var sel=$('swPayBiz');if(sel)sel.value=String(id);
+  var q=$('swPayQ');if(q)q.value='';
+  var t=$('swPayTabs');if(t)t.innerHTML=payTabsHtml();
+  var tb=$('swPayTable');if(tb)tb.innerHTML=payTableHtml();
+  var sec=$('swPaySection');
+  if(sec&&sec.scrollIntoView)sec.scrollIntoView({block:'start'});
+}
+function payTableHtml(){
+  if(IS_ADMIN){
+  var pays=payFiltered().map(function(p){
+    var tx=(p.transactions||[]).map(function(t){
+      return '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:3px 0">'+
+      '<span>'+E(t.paid_date||'—')+' · '+E(t.kind)+' · <b>'+E(t.amount_fmt)+'</b> · '+E(String(t.method||'').replace(/_/g,' '))+(t.reference?' · '+E(t.reference):'')+(t.status==='void'?' · <b>VOID</b>':'')+'</span>'+
+      (t.status!=='void'?'<button class="btn ghost sm" onclick="__swBill.editTxn('+t.id+')">Edit</button>'+
+      '<button class="btn ghost sm" onclick="__swBill.voidTxn('+t.id+')">Void</button>':'')+'</div>';}).join('');
+    return '<tr><td><b>'+E(p.invoice_number)+'</b><div style="color:var(--muted)">'+E(p.purpose_label||p.purpose||'')+'</div></td>'+
+    '<td>'+E(p.business_name||'')+'<div style="color:var(--muted)">Issued '+E(p.issued_date||p.paid_date||'—')+(p.due_date?' · Due '+E(p.due_date):'')+invOverdue(p)+'</div></td>'+
+    '<td>Total <b>'+E(p.invoice_total_fmt||p.amount_fmt)+'</b><div>Paid '+E(p.paid_amount_fmt||'AED 0.00')+'</div><div>Balance <b>'+E(p.balance_fmt||'AED 0.00')+'</b></div>'+(p.credit_fils?'<div>Credit '+E(p.credit_fmt)+'</div>':'')+'</td>'+
+    '<td>'+invStamp(p,true)+'<div style="color:var(--muted)">'+E(p.period_start||'—')+' → '+E(p.period_end||'—')+'</div>'+tx+'</td>'+
+    '<td><div class="row" style="flex-wrap:wrap;gap:6px">'+
+    '<button class="btn ghost sm" onclick="__swBill.invoice('+p.id+')">Invoice</button>'+
+    '<button class="btn ghost sm" onclick="__swBill.editInvoice('+p.id+')">Edit invoice</button>'+
+    (p.balance_fils>0&&p.status!=='void'?'<button class="btn ghost sm" onclick="__swBill.recordPay('+p.business_id+','+p.id+')">Record payment</button>':'')+
+    (p.paid_amount_fils>0?'<button class="btn ghost sm" onclick="__swBill.refundPay('+p.id+')">Refund</button>':'')+
+    (p.status!=='void'?'<button class="btn danger sm" onclick="__swBill.voidInvoice('+p.id+')">Void</button>':'')+
+    '</div></td></tr>';}).join('')
+    ||'<tr><td colspan="5"><div class="empty">'+E(payEmptyTxt())+'</div></td></tr>';
+    return '<div class="card sw-bill-table"><table><tr><th>Invoice</th><th>Business</th><th>Total / Paid / Balance</th><th>Status / Period / Payments</th><th>Actions</th></tr>'+pays+'</table></div>';
+  }
+  var pays=payFiltered().map(function(p){
+    return '<tr><td><b>'+E(p.invoice_number)+'</b><div style="color:var(--muted)">'+E(p.purpose_label||p.purpose||'')+'</div></td>'+
+    '<td>Issued '+E(p.issued_date||p.paid_date||'—')+(p.due_date?'<div>Due '+E(p.due_date)+invOverdue(p)+'</div>':'')+'</td>'+
+    '<td>Total <b>'+E(p.invoice_total_fmt||p.amount_fmt)+'</b><div>Paid '+E(p.paid_amount_fmt||'AED 0.00')+'</div><div>Balance <b>'+E(p.balance_fmt||'AED 0.00')+'</b></div></td>'+
+    '<td>'+invStamp(p,true)+'<div style="color:var(--muted)">'+E(p.period_start||'—')+' → '+E(p.period_end||'—')+'</div></td>'+
+    '<td><button class="btn ghost sm" onclick="__swBill.invoice('+p.id+')">Invoice</button>'+payBtnHtml(p)+'</td></tr>';}).join('')
+    ||'<tr><td colspan="5"><div class="empty">'+E(payEmptyTxt())+'</div></td></tr>';
+  return '<div class="sw-bill-table"><table><tr><th>Invoice</th><th>Issued / Due</th><th>Total / Paid / Balance</th><th>Status / Period</th><th></th></tr>'+pays+'</table></div>';
+}
+function paySectionHtml(){
+  return '<div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:10px;margin:0 0 10px">'+
+    '<span id="swPayTabs" class="row" style="gap:6px;flex-wrap:wrap" role="tablist" aria-label="Invoice payment status">'+
+    payTabsHtml()+'</span>'+payControlsHtml()+'</div>'+
+    '<div id="swPayTable">'+payTableHtml()+'</div>';
+}
+function payFilter(k,v){
+  PFILTER[k]=(k==='q')?String(v).toLowerCase():v;
+  var t=$('swPayTabs');if(t)t.innerHTML=payTabsHtml();
+  var tb=$('swPayTable');if(tb)tb.innerHTML=payTableHtml();
+}
 function invoiceHtml(inv){
-  return '<div class="sw-invoice"><div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap">'+
+  return '<div class="sw-invoice">'+invStamp(inv)+'<div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap">'+
   '<div><h2>ServeWisely</h2><div>AI automation for restaurants & hotels<br>'+E(inv.seller.email)+'<br>WhatsApp +'+E(inv.seller.whatsapp)+'</div></div>'+
   '<div style="text-align:right"><h2>Invoice</h2><b>'+E(inv.invoice_number)+'</b><br>Issued: '+E(inv.issued_date||inv.paid_date||'—')+(inv.due_date?'<br>Due: '+E(inv.due_date):'')+'<br>Status: <b>'+E(inv.status_label||inv.status||'')+'</b></div></div>'+
   '<p><b>Billed to:</b> '+E(inv.business_name||'')+(inv.business_location?'<br>'+E(inv.business_location):'')+'</p>'+
@@ -15111,12 +15271,13 @@ function renderAdminBilling(){
     '</div></td>'+
     '<td><b>'+E(u.amount_fmt)+'</b><div style="color:var(--muted)">'+E(u.monthly_equiv_fmt)+'/mo equiv.</div></td>'+
     '<td>'+E(u.start_date||'—')+'</td><td><b>'+E(u.renewal_date||'—')+'</b><div>'+daysTxt(u)+'</div></td>'+
-    '<td>'+badge(u)+(u.cancel_at_period_end?'<div style="color:#fbbf24">cancels at period end</div>':'')+'</td>'+
+    '<td>'+badge(u)+(u.cancel_at_period_end?'<div style="color:#fbbf24">cancels at period end</div>':'')+(u.outstanding_fils>0?'<div style="color:#f87171;font-weight:800">Outstanding '+E(u.outstanding_fmt)+'</div>':'')+'</td>'+
     '<td><div class="row" style="flex-wrap:wrap;gap:6px">'+
     '<button class="btn sm" onclick="__swBill.editSub('+b.id+')">'+(u.status==='no_plan'?'Assign plan':'Edit sub')+'</button>'+
     '<button class="btn ghost sm" onclick="__swBill.renewSub('+b.id+')">🔁 Renew</button>'+
     '<button class="btn ghost sm" onclick="__swBill.recordPay('+b.id+')">💰 Record payment</button>'+
     '<button class="btn ghost sm" onclick="__swBill.reminder('+b.id+')">🔔 Reminder</button>'+
+    '<button class="btn ghost sm" onclick="__swBill.payShowBiz('+b.id+')">🧾 Invoices</button>'+
     '<button class="btn ghost sm" onclick="__swBill.act('+b.id+',\'extend\')">+ Days</button>'+
     (u.status==='suspended'
       ?'<button class="btn ghost sm" onclick="__swBill.act('+b.id+',\'reactivate\')">Reactivate</button>'
@@ -15124,31 +15285,13 @@ function renderAdminBilling(){
     '<button class="btn danger sm" onclick="__swBill.act('+b.id+',\'cancel\')">Cancel</button>'+
     '</div></td></tr>';}).join('')
     ||'<tr><td colspan="7"><div class="empty">No businesses match this billing filter.</div></td></tr>';
-  var pays=(BDATA.payments||[]).map(function(p){
-    var tx=(p.transactions||[]).map(function(t){
-      return '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:3px 0">'+
-      '<span>'+E(t.paid_date||'—')+' · '+E(t.kind)+' · <b>'+E(t.amount_fmt)+'</b> · '+E(String(t.method||'').replace(/_/g,' '))+(t.reference?' · '+E(t.reference):'')+(t.status==='void'?' · <b>VOID</b>':'')+'</span>'+
-      (t.status!=='void'?'<button class="btn ghost sm" onclick="__swBill.editTxn('+t.id+')">Edit</button>'+
-      '<button class="btn ghost sm" onclick="__swBill.voidTxn('+t.id+')">Void</button>':'')+'</div>';}).join('');
-    return '<tr><td><b>'+E(p.invoice_number)+'</b><div style="color:var(--muted)">'+E(p.purpose_label||p.purpose||'')+'</div></td>'+
-    '<td>'+E(p.business_name||'')+'<div style="color:var(--muted)">Issued '+E(p.issued_date||p.paid_date||'—')+(p.due_date?' · Due '+E(p.due_date):'')+'</div></td>'+
-    '<td>Total <b>'+E(p.invoice_total_fmt||p.amount_fmt)+'</b><div>Paid '+E(p.paid_amount_fmt||'AED 0.00')+'</div><div>Balance <b>'+E(p.balance_fmt||'AED 0.00')+'</b></div>'+(p.credit_fils?'<div>Credit '+E(p.credit_fmt)+'</div>':'')+'</td>'+
-    '<td><span class="sw-bill-badge '+E(p.status)+'">'+E(p.status_label||p.status)+'</span><div style="color:var(--muted)">'+E(p.period_start||'—')+' → '+E(p.period_end||'—')+'</div>'+tx+'</td>'+
-    '<td><div class="row" style="flex-wrap:wrap;gap:6px">'+
-    '<button class="btn ghost sm" onclick="__swBill.invoice('+p.id+')">Invoice</button>'+
-    '<button class="btn ghost sm" onclick="__swBill.editInvoice('+p.id+')">Edit invoice</button>'+
-    (p.balance_fils>0&&p.status!=='void'?'<button class="btn ghost sm" onclick="__swBill.recordPay('+p.business_id+','+p.id+')">Record payment</button>':'')+
-    (p.paid_amount_fils>0?'<button class="btn ghost sm" onclick="__swBill.refundPay('+p.id+')">Refund</button>':'')+
-    (p.status!=='void'?'<button class="btn danger sm" onclick="__swBill.voidInvoice('+p.id+')">Void</button>':'')+
-    '</div></td></tr>';}).join('')
-    ||'<tr><td colspan="5"><div class="empty">No invoices yet. Assign a plan or record the first payment from a business row above.</div></td></tr>';
   host.innerHTML=
     (s.no_plan?'<div class="sw-bill-banner">⚠ '+s.no_plan+' business(es) have <b>no plan assigned</b> yet. Assign a plan below to unlock their features — until then they have read-only limited access (login, basic Overview, read-only Inbox, Billing).</div>':'')+
     (s.expiring_7?'<div class="sw-bill-banner">⏰ <b>'+s.expiring_7+' subscription(s) renew within 7 days.</b> Send reminders from the business rows below.</div>':'')+
     '<div class="kpis">'+
     '<div class="kpi"><div class="label">MRR (monthly recurring)</div><div class="value" style="font-size:24px">'+E(s.mrr_fmt)+'</div><div class="delta">quarterly/yearly normalized</div></div>'+
     '<div class="kpi"><div class="label">Collected this month</div><div class="value" style="font-size:24px">'+E(s.collected_month_fmt)+'</div><div class="delta">recorded payments</div></div>'+
-    '<div class="kpi"><div class="label">Outstanding</div><div class="value" style="font-size:24px;color:'+(s.outstanding_fils?'#f87171':'inherit')+'">'+E(s.outstanding_fmt)+'</div><div class="delta">unpaid + partial invoice balances</div></div>'+
+    '<div class="kpi"><div class="label">Outstanding</div><div class="value" style="font-size:24px;color:'+(s.outstanding_fils?'#f87171':'inherit')+'">'+E(s.outstanding_fmt)+'</div><div class="delta">unpaid + partial invoice balances'+(s.credit_fils?' · credit '+E(s.credit_fmt):'')+'</div></div>'+
     '<div class="kpi"><div class="label">Active / Trial</div><div class="value">'+s.active+' / '+s.trial+'</div><div class="delta">'+s.past_due+' past due · '+s.expired+' expired</div></div>'+
     '<div class="kpi"><div class="label">Expiring 7 / 30 days</div><div class="value">'+s.expiring_7+' / '+s.expiring_30+'</div><div class="delta">renewal reminders due</div></div>'+
     '</div>'+
@@ -15179,7 +15322,7 @@ function renderAdminBilling(){
     '<a class="btn ghost sm" href="/admin/api/billing/export" target="_blank" rel="noopener">⬇ Export CSV</a></span></div>'+
     '<div class="card sw-bill-table"><table><tr><th>Business</th><th>Plan</th><th>Amount</th><th>Start</th><th>Renewal</th><th>Status</th><th>Actions</th></tr>'+rows+'</table></div>'+
     '<h3 style="margin:20px 0 10px">Recent payments & invoices</h3>'+
-    '<div class="card sw-bill-table"><table><tr><th>Invoice</th><th>Business</th><th>Total / Paid / Balance</th><th>Status / Period / Payments</th><th>Actions</th></tr>'+pays+'</table></div>'+
+    '<div id="swPaySection">'+paySectionHtml()+'</div>'+
     '<p style="color:var(--muted)">Payments are recorded manually after you receive them (bank transfer, cash, card, or your own payment link). ServeWisely does not process cards itself. Expired beyond grace / suspended / cancelled = plan features lock immediately (AI and Radar pause, sending read-only); login, basic Overview, read-only Inbox and Billing remain, and renewing unlocks everything.</p>';
 }
 function decorateBusinesses(){
@@ -15244,45 +15387,105 @@ function editSub(id){
   var b=findBiz(id);if(!b)return;var u=subOf(b);
   var opts=(BDATA.plans||[]).filter(function(p){return p.is_active||p.id===u.plan_id;}).map(function(p){
     return '<option value="'+p.id+'"'+(p.id===u.plan_id?' selected':'')+'>'+E(p.name)+' — '+E(p.monthly_fmt)+'/mo</option>';}).join('');
+  window.__swBillReq='assign-'+Date.now()+'-'+Math.random().toString(36).slice(2,9);
   modal('<h3>Subscription — '+E(b.name)+'</h3>'+
-  '<label>Plan</label><select id="bs_plan">'+opts+'</select>'+
-  '<div class="sw-bill-2"><div><label>Billing cycle</label><select id="bs_cycle">'+
+  '<label>Plan</label><select id="bs_plan" onchange="__swBill.assignPayUI()">'+opts+'</select>'+
+  '<div class="sw-bill-2"><div><label>Billing cycle</label><select id="bs_cycle" onchange="__swBill.assignPayUI()">'+
   ['monthly','quarterly','yearly','custom'].map(function(c){return '<option'+(u.cycle===c?' selected':'')+'>'+c+'</option>';}).join('')+'</select></div>'+
   '<div><label>Custom days (if custom)</label><input id="bs_custom" type="number" min="1" value="'+(u.custom_days||30)+'"></div>'+
-  '<div><label>Amount per cycle (AED, blank = plan price)</label><input id="bs_amount" type="number" min="0" step="0.01" value="'+(u.amount||'')+'"></div>'+
-  '<div><label>Setup fee (AED)</label><input id="bs_setup" type="number" min="0" step="0.01" value="'+(u.setup_fee||0)+'"></div>'+
+  '<div><label>Amount per cycle (AED, blank = plan price)</label><input id="bs_amount" type="number" min="0" step="0.01" oninput="__swBill.assignPayUI()" value="'+(u.amount||'')+'"></div>'+
+  '<div><label>Setup fee (AED)</label><input id="bs_setup" type="number" min="0" step="0.01" oninput="__swBill.assignPayUI()" value="'+(u.setup_fee||0)+'"></div>'+
   '<div><label>Start date</label><input id="bs_start" type="date" value="'+E(u.start_date||BDATA.today)+'"></div>'+
   '<div><label>Renewal date (blank = auto)</label><input id="bs_renewal" type="date" value="'+E(u.renewal_date||'')+'"></div>'+
   '<div><label>Grace days after renewal</label><input id="bs_grace" type="number" min="0" value="'+(u.grace_days==null?7:u.grace_days)+'"></div>'+
   '<div><label>Start with trial?</label><select id="bs_trial"><option value="0">No — paid period starts now</option><option value="1">Yes — use plan trial days</option></select></div></div>'+
   '<h4 style="margin:16px 0 4px">Invoice for this assignment</h4>'+
-  '<p style="color:var(--muted);margin:0 0 8px">Choose Paid or Unpaid. An invoice is generated either way; Unpaid stays in outstanding until payment is recorded against it.</p>'+
-  '<div class="sw-bill-2"><div><label>Payment status</label><select id="bs_paystatus"><option value="unpaid"'+(u.status==='no_plan'?' selected':'')+'>Unpaid — generate unpaid invoice</option><option value="paid">Paid — generate paid invoice</option><option value="partial">Partially paid</option><option value="none"'+(u.status!=='no_plan'?' selected':'')+'>No invoice</option></select></div>'+
-  '<div><label>Amount paid now (AED, if paid/partial)</label><input id="bs_paidamt" type="number" min="0" step="0.01" placeholder="Blank = full invoice"></div>'+
-  '<div><label>Include setup fee in invoice?</label><select id="bs_incsetup"><option value="1">Yes</option><option value="0">No</option></select></div>'+
-  '<div><label>Invoice due date</label><input id="bs_due" type="date" value="'+E(u.start_date||BDATA.today)+'"></div>'+
-  '<div><label>Payment method</label><select id="bs_paymethod"><option value="bank_transfer">Bank transfer</option><option value="cash">Cash</option><option value="card">Card</option><option value="payment_link">Payment link</option><option value="other">Other</option></select></div>'+
-  '<div><label>Payment date / Reference</label><input id="bs_paydate" type="date" value="'+BDATA.today+'"><input id="bs_payref" placeholder="Reference" style="margin-top:6px"></div></div>'+
+  '<p style="color:var(--muted);margin:0 0 8px"><b>Save subscription</b> saves the plan only, no invoice. <b>Save &amp; Generate/Record Invoice</b> also creates the invoice below: Paid = paid invoice, Unpaid = unpaid invoice in outstanding, Partially paid = part paid now, balance outstanding.</p>'+
+  '<div class="sw-bill-2"><div><label>Payment status</label><select id="bs_paystatus" onchange="__swBill.assignPayUI()"><option value="unpaid"'+(u.status==='no_plan'?' selected':'')+'>Unpaid — generate unpaid invoice</option><option value="paid">Paid — generate paid invoice</option><option value="partial">Partially paid</option><option value="none"'+(u.status!=='no_plan'?' selected':'')+'>No invoice</option></select></div>'+
+  '<div id="bs_paidamt_wrap"><label>Amount paid now (AED)</label><input id="bs_paidamt" type="number" min="0" step="0.01" oninput="__swBill.assignPayUI()" placeholder="Blank = full invoice"></div>'+
+  '<div id="bs_incsetup_wrap"><label>Include setup fee in invoice?</label><select id="bs_incsetup" onchange="__swBill.assignPayUI()"><option value="1">Yes</option><option value="0">No</option></select></div>'+
+  '<div id="bs_due_wrap"><label>Invoice due date</label><input id="bs_due" type="date" value="'+E(u.start_date||BDATA.today)+'"></div>'+
+  '<div id="bs_paymethod_wrap"><label>Payment method</label><select id="bs_paymethod"><option value="bank_transfer">Bank transfer</option><option value="cash">Cash</option><option value="card">Card</option><option value="payment_link">Payment link</option><option value="other">Other</option></select></div>'+
+  '<div id="bs_paydate_wrap"><label>Payment date / Reference</label><input id="bs_paydate" type="date" value="'+BDATA.today+'"><input id="bs_payref" placeholder="Reference" style="margin-top:6px"></div></div>'+
+  '<div id="bs_balance" style="margin:8px 0;padding:10px 12px;border:1px solid var(--border,#d7dee8);border-radius:10px;font-weight:600"></div>'+
   '<label>Payment link (optional — Stripe/payment page the portal Pay button opens)</label>'+
   '<input id="bs_link" value="'+E(u.payment_link||'')+'" placeholder="https://…">'+
   '<label>Notes</label><textarea id="bs_notes" rows="2">'+E(u.notes||'')+'</textarea>'+
-  '<div class="row" style="margin-top:18px;gap:10px"><button class="btn" onclick="__swBill.saveSub('+id+')">Save subscription</button>'+
+  '<div class="row" style="margin-top:18px;gap:10px;flex-wrap:wrap"><button class="btn ghost" onclick="__swBill.saveSub('+id+',\'none\')">Save subscription</button>'+
+  '<button class="btn" id="bs_genbtn" onclick="__swBill.saveSub('+id+',\'generate\')">Save &amp; Generate/Record Invoice</button>'+
   '<button class="btn ghost" onclick="__swBill.closeModal()">Cancel</button></div>');
+  assignPayUI();
 }
-async function saveSub(id){
-  try{await post('/admin/api/billing/subscription/save',{business_id:id,
+var _billBusy=false;
+function _aed(n){return 'AED '+(Math.round((+n||0)*100)/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});}
+function assignTotal(){
+  var plan=(BDATA.plans||[]).find(function(x){return x.id===parseInt(val('bs_plan'),10);});
+  var cycle=val('bs_cycle')||'monthly';
+  var amt=val('bs_amount')===''?((plan&&plan[cycle])||0):num('bs_amount');
+  var setup=val('bs_incsetup')==='1'?num('bs_setup'):0;
+  return Math.round(((+amt||0)+(+setup||0))*100)/100;
+}
+function assignPayUI(){
+  var st=val('bs_paystatus');if(!st)return;
+  var pay=(st==='paid'||st==='partial');
+  ['bs_paidamt_wrap','bs_paymethod_wrap','bs_paydate_wrap'].forEach(function(i){
+    var e=$(i);if(e)e.style.display=pay?'':'none';});
+  ['bs_incsetup_wrap','bs_due_wrap'].forEach(function(i){
+    var e=$(i);if(e)e.style.display=(st==='none')?'none':'';});
+  var gen=$('bs_genbtn');if(gen){gen.disabled=(st==='none');
+    gen.title=(st==='none')?'Choose Paid, Unpaid or Partially paid to generate an invoice':'';}
+  var amt=$('bs_paidamt');
+  if(amt){amt.required=(st==='partial');
+    amt.placeholder=(st==='partial')?'e.g. 100, 200, 300':'Blank = full invoice';}
+  var total=assignTotal(),bal=$('bs_balance');if(!bal)return;
+  if(st==='none'){bal.textContent='No invoice will be generated. Save subscription saves the plan only.';}
+  else if(st==='unpaid'){bal.textContent='Invoice total '+_aed(total)+' · Paid '+_aed(0)+' · Balance '+_aed(total)+' (unpaid invoice)';}
+  else if(st==='paid'){
+    var paid=val('bs_paidamt')===''?total:num('bs_paidamt');
+    bal.textContent='Invoice total '+_aed(total)+' · Paid '+_aed(paid)+' · Balance '+_aed(Math.max(total-paid,0))+(paid>total?' · Credit '+_aed(paid-total):'');
+  }else{
+    var pp=val('bs_paidamt')===''?0:num('bs_paidamt');
+    bal.textContent=(pp>0&&pp<total)
+      ?('Invoice total '+_aed(total)+' · Paid '+_aed(pp)+' · Balance '+_aed(total-pp)+' (partially paid)')
+      :('Enter amount paid — any amount like 100, 200 or 300, more than 0 and less than invoice total '+_aed(total)+'.');
+  }
+}
+async function saveSub(id,action){
+  action=action||'generate';
+  var st=val('bs_paystatus'),total=assignTotal();
+  if(action==='generate'){
+    if(st==='none'){toast('Choose Paid, Unpaid or Partially paid — or use Save subscription for no invoice',true);return;}
+    if(st==='partial'){
+      var pp=val('bs_paidamt')===''?0:num('bs_paidamt');
+      if(!(pp>0)){toast('Enter amount paid for Partially paid — e.g. 100, 200 or 300',true);return;}
+      if(pp>=total){toast('Partial amount must be less than invoice total '+_aed(total)+' — choose Paid if fully paid',true);return;}
+    }
+    if(st==='paid'&&val('bs_paidamt')!==''&&num('bs_paidamt')<total){
+      toast('Paid amount is less than invoice total '+_aed(total)+' — choose Partially paid',true);return;}
+  }
+  if(_billBusy)return;_billBusy=true;
+  try{var r=await post('/admin/api/billing/subscription/save',{business_id:id,
     plan_id:parseInt(val('bs_plan'),10),cycle:val('bs_cycle'),
     custom_days:parseInt(val('bs_custom')||'30',10),
     amount:val('bs_amount')===''?null:num('bs_amount'),setup_fee:num('bs_setup'),
     start_date:val('bs_start'),renewal_date:val('bs_renewal')||null,
     grace_days:parseInt(val('bs_grace')||'7',10),start_trial:val('bs_trial')==='1',
-    payment_status:val('bs_paystatus'),paid_amount:val('bs_paidamt')===''?null:num('bs_paidamt'),
+    invoice_action:action,generate_invoice:action==='generate',
+    request_id:window.__swBillReq||null,
+    payment_status:action==='none'?'none':st,
+    paid_amount:(action==='generate'&&(st==='paid'||st==='partial')&&val('bs_paidamt')!=='')?num('bs_paidamt'):null,
     include_setup_fee:val('bs_incsetup')==='1',due_date:val('bs_due')||null,
-    payment_method:val('bs_paymethod'),paid_date:val('bs_paydate')||null,
-    payment_reference:val('bs_payref'),
+    payment_method:(action==='generate'&&(st==='paid'||st==='partial'))?val('bs_paymethod'):null,
+    paid_date:(action==='generate'&&(st==='paid'||st==='partial'))?(val('bs_paydate')||null):null,
+    payment_reference:(action==='generate'&&(st==='paid'||st==='partial'))?val('bs_payref'):'',
     payment_link:val('bs_link'),notes:val('bs_notes')});
-    closeModal();toast('Subscription saved');loadAdminBilling();}
+    closeModal();
+    toast(action==='none'?'Subscription saved (no invoice)'
+      :(r.payment?'Subscription saved · Invoice '+r.payment.invoice_number+' · '+r.payment.status_label:'Subscription saved'));
+    await loadAdminBilling();
+    if(action==='generate'&&r.payment)showInvoice(r.payment.id);}
   catch(e){toast(e.message,true);}
+  finally{_billBusy=false;}
 }
 function purposeOpts(sel){return [['subscription','Subscription'],['renewal','Renewal'],['setup_fee','Setup fee'],['plan_change','Plan change'],['other','Other charge'],['credit','Credit / advance']].map(function(x){return '<option value="'+x[0]+'"'+(sel===x[0]?' selected':'')+'>'+x[1]+'</option>';}).join('');}
 function methodOpts(sel){return [['bank_transfer','Bank transfer'],['cash','Cash'],['card','Card'],['payment_link','Payment link'],['other','Other']].map(function(x){return '<option value="'+x[0]+'"'+(sel===x[0]?' selected':'')+'>'+x[1]+'</option>';}).join('');}
@@ -15324,28 +15527,79 @@ async function savePay(id){
 }
 function renewSub(id){
   var b=findBiz(id);if(!b)return;var u=subOf(b);
+  window.__swBillReq='renew-'+Date.now()+'-'+Math.random().toString(36).slice(2,9);
   modal('<h3>Renew — '+E(b.name)+'</h3>'+
   '<p style="color:var(--muted)">'+E(u.plan_name)+' · '+E(u.cycle_label)+' · current renewal '+E(u.renewal_date||'—')+'. Renewal creates a renewal invoice. If Paid in full, renewal date extends. If Unpaid, invoice stays outstanding and renewal applies when fully paid — unless you tick apply now.</p>'+
-  '<div class="sw-bill-2"><div><label>Payment status</label><select id="ren_status"><option value="paid">Paid</option><option value="unpaid">Unpaid</option><option value="partial">Partially paid</option></select></div>'+
-  '<div><label>Renewal amount (AED)</label><input id="ren_amt" type="number" min="0" step="0.01" value="'+(u.amount||0)+'"></div>'+
-  '<div><label>Amount paid now (AED)</label><input id="ren_paid" type="number" min="0" step="0.01" placeholder="Blank = full if Paid"></div>'+
-  '<div><label>Payment date</label><input id="ren_date" type="date" value="'+BDATA.today+'"></div>'+
-  '<div><label>Method</label><select id="ren_method">'+methodOpts('bank_transfer')+'</select></div>'+
-  '<div><label>Reference</label><input id="ren_ref"></div></div>'+
-  '<label style="display:flex;gap:8px;align-items:flex-start"><input id="ren_apply" type="checkbox" style="width:auto;margin-top:4px"><span><b>Apply renewal date now even if unpaid/partial</b></span></label>'+
+  '<p style="color:var(--muted)"><b>Save renewal (no invoice)</b> extends the renewal date only. <b>Save &amp; Generate/Record Invoice</b> also creates the renewal invoice below.</p>'+
+  '<div class="sw-bill-2"><div><label>Payment status</label><select id="ren_status" onchange="__swBill.renewPayUI()"><option value="paid">Paid</option><option value="unpaid">Unpaid</option><option value="partial">Partially paid</option><option value="none">No invoice — renew only</option></select></div>'+
+  '<div><label>Renewal amount (AED)</label><input id="ren_amt" type="number" min="0" step="0.01" oninput="__swBill.renewPayUI()" value="'+(u.amount||0)+'"></div>'+
+  '<div id="ren_paid_wrap"><label>Amount paid now (AED)</label><input id="ren_paid" type="number" min="0" step="0.01" oninput="__swBill.renewPayUI()" placeholder="Blank = full if Paid"></div>'+
+  '<div id="ren_date_wrap"><label>Payment date</label><input id="ren_date" type="date" value="'+BDATA.today+'"></div>'+
+  '<div id="ren_method_wrap"><label>Method</label><select id="ren_method">'+methodOpts('bank_transfer')+'</select></div>'+
+  '<div id="ren_ref_wrap"><label>Reference</label><input id="ren_ref"></div></div>'+
+  '<div id="ren_balance" style="margin:8px 0;padding:10px 12px;border:1px solid var(--border,#d7dee8);border-radius:10px;font-weight:600"></div>'+
+  '<label id="ren_apply_wrap" style="display:flex;gap:8px;align-items:flex-start"><input id="ren_apply" type="checkbox" style="width:auto;margin-top:4px"><span><b>Apply renewal date now even if unpaid/partial</b></span></label>'+
   '<label>Notes</label><textarea id="ren_notes" rows="2"></textarea>'+
-  '<div class="row" style="margin-top:18px;gap:10px"><button class="btn" onclick="__swBill.saveRenew('+id+')">🔁 Renew</button>'+
+  '<div class="row" style="margin-top:18px;gap:10px;flex-wrap:wrap"><button class="btn ghost" onclick="__swBill.saveRenew('+id+',\'none\')">Save renewal (no invoice)</button>'+
+  '<button class="btn" id="ren_genbtn" onclick="__swBill.saveRenew('+id+',\'generate\')">Save &amp; Generate/Record Invoice</button>'+
   '<button class="btn ghost" onclick="__swBill.closeModal()">Cancel</button></div>');
+  renewPayUI();
 }
-async function saveRenew(id){
+function renewPayUI(){
+  var st=val('ren_status');if(!st)return;
+  var pay=(st==='paid'||st==='partial');
+  ['ren_paid_wrap','ren_date_wrap','ren_method_wrap','ren_ref_wrap'].forEach(function(i){
+    var e=$(i);if(e)e.style.display=pay?'':'none';});
+  var aw=$('ren_apply_wrap');if(aw)aw.style.display=(st==='unpaid'||st==='partial')?'flex':'none';
+  var gen=$('ren_genbtn');if(gen){gen.disabled=(st==='none');
+    gen.title=(st==='none')?'Choose Paid, Unpaid or Partially paid to generate an invoice':'';}
+  var amt=$('ren_paid');
+  if(amt){amt.required=(st==='partial');
+    amt.placeholder=(st==='partial')?'e.g. 100, 200, 300':'Blank = full if Paid';}
+  var total=num('ren_amt'),bal=$('ren_balance');if(!bal)return;
+  if(st==='none'){bal.textContent='No invoice will be generated. Save renewal extends the renewal date only.';}
+  else if(st==='unpaid'){bal.textContent='Renewal invoice total '+_aed(total)+' · Paid '+_aed(0)+' · Balance '+_aed(total)+' (unpaid invoice)';}
+  else if(st==='paid'){
+    var paid=val('ren_paid')===''?total:num('ren_paid');
+    bal.textContent='Renewal invoice total '+_aed(total)+' · Paid '+_aed(paid)+' · Balance '+_aed(Math.max(total-paid,0))+(paid>total?' · Credit '+_aed(paid-total):'');
+  }else{
+    var pp=val('ren_paid')===''?0:num('ren_paid');
+    bal.textContent=(pp>0&&pp<total)
+      ?('Renewal invoice total '+_aed(total)+' · Paid '+_aed(pp)+' · Balance '+_aed(total-pp)+' (partially paid)')
+      :('Enter amount paid — any amount like 100, 200 or 300, more than 0 and less than renewal total '+_aed(total)+'.');
+  }
+}
+async function saveRenew(id,action){
+  action=action||'generate';
+  var st=val('ren_status'),total=num('ren_amt');
+  if(action==='generate'){
+    if(st==='none'){toast('Choose Paid, Unpaid or Partially paid — or use Save renewal (no invoice)',true);return;}
+    if(st==='partial'){
+      var pp=val('ren_paid')===''?0:num('ren_paid');
+      if(!(pp>0)){toast('Enter amount paid for Partially paid — e.g. 100, 200 or 300',true);return;}
+      if(pp>=total){toast('Partial amount must be less than renewal total '+_aed(total)+' — choose Paid if fully paid',true);return;}
+    }
+    if(st==='paid'&&val('ren_paid')!==''&&num('ren_paid')<total){
+      toast('Paid amount is less than renewal total '+_aed(total)+' — choose Partially paid',true);return;}
+  }
+  if(_billBusy)return;_billBusy=true;
   try{var r=await post('/admin/api/billing/subscription/renew',{business_id:id,
-    payment_status:val('ren_status'),amount:num('ren_amt'),
-    paid_amount:val('ren_paid')===''?null:num('ren_paid'),
-    paid_date:val('ren_date'),method:val('ren_method'),reference:val('ren_ref'),
-    apply_now:!!($('ren_apply')&&$('ren_apply').checked),notes:val('ren_notes')});
-    closeModal();toast('Renewal invoice '+r.payment.invoice_number+' · '+r.payment.status_label);
-    await loadAdminBilling();showInvoice(r.payment.id);}
+    invoice_action:action,generate_invoice:action==='generate',
+    request_id:window.__swBillReq||null,
+    payment_status:action==='none'?'none':st,amount:total,
+    paid_amount:(action==='generate'&&(st==='paid'||st==='partial')&&val('ren_paid')!=='')?num('ren_paid'):null,
+    paid_date:(action==='generate'&&(st==='paid'||st==='partial'))?val('ren_date'):null,
+    method:(action==='generate'&&(st==='paid'||st==='partial'))?val('ren_method'):null,
+    reference:(action==='generate'&&(st==='paid'||st==='partial'))?val('ren_ref'):'',
+    apply_now:action==='none'?true:!!($('ren_apply')&&$('ren_apply').checked),
+    notes:val('ren_notes')});
+    closeModal();
+    toast(action==='none'?'Renewal saved (no invoice) · renewal date '+(r.renewal_date||'extended')
+      :('Renewal invoice '+r.payment.invoice_number+' · '+r.payment.status_label));
+    await loadAdminBilling();
+    if(action==='generate'&&r.payment)showInvoice(r.payment.id);}
   catch(e){toast(e.message,true);}
+  finally{_billBusy=false;}
 }
 function findPay(id){return (BDATA.payments||[]).find(function(p){return p.id===id;});}
 function findTxn(id){var out=null;(BDATA.payments||[]).forEach(function(p){(p.transactions||[]).forEach(function(t){if(t.id===id)out={p:p,t:t};});});return out;}
@@ -15527,13 +15781,6 @@ function renderPortalBilling(){
       (f.effective?'':' — available on the '+E(f.needed_plan)+' plan')+'</li>';}).join('');
   var _seats=_ent.limits?('<p>👥 Team seats: <b>'+_ent.limits.team_seats_used+' / '+
     E(_ent.limits.team_seats_label)+'</b> used</p>'):'';
-  var pays=(BDATA.payments||[]).map(function(p){
-    return '<tr><td><b>'+E(p.invoice_number)+'</b><div style="color:var(--muted)">'+E(p.purpose_label||p.purpose||'')+'</div></td>'+
-    '<td>Issued '+E(p.issued_date||p.paid_date||'—')+(p.due_date?'<div>Due '+E(p.due_date)+'</div>':'')+'</td>'+
-    '<td>Total <b>'+E(p.invoice_total_fmt||p.amount_fmt)+'</b><div>Paid '+E(p.paid_amount_fmt||'AED 0.00')+'</div><div>Balance <b>'+E(p.balance_fmt||'AED 0.00')+'</b></div></td>'+
-    '<td><span class="sw-bill-badge '+E(p.status)+'">'+E(p.status_label||p.status)+'</span><div style="color:var(--muted)">'+E(p.period_start||'—')+' → '+E(p.period_end||'—')+'</div></td>'+
-    '<td><button class="btn ghost sm" onclick="__swBill.invoice('+p.id+')">Invoice</button></td></tr>';}).join('')
-    ||'<tr><td colspan="5"><div class="empty">No invoices yet. Your invoices will appear here when generated.</div></td></tr>';
   var planOpts=(BDATA.plans||[]).map(function(p){
     return '<option value="'+p.id+'">'+E(p.name)+' — '+E(p.monthly_fmt)+'/mo · '+E(p.quarterly_fmt)+'/qtr · '+E(p.yearly_fmt)+'/yr</option>';}).join('');
   host.innerHTML=/* v92: plan banner lives once, globally (paintBanner) */
@@ -15547,6 +15794,7 @@ function renderPortalBilling(){
     '<div><div style="color:var(--muted)">Renewal date</div><b style="font-size:20px">'+E(u.renewal_date||'—')+'</b>'+
     '<div>'+daysTxt(u)+' · grace '+u.grace_days+' days</div></div></div>'+
     '<div class="sw-bill-progress"><i style="width:'+(u.period_progress||0)+'%"></i></div>'+
+    (u.outstanding_fils>0?'<p style="color:#f87171;font-weight:800;margin:10px 0 0">Outstanding balance: '+E(u.outstanding_fmt)+' — please pay the invoice below.</p>':'')+
     '<div class="row" style="gap:10px;flex-wrap:wrap;margin-top:12px">'+payBtn+
     '<a class="btn ghost" href="mailto:'+E(BDATA.contact.email)+'?subject='+encodeURIComponent('ServeWisely renewal — '+b.name)+'">✉ Email ServeWisely</a></div>'+
     (feats?'<h4>Your plan features</h4>'+_seats+'<ul>'+feats+'</ul>':'')+
@@ -15557,8 +15805,7 @@ function renderPortalBilling(){
     '<label>Message (optional)</label><textarea id="req_msg" rows="2" placeholder="Anything we should know?"></textarea>'+
     '<div style="margin-top:12px"><button class="btn" onclick="__swBill.requestPlan()">Request plan change</button></div>'+
     '<p style="color:var(--muted)">ServeWisely confirms the amount and payment details before anything changes. No automatic charge.</p></div>'+
-    '<div class="card"><h3>Payment history & invoices</h3><div class="sw-bill-table"><table>'+
-    '<tr><th>Invoice</th><th>Issued / Due</th><th>Total / Paid / Balance</th><th>Status / Period</th><th></th></tr>'+pays+'</table></div></div>';
+    '<div class="card"><h3>Payment history & invoices</h3>'+paySectionHtml()+'</div>';
   var reqPlan=$('req_plan');if(reqPlan&&u.plan_id)reqPlan.value=String(u.plan_id);
 }
 async function requestPlan(){
@@ -15599,13 +15846,16 @@ ensureNav();
 try{new MutationObserver(function(){ensureNav();}).observe(document.body,{childList:true});}catch(_){}
 setTimeout(function(){ensureNav();if(!IS_ADMIN)loadPortalBilling(false);},1200);
 window.__swBill={version:'35.0',closeModal:closeModal,editPlan:editPlan,savePlan:savePlan,
-  editSub:editSub,saveSub:saveSub,recordPay:recordPay,savePay:savePay,renewSub:renewSub,saveRenew:saveRenew,editInvoice:editInvoice,saveInvoice:saveInvoice,editTxn:editTxn,saveTxn:saveTxn,voidTxn:voidTxn,voidInvoice:voidInvoice,refundPay:refundPay,saveRefund:saveRefund,act:act,
+  editSub:editSub,saveSub:saveSub,assignPayUI:assignPayUI,renewPayUI:renewPayUI,recordPay:recordPay,savePay:savePay,renewSub:renewSub,saveRenew:saveRenew,editInvoice:editInvoice,saveInvoice:saveInvoice,editTxn:editTxn,saveTxn:saveTxn,voidTxn:voidTxn,voidInvoice:voidInvoice,refundPay:refundPay,saveRefund:saveRefund,act:act,
   reminder:reminder,sendReminder:sendReminder,resolveReq:resolveReq,invoice:showInvoice,
   requestPlan:requestPlan,
   filter:function(k,v){BFILTER[k]=k==='q'?String(v).toLowerCase():v;renderAdminBilling();
     var q=$('billQ');if(q&&k==='q'){q.focus();q.setSelectionRange(q.value.length,q.value.length);}},
   loadAdmin:loadAdminBilling,loadPortal:function(){return loadPortalBilling(true);},
   bizRows:bizRows,renderAdmin:renderAdminBilling,subOf:subOf,NO_PLAN:NO_PLAN,
+  payFilter:payFilter,payCounts:payCounts,payFiltered:payFiltered,
+  payShowBiz:payShowBiz,invOverdue:invOverdue,payBtnHtml:payBtnHtml,
+  payStatusKey:payStatusKey,PFILTER:PFILTER,
   _setData:function(d){BDATA=d;}};
 })();
 </script>
@@ -53107,6 +53357,10 @@ def _v141_invoice_view(conn, row):
     d["credit_fmt"] = _bfmt(d["credit_fils"])
     d["status_label"] = _V141_STATUS_LABELS.get(
         d.get("status"), str(d.get("status") or "").replace("_", " ").title())
+    d["stamp"] = {"paid": "PAID", "unpaid": "UNPAID", "due": "UNPAID",
+                  "partial": "PARTIALLY PAID", "void": "VOID",
+                  "refunded": "REFUNDED"}.get(
+        d.get("status"), str(d.get("status_label") or "").upper())
     d["purpose_label"] = _V141_PURPOSES.get(d.get("purpose"), d.get("purpose"))
     d["apply_renewal"] = bool(d.get("apply_renewal"))
     try:
@@ -53860,6 +54114,559 @@ window.__sw141={version:'141.0'};
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V141_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V141_OVERLAY + "</body>"
 APP_VERSION = "141.0"
+
+
+# ------------------------------------------------------------ v142 assign invoice conditional
+# Screenshot feedback on v141 assign popup: on Unpaid / No invoice the
+# amount-paid + payment method/date/reference fields are pointless and
+# must hide; they show only for Paid / Partially paid. Partial amount is
+# required (any amount, e.g. 100/200/300) with a live balance preview.
+# Two clear buttons: "Save subscription" (plan only, no invoice/payment
+# recorded) and "Save & Generate/Record Invoice" (plan + invoice per
+# status). Same conditional behaviour in the Renew popup ("Save renewal
+# (no invoice)" extends the date only). Server enforces the same rules
+# so hidden fields can never create a payment, partial is validated
+# against the real invoice total, and a per-popup request_id makes
+# double-clicks / retries return the first result instead of creating
+# a duplicate invoice or extending renewal twice.
+
+def _v142_strip_payment(data):
+    for k in ("paid_amount", "payment_method", "method", "paid_date",
+              "payment_reference", "reference"):
+        data.pop(k, None)
+
+def _v142_assign_total(data):
+    """Invoice total (fils) the v141 assign flow will use."""
+    total = 0
+    try:
+        with _db_lock, db() as conn:
+            billing_init(conn)
+            plan = None
+            if data.get("plan_id"):
+                plan = conn.execute("SELECT * FROM plans WHERE id=?",
+                                    (data["plan_id"],)).fetchone()
+            cycle = data.get("cycle") if data.get("cycle") in BILLING_CYCLES \
+                else "monthly"
+            if data.get("amount") not in (None, ""):
+                total = _bmoney(data["amount"])
+            elif plan:
+                total = _plan_cycle_price(plan, cycle)
+            if data.get("include_setup_fee", True):
+                if data.get("setup_fee") not in (None, ""):
+                    total += _bmoney(data["setup_fee"])
+                elif plan:
+                    total += int(plan["setup_fee_fils"] or 0)
+    except Exception:
+        pass
+    return int(total or 0)
+
+def _v142_validate(action, status, data, total_fils, kind):
+    """Return (code, obj) error or None. Mutates data to strip hidden
+    payment fields for unpaid/none so they can never record money."""
+    if action == "none":
+        data["payment_status"] = "none"
+        data["generate_invoice"] = False
+        _v142_strip_payment(data)
+        return None
+    if action != "generate":
+        return None  # legacy call without invoice_action: v141 behaviour
+    if status not in ("paid", "unpaid", "partial"):
+        return 400, {"error": "Choose Paid, Unpaid or Partially paid to "
+                              "generate an invoice — or use Save "
+                              + ("subscription" if kind == "assign"
+                                 else "renewal")
+                              + " for no invoice"}
+    data["generate_invoice"] = True
+    if status == "unpaid":
+        _v142_strip_payment(data)
+        return None
+    paid_raw = data.get("paid_amount")
+    if status == "partial":
+        if paid_raw in (None, "") or _bmoney(paid_raw) <= 0:
+            return 400, {"error": "Enter amount paid for Partially paid "
+                                  "— e.g. 100, 200 or 300"}
+        if total_fils > 0 and _bmoney(paid_raw) >= total_fils:
+            return 400, {"error": "Partial amount must be less than "
+                                  "invoice total " + _bfmt(total_fils)
+                                  + " — choose Paid if fully paid"}
+    if status == "paid" and paid_raw not in (None, ""):
+        if _bmoney(paid_raw) < 0:
+            return 400, {"error": "Paid amount cannot be negative"}
+        if total_fils > 0 and _bmoney(paid_raw) < total_fils:
+            return 400, {"error": "Paid amount is less than invoice "
+                                  "total " + _bfmt(total_fils)
+                                  + " — choose Partially paid"}
+    return None
+
+def _v142_dedupe_begin(data, path):
+    """Return stored result dict if this request_id already completed."""
+    rid = str(data.get("request_id") or "")[:120]
+    if not rid:
+        return None
+    with _db_lock, db() as conn:
+        billing_init(conn)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS billing_request_ids ("
+            "request_id TEXT PRIMARY KEY, business_id INTEGER, path TEXT,"
+            " invoice_id INTEGER, renewal_date TEXT, created_at TEXT)")
+        row = conn.execute(
+            "SELECT * FROM billing_request_ids WHERE request_id=?",
+            (rid,)).fetchone()
+        conn.commit()
+    if not row:
+        return None
+    bid = row["business_id"]
+    inv = None
+    if row["invoice_id"]:
+        try:
+            inv = billing_invoice(bid, row["invoice_id"])
+            if not isinstance(inv, dict):
+                inv = None
+        except Exception:
+            inv = None
+    return {"ok": True, "duplicate": True, "payment": inv,
+            "invoice": inv, "renewal_date": row["renewal_date"],
+            "billing": billing_for_business(bid)}
+
+def _v142_dedupe_store(data, path, result):
+    rid = str(data.get("request_id") or "")[:120]
+    if not rid or not isinstance(result, dict):
+        return
+    inv = result.get("payment") or result.get("invoice") or {}
+    try:
+        with _db_lock, db() as conn:
+            billing_init(conn)
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS billing_request_ids ("
+                "request_id TEXT PRIMARY KEY, business_id INTEGER,"
+                " path TEXT, invoice_id INTEGER, renewal_date TEXT,"
+                " created_at TEXT)")
+            conn.execute(
+                "INSERT OR IGNORE INTO billing_request_ids VALUES "
+                "(?,?,?,?,?,?)",
+                (rid, data.get("business_id"), path,
+                 inv.get("id") if isinstance(inv, dict) else None,
+                 result.get("renewal_date"), now_iso()))
+            conn.commit()
+    except Exception:
+        pass
+
+_v142_orig_billing_admin_post = billing_admin_post
+def billing_admin_post(path, data):
+    data = dict(data or {})
+    action = str(data.get("invoice_action") or "").lower() or None
+    if path in ("/admin/api/billing/subscription/save",
+                "/admin/api/billing/subscription/renew") and action:
+        status = str(data.get("payment_status") or "").lower()
+        # Serialize same-popup retries so dedupe check + create is atomic.
+        with _db_lock:
+            dup = _v142_dedupe_begin(data, path)
+            if dup is not None:
+                return 200, dup
+            if path.endswith("/subscription/save"):
+                total = _v142_assign_total(data)
+                err = _v142_validate(action, status, data, total,
+                                     "assign")
+                if err:
+                    return err
+                code, obj = _v142_orig_billing_admin_post(path, data)
+            elif action == "none":
+                # Renew only: extend renewal date, no invoice/payment.
+                code, obj = _v142_renew_no_invoice(data)
+            else:
+                total = _bmoney(data.get("amount")) \
+                    if data.get("amount") not in (None, "") else 0
+                if not total:
+                    try:
+                        with db() as conn:
+                            billing_init(conn)
+                            row = current_sub_row(
+                                conn, int(data.get("business_id") or 0))
+                            total = int(row["amount_fils"] or 0) if row else 0
+                    except Exception:
+                        total = 0
+                err = _v142_validate(action, status, data, total,
+                                     "renew")
+                if err:
+                    return err
+                code, obj = _v142_orig_billing_admin_post(path, data)
+            if code == 200:
+                _v142_dedupe_store(data, path, obj)
+            return code, obj
+    return _v142_orig_billing_admin_post(path, data)
+
+def _v142_renew_no_invoice(data):
+    today = billing_today()
+    bid = data.get("business_id")
+    with _db_lock, db() as conn:
+        billing_init(conn)
+        if not bid or not conn.execute(
+                "SELECT id FROM businesses WHERE id=?",
+                (bid,)).fetchone():
+            return 404, {"error": "business not found"}
+        bid = int(bid)
+        sub_row = current_sub_row(conn, bid)
+        if not sub_row or not sub_row["plan_id"]:
+            return 409, {"error": "Assign a plan before renewing"}
+        sub = dict(sub_row)
+        renewal = _bdate(sub.get("renewal_date"))
+        base = max(today, renewal) if renewal else today
+        period_end = billing_add_cycle(
+            base, sub.get("cycle") or "monthly", sub.get("custom_days"))
+        conn.execute(
+            "UPDATE subscriptions SET renewal_date=?,updated_at=? "
+            "WHERE id=?",
+            (period_end.isoformat(), now_iso(), sub["id"]))
+        _billing_event(
+            conn, bid, sub["id"], "renewal_applied_no_invoice",
+            f"Renewal extended {base.isoformat()} → "
+            f"{period_end.isoformat()} · no invoice generated"
+            + (f" · {data.get('notes')}" if data.get("notes") else ""))
+        conn.commit()
+    publish_entitlements(bid)
+    return 200, {"ok": True, "payment": None, "invoice": None,
+                 "renewal_date": period_end.isoformat(),
+                 "billing": billing_for_business(bid)}
+
+V142_OVERLAY = r"""<style>
+/* ===== v142 invoice status stamp: PAID/UNPAID/PARTIALLY PAID/VOID/REFUNDED ===== */
+.sw-invoice{position:relative}
+.sw-inv-stamp{display:inline-block;font-weight:900;letter-spacing:.14em;
+  text-transform:uppercase;border:4px solid currentColor;border-radius:10px;
+  padding:6px 18px 5px;font-size:30px;line-height:1.15;white-space:nowrap;
+  -webkit-print-color-adjust:exact;print-color-adjust:exact}
+.sw-invoice>.sw-inv-stamp{position:absolute;top:104px;right:30px;z-index:2;
+  transform:rotate(-8deg);opacity:.94;background:rgba(255,255,255,.72);
+  pointer-events:none}
+.sw-inv-stamp.sm{border-width:2.5px;border-radius:7px;padding:3px 10px 2px;
+  font-size:12.5px;letter-spacing:.1em;transform:rotate(-2deg)}
+.sw-inv-stamp.st-paid{color:#15803d}
+.sw-inv-stamp.st-unpaid{color:#dc2626}
+.sw-inv-stamp.st-partial{color:#2563eb}
+.sw-inv-stamp.st-void{color:#6b7280}
+.sw-inv-stamp.st-refunded{color:#be123c}
+@media(max-width:640px){.sw-invoice>.sw-inv-stamp{top:150px;right:16px;
+  font-size:22px;border-width:3px;padding:4px 12px 3px}}
+@media print{.sw-inv-stamp{-webkit-print-color-adjust:exact;
+  print-color-adjust:exact}.sw-invoice>.sw-inv-stamp{opacity:1}}
+</style>
+<script>
+/* ===== ServeWisely v142: assign/renew invoice conditional ===== */
+(function(){
+"use strict";
+if(window.__sw142)return;
+window.__sw142={version:'142.0'};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V142_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V142_OVERLAY + "</body>"
+APP_VERSION = "142.0"
+
+
+# v143 billing operational: customer bell on refund/void/edit too
+# (assign/record/renew already notify; these were silent).
+_v143_orig_billing_admin_post = billing_admin_post
+def _v143_notify_billing(path, data, code, obj):
+    try:
+        if code != 200 or not isinstance(obj, dict):
+            return
+        inv = obj.get("payment") or obj.get("invoice") or {}
+        bid = inv.get("business_id") or data.get("business_id")
+        if not bid or not inv.get("invoice_number"):
+            return
+        num = inv["invoice_number"]
+        bal = inv.get("balance_fmt") or _bfmt(inv.get("balance_fils"))
+        status = str(data.get("status") or "").lower()
+        if path == "/admin/api/billing/payment/refund":
+            ntype, title = "payment_refunded", "Refund processed ↩️"
+            body = (f"Invoice {num}: refund "
+                    f"{_bfmt(_bmoney(data.get('amount')))} recorded. "
+                    f"Balance now {bal} ({inv.get('status_label')}).")
+        elif path == "/admin/api/billing/invoice/update" and status == "void":
+            ntype, title = "invoice_voided", "Invoice voided"
+            body = f"Invoice {num} was voided. No payment is due on it."
+        elif path == "/admin/api/billing/invoice/update":
+            ntype, title = "invoice_edited", "Invoice updated 🧾"
+            body = (f"Invoice {num} updated: total "
+                    f"{inv.get('invoice_total_fmt')}, balance {bal} "
+                    f"({inv.get('status_label')}).")
+        elif path == "/admin/api/billing/payment/transaction/update" \
+                and status == "void":
+            ntype, title = "payment_voided", "Payment voided"
+            body = (f"A payment on invoice {num} was voided. "
+                    f"Balance now {bal} ({inv.get('status_label')}).")
+        elif path == "/admin/api/billing/payment/transaction/update":
+            ntype, title = "payment_edited", "Payment updated"
+            body = (f"A payment on invoice {num} was updated. "
+                    f"Balance now {bal} ({inv.get('status_label')}).")
+        else:
+            return
+        notify_business(
+            int(bid), ntype, title, body, link_page="billing",
+            link_params={"invoice_id": inv.get("id")},
+            entity_type="payment", entity_id=inv.get("id"),
+            dedupe_key=f"{ntype}:{inv.get('id')}:{now_iso()}")
+    except Exception as exc:
+        print("v143 billing notify skipped:", repr(exc), flush=True)
+
+def billing_admin_post(path, data):
+    code, obj = _v143_orig_billing_admin_post(path, data)
+    _v143_notify_billing(path, dict(data or {}), code, obj)
+    return code, obj
+
+# ------------------------------------------------- v143 idle no auto scroll
+# Report: user stops scrolling, after some minutes the page auto goes
+# to the middle. Causes: idle pollers/SSE/enhancers re-render panes
+# (height collapses -> browser clamps scrollY to the smaller maximum,
+# content regrows but scroll stays mid-page), content-visibility:auto
+# intrinsic-size estimates on cards shifting layout when they finally
+# render, programmatic scrollIntoView/scrollTo/focus from timers,
+# popups and realtime arrivals, and smooth scroll-behavior turning
+# restores into animations that land mid-page. v143 is the outermost
+# idle scroll authority for Admin + Portal, every page/POS/Inbox/
+# Billing: while the user is idle (no pointer/key/wheel/touch for
+# 3.5s) the exact window + element scroll snapshot is held against
+# every timer/render/focus/scrollIntoView; user scroll, momentum,
+# clicks and navigation always win and re-snapshot. Chat thread only
+# sticks to bottom when it already was at the bottom.
+V143_OVERLAY = r"""<style>
+/* v143: no smooth-scroll landing mid-page, no scroll anchoring,
+   no content-visibility height estimates shifting idle layout */
+html{scroll-behavior:auto!important;overflow-anchor:none!important}
+body,main,#page,section,.thread,#convList{overflow-anchor:none}
+.card,.kpi,.guest,.sw-pos-line{content-visibility:visible!important;
+  contain-intrinsic-size:none!important}
+</style>
+<script>
+/* ===== ServeWisely v143: idle no auto scroll ===== */
+(function(){
+"use strict";
+if(window.__sw143)return;
+var IDLE_MS=3500,MOMENTUM_MS=2800;
+var stats={restores:0,blockedScrollTo:0,blockedSiv:0,blockedElScroll:0,
+  focusGuarded:0,userSnapshots:0,clampHeld:0,threadSticks:0};
+var S={lastInput:Date.now(),physScrollAt:0,dragging:false,navAt:0,
+  snap:null,route:"",restoringUntil:0,els:(typeof Map!=="undefined"?new Map():null)};
+function now(){return Date.now();}
+function idleAt(t){return (t-S.lastInput)>IDLE_MS&&!S.dragging;}
+function idle(){return idleAt(now());}
+function routeKey(){
+  try{
+    var sec="";
+    var secs=document.querySelectorAll("section[id^='view-']");
+    for(var i=0;i<secs.length;i++){
+      if(!secs[i].classList.contains("hidden")){sec=secs[i].id;break;}
+    }
+    var t=document.getElementById("pageTitle");
+    return (location.pathname||"")+"|"+(location.hash||"")+"|"+sec+
+      "|"+(t?t.textContent:"");
+  }catch(_){return "";}
+}
+function capture(why){
+  S.snap={x:window.scrollX||0,y:window.scrollY||0};
+  S.route=routeKey();
+  if(why==="user")stats.userSnapshots++;
+  return S.snap;
+}
+var rawScrollTo=null;
+try{rawScrollTo=window.scrollTo.bind(window);}catch(_){}
+function restore(why){
+  if(!S.snap){capture();return false;}
+  var rk=routeKey();
+  if(rk!==S.route){capture();return false;} /* navigation: new page wins */
+  if(!idle())return false;
+  var moved=false;
+  var maxY=Math.max(0,(document.documentElement.scrollHeight||0)-
+    (window.innerHeight||0));
+  var wantY=Math.min(S.snap.y,maxY);
+  if(S.snap.y>maxY+1)stats.clampHeld++; /* content shrank: hold snapshot,
+    watchdog/mutations restore full Y when height regrows */
+  if(Math.abs((window.scrollY||0)-wantY)>1||
+     Math.abs((window.scrollX||0)-S.snap.x)>1){
+    S.restoringUntil=now()+400;
+    if(rawScrollTo)rawScrollTo(S.snap.x,wantY);
+    moved=true;
+  }
+  if(S.els)S.els.forEach(function(rec,el){
+    try{
+      if(!document.contains(el))return;
+      if(rec.thread&&rec.atBottom){
+        var bottom=el.scrollHeight-el.clientHeight;
+        if(Math.abs(el.scrollTop-bottom)>2){
+          S.restoringUntil=now()+400;el.scrollTop=bottom;
+          rec.top=el.scrollTop;stats.threadSticks++;moved=true;}
+        return;
+      }
+      if(Math.abs(el.scrollTop-rec.top)>1||
+         Math.abs(el.scrollLeft-rec.left)>1){
+        S.restoringUntil=now()+400;
+        el.scrollTop=rec.top;el.scrollLeft=rec.left;moved=true;
+      }
+    }catch(_){}
+  });
+  if(moved)stats.restores++;
+  return moved;
+}
+var restoreQueued=false;
+function queueRestore(){
+  if(restoreQueued||!idle())return;
+  restoreQueued=true;
+  var run=function(){restoreQueued=false;restore("mutation");};
+  if(typeof Promise!=="undefined")Promise.resolve().then(run);
+  else run();
+  try{requestAnimationFrame(function(){restore("raf");});}catch(_){}
+}
+/* ---- user input always wins ---- */
+function noteInput(scrollPhys){
+  var t=now();S.lastInput=t;
+  if(scrollPhys)S.physScrollAt=t;
+}
+try{
+  ["pointerdown","mousedown","touchstart","keydown","input","click"]
+    .forEach(function(ev){
+      document.addEventListener(ev,function(e){
+        var scrollKey=ev==="keydown"&&
+          /^(PageDown|PageUp|Home|End|ArrowDown|ArrowUp| )$/.test(e.key||"");
+        noteInput(scrollKey);
+        if(ev==="pointerdown"||ev==="mousedown")S.dragging=true;
+      },{passive:true,capture:true});
+    });
+  ["wheel","touchmove"].forEach(function(ev){
+    window.addEventListener(ev,function(){noteInput(true);},
+      {passive:true,capture:true});
+  });
+  ["pointerup","mouseup","touchend"].forEach(function(ev){
+    document.addEventListener(ev,function(){
+      S.dragging=false;noteInput(false);
+      setTimeout(function(){if(!idle())capture("user");},60);
+      setTimeout(function(){if(!idle())capture("user");},700);
+    },{passive:true,capture:true});
+  });
+  window.addEventListener("hashchange",function(){
+    S.navAt=now();noteInput(false);
+    setTimeout(function(){capture("nav");},700);
+    setTimeout(function(){capture("nav");},1800);
+  });
+}catch(_){}
+/* ---- scroll events: user/momentum re-snapshot, idle drift restored ---- */
+function isThread(el){
+  try{return !!(el.classList&&(el.classList.contains("thread")||
+    el.id==="thread"||el.id==="messages"));}catch(_){return false;}
+}
+function trackEl(el){
+  if(!S.els||!el||el===document||el===window)return;
+  if(S.els.size>40){var first=S.els.keys().next().value;S.els.delete(first);}
+  S.els.set(el,{top:el.scrollTop||0,left:el.scrollLeft||0,
+    thread:isThread(el),
+    atBottom:(el.scrollHeight-el.clientHeight-(el.scrollTop||0))<80});
+}
+try{
+  document.addEventListener("scroll",function(e){
+    var t=now(),target=e.target;
+    if(t<S.restoringUntil&&S.snap&&
+       Math.abs((window.scrollY||0)-S.snap.y)<=1)return; /* our restore */
+    var momentum=(t-S.physScrollAt)<MOMENTUM_MS;
+    if(momentum||S.dragging||!idle()){
+      /* user scroll / momentum / intentional post-click scroll */
+      if(momentum&&t-S.physScrollAt<4000)S.physScrollAt=t-1200;
+      if(target===document||target===document.documentElement||
+         target===document.body||!target||target===window)capture("user");
+      else trackEl(target);
+      return;
+    }
+    restore("idle-scroll"); /* timer/render moved it: put it back */
+  },{passive:true,capture:true});
+}catch(_){}
+/* ---- programmatic scroll authority ---- */
+try{
+  if(rawScrollTo){
+    window.scrollTo=function(){
+      var a=arguments,x=0,y=0;
+      if(a.length===1&&a[0]&&typeof a[0]==="object"){
+        x=+a[0].left||0;y=+a[0].top||0;
+      }else{x=+a[0]||0;y=+a[1]||0;}
+      if(idle()&&S.snap&&(Math.abs(y-S.snap.y)>1||
+         Math.abs(x-S.snap.x)>1)){
+        stats.blockedScrollTo++;restore("blocked-scrollTo");return;
+      }
+      var r=rawScrollTo(x,y);
+      if(!idle())setTimeout(function(){capture("user");},80);
+      return r;
+    };
+    window.scrollBy=function(){
+      var a=arguments,dx=0,dy=0;
+      if(a.length===1&&a[0]&&typeof a[0]==="object"){
+        dx=+a[0].left||0;dy=+a[0].top||0;
+      }else{dx=+a[0]||0;dy=+a[1]||0;}
+      if(idle()&&(dx||dy)){stats.blockedScrollTo++;
+        restore("blocked-scrollBy");return;}
+      return rawScrollTo((window.scrollX||0)+dx,(window.scrollY||0)+dy);
+    };
+  }
+}catch(_){}
+try{
+  var _siv=Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView=function(opts){
+    if(idle()){stats.blockedSiv++;return;}
+    if(opts&&typeof opts==="object"){
+      var o={};for(var k in opts)o[k]=opts[k];
+      o.behavior="auto"; /* intentional jump lands exact, never mid */
+      return _siv.call(this,o);
+    }
+    return _siv.apply(this,arguments);
+  };
+  ["scrollTo","scrollBy"].forEach(function(name){
+    var orig=Element.prototype[name];
+    if(!orig)return;
+    Element.prototype[name]=function(){
+      if(idle()){stats.blockedElScroll++;return;}
+      return orig.apply(this,arguments);
+    };
+  });
+}catch(_){}
+try{
+  var _focus=HTMLElement.prototype.focus;
+  HTMLElement.prototype.focus=function(opts){
+    var o={};
+    if(opts&&typeof opts==="object")for(var k in opts)o[k]=opts[k];
+    if(o.preventScroll!==true){o.preventScroll=true;stats.focusGuarded++;}
+    return _focus.call(this,o);
+  };
+}catch(_){}
+/* ---- idle renders / arrivals / popups cannot move the page ---- */
+try{
+  new MutationObserver(function(){if(idle())queueRestore();})
+    .observe(document.body,{childList:true,subtree:true,
+      attributes:true,attributeFilter:["class","style"]});
+}catch(_){}
+try{history.scrollRestoration="manual";}catch(_){}
+try{
+  document.addEventListener("visibilitychange",function(){
+    if(!document.hidden&&idle()){
+      setTimeout(function(){restore("visible");},120);
+      setTimeout(function(){restore("visible");},500);
+    }
+  });
+  window.addEventListener("pageshow",function(){
+    if(idle())setTimeout(function(){restore("pageshow");},150);});
+  window.addEventListener("resize",function(){
+    if(idle())setTimeout(function(){restore("resize");},150);});
+}catch(_){}
+/* watchdog: catches clamp-regrow + any drift minutes later */
+setInterval(function(){
+  if(idle())restore("watchdog");
+  else if(!S.snap)capture();
+},1000);
+capture();
+window.__sw143={version:"143.0",stats:stats,state:S,idle:idle,
+  idleAt:idleAt,capture:capture,restore:restore,noteInput:noteInput};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V143_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V143_OVERLAY + "</body>"
+APP_VERSION = "143.0"
 
 
 
@@ -57321,9 +58128,9 @@ def init_db():
     except Exception as exc:
         print("v134 index warm-up skipped:", repr(exc), flush=True)
 
-APP_VERSION = "141.0"
+APP_VERSION = "143.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Billing accurate) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Idle no auto scroll) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
