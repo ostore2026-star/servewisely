@@ -25637,7 +25637,8 @@ function patch(st){
   }
   var tab=window.__sw44?__sw44.current():'overview';
   if(window.__swPos&&__swPos._setState)__swPos._setState(st);
-  var modalOpen=!!document.querySelector('.sw-pos-modal,.sw43-modal');
+  var modalOpen=!!document.querySelector('.sw-pos-modal,.sw43-modal,'+
+    '.sw89-modal,.sw60-dlg-back,.sw56-modal-back,.sw51-modal,.overlay'); /* v94 */
   if(modalOpen)return; /* state is fresh; screen repaints on modal close/next action */
   var snap=focusSnap(),y=window.scrollY;
   if(tab==='kds'&&window.__sw42){__sw42._invalidate();__sw42.kds();}
@@ -36519,13 +36520,14 @@ try{
 
 /* ---- 2. scroll-lock watchdog: lock only for real modals ---- */
 var MODAL_SEL='.overlay,.sw-pos-modal,.sw43-modal,.sw51-modal,'+
-  '.sw56-modal-back,.sw50-confirm,#swMoreSheet.open,'+
-  '[data-sw60-dialog],.sw60-dialog-back,.sw-notif-panel.open';
+  '.sw56-modal-back,.sw50-confirm,#swMoreSheet.open,.sw89-modal,'+
+  '.sw60-dlg-back,[data-sw60-dialog],.sw60-dialog-back,.sw-notif-panel.open'; /* v94 */
 function realModalOpen(){
   /* notification panel is not a page-locking modal */
   return !!document.querySelector(
     '.overlay,.sw-pos-modal,.sw43-modal,.sw51-modal,.sw56-modal-back,'+
-    '.sw50-confirm,#swMoreSheet.open,[data-sw60-dialog],.sw60-dialog-back');
+    '.sw50-confirm,#swMoreSheet.open,.sw89-modal,.sw60-dlg-back,'+
+    '[data-sw60-dialog],.sw60-dialog-back'); /* v94 */
 }
 function syncLocks(){
   try{
@@ -39828,7 +39830,8 @@ function rowHtml(e,d){
     btns+='<button type="button" class="btn ghost sm" data-sw89="edit" data-id="'+e.id+'">✏️ Edit</button>';
     if(d.can_manage)btns+='<button type="button" class="btn ghost sm" data-sw89="cancel" data-id="'+e.id+'">✕ Cancel</button>';
   }
-  return '<div class="sw89-row'+(cancelled?' cancelled':'')+'">'+
+  return '<div class="sw89-row'+(cancelled?' cancelled':'')+
+    '" data-exp-id="'+e.id+'">'+
     '<div class="sw89-main"><b>'+E(e.label)+'</b>'+tags+
     '<div class="sw89-sub">'+E(sub)+'</div>'+extra+'</div>'+
     '<div><div class="sw89-amt">−'+money(e.amount_fils)+'</div>'+
@@ -39886,10 +39889,13 @@ async function load(keepFocus){
     DATA=r;
     var body=$('sw89Body');
     if(body){
+      var html=bodyHtml(DATA);
+      if(html===body._sw94sig)return; /* v94: unchanged, zero mutation */
+      body._sw94sig=html;
       var ae=document.activeElement;
       var focusId=keepFocus&&ae?ae.id:null;
       var sel=keepFocus&&ae&&ae.selectionStart;
-      body.innerHTML=bodyHtml(DATA);
+      body.innerHTML=html;
       bindFilters();
       if(focusId&&$(focusId)){$(focusId).focus();
         try{$(focusId).setSelectionRange(sel,sel);}catch(_){}}
@@ -39998,20 +40004,63 @@ function formData(){
     reference:val('sw89fRef'),description:val('sw89fDesc'),
     receipt_note:val('sw89fReceiptNote')};
 }
-async function refreshAll(){
+/* v94: expense add/edit/cancel patches summary+list+KPI in place.
+   Old refreshAll fetched state, full-rendered the POS body (every
+   enhancer then re-transformed it: ghost duplicate text, widgets
+   reloading behind/after the modal) and reloaded the expense list.
+   The action response already carries expenses_module + fresh state,
+   so one targeted patch is enough; toast fires once in the caller. */
+function patchKpis(){
   try{
-    var st=await api('/portal/api/pos/state');
-    if(window.__swPos&&__swPos._setState)__swPos._setState(st);
-    if(window.__swPos&&__swPos._render)__swPos._render();
+    var st=dayState(),v=(st&&st.v88)||{},d=v.dashboard||{};
+    var cash=v.cash||{};
+    var vals={'Expenses':money(d.expenses_total_fils),
+      'Money paid out':money(d.expenses_total_fils),
+      'Expected cash in drawer':money(cash.expected_cash_fils),
+      'Cash should be in drawer':money(cash.expected_cash_fils)};
+    document.querySelectorAll('#sw88Day .sw88-card').forEach(function(c){
+      var l=c.querySelector('small'),b=c.querySelector('b');
+      if(!l||!b)return;
+      Object.keys(vals).forEach(function(k){
+        if(l.textContent.indexOf(k)>=0&&b.textContent!==vals[k])
+          b.textContent=vals[k];});
+    });
+    document.querySelectorAll('#sw88Day .sw88-row').forEach(function(r){
+      var sp=r.querySelector('span'),b=r.querySelector('b');
+      if(!sp||!b)return;
+      if(sp.textContent.trim()==='Expenses')
+        b.textContent='\u2212'+money(d.expenses_total_fils);
+      if(sp.textContent.trim()==='Expected cash')
+        b.textContent=money(cash.expected_cash_fils);
+    });
   }catch(_){}
-  /* v88 re-renders Day; observer re-injects this module, then load */
-  setTimeout(function(){inject(true);},120);
 }
+function patchExpenses(r){
+  window.__sw94ExpensePatchAt=Date.now();
+  if(r&&r.expenses_module)DATA=r.expenses_module;
+  var body=$('sw89Body');
+  if(body&&DATA){
+    var html=bodyHtml(DATA);
+    if(html!==body._sw94sig){
+      body._sw94sig=html;body.innerHTML=html;bindFilters();}
+  }
+  patchKpis();
+  if(window.__sw94&&__sw94.dedupe)__sw94.dedupe();
+}
+async function refreshAll(r){
+  if(r&&(r.expenses_module||r.expense)){patchExpenses(r);return;}
+  await load();
+}
+var SW89_SAVING=false;
 async function saveExpense(isEdit,id){
+  if(SW89_SAVING)return; /* v94: one click = one save */
   var d=formData();
   if(!d.label){toast89('Write what the expense was for.',true);return;}
   if(!(d.amount>0)){toast89('Expense amount must be more than AED 0.',true);return;}
   if(PHOTO)d.receipt_photo=PHOTO;
+  SW89_SAVING=true;
+  var saveBtn=document.querySelector('#sw89Modal [data-sw89^="save"]');
+  if(saveBtn){saveBtn.disabled=true;saveBtn.classList.add('sw94-busy');}
   try{
     if(isEdit){
       d.action='expense_edit';d.id=Number(id);
@@ -40024,8 +40073,11 @@ async function saveExpense(isEdit,id){
     }
     var r=await act89(d);
     toast89(r.message||'Expense saved ✅');
-    closeModal();await refreshAll();
-  }catch(e){toast89(e.message,true);}
+    closeModal();await refreshAll(r);
+  }catch(e){toast89(e.message,true);
+    if(saveBtn){saveBtn.disabled=false;
+      saveBtn.classList.remove('sw94-busy');}}
+  SW89_SAVING=false;
 }
 async function reasonAction(kind,id){
   var e=findExp(id)||{};
@@ -40053,6 +40105,7 @@ async function reasonAction(kind,id){
     'Back</button></div>');
 }
 async function doReason(kind,id){
+  if(SW89_SAVING)return; /* v94 double-submit guard */
   var reason=val('sw89Reason');
   if(!reason){toast89('Write the reason first.',true);return;}
   var d={id:Number(id),reason:reason};
@@ -40061,11 +40114,16 @@ async function doReason(kind,id){
   else{d.action='expense_adjustment';
     d.amount=parseFloat(val('sw89AdjAmt'))||0;
     if(!d.amount){toast89('Enter the adjustment amount.',true);return;}}
+  SW89_SAVING=true;
+  var cBtn=document.querySelector('#sw89Modal [data-sw89="doReason"]');
+  if(cBtn){cBtn.disabled=true;cBtn.classList.add('sw94-busy');}
   try{
     var r=await act89(d);
     toast89(r.message||'Done ✅');
-    closeModal();await refreshAll();
-  }catch(e){toast89(e.message,true);}
+    closeModal();await refreshAll(r);
+  }catch(e){toast89(e.message,true);
+    if(cBtn){cBtn.disabled=false;cBtn.classList.remove('sw94-busy');}}
+  SW89_SAVING=false;
 }
 async function history(id){
   try{
@@ -40126,7 +40184,7 @@ document.addEventListener('click',async function(ev){
       }
       var r=await act89({action:'expense_template_use',
         id:Number(id),amount:amt/100});
-      toast89(r.message||'Expense added ✅');await refreshAll();
+      toast89(r.message||'Expense added ✅');await refreshAll(r);
     }
     else if(act==='delTpl'){
       if(window.__swConfirm&&!await __swConfirm(
@@ -40879,7 +40937,7 @@ APP_VERSION = "91.0"
 # Source fixes above merge them into ONE global plan banner; this overlay
 # is the safety-net authority for any duplicate banner/toast that legacy
 # layers or rerenders still produce, portal + admin.
-APP_VERSION = "92.0"
+APP_VERSION = "93.0"
 
 V92_OVERLAY = r"""<style>
 /* ===== v92 single banner authority ===== */
@@ -40996,7 +41054,7 @@ queue();setInterval(queue,2000);
 """
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V92_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V92_OVERLAY + "</body>"
-APP_VERSION = "92.0"
+APP_VERSION = "93.0"
 
 
 # ------------------------------------------------- v92 Day tabs (simple UI)
@@ -41292,7 +41350,389 @@ queue();setInterval(queue,2000);
 """
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V92_DAY_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V92_DAY_OVERLAY + "</body>"
-APP_VERSION = "92.0"
+APP_VERSION = "93.0"
+
+
+# ------------------------------------------------- v93 single page authority
+# Video: POS Backend -> POS Reception changed heading/route/sidebar but
+# Backend Report Center content stayed under Reception (locked no-plan).
+# Root cause: POS render() refuses to paint while ANY [data-backend-tab]
+# node exists in the shared #page container (v59 anti-blink guard), and
+# core renderPage() has no 'pos' renderer (falls back to Overview, which
+# no-ops before stats load) — so nothing ever removed the Backend DOM:
+# a deadlock. v93 is the outermost navigation authority: leaving Backend
+# unmounts its DOM + flags BEFORE the target page paints, every nav is
+# verified against content markers, stale previous-page widgets are
+# removed, duplicate singleton ids deduped, admin sections single-visible.
+V93_OVERLAY = r"""<script>
+/* ===== ServeWisely v93: single page authority ===== */
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+function $(id){return document.getElementById(id);}
+var stats={navs:0,backendUnmounts:0,staleRemoved:0,dupIds:0,repaints:0};
+var current=null,seq=0;
+
+function activeNavPage(){
+  var b=document.querySelector('#nav button.active[data-page],'+
+    'nav button.active[data-view],#swBottomNav button.active[data-mpage]');
+  if(b)return b.dataset.page||b.dataset.view||b.dataset.mpage||null;
+  return current;
+}
+function backendNodes(){
+  var page=$('page');if(!page)return [];
+  return Array.prototype.slice.call(page.querySelectorAll(
+    '[data-backend-tab],#sw49BackendBody,.sw49-tabs'));
+}
+function unmountBackend(){
+  var nodes=backendNodes();
+  if(nodes.length){
+    var page=$('page');
+    /* Backend shell owns #page while active: clearing the container is
+       the clean unmount; target page repaints immediately after. */
+    if(page){page.innerHTML='';delete page.dataset.htmlSig;
+      delete page.dataset.crmBuilt;}
+    stats.backendUnmounts++;
+  }
+  window.__sw49Backend=false;
+  if(window.__sw59Page==='posbackend')window.__sw59Page=null;
+  if(window.__sw53Page==='posbackend')window.__sw53Page=null;
+}
+function dedupeIds(){
+  var page=$('page');if(!page)return;
+  var seen={},ids=['sw44Shell','sw44Tabs','sw44Body','sw49BackendBody',
+    'convList','threadCard','teamPage','swPlanBanner','swReadOnlyBanner'];
+  ids.forEach(function(id){
+    var els=page.querySelectorAll('[id="'+id+'"]');
+    for(var i=1;i<els.length;i++){els[i].remove();stats.dupIds++;}
+  });
+}
+function verify(target){
+  /* content must match the page the sidebar/heading claim */
+  var page=$('page');if(!page||IS_ADMIN)return true;
+  if(target!=='posbackend'&&backendNodes().length)return false;
+  if(target==='pos'&&page.querySelector('[data-backend-tab]'))return false;
+  return true;
+}
+function repaint(target){
+  stats.repaints++;
+  if(target==='pos'&&window.__swPos){
+    if(__swPos.load)__swPos.load(true);
+    else if(__swPos.render)__swPos.render();
+  }else if(target==='posbackend'&&window.__sw49){
+    __sw49.backend(window.__sw54BackendTab||'reportcenter');
+  }else if(typeof show==='function'&&!repaint._busy){
+    repaint._busy=true;
+    try{show(target);}finally{repaint._busy=false;}
+  }
+}
+function navigate(target,origFn,args){
+  var mySeq=++seq;stats.navs++;current=target;
+  if(target!=='posbackend')unmountBackend();
+  var r=origFn.apply(null,args);
+  /* verify after paint + async loaders settle */
+  [0,120,600].forEach(function(ms){
+    setTimeout(function(){
+      if(mySeq!==seq)return; /* rapid switching: newest nav wins */
+      if(activeNavPage()&&activeNavPage()!==target&&ms>0)return;
+      if(!verify(target)){unmountBackend();repaint(target);}
+      dedupeIds();
+    },ms);
+  });
+  return r;
+}
+try{
+  if(typeof show==='function'&&!show.__sw93){
+    var origShow=show;
+    var wrapped=function(p){
+      var target=(p==='posbackend')?'posbackend':p;
+      if(target==='posbackend'&&window.__sw49&&!IS_ADMIN){
+        current='posbackend';seq++;stats.navs++;
+        return __sw49.backend(window.__sw54BackendTab||'reportcenter');
+      }
+      return navigate(target,origShow,[p]);
+    };
+    wrapped.__sw93=true;window.show=wrapped;
+    try{show=wrapped;}catch(_){}
+  }
+}catch(e){console.error('[ServeWisely v93] show wrap',e);}
+try{
+  if(window.__sw49&&__sw49.backend&&!__sw49.backend.__sw93){
+    var origBackend=__sw49.backend;
+    var bw=function(tab){
+      current='posbackend';seq++;stats.navs++;
+      /* Reception shell must not leak under Backend */
+      var page=$('page');
+      if(page&&page.querySelector('#sw44Shell')&&
+         !page.querySelector('[data-backend-tab]')){
+        page.innerHTML='';delete page.dataset.htmlSig;}
+      return origBackend(tab);
+    };
+    bw.__sw93=true;__sw49.backend=bw;
+  }
+}catch(_){}
+/* watchdog: stale previous-page content can never survive a switch,
+   however the switch happened (sidebar, bottom nav, more sheet,
+   notification link, back/forward hash, programmatic click) */
+function watchdog(){
+  try{
+    if(IS_ADMIN){
+      var act=document.querySelector('nav button.active[data-view]');
+      if(act){
+        document.querySelectorAll('main section[id^="view-"]').forEach(
+          function(sec){
+            var want='view-'+act.dataset.view;
+            if(sec.id!==want&&!sec.classList.contains('hidden')){
+              sec.classList.add('hidden');stats.staleRemoved++;}
+            if(sec.id===want&&sec.classList.contains('hidden'))
+              sec.classList.remove('hidden');
+          });
+      }
+      return;
+    }
+    var target=activeNavPage()||current;
+    if(!target)return;
+    if(target!=='posbackend'&&backendNodes().length){
+      unmountBackend();stats.staleRemoved++;repaint(target);
+    }
+    dedupeIds();
+  }catch(_){}
+}
+window.addEventListener('hashchange',function(){setTimeout(watchdog,60);});
+setInterval(watchdog,1500);
+setTimeout(watchdog,400);
+window.__sw93={version:'93.0',stats:stats,verify:verify,
+  unmountBackend:unmountBackend,watchdog:watchdog,
+  current:function(){return current;}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V93_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V93_OVERLAY + "</body>"
+APP_VERSION = "93.0"
+
+
+# ------------------------------------------------- v94 smooth transitions
+# Video: adding an expense, the page behind the modal reloads and
+# widgets load again with duplicate ghost text. Root causes:
+# (1) background sync (SSE pos_updated + 5s poll) repainted the POS
+#     body while the expense modal was open because the modal-pause
+#     selectors missed .sw89-modal / .sw60-dlg-back (source-fixed);
+# (2) expense save then fetched state, full-rendered the body and
+#     reloaded the expense list (source-fixed: patch in place);
+# (3) every full-body rewrite made ~10 enhancer overlays re-transform
+#     cached enhanced DOM, stacking duplicate ghost widgets/text;
+# (4) pane fade animations replayed on every switch = visible blink.
+# v94 is the outermost render-stability authority: while any modal is
+# open the background is frozen (renders deferred, one repaint after
+# close), scroll/focus are preserved, switches paint once with scroll
+# memory, duplicates are deduped, buttons cannot double-submit.
+APP_VERSION = "94.0"
+
+V94_OVERLAY = r"""<style>
+/* ===== v94 smooth transitions: transform/opacity only, no replay ===== */
+html{scrollbar-gutter:stable}
+body.sw94-modal-open{overflow:hidden!important}
+body.sw94-modal-open #shell,body.sw94-modal-open main{
+  pointer-events:none}
+.sw89-modal,.sw-pos-modal,.sw43-modal,.sw56-modal-back,.sw60-dlg-back,
+.overlay{overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.sw89-box,.sw60-dlg,.sw56-modal{
+  animation:sw94In .16s ease both;will-change:transform,opacity}
+@keyframes sw94In{from{opacity:0;transform:translateY(8px) scale(.99)}
+  to{opacity:1;transform:none}}
+/* page/tab panes: one paint, no fade replay on switch/sync */
+.sw44-tabpane,.sw92-panel.active,#page>.card{animation:none!important}
+.btn{transition:transform .08s ease,opacity .12s ease}
+.btn:active{transform:scale(.98)}
+button.sw94-busy{opacity:.65;pointer-events:none}
+button.sw94-busy::after{content:" …"}
+[data-sw45-panel]{overscroll-behavior:contain}
+@media(prefers-reduced-motion:reduce){
+  .sw89-box,.sw60-dlg,.sw56-modal{animation:none}
+  .btn{transition:none}.btn:active{transform:none}}
+</style>
+<script>
+/* ===== ServeWisely v94: smooth transitions, frozen modal background ===
+   - Any modal open: background renders/sync deferred, scroll locked
+     with stable gutter (no layout shift), focus/scroll restored on
+     close, exactly ONE repaint flushed after close (skipped when an
+     expense patch already reflected the change in place).
+   - Page/POS-tab switches: scroll position remembered per page/tab,
+     restored after the single paint; unchanged content already
+     signature-no-ops at the source (v80).
+   - Duplicate ghost widgets from cached enhanced DOM deduped.
+   - Save/confirm buttons: busy state, no double submit. */
+(function(){
+"use strict";
+var MODAL_SEL='.sw89-modal,.sw-pos-modal,.sw43-modal,.sw56-modal-back,'+
+  '.sw60-dlg-back,.sw51-modal,.overlay.show,.modal.show,dialog[open]';
+function $(id){return document.getElementById(id);}
+var stats={modalOpens:0,rendersDeferred:0,flushes:0,flushSkipped:0,
+  dupRemoved:0,scrollRestores:0,busyBlocked:0};
+var modalWas=false,savedY=0,savedFocus=null,pendingRender=false;
+
+function modalOpen(){
+  var els=document.querySelectorAll(MODAL_SEL);
+  for(var i=0;i<els.length;i++){
+    var el=els[i];
+    if(el.classList&&el.classList.contains('overlay')&&
+       !el.classList.contains('show')&&
+       getComputedStyle(el).display==='none')continue;
+    return true;
+  }
+  return false;
+}
+function dedupe(){
+  try{
+    var seen={},removed=0;
+    ['sw88Day','sw89Body','sw89Modal','sw92Tabs','sw44Shell','sw44Tabs',
+     'sw44Body','sw49BackendBody','swBillBanner','swEntBanner']
+    .forEach(function(id){
+      var els=document.querySelectorAll('[id="'+id+'"]');
+      for(var i=1;i<els.length;i++){els[i].remove();removed++;}
+    });
+    /* duplicate Day tab bars / panels / expense rows (ghost text) */
+    document.querySelectorAll('#sw88Day').forEach(function(day){
+      var bars=day.querySelectorAll(':scope > .sw92-tabs,'+
+        ':scope .sw92-tabs');
+      for(var i=1;i<bars.length;i++){bars[i].remove();removed++;}
+      var panelSeen={};
+      day.querySelectorAll('.sw92-panel').forEach(function(pn){
+        var k=pn.dataset.sw92Panel;
+        if(panelSeen[k]){pn.remove();removed++;}
+        else panelSeen[k]=1;
+      });
+    });
+    var rowSeen={};
+    document.querySelectorAll('.sw89-row[data-exp-id]').forEach(
+      function(r){
+        var k=r.dataset.expId;
+        if(rowSeen[k]){r.remove();removed++;}
+        else rowSeen[k]=1;
+      });
+    stats.dupRemoved+=removed;
+    return removed;
+  }catch(_){return 0;}
+}
+function onModalChange(open){
+  if(open===modalWas)return;
+  modalWas=open;
+  if(open){
+    stats.modalOpens++;
+    savedY=window.scrollY;
+    savedFocus=document.activeElement;
+    document.body.classList.add('sw94-modal-open');
+    var shell=$('shell')||document.querySelector('main');
+    if(shell){shell.setAttribute('aria-hidden','true');
+      try{shell.inert=true;}catch(_){}}
+  }else{
+    document.body.classList.remove('sw94-modal-open');
+    /* release any legacy lock left behind */
+    document.body.classList.remove('sw48-lock');
+    if(!$('sw51CustModal'))document.body.classList.remove('sw51-lock');
+    if(document.body.style.overflow==='hidden'&&
+       !document.body.classList.contains('sw-inbox'))
+      document.body.style.overflow='';
+    var shell2=$('shell')||document.querySelector('main');
+    if(shell2){shell2.removeAttribute('aria-hidden');
+      try{shell2.inert=false;}catch(_){}}
+    if(Math.abs(window.scrollY-savedY)>2){
+      window.scrollTo(0,savedY);stats.scrollRestores++;}
+    if(savedFocus&&document.contains(savedFocus)&&
+       savedFocus!==document.body){
+      try{savedFocus.focus({preventScroll:true});}catch(_){}}
+    savedFocus=null;
+    dedupe();
+    /* one deferred repaint, unless expense patch already did it */
+    if(pendingRender){
+      pendingRender=false;
+      var patched=window.__sw94ExpensePatchAt&&
+        Date.now()-window.__sw94ExpensePatchAt<1200;
+      if(patched){stats.flushSkipped++;}
+      else{
+        stats.flushes++;
+        requestAnimationFrame(function(){
+          if(window.__swPos&&__swPos._render)__swPos._render(true);
+          if(window.__sw45&&__sw45.syncSoon)__sw45.syncSoon(60);
+        });
+      }
+    }
+  }
+}
+var checkQueued=false;
+function checkModal(){
+  if(checkQueued)return;checkQueued=true;
+  requestAnimationFrame(function(){
+    checkQueued=false;onModalChange(modalOpen());});
+}
+try{new MutationObserver(checkModal).observe(document.body,
+  {childList:true,subtree:false});}catch(_){}
+checkModal();
+
+/* background render freeze while a modal is open: state still updates
+   (sync sets it), only the paint is deferred to modal close. */
+function wrapRender(){
+  if(!window.__swPos||!__swPos._render||__swPos._render.__sw94)return;
+  var orig=__swPos._render;
+  var wrapped=function(force){
+    if(!force&&modalOpen()){
+      pendingRender=true;stats.rendersDeferred++;return;}
+    return orig.apply(this,arguments);
+  };
+  wrapped.__sw94=true;__swPos._render=wrapped;
+}
+wrapRender();setInterval(wrapRender,1500);
+
+/* scroll memory per page / POS tab: one paint, land where you left */
+var scrollMem={};
+function pageKey(){
+  var b=document.querySelector('#nav button.active[data-page]');
+  var page=b?b.dataset.page:'';
+  var tab=document.querySelector('[data-pos-tab].active');
+  return page+(tab?'/'+tab.dataset.posTab:'');
+}
+function rememberScroll(){scrollMem[pageKey()]=window.scrollY;}
+function restoreScroll(){
+  var y=scrollMem[pageKey()];
+  if(y!=null&&Math.abs(window.scrollY-y)>2){
+    window.scrollTo(0,y);stats.scrollRestores++;}
+}
+document.addEventListener('click',function(e){
+  var nav=e.target.closest&&e.target.closest(
+    '#nav button[data-page],[data-pos-tab],#swBottomNav button,'+
+    '.sw92-tab,[data-backend-tab]');
+  if(nav){
+    rememberScroll();
+    requestAnimationFrame(function(){
+      requestAnimationFrame(restoreScroll);});
+    setTimeout(restoreScroll,180);
+  }
+  /* busy buttons cannot double-submit */
+  var busy=e.target.closest&&e.target.closest('button.sw94-busy');
+  if(busy){e.preventDefault();e.stopPropagation();
+    stats.busyBlocked++;}
+},true);
+var scrollTick=false;
+window.addEventListener('scroll',function(){
+  if(scrollTick||modalOpen())return;scrollTick=true;
+  requestAnimationFrame(function(){
+    scrollTick=false;rememberScroll();});
+},{passive:true});
+
+/* idle dedupe sweep: only mutates when duplicates actually exist */
+setInterval(function(){if(!modalOpen())dedupe();},2500);
+setTimeout(dedupe,600);
+window.__sw94={version:'94.0',stats:stats,modalOpen:modalOpen,
+  dedupe:dedupe,checkModal:checkModal,
+  pending:function(){return pendingRender;}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V94_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V94_OVERLAY + "</body>"
+APP_VERSION = "94.0"
+
 
 
 # ------------------------------------------------------------ v46 performance
@@ -41303,7 +41743,7 @@ APP_VERSION = "92.0"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "92.0"
+APP_VERSION = "94.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
