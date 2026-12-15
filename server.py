@@ -15449,21 +15449,9 @@ function paint(){
     }
   }catch(_){}
 }
-function setBusy88(on,label){
-  F.busy=on;
-  document.querySelectorAll('[data-sw88-busy]').forEach(function(b){
-    b.disabled=on;
-    if(on&&label){if(!b.dataset.sw88Label)
-      b.dataset.sw88Label=b.textContent;b.textContent=label;}
-    else if(b.dataset.sw88Label){b.textContent=b.dataset.sw88Label;
-      delete b.dataset.sw88Label;}
-  });
-}
-async function finish88(r){
-  /* action response already carries fresh state: no second fetch */
-  if(r&&r.state){lastSig='';render88(true);return;}
-  await refresh();
-}
+/* v106: setBusy88/finish88 live inside the v88 Day overlay IIFE
+   (they use its F/render88). Defining them here left the Day buttons
+   with 'setBusy88 is not defined'. */
 async function refresh(){
   if(IS_ADMIN)return;
   var shell=$('shell');
@@ -19425,7 +19413,7 @@ function viewDay(){
     '<p style="color:var(--muted);line-height:1.6">Open the day with the cash float in the drawer. '+
     'Orders need an open day.</p><div class="sw-pos-form"><div class="sw-pos-2">'+
     '<div><label>Business date</label><input type="date" id="dayDate" value="'+new Date().toISOString().slice(0,10)+'"></div>'+
-    '<div><label>Opening cash float (AED)</label><input type="number" step="0.01" id="dayFloat" placeholder="Enter amount"></div></div>'+
+    '<div><label>Opening cash float (AED)</label><input type="number" step="0.01" id="dayFloat" autocomplete="off" placeholder="Enter amount"></div></div>'+
     '<label>Notes</label><input id="dayNotes"></div>'+
     '<button class="btn" style="margin-top:14px" onclick="__swPos.openDay()">☀ Open day</button></div>'+
     '<div class="card" style="margin-top:12px"><h3>Day history</h3>'+(hist||'<div class="empty">No days yet.</div>')+'</div>';
@@ -38783,7 +38771,8 @@ function reopenBtn105(id,bdate,label){
    ?'<button type="button" class="btn ghost sm" onclick="__sw88.reopen('+id+',\''+E(bdate)+'\')">↩ '+label+'</button>'
    :'<span class="sw105-owner-only">🔒 Only the owner can reopen this day</span>';}
 var DENOMS=[1000,500,200,100,50,20,10,5,1,0.5,0.25];
-var F={float:'',note:'',openDenoms:{},useOpenDenoms:false,
+var F={float:'',floatTouched:false,floatFor:'',note:'',
+  openDenoms:{},useOpenDenoms:false,
   expLabel:'',expAmt:'',expMethod:'cash',expCat:'',
   counted:'',closeDenoms:{},useCloseDenoms:false,
   varianceReason:'',closeNote:'',busy:false};
@@ -38890,7 +38879,7 @@ function closedKpis(v){
 function closedHtml(v){
   var same=v.closed_same_date;
   var floatVal=F.useOpenDenoms?denomTotal(F.openDenoms)
-    :(parseFloat(F.float)||0);
+    :(F.floatTouched?(parseFloat(F.float)||0):0);
   if(v.day_state==='closed_today'&&same){
     var k=v.closed_kpis||{};
     return banner(v)+closedKpis(v)+
@@ -38940,7 +38929,9 @@ function closedHtml(v){
   'the system checks the drawer against it.</p>'+
   '<label>Opening cash float (AED)</label>'+
   '<input type="number" min="0" step="0.01" inputmode="decimal" '+
-  'id="sw88Float" value="'+E(F.float)+'" placeholder="Enter amount" '+(F.useOpenDenoms?'disabled':'')+'>'+
+  'id="sw88Float" autocomplete="off" '+
+  (F.floatTouched?'data-sw106-touched="1" ':'')+
+  'value="'+E(F.floatTouched?F.float:'')+'" placeholder="Enter amount" '+(F.useOpenDenoms?'disabled':'')+'>'+
   '<div style="margin-top:10px"><button type="button" class="btn ghost sm" '+
   'onclick="__sw88.toggleDenoms(\'open\')">'+
   (F.useOpenDenoms?'Hide denomination counter':'🧮 Count by denomination (optional)')+
@@ -39128,6 +39119,15 @@ function diffHtml(diff){
 }
 function render88(force){
   var v=info();if(!v||v.error)return;
+  /* v106: opening float starts blank for each business date.
+     A value typed for a previous day (or repainted by a legacy
+     layer) must never reappear as a default. */
+  if(v.status==='open'){F.floatFor='';}
+  else if(F.floatFor!==String(v.business_date||'')){
+    F.floatFor=String(v.business_date||'');
+    F.float='';F.floatTouched=false;F.note='';
+    F.openDenoms={};F.useOpenDenoms=false;
+  }
   var tab=document.querySelector('[data-pos-tab="day"].active');
   var body=$('sw44Body');if(!tab||!body)return;
   var pane=body.querySelector('.sw44-tabpane')||body;
@@ -39159,11 +39159,15 @@ function bindInputs(){
     var el=$(id);if(!el)return;
     el.addEventListener('input',function(){
       F[map[id]]=el.value;
-      if(id==='sw88Float'){var fs=$('sw88FloatSummary');
+      if(id==='sw88Float'){F.floatTouched=true;
+        el.dataset.sw106Touched='1';
+        var fs=$('sw88FloatSummary');
         if(fs)fs.textContent=money((parseFloat(el.value)||0)*100);}
       if(id==='sw88Counted')updateDiff();
     });
-    el.addEventListener('change',function(){F[map[id]]=el.value;});
+    el.addEventListener('change',function(){F[map[id]]=el.value;
+      if(id==='sw88Float'){F.floatTouched=true;
+        el.dataset.sw106Touched='1';}});
   });
   document.querySelectorAll('[data-sw88-denom]').forEach(function(el){
     el.addEventListener('input',function(){
@@ -39172,7 +39176,8 @@ function bindInputs(){
       store[parts[1]]=el.value;
       var t=$('sw88'+parts[0]+'Total');
       if(t)t.textContent=money(denomTotal(store)*100);
-      if(parts[0]==='open'){var fs2=$('sw88FloatSummary');
+      if(parts[0]==='open'){F.floatTouched=true;
+        var fs2=$('sw88FloatSummary');
         if(fs2)fs2.textContent=money(denomTotal(store)*100);}
       if(parts[0]==='close'){F.counted=String(denomTotal(store));
         updateDiff();}
@@ -39225,6 +39230,21 @@ async function act88(data){
     __swPos._setState(r.state);
   return r;
 }
+function setBusy88(on,label){
+  F.busy=!!on;
+  document.querySelectorAll('[data-sw88-busy]').forEach(function(b){
+    b.disabled=!!on;
+    if(on&&label){if(!b.dataset.sw88Label)
+      b.dataset.sw88Label=b.textContent;b.textContent=label;}
+    else if(b.dataset.sw88Label){b.textContent=b.dataset.sw88Label;
+      delete b.dataset.sw88Label;}
+  });
+}
+async function finish88(r){
+  /* action response already carries fresh state: no second fetch */
+  if(r&&r.state){lastSig='';render88(true);return;}
+  await refresh();
+}
 window.__sw88={version:'88.0',render:function(){render88(true);},
   toggleDenoms:function(kind){
     if(kind==='open'){
@@ -39239,7 +39259,7 @@ window.__sw88={version:'88.0',render:function(){render88(true);},
   openDay:async function(nextDate){
     if(F.busy)return;
     var floatVal=F.useOpenDenoms?denomTotal(F.openDenoms)
-      :(F.float===''?0:parseFloat(F.float));
+      :(!F.floatTouched||F.float===''?0:parseFloat(F.float));
     if(!(floatVal>=0)){toast88('Opening cash float cannot be less than AED 0.',true);return;}
     var msg='Open the day?\n\nBusiness date: '+
       dmy(nextDate||(info()||{}).business_date)+
@@ -39255,6 +39275,7 @@ window.__sw88={version:'88.0',render:function(){render88(true);},
       if(F.useOpenDenoms)data.denominations=F.openDenoms;
       r=await act88(data);
       F.note='';F.openDenoms={};F.useOpenDenoms=false;F.float='';
+      F.floatTouched=false;F.floatFor='';
       toast88('☀ Day opened. You can take orders now.');
     }catch(e){toast88(e.message,true);}
     setBusy88(false);await finish88(r);
@@ -45628,6 +45649,47 @@ queue();
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V105_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V105_OVERLAY + "</body>"
 APP_VERSION = "105.0"
+
+
+# ------------------------------------------------------------ v106 busy/float
+# Screenshot: Open day toast "setBusy88 is not defined" and opening
+# float showing 200 again. Root causes: v104 defined setBusy88/
+# finish88 in the entitlements script (no F/render88 in that scope)
+# instead of inside the v88 Day overlay IIFE that calls them; and
+# F.float persisted in-page across day cycles / legacy repaints.
+# v106 defines both helpers in the v88 scope, removes the wrong-scope
+# copies, and makes the float blank (summary AED 0.00) until typed
+# for that business date. Overlay below is only a safety net for a
+# stale snapshot repainting an untouched float value.
+V106_OVERLAY = r"""<script>
+/* ===== ServeWisely v106: Day busy helpers + blank float guard ===== */
+(function(){
+"use strict";
+var stats={cleared:0};
+function guard(){
+  try{
+    var el=document.getElementById('sw88Float');
+    if(el&&el.value!==''&&!el.dataset.sw106Touched&&
+       document.activeElement!==el){
+      el.value='';stats.cleared++;
+      var fs=document.getElementById('sw88FloatSummary');
+      if(fs)fs.textContent='AED 0.00';
+    }
+  }catch(_){}
+}
+var queued=false;
+function queue(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;guard();});}
+try{new MutationObserver(queue).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+window.__sw106={version:'106.0',stats:stats,guard:guard};
+queue();
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V106_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V106_OVERLAY + "</body>"
+APP_VERSION = "106.0"
 
 
 _V46_SCHEDULER = r"""<script>
