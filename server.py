@@ -15031,8 +15031,97 @@ function invStamp(p,sm){
    Tabs All/Paid/Unpaid/Partially Paid/Cancelled (Void/Refunded) with
    counts; Admin business dropdown = All businesses + each business,
    plus search. Portal shows the same tabs/search scoped to its own
-   business only (server already returns only that business). */
-var PFILTER={tab:'all',biz:'all',q:''};
+   business only (server already returns only that business).
+   v144: separate Year dropdown (All years + years present in invoice
+   issued / payment dates) and Month dropdown (All months + January..
+   December), combining with tabs, business dropdown and search; tab
+   counts and the totals line follow every filter; Clear filters
+   resets all of them. Matching is per date: an invoice matches when
+   ONE date (issued, or a non-void payment/refund transaction) falls
+   in the selected year AND month — years/months from different dates
+   never combine into a false match. */
+var PFILTER={tab:'all',biz:'all',year:'all',month:'all',q:''};
+var PAY_MONTHS=['January','February','March','April','May','June','July',
+  'August','September','October','November','December'];
+function payMonthKey(d){
+  d=String(d||'');
+  var m=/^(\d{4})-(\d{2})/.exec(d);
+  if(m&&+m[2]>=1&&+m[2]<=12)return m[1]+'-'+m[2];
+  m=/^\d{2}-(\d{2})-(\d{4})/.exec(d);
+  if(m&&+m[1]>=1&&+m[1]<=12)return m[2]+'-'+m[1];
+  return '';
+}
+function payMonthLabel(k){
+  var m=/^(\d{4})-(\d{2})$/.exec(String(k||''));
+  return m?PAY_MONTHS[+m[2]-1]+' '+m[1]:String(k||'');
+}
+function payMonths(p){
+  var seen={},out=[];
+  function add(d){var k=payMonthKey(d);
+    if(k&&!seen[k]){seen[k]=1;out.push(k);}}
+  add(p&&p.issued_date);add(p&&p.paid_date);
+  ((p&&p.transactions)||[]).forEach(function(t){
+    if(t&&t.status!=='void')add(t.paid_date);});
+  return out;
+}
+function payYearOptions(){
+  var seen={},out=[];
+  ((BDATA&&BDATA.payments)||[]).forEach(function(p){
+    payMonths(p).forEach(function(k){
+      var y=k.slice(0,4);
+      if(!seen[y]){seen[y]=1;out.push(y);}});});
+  out.sort().reverse();
+  if(PFILTER.year!=='all'&&!seen[PFILTER.year])out.push(PFILTER.year);
+  return out;
+}
+function payPeriodLabel(){
+  var y=PFILTER.year||'all',m=PFILTER.month||'all';
+  if(y==='all'&&m==='all')return '';
+  if(y!=='all'&&m!=='all')return PAY_MONTHS[+m-1]+' '+y;
+  if(m!=='all')return PAY_MONTHS[+m-1]+' (all years)';
+  return y+' (all months)';
+}
+function payMatchPeriod(p){
+  var y=PFILTER.year||'all',m=PFILTER.month||'all';
+  if(y==='all'&&m==='all')return true;
+  return payMonths(p).some(function(k){
+    return (y==='all'||k.slice(0,4)===y)&&(m==='all'||k.slice(5,7)===m);});
+}
+function payMoney(fils){
+  fils=Math.round(+fils||0);
+  var sign=fils<0?'-':'';fils=Math.abs(fils);
+  return sign+'AED '+(fils/100).toLocaleString('en-US',
+    {minimumFractionDigits:2,maximumFractionDigits:2});
+}
+function payTotals(list){
+  list=list||payFiltered();
+  var t={count:list.length,total_fils:0,paid_fils:0,balance_fils:0,
+    credit_fils:0};
+  list.forEach(function(p){
+    if(String(p.status||'').toLowerCase()==='void')return;
+    t.total_fils+=+(p.invoice_total_fils!=null?p.invoice_total_fils
+      :(p.amount_fils||0))||0;
+    t.paid_fils+=+p.paid_amount_fils||0;
+    t.balance_fils+=+p.balance_fils||0;
+    t.credit_fils+=+p.credit_fils||0;});
+  t.total_fmt=payMoney(t.total_fils);t.paid_fmt=payMoney(t.paid_fils);
+  t.balance_fmt=payMoney(t.balance_fils);t.credit_fmt=payMoney(t.credit_fils);
+  return t;
+}
+function payTotalsHtml(){
+  var t=payTotals();
+  return '<span style="color:var(--muted)">Showing <b>'+t.count+
+    '</b> invoice'+(t.count===1?'':'s')+
+    (payPeriodLabel()?' · '+E(payPeriodLabel()):'')+
+    ' · Total <b>'+E(t.total_fmt)+'</b> · Paid <b>'+E(t.paid_fmt)+
+    '</b> · Balance <b>'+E(t.balance_fmt)+'</b>'+
+    (t.credit_fils?' · Credit <b>'+E(t.credit_fmt)+'</b>':'')+'</span>';
+}
+function payFilterActive(){
+  return PFILTER.tab!=='all'||PFILTER.biz!=='all'||
+    (PFILTER.year&&PFILTER.year!=='all')||
+    (PFILTER.month&&PFILTER.month!=='all')||!!PFILTER.q;
+}
 function payStatusKey(p){
   var s=String((p&&p.status)||'').toLowerCase();
   if(s==='due')s='unpaid';
@@ -15043,11 +15132,16 @@ function payBase(){
   var list=((BDATA&&BDATA.payments)||[]).slice();
   if(IS_ADMIN&&PFILTER.biz!=='all')list=list.filter(function(p){
     return String(p.business_id)===String(PFILTER.biz);});
+  if((PFILTER.year&&PFILTER.year!=='all')||
+     (PFILTER.month&&PFILTER.month!=='all'))
+    list=list.filter(payMatchPeriod);
   if(PFILTER.q)list=list.filter(function(p){
     var refs=((p.transactions||[]).map(function(t){
       return t.reference||'';}).join(' '));
     return ((p.invoice_number||'')+' '+(p.business_name||'')+' '+
-      (p.purpose_label||p.purpose||'')+' '+(p.status_label||'')+' '+refs)
+      (p.purpose_label||p.purpose||'')+' '+(p.status_label||'')+' '+
+      (p.issued_date||'')+' '+(p.paid_date||'')+' '+
+      payMonths(p).map(payMonthLabel).join(' ')+' '+refs)
       .toLowerCase().indexOf(PFILTER.q)>=0;});
   return list;
 }
@@ -15079,11 +15173,33 @@ function payControlsHtml(){
     '" placeholder="Search invoice, business, reference…" '+
     'aria-label="Search payments and invoices" '+
     'oninput="__swBill.payFilter(\'q\',this.value)" style="width:230px">';
+  var yopts='<option value="all"'+(PFILTER.year==='all'?' selected':'')+
+    '>All years</option>'+
+    payYearOptions().map(function(y){
+      return '<option value="'+y+'"'+
+        (PFILTER.year===y?' selected':'')+'>'+E(y)+'</option>';}).join('');
+  var mopts='<option value="all"'+(PFILTER.month==='all'?' selected':'')+
+    '>All months</option>'+
+    PAY_MONTHS.map(function(name,i){
+      var v=('0'+(i+1)).slice(-2);
+      return '<option value="'+v+'"'+
+        (PFILTER.month===v?' selected':'')+'>'+name+'</option>';}).join('');
+  var month='<label style="color:var(--muted)">Year</label>'+
+    '<select id="swPayYear" aria-label="Filter invoices by year" '+
+    'onchange="__swBill.payFilter(\'year\',this.value)" '+
+    'style="width:auto">'+yopts+'</select>'+
+    '<label style="color:var(--muted)">Month</label>'+
+    '<select id="swPayMonth" aria-label="Filter invoices by month" '+
+    'onchange="__swBill.payFilter(\'month\',this.value)" '+
+    'style="width:auto">'+mopts+'</select>';
+  var clear='<button type="button" id="swPayClear" class="btn ghost sm" '+
+    'onclick="__swBill.payClearFilters()"'+
+    (payFilterActive()?'':' disabled')+'>Clear filters</button>';
   if(!IS_ADMIN){
     var b=(BDATA&&BDATA.business)||{};
     return '<span class="row" style="gap:8px;flex-wrap:wrap;align-items:center">'+
       '<span style="color:var(--muted)">'+E(b.name||'Your business')+
-      ' invoices</span>'+search+'</span>';
+      ' invoices</span>'+month+search+clear+'</span>';
   }
   var opts='<option value="all"'+(PFILTER.biz==='all'?' selected':'')+
     '>All businesses</option>'+
@@ -15095,7 +15211,7 @@ function payControlsHtml(){
     '<label style="color:var(--muted)">Business</label>'+
     '<select id="swPayBiz" aria-label="Filter invoices by business" '+
     'onchange="__swBill.payFilter(\'biz\',this.value)" style="width:auto">'+
-    opts+'</select>'+search+'</span>';
+    opts+'</select>'+month+search+clear+'</span>';
 }
 function payEmptyTxt(){
   if(!((BDATA&&BDATA.payments)||[]).length)return IS_ADMIN
@@ -15103,7 +15219,8 @@ function payEmptyTxt(){
     :'No invoices yet. Your invoices will appear here when generated.';
   var label={all:'',paid:'paid ',unpaid:'unpaid ',partial:'partially paid ',
     cancelled:'cancelled (void/refunded) '}[PFILTER.tab]||'';
-  return 'No '+label+'invoices match this filter.';
+  return 'No '+label+'invoices match this filter'+
+    (payPeriodLabel()?' in '+payPeriodLabel():'')+'.';
 }
 
 function invOverdue(p){
@@ -15131,10 +15248,12 @@ function payBtnHtml(p){
 }
 function payShowBiz(id){
   PFILTER.biz=String(id);PFILTER.tab='unpaid';PFILTER.q='';
+  PFILTER.year='all';PFILTER.month='all';
   var sel=$('swPayBiz');if(sel)sel.value=String(id);
+  var yr=$('swPayYear');if(yr)yr.value='all';
+  var mo=$('swPayMonth');if(mo)mo.value='all';
   var q=$('swPayQ');if(q)q.value='';
-  var t=$('swPayTabs');if(t)t.innerHTML=payTabsHtml();
-  var tb=$('swPayTable');if(tb)tb.innerHTML=payTableHtml();
+  payRepaint();
   var sec=$('swPaySection');
   if(sec&&sec.scrollIntoView)sec.scrollIntoView({block:'start'});
 }
@@ -15173,12 +15292,28 @@ function paySectionHtml(){
   return '<div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:10px;margin:0 0 10px">'+
     '<span id="swPayTabs" class="row" style="gap:6px;flex-wrap:wrap" role="tablist" aria-label="Invoice payment status">'+
     payTabsHtml()+'</span>'+payControlsHtml()+'</div>'+
+    '<div id="swPayTotals" style="margin:0 0 10px">'+payTotalsHtml()+'</div>'+
     '<div id="swPayTable">'+payTableHtml()+'</div>';
+}
+function payRepaint(){
+  /* Only tabs/totals/table repaint — controls (and search focus) stay. */
+  var t=$('swPayTabs');if(t)t.innerHTML=payTabsHtml();
+  var tt=$('swPayTotals');if(tt)tt.innerHTML=payTotalsHtml();
+  var tb=$('swPayTable');if(tb)tb.innerHTML=payTableHtml();
+  var c=$('swPayClear');if(c)c.disabled=!payFilterActive();
 }
 function payFilter(k,v){
   PFILTER[k]=(k==='q')?String(v).toLowerCase():v;
-  var t=$('swPayTabs');if(t)t.innerHTML=payTabsHtml();
-  var tb=$('swPayTable');if(tb)tb.innerHTML=payTableHtml();
+  payRepaint();
+}
+function payClearFilters(){
+  PFILTER.tab='all';PFILTER.biz='all';PFILTER.year='all';
+  PFILTER.month='all';PFILTER.q='';
+  var sel=$('swPayBiz');if(sel)sel.value='all';
+  var yr=$('swPayYear');if(yr)yr.value='all';
+  var mo=$('swPayMonth');if(mo)mo.value='all';
+  var q=$('swPayQ');if(q)q.value='';
+  payRepaint();
 }
 function invoiceHtml(inv){
   return '<div class="sw-invoice">'+invStamp(inv)+'<div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap">'+
@@ -15854,6 +15989,11 @@ window.__swBill={version:'35.0',closeModal:closeModal,editPlan:editPlan,savePlan
   loadAdmin:loadAdminBilling,loadPortal:function(){return loadPortalBilling(true);},
   bizRows:bizRows,renderAdmin:renderAdminBilling,subOf:subOf,NO_PLAN:NO_PLAN,
   payFilter:payFilter,payCounts:payCounts,payFiltered:payFiltered,
+  payClearFilters:payClearFilters,payYearOptions:payYearOptions,
+  payMonthLabel:payMonthLabel,payMonths:payMonths,payTotals:payTotals,
+  payPeriodLabel:payPeriodLabel,payMatchPeriod:payMatchPeriod,
+  payTotalsHtml:payTotalsHtml,payControlsHtml:payControlsHtml,
+  paySectionHtml:paySectionHtml,
   payShowBiz:payShowBiz,invOverdue:invOverdue,payBtnHtml:payBtnHtml,
   payStatusKey:payStatusKey,PFILTER:PFILTER,
   _setData:function(d){BDATA=d;}};
@@ -54666,7 +54806,7 @@ window.__sw143={version:"143.0",stats:stats,state:S,idle:idle,
 """
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V143_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V143_OVERLAY + "</body>"
-APP_VERSION = "143.0"
+APP_VERSION = "144.0"
 
 
 
@@ -58128,9 +58268,9 @@ def init_db():
     except Exception as exc:
         print("v134 index warm-up skipped:", repr(exc), flush=True)
 
-APP_VERSION = "143.0"
+APP_VERSION = "144.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Idle no auto scroll) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Billing year + month filters) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
