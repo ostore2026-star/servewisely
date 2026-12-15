@@ -27884,18 +27884,39 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V52_OVERLAY + "</body>"
 # then POS Reception painted over it (stale POS render into #page).
 APP_VERSION = "54.0"
 
+# v99: ONLY operational mutations need an open day. Read/view/list/
+# history/report/setup actions are never blocked by the day guard
+# (cash_move_list / expense_list / day_history were wrongly blocked).
+_V53_DAY_MUTATING_ACTIONS = {
+    "order_create", "order_update", "order_items", "order_amend_items",
+    "order_amend_payment", "order_pay", "order_settle", "order_status",
+    "order_hold", "order_cancel", "order_void", "order_refund",
+    "order_delete", "order_merge", "order_split_items", "order_transfer",
+    "order_restore", "kds_bump", "kds_done", "kds_reopen",
+    "expense_add", "expense_edit", "expense_cancel", "expense_restore",
+    "expense_adjustment", "expense_template_use",
+    "cash_move_add", "cash_move_edit", "cash_move_cancel",
+    "cash_move_restore", "cash_move_adjustment", "cash_move",
+    "stock_move", "credit_pay", "credit_adjust", "wallet_credit",
+    "wallet_debit", "due_settle", "loyalty_redeem", "promo_apply",
+    "customer_save_order", "scheduled_run",
+}
 _V53_READONLY_ACTIONS = {
-    "day_open", "day_reopen", "customer_autocomplete", "customer_recent",
+    "day_open", "day_close", "day_reopen", "closing_extend",
+    "closing_snooze", "customer_autocomplete", "customer_recent",
     "customer_profile", "customer_lookup", "cancel_slip", "z_report",
     "opening_report43", "cash_preview", "wa_report_links",
     "wa_receipt_link", "wa_link_opened", "print_mark",
     "send_receipt_whatsapp", "report_send", "report_resend",
+    "expense_list", "expense_history", "cash_move_list",
+    "cash_move_history", "day_history", "brand_palette_get",
+    "printer_payload", "printer_test_payload",
 }
 _v53_orig_pos_action = pos_action
 def pos_action(bid, actor, data):
     data = dict(data or {})
     action = str(data.get("action") or "")
-    if action and action not in _V53_READONLY_ACTIONS:
+    if action in _V53_DAY_MUTATING_ACTIONS:
         try:
             with _db_lock, db() as conn:
                 pos_init(conn)
@@ -28266,18 +28287,43 @@ function hookRenderGuards(){
 }
 
 /* ---------------- 2. day-closed guard (client) ---------------- */
-var READONLY={day_open:1,day_reopen:1,customer_autocomplete:1,
-  customer_recent:1,customer_profile:1,customer_lookup:1,
-  cancel_slip:1,z_report:1,opening_report43:1,cash_preview:1,
-  wa_report_links:1,wa_receipt_link:1,wa_link_opened:1,print_mark:1,
-  send_receipt_whatsapp:1,report_send:1,report_resend:1};
+/* v99: only operational mutations need an open day; read/view/list/
+   history/report/setup actions are never blocked client-side. */
+var DAY_MUTATING={order_create:1,order_update:1,order_items:1,
+  order_amend_items:1,order_amend_payment:1,order_pay:1,
+  order_settle:1,order_status:1,order_hold:1,order_cancel:1,
+  order_void:1,order_refund:1,order_delete:1,order_merge:1,
+  order_split_items:1,order_transfer:1,order_restore:1,kds_bump:1,
+  kds_done:1,kds_reopen:1,expense_add:1,expense_edit:1,
+  expense_cancel:1,expense_restore:1,expense_adjustment:1,
+  expense_template_use:1,cash_move_add:1,cash_move_edit:1,
+  cash_move_cancel:1,cash_move_restore:1,cash_move_adjustment:1,
+  cash_move:1,stock_move:1,credit_pay:1,credit_adjust:1,
+  wallet_credit:1,wallet_debit:1,due_settle:1,loyalty_redeem:1,
+  promo_apply:1,customer_save_order:1,scheduled_run:1};
+var READONLY={day_open:1,day_close:1,day_reopen:1,closing_extend:1,
+  closing_snooze:1,customer_autocomplete:1,customer_recent:1,
+  customer_profile:1,customer_lookup:1,cancel_slip:1,z_report:1,
+  opening_report43:1,cash_preview:1,wa_report_links:1,
+  wa_receipt_link:1,wa_link_opened:1,print_mark:1,
+  send_receipt_whatsapp:1,report_send:1,report_resend:1,
+  expense_list:1,expense_history:1,cash_move_list:1,
+  cash_move_history:1,day_history:1,brand_palette_get:1,
+  printer_payload:1,printer_test_payload:1};
 var dayKnown=null; /* true open / false closed / null unknown */
 function noteDayFromDom(){
+  /* v99: authoritative truth (v99) wins; otherwise an OPEN hero/chip
+     anywhere beats stale "Day closed" text elsewhere on the page. */
+  try{
+    var t=window.__sw99Day;
+    if(t&&typeof t.open==='boolean'){dayKnown=t.open;return;}
+  }catch(_){}
   var txt=document.body?document.body.textContent:'';
-  if(/🌙 Day closed|Day is closed/.test(txt)&&
+  if(/Day is OPEN|☀ Day open|🟢 Open/.test(txt)&&
+     document.querySelector('#sw44Tabs,.sw49-tabs,#sw88Day'))
+    dayKnown=true;
+  else if(/🌙 Day closed|Day is CLOSED|Day is closed/.test(txt)&&
      document.querySelector('#sw44Tabs,.sw49-tabs'))dayKnown=false;
-  else if(/☀ Day open|🟢 Open/.test(txt)&&
-     document.querySelector('#sw44Tabs'))dayKnown=true;
 }
 function showDayClosed(){
   if($('sw53DayModal'))return;
@@ -28313,7 +28359,7 @@ if(origFetch53)window.fetch=async function(input,opts){
     try{action=JSON.parse(opts.body).action;}catch(_){}
   }
   noteDayFromDom();
-  if(action&&!READONLY[action]&&dayKnown===false){
+  if(action&&DAY_MUTATING[action]&&dayKnown===false){
     showDayClosed();
     return new Response(JSON.stringify({
       error:'Open your day first — the POS day is closed.',
@@ -28324,7 +28370,11 @@ if(origFetch53)window.fetch=async function(input,opts){
   try{
     if(/\/pos\/state/.test(url)&&res.ok){
       res.clone().json().then(function(st){
-        if(st&&'day' in st)dayKnown=!!st.day;
+        if(st&&st.day_truth&&typeof st.day_truth.open==='boolean')
+          dayKnown=st.day_truth.open;
+        else if(st&&st.v88&&st.v88.status)
+          dayKnown=st.v88.status==='open';
+        else if(st&&'day' in st)dayKnown=!!st.day;
       }).catch(function(){});
     }
     if(res.status===409&&action){
@@ -44015,6 +44065,328 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V98_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V98_OVERLAY + "</body>"
 APP_VERSION = "98.0"
 
+# ------------------------------------------------------------ v99 day truth
+# User screenshots: hero "Day is OPEN 15-12-2026" but popup "Open your
+# day first" blocked Day tab / Cash In / Close; cash entries could not
+# load ("day is closed"); History showed legacy past-days box AND the
+# year/month module (double history).
+# Root causes:
+#  1. v53 guard treated every non-whitelisted action as day-blocked,
+#     including read actions cash_move_list / expense_list /
+#     day_history; client dayKnown was inferred from ANY "Day closed"
+#     text in the DOM (stale top chip from cached state) even while
+#     the v88 hero correctly showed OPEN.
+#  2. History: v91 wrapped legacy flat rows in .sw91-historybox, so
+#     v96's hide of direct-child rows missed them -> double history.
+# Fix: one authoritative day truth (open pos_days record) synced into
+# state.day / overview.day / day_truth; guard blocks only operational
+# mutations when truly closed; client truth wins over DOM text, stale
+# chip/banner synced, popup suppressed when open and shown once when
+# truly closed; History keeps only the year/month module.
+APP_VERSION = "99.0"
+
+_V99_READ_ACTIONS = {
+    "expense_list", "expense_history", "cash_move_list",
+    "cash_move_history", "day_history", "z_report", "opening_report43",
+    "cancel_slip", "cash_preview", "customer_autocomplete",
+    "customer_recent", "customer_profile", "customer_lookup",
+    "brand_palette_get", "printer_payload", "printer_test_payload",
+    "wa_report_links", "wa_receipt_link", "wa_link_opened",
+    "print_mark", "send_receipt_whatsapp", "report_send",
+    "report_resend", "day_open", "day_close", "day_reopen",
+    "closing_extend", "closing_snooze",
+}
+
+def _v99_day_truth(conn, bid):
+    day = pos_open_day(conn, bid)
+    if day:
+        d = dict(day)
+        return {"open": True, "day_id": d.get("id"),
+                "business_date": d.get("business_date"),
+                "status": "open", "opened_by": d.get("opened_by"),
+                "opened_at": d.get("opened_at")}
+    try:
+        info = v55_period_info(conn, bid)
+        bdate = info.get("business_date")
+    except Exception:
+        bdate = None
+    return {"open": False, "day_id": None, "business_date": bdate,
+            "status": "closed"}
+
+_v99_orig_state = pos_state
+def pos_state(bid, actor):
+    base = _v99_orig_state(bid, actor)
+    if isinstance(base, dict) and base.get("allowed"):
+        try:
+            with _db_lock, db() as conn:
+                pos_init(conn)
+                truth = _v99_day_truth(conn, bid)
+                day = pos_open_day(conn, bid)
+                base["day_truth"] = truth
+                base["day_open"] = truth["open"]
+                # single source: top chip / overview / hero all agree
+                base["day"] = pos_day_view(day)
+                if isinstance(base.get("overview"), dict):
+                    base["overview"]["day"] = pos_day_view(day)
+                if isinstance(base.get("v88"), dict) and \
+                        not base["v88"].get("error"):
+                    base["v88"]["status"] = truth["status"]
+                    base["v88"]["day_open"] = truth["open"]
+                    if truth["open"]:
+                        base["v88"]["business_date"] = \
+                            truth["business_date"]
+                conn.commit()
+        except Exception as exc:
+            base["day_truth"] = {"open": bool(base.get("day")),
+                                 "error": str(exc)[:200]}
+        base["version"] = APP_VERSION
+    return base
+
+_v99_orig_action = pos_action
+def pos_action(bid, actor, data):
+    data = dict(data or {})
+    action = str(data.get("action") or "")
+    code, obj = _v99_orig_action(bid, actor, data)
+    # Attach fresh truth to every POS action response so the client
+    # guard/chip/hero can never drift from the server record.
+    if isinstance(obj, dict):
+        try:
+            with _db_lock, db() as conn:
+                pos_init(conn)
+                truth = _v99_day_truth(conn, bid)
+                conn.commit()
+            obj["day_truth"] = truth
+            if isinstance(obj.get("result"), dict):
+                obj["result"]["day_truth"] = truth
+                obj["result"]["day_open"] = truth["open"]
+            if isinstance(obj.get("state"), dict):
+                obj["state"]["day_truth"] = truth
+                obj["state"]["day_open"] = truth["open"]
+            # A day_closed block while a day IS open is a stale-guard
+            # artefact: never surface it as a hard block for reads.
+            if code == 409 and truth["open"] and \
+                    action in _V99_READ_ACTIONS and \
+                    (obj.get("code") == "day_closed" or
+                     obj.get("day_closed")):
+                return 200, {"result": {"day_truth": truth,
+                                        "day_open": True,
+                                        "recovered": True},
+                             "day_truth": truth}
+        except Exception:
+            pass
+    return code, obj
+
+V99_OVERLAY = r"""<script>
+/* ===== ServeWisely v99: one authoritative day truth =====
+   Hero OPEN but popup "Open your day first": client guard inferred
+   closed from stale chip text and read actions were day-blocked.
+   Truth now comes from server state/action day_truth (open pos_days
+   record); DOM text is only a fallback and OPEN wins. Popup shows
+   once, only for a truly-closed operational mutation. History keeps
+   only the year/month module (legacy past-days box removed). */
+(function(){
+"use strict";
+if(document.querySelector('nav button[data-view]'))return; /* portal */
+window.__sw99Day=window.__sw99Day||{open:null,business_date:null,
+  day_id:null,source:'init'};
+var stats={syncs:0,popupSuppressed:0,historyCleaned:0,chipFixed:0,
+  retries:0};
+function dmy(v){var m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(v||''));
+  return m?(m[3]+'-'+m[2]+'-'+m[1]):String(v||'');}
+function setTruth(open,bdate,dayId,source){
+  if(typeof open!=='boolean')return;
+  var t=window.__sw99Day;
+  if(t.open!==open||t.business_date!==bdate||t.day_id!==dayId){
+    t.open=open;t.business_date=bdate||t.business_date;
+    t.day_id=dayId==null?t.day_id:dayId;t.source=source||'';
+    stats.syncs++;
+  }
+  try{if(window.__sw53&&window.__sw53.setDayKnown)window.__sw53.setDayKnown(open);}
+  catch(_){}
+  if(open){
+    var m=document.getElementById('sw53DayModal');
+    if(m){m.remove();stats.popupSuppressed++;}
+  }
+}
+function truthFromState(st,source){
+  if(!st||typeof st!=='object')return;
+  if(st.day_truth&&typeof st.day_truth.open==='boolean'){
+    setTruth(st.day_truth.open,st.day_truth.business_date,
+      st.day_truth.day_id,source||'state');return;}
+  if(st.v88&&st.v88.status){
+    setTruth(st.v88.status==='open',st.v88.business_date,
+      st.v88.day&&st.v88.day.id,source||'v88');return;}
+  if('day' in st)setTruth(!!st.day,st.day&&st.day.business_date,
+    st.day&&st.day.id,source||'state.day');
+}
+function truthFromDom(){
+  var hero=document.querySelector('#sw88Day .sw88-banner');
+  if(hero){
+    var txt=hero.textContent||'';
+    if(/Day is OPEN/.test(txt)){setTruth(true,
+      window.__sw99Day.business_date,window.__sw99Day.day_id,'hero');
+      return;}
+    if(/Day is CLOSED/.test(txt)){setTruth(false,
+      window.__sw99Day.business_date,null,'hero');return;}
+  }
+  var st=(window.__swPos&&__swPos._state&&__swPos._state())||null;
+  truthFromState(st,'pos-state');
+}
+/* stale top chip / day-closed warning must match the truth */
+function syncChip(){
+  var t=window.__sw99Day;
+  if(typeof t.open!=='boolean')return;
+  document.querySelectorAll('.sw-pos-pill').forEach(function(pill){
+    var txt=pill.textContent||'';
+    if(t.open&&/Day closed/i.test(txt)){
+      pill.textContent='☀ Day open'+(t.business_date
+        ?' · '+dmy(t.business_date):'');
+      pill.classList.remove('cancelled');stats.chipFixed++;
+      var bar=pill.parentElement;
+      if(bar)bar.querySelectorAll('button').forEach(function(b){
+        if(/^\s*Open day\s*$/.test(b.textContent||''))b.remove();});
+    }else if(!t.open&&/Day open/i.test(txt)){
+      pill.textContent='🌙 Day closed';
+      pill.classList.add('cancelled');stats.chipFixed++;
+    }
+  });
+  if(t.open)document.querySelectorAll('.sw47-daywarn')
+    .forEach(function(n){n.remove();});
+}
+/* History: only the year/month module, no legacy duplicate */
+function cleanHistory(){
+  var panel=document.querySelector(
+    '.sw92-panel[data-sw92-panel="history"]')||
+    document.querySelector('#sw88Day [data-sw92-panel="history"]');
+  if(!panel)return;
+  var changed=false;
+  panel.querySelectorAll('.sw91-historybox').forEach(function(n){
+    /* keep the grouped module if it was moved inside the box */
+    var grouped=n.querySelector('.sw96-hist');
+    if(grouped&&panel.querySelector('.sw96-hist')!==grouped)
+      panel.appendChild(grouped);
+    n.remove();changed=true;});
+  var steps=panel.querySelectorAll('.sw88-step');
+  steps.forEach(function(step){
+    Array.prototype.slice.call(step.children).forEach(function(n){
+      if(n.classList&&n.classList.contains('sw96-hist'))return;
+      if(n.tagName==='H3'||n.classList.contains('sw88-help')||
+         n.classList.contains('sw88-row')||
+         n.classList.contains('empty')){
+        n.remove();changed=true;}
+    });
+  });
+  var boxes=panel.querySelectorAll('.sw96-hist');
+  for(var i=1;i<boxes.length;i++){boxes[i].remove();changed=true;}
+  if(changed)stats.historyCleaned++;
+}
+function apply(){
+  truthFromDom();syncChip();cleanHistory();
+  var t=window.__sw99Day;
+  if(t.open){
+    var m=document.getElementById('sw53DayModal');
+    if(m){m.remove();stats.popupSuppressed++;}
+  }
+}
+/* Open-day button in the truly-closed popup lands on Open Day tab */
+document.addEventListener('click',function(e){
+  var b=e.target&&e.target.closest?e.target.closest('#sw53OpenDayBtn')
+    :null;
+  if(!b)return;
+  setTimeout(function(){
+    try{if(window.__sw92day&&window.__sw92day.setTab)window.__sw92day.setTab('open');}
+    catch(_){}
+    var tab=document.querySelector('[data-sw92-tab="open"]');
+    if(tab&&!tab.classList.contains('active'))tab.click();
+  },500);
+},true);
+/* fetch authority: learn truth from every state/action response;
+   a day_closed 409 for a READ action while open is retried once
+   after refreshing state (stale client guard artefact). */
+var READ={expense_list:1,expense_history:1,cash_move_list:1,
+  cash_move_history:1,day_history:1,z_report:1,opening_report43:1,
+  cancel_slip:1,cash_preview:1,customer_autocomplete:1,
+  customer_recent:1,customer_profile:1,customer_lookup:1,
+  brand_palette_get:1,printer_payload:1,printer_test_payload:1,
+  wa_report_links:1,wa_receipt_link:1,wa_link_opened:1,print_mark:1,
+  send_receipt_whatsapp:1,report_send:1,report_resend:1,day_open:1,
+  day_close:1,day_reopen:1,closing_extend:1,closing_snooze:1};
+var innerFetch=window.fetch?window.fetch.bind(window):null;
+if(innerFetch&&!window.__sw99Fetch){
+  window.__sw99Fetch=true;
+  window.fetch=async function(input,opts){
+    opts=opts||{};
+    var url=typeof input==='string'?input:(input&&input.url)||'';
+    var action=null;
+    if(/\/pos\/action/.test(url)&&opts.body){
+      try{action=JSON.parse(opts.body).action;}catch(_){}
+    }
+    if(action&&READ[action]){
+      /* reads are never day-blocked: make sure the inner guard
+         knows the truth before it decides */
+      truthFromDom();
+      if(window.__sw99Day.open&&window.__sw53)
+        window.__sw53.setDayKnown(true);
+    }
+    var res=await innerFetch(input,opts);
+    try{
+      if(/\/pos\/(state|action)/.test(url)){
+        var data=await res.clone().json().catch(function(){return null;});
+        if(data){
+          truthFromState(data,'response');
+          if(data.state)truthFromState(data.state,'response.state');
+          if(data.result)truthFromState(data.result,'response.result');
+          if(data.day_truth)setTruth(data.day_truth.open,
+            data.day_truth.business_date,data.day_truth.day_id,
+            'response.truth');
+        }
+        if(res.status===409&&action&&READ[action]&&
+           data&&(data.code==='day_closed'||data.day_closed)){
+          /* refresh authoritative state, retry the read once */
+          stats.retries++;
+          try{
+            var stRes=await innerFetch(
+              url.replace(/\/pos\/action.*/,'/pos/state'),
+              {headers:{'Accept':'application/json'}});
+            var st=await stRes.clone().json().catch(function(){
+              return null;});
+            truthFromState(st,'retry-state');
+          }catch(_){}
+          if(window.__sw99Day.open){
+            if(window.__sw53)window.__sw53.setDayKnown(true);
+            var m=document.getElementById('sw53DayModal');
+            if(m)m.remove();
+            return innerFetch(input,opts);
+          }
+        }
+        if(action==='day_open'&&res.ok)setTruth(true,
+          window.__sw99Day.business_date,window.__sw99Day.day_id,
+          'day_open');
+        if(action==='day_close'&&res.ok)setTruth(false,
+          window.__sw99Day.business_date,null,'day_close');
+      }
+    }catch(_){}
+    apply();
+    return res;
+  };
+}
+window.__sw99={version:'99.0',apply:apply,stats:stats,
+  truth:function(){return window.__sw99Day;},setTruth:setTruth};
+var queued=false;
+function queue(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{apply();}catch(_){}});}
+try{new MutationObserver(queue).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+queue();setInterval(queue,2000);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V99_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V99_OVERLAY + "</body>"
+APP_VERSION = "99.0"
+
+
 
 
 # ------------------------------------------------------------ v46 performance
@@ -44025,7 +44397,7 @@ APP_VERSION = "98.0"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "98.0"
+APP_VERSION = "99.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
