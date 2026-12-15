@@ -128,11 +128,16 @@ def now_iso():
     return datetime.now(timezone.utc).isoformat()
 
 
+_DB_WAL_DONE = False
 def db():
+    global _DB_WAL_DONE
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
-    # WAL + relaxed sync: much faster concurrent reads/writes on Render disk.
-    conn.execute("PRAGMA journal_mode=WAL")
+    # WAL is persistent in the DB file: set it once per process, not
+    # on every connection (v104: ~25 connections per POS action).
+    if not _DB_WAL_DONE:
+        conn.execute("PRAGMA journal_mode=WAL")
+        _DB_WAL_DONE = True
     conn.execute("PRAGMA busy_timeout=8000")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA cache_size=-8000")
@@ -2172,7 +2177,7 @@ ALL_PERMISSIONS = ["inbox.view","inbox.reply","inbox.assign","inbox.pause_ai",
     "customers.view","customers.edit","customers.import","customers.export",
     "customers.delete","alerts.view","alerts.resolve","profile.view",
     "profile.edit","team.view","team.manage","stats.view","settings.view","billing.view",
-    "pos.view","pos.order","pos.manage_menu","pos.day_close","pos.reports","pos.refund",
+    "pos.view","pos.order","pos.manage_menu","pos.day_close","pos.day_reopen","pos.reports","pos.refund",
     "pos.promotions","pos.inventory","pos.shift"]
 PERMISSION_LABELS = {
     "inbox.view":"View inbox chats","inbox.reply":"Reply to guests",
@@ -2186,12 +2191,13 @@ PERMISSION_LABELS = {
     "settings.view":"View settings","billing.view":"View billing & plan",
     "pos.view":"View POS Reception","pos.order":"Create / edit POS orders & take payment",
     "pos.manage_menu":"Manage POS menu & tables","pos.day_close":"Open / close POS day",
+    "pos.day_reopen":"Reopen a closed POS day (tick only if this team member may reopen)",
     "pos.reports":"View POS reports","pos.refund":"Refund / void POS orders",
     "pos.promotions":"Manage POS promotions & coupons","pos.inventory":"Manage POS inventory & wastage",
     "pos.shift":"POS shifts & cash drawer"}
 ROLE_PRESETS = {
     "owner": ALL_PERMISSIONS,
-    "manager": [p for p in ALL_PERMISSIONS if p not in ("customers.delete","billing.view")],
+    "manager": [p for p in ALL_PERMISSIONS if p not in ("customers.delete","billing.view","pos.day_reopen")],
     "agent": ["inbox.view","inbox.reply","inbox.assign","customers.view",
               "customers.edit","alerts.view","alerts.resolve","stats.view","profile.view",
               "pos.view","pos.order"],
@@ -8567,6 +8573,78 @@ function memberCard(m){
    esc(cantList.join(', ')||'Nothing — full access')+'</div>'+
    '<div class="member-edit hidden" style="margin-top:12px"></div></div>';
 }
+/* v105: generated credentials stay on screen until the user taps
+   the cross. Kept only in this page's memory for the display —
+   never localStorage/DB/logs; tapping X clears it completely. */
+let CREDS105=null;
+function credsText105(){
+  if(!CREDS105)return '';
+  return 'ServeWisely Team Portal login\n'+
+    'Login URL: '+CREDS105.url+'\n'+
+    'Username: '+CREDS105.username+'\n'+
+    'Password: '+CREDS105.password;
+}
+function paintCreds105(){
+  const host=$('tm_creds');if(!host)return;
+  if(!CREDS105){host.innerHTML='';return;}
+  const c=CREDS105;
+  host.innerHTML='<div class="card" id="sw105Creds" '+
+    'style="border:2px solid #14d3a2;position:relative;padding-right:52px">'+
+    '<button type="button" id="sw105CredsX" aria-label="Remove credentials" '+
+    'title="Remove credentials" style="position:absolute;top:10px;right:10px;'+
+    'width:34px;height:34px;border-radius:50%;border:1px solid var(--line);'+
+    'background:transparent;color:inherit;font-size:17px;font-weight:900;'+
+    'cursor:pointer;line-height:1">✕</button>'+
+    '<b>'+(c.kind==='reset'
+      ?'🔑 New password for '+esc(c.name||c.username)
+      :'✅ Member created: '+esc(c.name||c.username))+'</b>'+
+    '<div style="opacity:.8;font-size:13px;margin:4px 0 10px">'+
+    'Share these with the team member. This card stays here until '+
+    'you tap ✕ — the password is not shown again after that.</div>'+
+    '<div style="line-height:1.9;word-break:break-all">'+
+    'Login URL: <b>'+esc(c.url)+'</b><br>'+
+    'Username: <b>'+esc(c.username)+'</b><br>'+
+    'Password: <b>'+esc(c.password)+'</b></div>'+
+    '<div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;'+
+    'align-items:center">'+
+    '<button type="button" class="btn" id="sw105CopyCreds">'+
+    (c.copied?'✅ Copied':'📋 Copy credentials')+'</button>'+
+    '<span id="sw105CopiedMsg" style="font-weight:800;color:#22c55e">'+
+    (c.copied?'Copied — share it now, then tap ✕ to remove.':'')+
+    '</span></div></div>';
+  $('sw105CredsX').onclick=()=>{
+    CREDS105=null;host.innerHTML='';
+    toast2('Credentials removed from screen');};
+  $('sw105CopyCreds').onclick=async()=>{
+    const text=credsText105();
+    let ok=false;
+    try{
+      if(navigator.clipboard&&navigator.clipboard.writeText){
+        await navigator.clipboard.writeText(text);ok=true;
+      }
+    }catch(_){}
+    if(!ok){
+      try{
+        const ta=document.createElement('textarea');
+        ta.value=text;ta.style.cssText='position:fixed;opacity:0';
+        document.body.appendChild(ta);ta.focus();ta.select();
+        ok=document.execCommand('copy');ta.remove();
+      }catch(_){}
+    }
+    if(ok&&CREDS105){
+      CREDS105.copied=true;paintCreds105();
+      toast2('✅ Credentials copied');
+    }else toast2('Copy failed — copy the username and password manually',true);
+  };
+}
+function showCreds105(kind,d,name){
+  CREDS105={kind:kind,name:name||d.name||'',username:d.username||'',
+    password:d.password||'',url:location.origin+(d.portal_path||'/portal'),
+    copied:false};
+  paintCreds105();
+  const card=$('sw105Creds');
+  if(card)card.scrollIntoView({behavior:'smooth',block:'center'});
+}
 async function loadTeam(){
   const host=$('teamPage');if(!host)return;
   const _seq=window._navSeq||0;
@@ -8617,14 +8695,9 @@ async function loadTeam(){
       const d=await api('/team/create',{method:'POST',body:JSON.stringify(bizBody({
         name:$('tm_name').value,username:$('tm_user').value,role:roleSel.value,
         permissions:readPerms($('tm_perms'))}))});
-      $('tm_creds').innerHTML='<div class="card" style="border-color:#14d3a2">'+
-        '<b>✅ Member created — share these once (password not shown again):</b><br>'+
-        'Portal: <b>'+location.origin+'/portal</b><br>Username: <b>'+esc(d.username)+
-        '</b><br>Password: <b>'+esc(d.password)+'</b> '+
-        '<button class="btn ghost sm" onclick="navigator.clipboard&&navigator.clipboard.writeText(\''+
-        esc(d.username)+' / '+esc(d.password)+'\');toast(\'Copied\')">Copy</button></div>';
+      showCreds105('create',d);
       toast2('Team member added: '+d.name);
-      setTimeout(loadTeam,4000);
+      loadTeam(); /* refresh list; credentials card repaints and stays */
     }catch(e){toast2(e.message,true);}
   };
   host.querySelectorAll('[data-member]').forEach(card=>{
@@ -8657,8 +8730,8 @@ async function loadTeam(){
             if(!await __swConfirm('Reset password for '+m.name+'? Their current login stops working.'))return;
             const d=await api('/team/reset-password',{method:'POST',
               body:JSON.stringify(bizBody({id}))});
-            __swAlert('New password for '+d.username+' (shown once):\n\n'+d.password+
-              '\n\nPortal: '+location.origin+'/portal');
+            showCreds105('reset',d,m.name);
+            toast2('New password generated for '+m.name);
           }else if(act==='toggle'){
             await api('/team/toggle',{method:'POST',body:JSON.stringify(
               bizBody({id,is_active:!m.is_active}))});
@@ -8672,6 +8745,7 @@ async function loadTeam(){
       };
     });
   });
+  paintCreds105();
 }
 function ensureTeamNav(){
   if(IS_ADMIN){
@@ -15375,6 +15449,21 @@ function paint(){
     }
   }catch(_){}
 }
+function setBusy88(on,label){
+  F.busy=on;
+  document.querySelectorAll('[data-sw88-busy]').forEach(function(b){
+    b.disabled=on;
+    if(on&&label){if(!b.dataset.sw88Label)
+      b.dataset.sw88Label=b.textContent;b.textContent=label;}
+    else if(b.dataset.sw88Label){b.textContent=b.dataset.sw88Label;
+      delete b.dataset.sw88Label;}
+  });
+}
+async function finish88(r){
+  /* action response already carries fresh state: no second fetch */
+  if(r&&r.state){lastSig='';render88(true);return;}
+  await refresh();
+}
 async function refresh(){
   if(IS_ADMIN)return;
   var shell=$('shell');
@@ -17093,7 +17182,7 @@ POS_ACTION_PERM = {
     "order_transfer": "pos.order", "order_merge": "pos.order",
     "order_split_items": "pos.order", "expense_add": "pos.day_close",
     "day_open": "pos.day_close", "day_close": "pos.day_close",
-    "day_reopen": "pos.day_close", "order_void": "pos.refund",
+    "day_reopen": "pos.day_reopen", "order_void": "pos.refund",
     "order_refund": "pos.refund", "settings_save": "pos.manage_menu",
     "send_receipt_whatsapp": "pos.order", "print_mark": "pos.order",
     "menu_import": "pos.manage_menu",
@@ -17346,7 +17435,7 @@ def pos_action(bid, actor, data):
                 return _pos_err("Another POS day is already open.", 409)
             if not (has_perm(actor, "pos.day_close") and
                     actor.get("type") in ("owner", "admin", "member")):
-                return _pos_err("Only owner/manager can reopen a closed day.", 403)
+                return _pos_err("Only the owner can reopen this day. Ask the owner to reopen it, or to tick 'Reopen a closed POS day' in your team permissions.", 403)
             conn.execute("UPDATE pos_days SET status='open',closed_by='',closed_at=NULL WHERE id=?",
                          (row["id"],))
         elif action in ("menu_import", "load_grandpa_menu"):
@@ -19328,7 +19417,9 @@ function viewDay(){
     return '<div class="sw-pos-total"><span>'+E(x.business_date)+' · '+E(x.status)+
       (x.z&&x.z.sales_fils!=null?' · sales '+money(x.z.sales_fils):'')+
       (x.variance_fils!=null?' · variance '+money(x.variance_fils):'')+'</span>'+
-      (x.status==='closed'?'<button class="btn ghost sm" onclick="__swPos.reopenDay('+x.id+')">Reopen</button>':'')+'</div>';
+      (x.status==='closed'?((S&&((S.actor&&(S.actor.type==='owner'||S.actor.type==='admin'))||(S.permissions||[]).indexOf('pos.day_reopen')>=0))
+        ?'<button class="btn ghost sm" onclick="__swPos.reopenDay('+x.id+')">↩ Reopen with reason</button>'
+        :'<span class="sw105-owner-only">🔒 Only the owner can reopen this day</span>'):'')+'</div>';
   }).join('');
   if(!d)return '<div class="card"><h3>🌙 Day is closed</h3>'+
     '<p style="color:var(--muted);line-height:1.6">Open the day with the cash float in the drawer. '+
@@ -20513,7 +20604,11 @@ window.__swPos={
           toast('🌙 Day force-closed');}catch(_){}
       }
     }},
-  reopenDay:async function(id){try{await act({action:'day_reopen',id:id},true);
+  reopenDay:async function(id){
+    var reason=window.__swPrompt?await __swPrompt('Reopen this day?\n\nWrite the reason (recorded):',''):prompt('Reason for reopening this day:','');
+    if(reason==null)return;
+    if(!String(reason).trim()){toast('Reason is required to reopen a closed day.',true);return;}
+    try{await act({action:'day_reopen',id:id,_light:1,reason:String(reason).trim()},true);
     render();toast('Day reopened');}catch(e){}},
   /* reports */
   reportRange:function(r){
@@ -24273,8 +24368,9 @@ def _pos44_dispatch(bid, actor, data):
                              or data.get("notes") or "")[:500],
                          actor_name, rev, d["id"]))
                     conn.commit()
-                    obj["opening_report"] = pos43_opening_report(
-                        conn, bid, None, actor_name)
+                    if not data.get("_light"):
+                        obj["opening_report"] = pos43_opening_report(
+                            conn, bid, None, actor_name)
             if action == "day_close":
                 d = conn.execute(
                     "SELECT * FROM pos_days WHERE business_id=? ORDER BY "
@@ -24292,11 +24388,12 @@ def _pos44_dispatch(bid, actor, data):
                     conn.commit()
                     d = conn.execute("SELECT * FROM pos_days WHERE id=?",
                                      (d["id"],)).fetchone()
-                    rep = pos43_day_report(conn, bid, d, actor_name)
-                    obj["z_report"] = {
-                        "report": rep,
-                        "html": pos43_report_html(conn, bid, rep),
-                        "text": pos43_report_text(rep)}
+                    if not data.get("_light"):
+                        rep = pos43_day_report(conn, bid, d, actor_name)
+                        obj["z_report"] = {
+                            "report": rep,
+                            "html": pos43_report_html(conn, bid, rep),
+                            "text": pos43_report_text(rep)}
             # ---- credit_pay (v42) -> due received ledger ----
             if action == "credit_pay":
                 res = obj.get("result") or {}
@@ -38436,7 +38533,16 @@ def pos_action(bid, actor, data):
     allowed, reason, _st, _ent = pos_access(bid)
     if not allowed:
         return 403, {"error": reason, "code": "pos_locked"}
-    if not has_perm(actor, "pos.day_close") and not _v88_is_manager(actor):
+    if action == "day_reopen" and not has_perm(actor, "pos.day_reopen"):
+        # v105: reopening is owner-only unless the owner ticked
+        # 'Reopen a closed POS day' for this team member.
+        return 403, {"error": "Only the owner can reopen this day. "
+                              "Ask the owner to reopen it, or to tick "
+                              "'Reopen a closed POS day' in your team "
+                              "permissions.",
+                     "code": "day_reopen_owner_only"}
+    if action != "day_reopen" and not has_perm(actor, "pos.day_close") \
+            and not _v88_is_manager(actor):
         return 403, {"error": "You need the 'Open / close POS day' "
                               "permission. Ask the owner or manager.",
                      "code": "permission_denied"}
@@ -38542,10 +38648,12 @@ def pos_action(bid, actor, data):
                                       "this day (for example: closed by "
                                       "mistake, missed bill).",
                              "code": "reopen_reason_required"}
-            if not _v88_is_manager(actor):
-                return 403, {"error": "Only the owner or a manager can "
-                                      "reopen a closed day.",
-                             "code": "permission_denied"}
+            if not has_perm(actor, "pos.day_reopen"):
+                return 403, {"error": "Only the owner can reopen this "
+                                      "day. Ask the owner to reopen it, "
+                                      "or to tick 'Reopen a closed POS "
+                                      "day' in your team permissions.",
+                             "code": "day_reopen_owner_only"}
             row = conn.execute(
                 "SELECT * FROM pos_days WHERE id=? AND business_id=?",
                 (data.get("id"), bid)).fetchone()
@@ -38665,6 +38773,15 @@ function dmy(v){var m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(v||''));
   return m?(m[3]+'-'+m[2]+'-'+m[1]):String(v||'');}
 function state(){return (window.__swPos&&__swPos._state&&__swPos._state())||null;}
 function info(){var s=state();return (s&&s.v88)||null;}
+function canReopen105(){var s=state();if(!s)return false;
+  if(s.v88&&typeof s.v88.can_reopen_day==='boolean')return s.v88.can_reopen_day;
+  var a=s.actor||{};
+  if(a.type==='owner'||a.type==='admin')return true;
+  return (s.permissions||[]).indexOf('pos.day_reopen')>=0;}
+function reopenBtn105(id,bdate,label){
+  return canReopen105()
+   ?'<button type="button" class="btn ghost sm" onclick="__sw88.reopen('+id+',\''+E(bdate)+'\')">↩ '+label+'</button>'
+   :'<span class="sw105-owner-only">🔒 Only the owner can reopen this day</span>';}
 var DENOMS=[1000,500,200,100,50,20,10,5,1,0.5,0.25];
 var F={float:'',note:'',openDenoms:{},useOpenDenoms:false,
   expLabel:'',expAmt:'',expMethod:'cash',expCat:'',
@@ -38738,15 +38855,14 @@ function historyHtml(v){
        '<button type="button" class="btn ghost sm" '+
        'onclick="__sw95z.whatsapp('+x.id+',\''+
        E(dmy(x.business_date))+'\')">📲 WhatsApp</button>'+
-       '<button type="button" class="btn ghost sm" '+
-       'onclick="__sw88.reopen('+x.id+',\''+E(x.business_date)+
-       '\')">↩ Reopen with reason</button></span>':'')+
+       reopenBtn105(x.id,x.business_date,'Reopen with reason')+'</span>':'')+
       '</div>';}).join('');
   return '<div class="sw88-step" data-sw92-panel="history">'+
     '<h3>🗂 Day history</h3>'+
     '<p class="sw88-help">Past days stay locked. View, print or '+
-    'send each closed day\'s Z report first. Reopening needs a '+
-    'manager and a reason, and is recorded.</p>'+
+    'send each closed day\'s Z report first. Only the owner can '+
+    'reopen a day (or a team member the owner ticked for reopen), '+
+    'with a reason, and it is recorded.</p>'+
     (rows||'<div class="empty">No days yet.</div>')+'</div>';
 }
 function closedKpis(v){
@@ -38804,10 +38920,12 @@ function closedHtml(v){
     (v.scheduled_open_time?' (scheduled opening '+
       E(v.scheduled_open_time)+')':'')+'.</div>'+
     '<div class="sw88-actions">'+
-    '<button type="button" class="btn ghost" '+(F.busy?'disabled':'')+
-    ' onclick="__sw88.reopen('+same.day_id+',\''+
-    E(v.business_date)+'\')">↩ Reopen '+E(dmy(v.business_date))+
-    ' with reason (manager)</button>'+
+    (canReopen105()
+      ?'<button type="button" class="btn ghost" '+(F.busy?'disabled':'')+
+       ' onclick="__sw88.reopen('+same.day_id+',\''+
+       E(v.business_date)+'\')">↩ Reopen '+E(dmy(v.business_date))+
+       ' with reason</button>'
+      :'<span class="sw105-owner-only">🔒 Only the owner can reopen this day</span>')+
     '<button type="button" class="btn ghost" '+
     'onclick="if(window.__sw92day)__sw92day.setTab(\'history\')">'+
     '🗂 View in History</button>'+
@@ -38838,7 +38956,7 @@ function closedHtml(v){
   '" placeholder="Example: Float checked, all good">'+
   '<div class="sw88-actions">'+
   '<button type="button" class="btn" '+(F.busy?'disabled':'')+
-  ' onclick="__sw88.openDay()">☀ Open day '+
+  ' data-sw88-busy="1" onclick="__sw88.openDay()">☀ Open day '+
   E(dmy(v.business_date))+'</button>'+
   '</div></div>'+historyHtml(v);
 }
@@ -38967,8 +39085,12 @@ function openHtml(v){
   money(d.expenses_total_fils)+'</b></div>'+
   '<div class="sw88-row"><span>Expected cash</span><b>'+
   money(cash.expected_cash_fils)+'</b></div>'+
-  '<div class="sw88-row"><span>Counted cash</span><b>'+
+  '<div class="sw88-row"><span>Counted cash</span>'+
+  '<b id="sw88FinalCounted">'+
   (counted==null?'Not counted yet':money(counted*100))+'</b></div>'+
+  '<div class="sw88-row"><span>Cash difference</span>'+
+  '<b id="sw88FinalDiff">'+(diff==null?'—':diff===0?'None — matches ✅'
+    :(diff<0?'Shortage ':'Excess ')+money(Math.abs(diff)))+'</b></div>'+
   '<h4 style="margin:16px 0 6px">Bill Summary</h4>'+
   '<div class="sw88-scroll"><table class="sw88-table"><thead><tr>'+
   '<th>Bill</th><th>Type</th><th>Qty</th><th>Tax</th><th>Disc</th>'+
@@ -38986,7 +39108,7 @@ function openHtml(v){
   'onclick="__sw88.waPdf(\'owner\')">📲 Z report PDF to Owner'+
   (wa.owner?'':' (add number)')+'</button>'+
   '<button type="button" class="btn" '+(F.busy?'disabled':'')+
-  ' onclick="__sw88.closeDay()">🌙 Close day</button></div>'+
+  ' data-sw88-busy="1" onclick="__sw88.closeDay()">🌙 Close day</button></div>'+
   (openOrders.length?'<p class="sw88-help" style="color:#f59e0b">'+
     '⚠️ '+openOrders.length+' open bill(s) above must be settled or '+
     'cancelled first.</p>':'')+
@@ -39009,7 +39131,15 @@ function render88(force){
   var tab=document.querySelector('[data-pos-tab="day"].active');
   var body=$('sw44Body');if(!tab||!body)return;
   var pane=body.querySelector('.sw44-tabpane')||body;
-  var sig=JSON.stringify(v);
+  var _d=v.dashboard||{},_c=_d.cash||{};
+  var sig=[v.status,v.business_date,v.day_state,
+    (v.day||{}).id,(v.day||{}).opening_float_fils,
+    _d.sales_fils,_d.expenses_total_fils,_d.open_due_fils,
+    (_d.open_orders||[]).length,(_d.bills||[]).length,
+    (_d.expenses||[]).length,_c.expected_cash_fils,
+    (v.history||[]).length,
+    ((v.history||[])[0]||{}).id,((v.history||[])[0]||{}).status,
+    v.minutes_to_close,v.extension_minutes].join('|');
   var ae=document.activeElement;
   if(!force&&pane.querySelector('#sw88Day')&&ae&&
      pane.contains(ae)&&/INPUT|TEXTAREA|SELECT/.test(ae.tagName))
@@ -39044,20 +39174,41 @@ function bindInputs(){
       if(t)t.textContent=money(denomTotal(store)*100);
       if(parts[0]==='open'){var fs2=$('sw88FloatSummary');
         if(fs2)fs2.textContent=money(denomTotal(store)*100);}
-      if(parts[0]==='close')updateDiff();
+      if(parts[0]==='close'){F.counted=String(denomTotal(store));
+        updateDiff();}
     });
   });
+}
+function countedNow(){
+  return F.useCloseDenoms?denomTotal(F.closeDenoms)
+    :(F.counted===''?null:parseFloat(F.counted)||0);
 }
 function updateDiff(){
   var v=info();if(!v)return;
   var cash=(v.dashboard||{}).cash||{};
-  var counted=F.useCloseDenoms?denomTotal(F.closeDenoms)
-    :(F.counted===''?null:parseFloat(F.counted)||0);
+  var counted=countedNow();
+  /* v104 single source: denomination total, manual field, final
+     report counted + difference all show the same number live */
+  if(F.useCloseDenoms)F.counted=String(counted);
+  var ci=$('sw88Counted');
+  if(ci&&F.useCloseDenoms&&ci.value!==String(counted))
+    ci.value=String(counted);
+  var dt=$('sw88closeTotal');
+  if(dt&&F.useCloseDenoms)dt.textContent=money(counted*100);
   var diff=counted==null?null:Math.round(counted*100)-
     (cash.expected_cash_fils||0);
   var el=$('sw88Diff');if(el)el.innerHTML=diffHtml(diff);
+  var fc=$('sw88FinalCounted');
+  if(fc)fc.textContent=counted==null?'Not counted yet'
+    :money(counted*100);
+  var fd=$('sw88FinalDiff');
+  if(fd)fd.textContent=diff==null?'—':diff===0?'None — matches ✅'
+    :(diff<0?'Shortage ':'Excess ')+money(Math.abs(diff));
   var wrap=$('sw88ReasonWrap');
   if(wrap)wrap.style.display=diff?'':'none';
+  var rl=wrap?wrap.querySelector('label'):null;
+  if(rl&&diff)rl.textContent='Reason for cash '+
+    (diff<0?'shortage':'excess')+' (required)';
 }
 async function refresh(){
   try{
@@ -39076,9 +39227,15 @@ async function act88(data){
 }
 window.__sw88={version:'88.0',render:function(){render88(true);},
   toggleDenoms:function(kind){
-    if(kind==='open')F.useOpenDenoms=!F.useOpenDenoms;
-    else F.useCloseDenoms=!F.useCloseDenoms;
-    lastSig='';render88(true);},
+    if(kind==='open'){
+      if(F.useOpenDenoms)F.float=String(denomTotal(F.openDenoms));
+      F.useOpenDenoms=!F.useOpenDenoms;
+    }else{
+      if(F.useCloseDenoms)F.counted=String(denomTotal(F.closeDenoms));
+      F.useCloseDenoms=!F.useCloseDenoms;
+      if(F.useCloseDenoms)F.counted=String(denomTotal(F.closeDenoms));
+    }
+    lastSig='';render88(true);updateDiff();},
   openDay:async function(nextDate){
     if(F.busy)return;
     var floatVal=F.useOpenDenoms?denomTotal(F.openDenoms)
@@ -39089,17 +39246,18 @@ window.__sw88={version:'88.0',render:function(){render88(true);},
       '\nOpening cash float: '+money(floatVal*100)+
       '\n\nOrders can be taken after opening.';
     if(window.__swConfirm&&!await __swConfirm(msg))return;
-    F.busy=true;render88(true);
+    setBusy88(true,'Opening day…');
+    var r=null;
     try{
-      var data={action:'day_open',opening_float:floatVal,
+      var data={action:'day_open',opening_float:floatVal,_light:1,
         notes:F.note,start_comment:F.note};
       if(nextDate)data.business_date=nextDate;
       if(F.useOpenDenoms)data.denominations=F.openDenoms;
-      await act88(data);
-      F.note='';F.openDenoms={};F.useOpenDenoms=false;
+      r=await act88(data);
+      F.note='';F.openDenoms={};F.useOpenDenoms=false;F.float='';
       toast88('☀ Day opened. You can take orders now.');
     }catch(e){toast88(e.message,true);}
-    F.busy=false;await refresh();
+    setBusy88(false);await finish88(r);
   },
   addExpense:async function(){
     if(F.busy)return;
@@ -39107,13 +39265,13 @@ window.__sw88={version:'88.0',render:function(){render88(true);},
     if(!(parseFloat(F.expAmt)>0)){toast88('Expense amount must be more than AED 0.',true);return;}
     F.busy=true;
     try{
-      await act88({action:'expense_add',label:F.expLabel.trim(),
+      var r=await act88({action:'expense_add',label:F.expLabel.trim(),
         amount:parseFloat(F.expAmt),method:F.expMethod,
         pay_mode:F.expMethod,category:F.expCat.trim()});
       F.expLabel='';F.expAmt='';F.expCat='';
       toast88('Expense added ✅');
     }catch(e){toast88(e.message,true);}
-    F.busy=false;await refresh();
+    F.busy=false;await finish88(typeof r!=='undefined'?r:null);
   },
   openBill:function(id){
     if(window.__swPos&&__swPos.openOrderById)__swPos.openOrderById(id);
@@ -39150,35 +39308,36 @@ window.__sw88={version:'88.0',render:function(){render88(true);},
       '\n\nAfter closing, today\'s bills are locked and orders stop '+
       'until the next day is opened.';
     if(window.__swConfirm&&!await __swConfirm(msg))return;
-    F.busy=true;render88(true);
+    setBusy88(true,'Closing day…');
+    var r=null;
     try{
-      var data={action:'day_close',counted_cash:counted,
+      var data={action:'day_close',counted_cash:counted,_light:1,
         notes:F.closeNote,close_comment:F.closeNote,
         variance_reason:F.varianceReason.trim(),
         cash_variance_confirmed:true,
         cash_variance_comment:F.varianceReason.trim()};
       if(F.useCloseDenoms)data.denominations=F.closeDenoms;
-      await act88(data);
+      r=await act88(data);
       F.counted='';F.closeDenoms={};F.useCloseDenoms=false;
       F.varianceReason='';F.closeNote='';
       toast88('🌙 Day closed. Today\'s final report is saved in History.');
     }catch(e){toast88(e.message,true);}
-    F.busy=false;await refresh();
+    setBusy88(false);await finish88(r);
   },
   reopen:async function(id,bdate){
     var reason=window.__swPrompt
       ?await __swPrompt('Reopen day '+dmy(bdate)+'?\n\nWrite the reason '+
-        '(manager only, recorded):','')
+        '(recorded in audit):','')
       :prompt('Reason for reopening day '+dmy(bdate)+':','');
     if(reason==null)return;
     if(!String(reason).trim()){
       toast88('Reason is required to reopen a closed day.',true);return;}
     F.busy=true;
     try{
-      await act88({action:'day_reopen',id:id,reason:String(reason).trim()});
+      var r=await act88({action:'day_reopen',id:id,_light:1,reason:String(reason).trim()});
       toast88('Day '+dmy(bdate)+' reopened ✅');
     }catch(e){toast88(e.message,true);}
-    F.busy=false;await refresh();
+    F.busy=false;await finish88(typeof r!=='undefined'?r:null);
   }};
 var queued=false;
 function queue(){if(queued)return;queued=true;
@@ -41973,7 +42132,8 @@ try:
                 out["next_open_allowed"] = False
                 out["guidance"] = (
                     "%s is already closed. If it was closed by mistake, "
-                    "a manager can reopen %s with a reason in History. "
+                    "the owner (or a team member ticked for reopen) can "
+                    "reopen %s with a reason in History. "
                     "The next business date %s can open early after %s"
                     "%s." % (
                         disp, disp, _v95_dmy(nxt),
@@ -42047,7 +42207,7 @@ try:
                         "error": (
                             "%s cannot open yet. It can open early "
                             "after %s%s. If today (%s) was closed by "
-                            "mistake, a manager can reopen %s with a "
+                            "mistake, the owner can reopen %s with a "
                             "reason in History." % (
                                 _v95_dmy(want),
                                 _v95_dt_display(info.get("period_end")),
@@ -42127,9 +42287,9 @@ function apply(){
   var intro=day.querySelector(
     '.sw92-panel[data-sw92-panel="open"] > .sw92-intro');
   if(intro&&dayState()==='closed_today'){
-    var want='<b>This date is already closed.</b> Reopen it with a '+
-      'manager reason only if it was closed by mistake, or wait '+
-      'for the next business date.';
+    var want='<b>This date is already closed.</b> Only the owner '+
+      'can reopen it (with a reason) if it was closed by mistake, '+
+      'or wait for the next business date.';
     if(intro.innerHTML!==want){
       intro.innerHTML=want;stats.introsFixed++;}
   }
@@ -42404,7 +42564,8 @@ try:
                 return 403, {"error": reason, "code": "pos_locked"}
             if not (_v88_is_manager(actor)
                     or has_perm(actor, "pos.reports")
-                    or has_perm(actor, "pos.day_close")):
+                    or has_perm(actor, "pos.day_close")
+                    or has_perm(actor, "pos.day_reopen")):
                 return 403, {"error": "You need the reports permission "
                                       "to view day history. Ask the "
                                       "owner or manager.",
@@ -42488,6 +42649,12 @@ function weekday(v){var m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(v||''));
     'Saturday'][new Date(Date.UTC(+m[1],+m[2]-1,+m[3])).getUTCDay()];}
 function info(){var s=(window.__swPos&&__swPos._state&&
   __swPos._state())||null;return (s&&s.v88)||null;}
+function canReopen105(){var s=(window.__swPos&&__swPos._state&&
+  __swPos._state())||null;if(!s)return false;
+  if(s.v88&&typeof s.v88.can_reopen_day==='boolean')return s.v88.can_reopen_day;
+  var a=s.actor||{};
+  if(a.type==='owner'||a.type==='admin')return true;
+  return (s.permissions||[]).indexOf('pos.day_reopen')>=0;}
 var sel={year:null,month:null,q:'',status:'all'};
 var cache={},loadingKey='',stats={renders:0,loads:0,errors:0};
 function years(){var v=info();return (v&&v.history_years)||[];}
@@ -42584,9 +42751,11 @@ function dayRow(x){
        '<button type="button" class="btn ghost sm" '+
        'onclick="__sw95z.whatsapp('+x.id+',\''+label+
        '\')">📲 WhatsApp</button>'+
-       '<button type="button" class="btn ghost sm" '+
-       'onclick="__sw88.reopen('+x.id+',\''+E(x.business_date)+
-       '\')">↩ Reopen with reason</button></span>'
+       (canReopen105()
+         ?'<button type="button" class="btn ghost sm" '+
+          'onclick="__sw88.reopen('+x.id+',\''+E(x.business_date)+
+          '\')">↩ Reopen with reason</button>'
+         :'<span class="sw105-owner-only">🔒 Only the owner can reopen this day</span>')+'</span>'
       :'<div class="sw96-day-meta">This day is still open — '+
        'settle bills and close it from the Close Day tab.</div>')+
     '</div>';
@@ -44583,6 +44752,7 @@ function pageOk(p){
 function tabOk(t){
  if(IS_ADMIN||!B.ready)return true;
  if(t==='advanced')return BACKEND_PERMS.some(can);
+ if(t==='day')return can('pos.day_close')||can('pos.day_reopen');
  return can(TAB_PERM[t]);}
 B.pageOk=pageOk;B.tabOk=tabOk;
 function firstPage(){
@@ -45288,6 +45458,178 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V103_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V103_OVERLAY + "</body>"
 APP_VERSION = "103.0"
 
+# ------------------------------------------------------------ v104 speed
+# User screenshot: denomination counted total AED 500 "Cash matches
+# exactly" but final report Counted cash AED 0.00; Open/Close day
+# buttons slow after click; full-system speed review.
+# Root causes:
+#  1. v88 updateDiff() updated only the difference line/reason wrap;
+#     the final-report Counted cash row had no id and never repainted,
+#     and the manual counted field kept its stale value in denom mode.
+#     Fixed at v88 source (single counted source) + safety net below.
+#  2. Every POS action rebuilt the full POS state in several stacked
+#     wrappers (base, v42, v43, v55, v88...), publish() cleared the
+#     v46 cache between rebuilds, day_close also generated the full
+#     Z html/text and (if enabled) PDF + WhatsApp API send inline,
+#     then the client fetched /pos/state AGAIN and full-rerendered.
+# Fix: defer state builds during an action (placeholder), build the
+# real state exactly once at the end; _light day open/close skips
+# report generation; auto WhatsApp report runs in a background
+# thread; client busy-patches the button and uses response state.
+V104_OVERLAY = r"""<script>
+/* ===== ServeWisely v104: counted sync safety net + speed ===== */
+(function(){
+"use strict";
+if(document.querySelector('nav button[data-view]'))return;
+var stats={syncs:0};
+function money(f){return 'AED '+(Number(f||0)/100).toLocaleString('en-US',
+  {minimumFractionDigits:2,maximumFractionDigits:2});}
+function syncCounted(){
+  try{
+    var total=document.getElementById('sw88closeTotal');
+    var fin=document.getElementById('sw88FinalCounted');
+    if(!total||!fin)return;
+    /* denomination total is the single source while counter is open */
+    if(fin.textContent!==total.textContent){
+      fin.textContent=total.textContent;stats.syncs++;
+    }
+    var ci=document.getElementById('sw88Counted');
+    if(ci&&ci.disabled){
+      var v=total.textContent.replace(/[^0-9.]/g,'');
+      if(ci.value!==v)ci.value=v;
+    }
+  }catch(_){}
+}
+document.addEventListener('input',function(e){
+  if(e.target&&e.target.dataset&&e.target.dataset.sw88Denom)
+    requestAnimationFrame(syncCounted);
+},true);
+var queued=false;
+function queue(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;syncCounted();});}
+try{new MutationObserver(queue).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+window.__sw104={version:'104.0',stats:stats,syncCounted:syncCounted};
+queue();
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V104_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V104_OVERLAY + "</body>"
+APP_VERSION = "104.0"
+
+# ------------------------------------------------------------ v105 reopen permission
+# Team portal could reopen a closed day (manager role / pos.day_close
+# was enough). Owner request: only the owner can reopen, unless the
+# owner ticks the new team permission 'Reopen a closed POS day'
+# (pos.day_reopen) for that member. Default OFF for every team preset
+# (manager included) and for existing members (their saved permission
+# list cannot contain the new key). Owner/admin always have it via
+# ALL_PERMISSIONS. Server enforces 403; History/closed summary hide
+# the button and show "Only the owner can reopen this day".
+def _v105_can_reopen(actor):
+    return bool(actor and (actor.get("type") in ("owner", "admin")
+                           or has_perm(actor, "pos.day_reopen")))
+
+_v105_orig_state = pos_state
+def pos_state(bid, actor):
+    base = _v105_orig_state(bid, actor)
+    if isinstance(base, dict):
+        can = _v105_can_reopen(actor)
+        base["can_reopen_day"] = can
+        if isinstance(base.get("v88"), dict):
+            base["v88"]["can_reopen_day"] = can
+            base["v88"]["reopen_owner_only"] = not can
+        base["version"] = APP_VERSION
+    return base
+
+_v105_orig_action = pos_action
+def pos_action(bid, actor, data):
+    if str((data or {}).get("action") or "") == "day_reopen" \
+            and not _v105_can_reopen(actor):
+        return 403, {"error": "Only the owner can reopen this day. "
+                              "Ask the owner to reopen it, or to tick "
+                              "'Reopen a closed POS day' in your team "
+                              "permissions.",
+                     "code": "day_reopen_owner_only"}
+    return _v105_orig_action(bid, actor, data)
+
+V105_OVERLAY = r"""<style>
+.sw105-owner-only{display:inline-flex;align-items:center;gap:5px;
+ font-size:12.5px;font-weight:800;color:var(--muted,#93a4c4);
+ border:1px dashed var(--line,#24344f);border-radius:999px;
+ padding:6px 11px;line-height:1.35}
+.sw105-perm-hint{display:block;font-size:11.5px;opacity:.72;
+ font-weight:600;margin-top:2px}
+</style>
+<script>
+/* ===== ServeWisely v105: reopen day = owner / ticked team only =====
+   Source UI (v88/v96/legacy) already renders the button or the
+   owner-only note from state; this is the safety net for any stray
+   reopen button painted by an older layer, plus the editor hint. */
+(function(){
+"use strict";
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var stats={hidden:0,hints:0};
+function knownPerms(){
+  try{
+    var b=window.__sw100;
+    if(b&&b.ready&&b.perms)return{perms:b.perms,actor:b.actor};
+    var s=(window.__swPos&&__swPos._state&&__swPos._state())||null;
+    if(s&&(s.permissions||s.actor))
+      return{perms:s.permissions||[],actor:s.actor||null};
+  }catch(_){}
+  return null;
+}
+function canReopen(){
+  if(IS_ADMIN)return true;
+  var k=knownPerms();if(!k)return null; /* unknown yet: do not guess */
+  var a=k.actor||{};
+  if(a.type==='owner'||a.type==='admin'||a.role==='owner')return true;
+  return (k.perms||[]).indexOf('pos.day_reopen')>=0;
+}
+function apply(){
+  try{
+    /* permission editor hint next to the reopen tick */
+    document.querySelectorAll(
+      'input.perm-cb[value="pos.day_reopen"]').forEach(function(cb){
+      var lab=cb.closest('label');
+      if(lab&&!lab.querySelector('.sw105-perm-hint')){
+        var h=document.createElement('span');
+        h.className='sw105-perm-hint';
+        h.textContent='Default off — owner always can reopen. '+
+          'Tick only for a trusted team member.';
+        lab.appendChild(h);stats.hints++;
+      }
+    });
+    if(canReopen()!==false)return;
+    document.querySelectorAll('button').forEach(function(btn){
+      var oc=btn.getAttribute('onclick')||'';
+      if(oc.indexOf('__sw88.reopen(')<0&&
+         oc.indexOf('__swPos.reopenDay(')<0)return;
+      var note=document.createElement('span');
+      note.className='sw105-owner-only';
+      note.textContent='🔒 Only the owner can reopen this day';
+      btn.replaceWith(note);stats.hidden++;
+    });
+  }catch(_){}
+}
+var queued=false;
+function queue(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;apply();});}
+try{new MutationObserver(queue).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+window.__sw105={version:'105.0',stats:stats,apply:apply,
+  canReopen:canReopen};
+queue();
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V105_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V105_OVERLAY + "</body>"
+APP_VERSION = "105.0"
+
+
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
    Root causes of Page Unresponsive: ~60 setInterval injectors (several
@@ -45863,6 +46205,146 @@ def pos_action(bid, actor, data):
     return out
 
 
+
+
+# ---- v104: one state build per POS action + background auto-report ----
+# Inner wrappers call the global pos_state; while an action runs they
+# get a cheap placeholder, and the real (cached/slimmed) state is
+# built exactly once here at the end. Read actions that return state
+# directly are unaffected outside an action.
+import threading as _v104_threading
+_v104_tls = _v104_threading.local()
+_v104_stats = {"actions": 0, "deferred": 0, "built": 0, "bg_reports": 0}
+_v104_orig_state = pos_state
+def pos_state(bid, actor):
+    if getattr(_v104_tls, "defer", 0):
+        _v104_stats["deferred"] += 1
+        return {"allowed": True, "_deferred": True,
+                "version": APP_VERSION}
+    if getattr(_v104_tls, "memo", None) is not None:
+        return _v104_orig_state(bid, actor)
+    # one state build: repeated settings/period/entitlement queries
+    # from stacked wrappers are memoized for this build only
+    _v104_tls.memo = {}
+    try:
+        return _v104_orig_state(bid, actor)
+    finally:
+        _v104_tls.memo = None
+
+def _v104_memo_wrap(name, keyfn):
+    fn = globals().get(name)
+    if not fn:
+        return
+    def wrapped(*a, **kw):
+        memo = getattr(_v104_tls, "memo", None)
+        if memo is None:
+            return fn(*a, **kw)
+        try:
+            key = (name, keyfn(a, kw))
+        except Exception:
+            return fn(*a, **kw)
+        if key in memo:
+            _v104_stats["memo_hits"] = _v104_stats.get("memo_hits", 0) + 1
+            return _v46_copy.deepcopy(memo[key])
+        out = fn(*a, **kw)
+        memo[key] = _v46_copy.deepcopy(out)
+        return out
+    globals()[name] = wrapped
+
+_v104_memo_wrap("pos_settings", lambda a, kw: a[1])
+_v104_memo_wrap("pos42_settings", lambda a, kw: a[1])
+_v104_memo_wrap("pos43_settings", lambda a, kw: a[1])
+_v104_memo_wrap("entitlements_for_business", lambda a, kw: a[0])
+_v104_memo_wrap("v55_period_info",
+                lambda a, kw: (a[1], a[2] if len(a) > 2 else kw.get("now_utc")))
+
+_v104_orig_send_report = pos42_send_report
+def pos42_send_report(bid, kind, actor_name="staff", day_id=None,
+                      recipients=None):
+    if getattr(_v104_tls, "bg_report", 0):
+        _v104_stats["bg_reports"] += 1
+        def _run():
+            _v104_tls.bg_report = 0
+            try:
+                _v104_orig_send_report(bid, kind, actor_name,
+                                       day_id=day_id,
+                                       recipients=recipients)
+            except Exception:
+                pass
+        _v104_threading.Thread(target=_run, daemon=True,
+                               name="sw104-report").start()
+        return {"ok": True, "kind": kind, "queued": True,
+                "message": "Report is being sent in the background."}
+    return _v104_orig_send_report(bid, kind, actor_name,
+                                  day_id=day_id, recipients=recipients)
+
+_v104_orig_action = pos_action
+def pos_action(bid, actor, data):
+    data = dict(data or {})
+    action = str(data.get("action") or "")
+    _v104_tls.defer = getattr(_v104_tls, "defer", 0) + 1
+    if action in ("day_open", "day_close"):
+        _v104_tls.bg_report = 1
+    try:
+        code, obj = _v104_orig_action(bid, actor, data)
+    finally:
+        _v104_tls.defer -= 1
+        _v104_tls.bg_report = 0
+    _v104_stats["actions"] += 1
+    if code == 200 and isinstance(obj, dict):
+        st = obj.get("state")
+        if isinstance(st, dict) and st.get("_deferred"):
+            # exactly one real state build, after all mutations
+            try:
+                _v46_state_clear(bid)
+            except Exception:
+                pass
+            real = _v104_orig_state(bid, actor)
+            if isinstance(obj.get("day_truth"), dict):
+                real["day_truth"] = obj["day_truth"]
+                real["day_open"] = obj["day_truth"].get("open")
+            obj["state"] = real
+            _v104_stats["built"] += 1
+        if data.get("_light"):
+            obj.pop("z_report", None)
+            obj.pop("opening_report", None)
+    return code, obj
+
+for _n104 in ("v55_init", "v56_init", "v88_init", "_v96_init",
+              "v98_init"):
+    if _n104 in globals():
+        globals()[_n104] = _v46_once(_n104, globals()[_n104])
+del _n104
+
+_v104_orig_init_db = init_db
+def init_db():
+    _v104_orig_init_db()
+    try:
+        with _db_lock, db() as conn:
+            tables = {r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            for tbl, ddl in (
+                ("pos_days", "CREATE INDEX IF NOT EXISTS "
+                 "idx_v104_days ON pos_days(business_id,status,"
+                 "business_date)"),
+                ("pos_orders", "CREATE INDEX IF NOT EXISTS "
+                 "idx_v104_orders_day ON pos_orders(business_id,"
+                 "day_id,status)"),
+                ("pos_payments", "CREATE INDEX IF NOT EXISTS "
+                 "idx_v104_pay_day ON pos_payments(business_id,"
+                 "day_id,method,kind)"),
+                ("pos_expenses", "CREATE INDEX IF NOT EXISTS "
+                 "idx_v104_exp_day ON pos_expenses(business_id,"
+                 "day_id,status)"),
+                ("pos_cash_movements", "CREATE INDEX IF NOT EXISTS "
+                 "idx_v104_cash_day ON pos_cash_movements("
+                 "business_id,day_id,status)"),
+            ):
+                if tbl in tables:
+                    conn.execute(ddl)
+            conn.commit()
+    except Exception as exc:
+        print("v104 index warm-up skipped:", repr(exc), flush=True)
 
 # v48: fast health endpoint (no DB, no auth) + startup self-check.
 _V48_STARTED = time.time()
