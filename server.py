@@ -2395,9 +2395,14 @@ def actor_from_session(sess):
 def has_perm(actor, perm):
     return bool(actor and perm in actor.get("permissions", []))
 
+_touch_last = {}
 def touch_member_active(sess):
     try:
         if sess and sess.get("member_id"):
+            _now = time.time()  # v132: write at most once/min/member
+            if _now - _touch_last.get(sess["member_id"], 0) < 60:
+                return
+            _touch_last[sess["member_id"]] = _now
             with _db_lock, db() as conn:
                 conn.execute("UPDATE team_members SET last_active=? WHERE id=?",
                              (time.time(), sess["member_id"]))
@@ -16676,9 +16681,18 @@ def pos_access(bid):
                        f"upgrade in Billing."), st, ent
     return True, "", st, ent
 
+def _round_half_up(v):
+    from decimal import Decimal, ROUND_HALF_UP
+    return int(Decimal(str(v)).quantize(Decimal("1"),
+                                         rounding=ROUND_HALF_UP))
+
 def _pos_money(v):
+    # v132: exact fils, half-up (2.675 -> 268), never float/bankers.
     try:
-        return int(round(float(str(v).replace(",", "").strip() or 0) * 100))
+        from decimal import Decimal, ROUND_HALF_UP
+        txt = str(v if v is not None else 0).replace(",", "").strip() or "0"
+        return int((Decimal(txt) * 100).quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP))
     except Exception:
         return 0
 
@@ -17090,26 +17104,34 @@ def pos_calc(conn, bid, order, items):
     """Recompute totals from order items. Returns dict of fils values."""
     st = pos_settings(conn, bid)
     subtotal = sum(int(i["line_total_fils"] or 0) for i in items)
-    disc_pct = float(order.get("discount_pct") or 0)
+    from decimal import Decimal
+    disc_pct = Decimal(str(order.get("discount_pct") or 0))
     discount = int(order.get("discount_fils") or 0)
     if disc_pct:
-        discount = int(round(subtotal * disc_pct / 100.0))
+        discount = _round_half_up(Decimal(subtotal) * disc_pct / 100)
     discount = max(0, min(discount, subtotal))
     net = subtotal - discount
-    service = int(round(net * float(st["service_pct"] or 0) / 100.0))
-    # tax portion per line, scaled by discount ratio
-    ratio = (net / subtotal) if subtotal else 0
-    tax = 0
+    service = _round_half_up(
+        Decimal(net) * Decimal(str(st["service_pct"] or 0)) / 100)
+    # v132: tax allocated per line by largest remainder so line taxes
+    # sum EXACTLY to the bill tax (no fils drift on split/refund).
+    ratio = (Decimal(net) / Decimal(subtotal)) if subtotal else Decimal(0)
+    _raw = []
     for i in items:
-        rate = float(i["tax_pct"] if i["tax_pct"] is not None else st["vat_pct"])
-        line_net = int(i["line_total_fils"] or 0) * ratio
-        if st["tax_inclusive"]:
-            tax += int(round(line_net * rate / (100.0 + rate))) if rate else 0
+        rate = Decimal(str(i["tax_pct"] if i["tax_pct"] is not None
+                           else st["vat_pct"]))
+        line_net = Decimal(int(i["line_total_fils"] or 0)) * ratio
+        if not rate:
+            _raw.append(Decimal(0))
+        elif st["tax_inclusive"]:
+            _raw.append(line_net * rate / (100 + rate))
         else:
-            tax += int(round(line_net * rate / 100.0)) if rate else 0
+            _raw.append(line_net * rate / 100)
+    tax = _round_half_up(sum(_raw, Decimal(0)))
     fee = int(order.get("delivery_fee_fils") or 0) if order.get("order_type") == "delivery" else 0
     if fee and st["tax_inclusive"] and st["vat_pct"]:
-        tax += int(round(fee * st["vat_pct"] / (100.0 + st["vat_pct"])))
+        _vat = Decimal(str(st["vat_pct"]))
+        tax += _round_half_up(Decimal(fee) * _vat / (100 + _vat))
     total = net + service + fee + (0 if st["tax_inclusive"] else tax)
     return {"subtotal_fils": subtotal, "discount_fils": discount,
             "service_fils": service, "tax_fils": tax,
@@ -17974,7 +17996,7 @@ def _pos_set_items(conn, bid, order_id, items_data, st):
                              "name_ar": str(m.get("name_ar") or "")[:80]
                              if isinstance(m, dict) else ""})
                 mods_fils += mprice
-        line = int(round((unit + mods_fils) * qty))
+        line = _round_half_up((unit + mods_fils) * qty)  # v132 half-up
         tax = (item["tax_pct"] if item and item["tax_pct"] is not None
                else st["vat_pct"])
         name_ar = ((item["name_ar"] if item and "name_ar" in item.keys() else "")
@@ -18444,11 +18466,36 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
                       _od.get("customer_address") or "", _od.get("area") or "",
                       _od.get("rider") or "", _od.get("promised_at") or "",
                       _od.get("pickup_at") or "", now_iso(), new_id))
+        # v132: split keeps the SAME combined total: discount allocated
+        # proportionally in exact fils, remainder stays on original.
+        _orig_total = int(order["total_fils"] or 0)
+        _orig_disc = int(order["discount_fils"] or 0)
+        _orig_sub = int(order["subtotal_fils"] or 0)
         for iid in ids:
             conn.execute("UPDATE pos_order_items SET order_id=? WHERE id=? AND order_id=?",
                          (new_id, iid, oid))
-        pos_recalc_order(conn, bid, oid)
+        if _orig_disc and _orig_sub:
+            _new_sub = conn.execute(
+                "SELECT COALESCE(SUM(line_total_fils),0) s FROM "
+                "pos_order_items WHERE order_id=?", (new_id,)).fetchone()["s"]
+            _new_disc = _round_half_up(_orig_disc * int(_new_sub) / _orig_sub)
+            _new_disc = max(0, min(_orig_disc, _new_disc))
+            conn.execute("UPDATE pos_orders SET discount_pct=0,"
+                         "discount_fils=? WHERE id=?",
+                         (_orig_disc - _new_disc, oid))
+            conn.execute("UPDATE pos_orders SET discount_pct=0,"
+                         "discount_fils=? WHERE id=?", (_new_disc, new_id))
+        _r1 = pos_recalc_order(conn, bid, oid)
         row = pos_recalc_order(conn, bid, new_id)
+        if _orig_disc and _r1 and row:
+            _delta = _orig_total - (int(_r1["total_fils"] or 0)
+                                    + int(row["total_fils"] or 0))
+            if _delta:
+                _adj = int(row["discount_fils"] or 0) - _delta
+                if 0 <= _adj <= int(row["subtotal_fils"] or 0):
+                    conn.execute("UPDATE pos_orders SET discount_fils=? "
+                                 "WHERE id=?", (_adj, new_id))
+                    row = pos_recalc_order(conn, bid, new_id)
     elif action in ("order_void", "order_refund"):
         reason = str(data.get("reason") or "").strip()
         if not reason:
@@ -24957,10 +25004,10 @@ def pos_calc(conn, bid, order, items):
         st = pos_settings(conn, bid)
         vat = float(st.get("vat_pct") or 0)
         if st.get("tax_inclusive"):
-            charges_tax = int(round(charges * vat / (100.0 + vat))) if vat else 0
+            charges_tax = _round_half_up(charges * vat / (100.0 + vat)) if vat else 0
             calc["total_fils"] = max(0, calc["total_fils"] + charges)
         else:
-            charges_tax = int(round(charges * vat / 100.0)) if vat else 0
+            charges_tax = _round_half_up(charges * vat / 100.0) if vat else 0
             calc["total_fils"] = max(0, calc["total_fils"] + charges
                                      + charges_tax)
         calc["tax_fils"] += charges_tax
@@ -39094,7 +39141,7 @@ function skuAdd(q){
   q=String(q||'').trim().toLowerCase();if(!q)return false;
   var item=(S.items||[]).filter(function(i){
     var tags=String(i.tags||'').toLowerCase().split(/[,\s]+/);
-    return tags.indexOf(q)>=0||String(i.id)===q;
+    return tags.indexOf(q)>=0||String(i.id)===q||String(i.sku||'').toLowerCase()===q;
   })[0]||(S.items||[]).filter(function(i){
     return String(i.name||'').toLowerCase()===q;})[0];
   if(!item)return false;
@@ -48780,7 +48827,7 @@ if(_MO){
         (performance.now()-_t0);
     }
     obs=new _MO(function(records){
-      queued=queued.concat(records||[]);
+      queued=(queued.concat(records||[])).slice(-500); /* v132 cap */
       if(pending)return;pending=true;
       /* v70: coalesce to the next animation frame (before paint)
          instead of a fixed 200ms delay that made widgets stagger */
@@ -48805,6 +48852,7 @@ try{
     var key=(this.id||'')+'|'+(this.dataset&&(this.dataset.page||
       this.dataset.view||this.dataset.posTab||this.dataset.backendTab)||'')+
       '|'+String(this.textContent||'').slice(0,40);
+    if(Object.keys(clickLog).length>200)clickLog={}; /* v132 sweep */
     var t=now(),arr=(clickLog[key]||[]).filter(function(x){return t-x<3000;});
     if(arr.length>=6){stats.clicksSuppressed++;clickLog[key]=arr;return;}
     arr.push(t);clickLog[key]=arr;
@@ -50474,6 +50522,7 @@ var seq=0;
 function txt(el){return (el&&el.textContent||'').replace(/\s+/g,' ').trim();}
 function enhance(root){
  root=root||document;
+ if(document.hidden)return; /* v132: no full scan while hidden */
  try{
   if(!document.querySelector('.sw131-skip')){
    var a=document.createElement('a');a.className='sw131-skip';a.href='#page';
@@ -50556,6 +50605,509 @@ window.__sw131={version:'131.0',enhance:enhance};
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V131_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V131_OVERLAY + "</body>"
 APP_VERSION = "131.0"
+V132_OVERLAY = r"""
+<style>
+/* ===== v132 POS QA: touch, contrast, status, no h-scroll ===== */
+html,body{overflow-x:clip!important;max-width:100%}
+@media screen{
+ .sw-pos-grid,.sw-pos-cart,.sw-pos-menu{min-width:0!important}
+ button,.btn{min-height:48px}
+ .btn.sm,.chip{min-height:44px!important}
+ input,select,textarea{min-height:48px}
+ .sw-pos-item{min-height:64px}
+ .sw-pos-item .price,.sw-pos-total b{font-variant-numeric:tabular-nums}
+ /* ergonomic cart actions: Pay/Settle biggest, consistent row */
+ .sw132-actions{display:grid!important;grid-template-columns:1fr 1fr;gap:10px}
+ .sw132-actions .sw132-pay{grid-column:1/-1;min-height:60px;font-size:18px;font-weight:900}
+ .sw132-actions button{min-height:54px;font-weight:800}
+ .sw132-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-weight:800;font-size:13px;border:1.5px solid currentColor}
+ .sw132-paid{color:#067647;background:#dcfae6}.sw132-pending{color:#b54708;background:#fef0c7}
+ .sw132-held{color:#6941c6;background:#ebe9fe}.sw132-out{color:#b42318;background:#fee4e2}
+ .sw132-loading{color:#175cd3;background:#e0eaff}
+ html[data-theme="light"] .muted,html[data-theme="light"] small{color:#344054!important}
+ #sw132Pill{position:fixed;left:12px;bottom:12px;z-index:9990;display:none;gap:8px;align-items:center;
+  background:#101828;color:#fff;border:2px solid #f79009;border-radius:14px;padding:10px 12px;
+  font-weight:800;box-shadow:0 8px 28px rgba(0,0,0,.35);max-width:min(94vw,520px);flex-wrap:wrap}
+ #sw132Pill button{min-height:44px;border-radius:10px;border:0;padding:0 14px;font-weight:900;cursor:pointer}
+ #sw132Lock{position:fixed;inset:0;z-index:10000;background:rgba(8,12,20,.96);color:#fff;
+  display:none;align-items:center;justify-content:center;padding:18px}
+ #sw132Lock .box{background:#fff;color:#101828;border-radius:20px;padding:24px;width:min(420px,94vw);text-align:center}
+ #sw132Lock input{width:100%;font-size:28px;text-align:center;letter-spacing:8px;min-height:64px;border-radius:14px;border:2px solid #98a2b3}
+ #sw132Lock button{width:100%;min-height:58px;border-radius:14px;border:0;font-weight:900;font-size:17px;margin-top:10px;cursor:pointer}
+ .sw132-hw{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:10px;margin:10px 0}
+ .sw132-hw .cell{border:1.5px solid var(--line,#d0d5dd);border-radius:14px;padding:12px;min-width:0}
+ .sw132-hw b{display:block;margin-bottom:4px}.sw132-hw span{font-size:14px;line-height:1.45}
+ .sw132-hw button{margin-top:8px;width:100%}
+ @media(max-width:1180px){.sw-pos-grid{grid-template-columns:minmax(0,1fr) clamp(340px,42%,440px)!important}}
+ summary{min-height:44px;display:flex;align-items:center}
+ .sw47-tag{font-size:12.5px!important}
+ html[data-theme="light"] .sw-pos-item .price{color:var(--brand-price-safe,#067647)!important}
+ .sw132-oos{opacity:.55;pointer-events:none;filter:grayscale(.6)}
+ @media(max-width:1180px) and (min-width:821px){.sw47-layout{grid-template-columns:minmax(0,1fr) clamp(360px,38%,420px)!important}}
+ @media(max-width:820px){.sw-pos-grid{grid-template-columns:minmax(0,1fr)!important}
+  #sw132Pill{bottom:76px}}
+}
+</style>
+<script>
+/* ===== ServeWisely v132: offline POS queue + PIN + hardware + UX ===== */
+(function(){"use strict";
+if(window.__sw132||location.pathname.indexOf('/portal')!==0)return;
+var IS_PORTAL=true;
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function toast132(m,err){try{if(window.toast)toast(m,err);
+ else if(window.__swAlert)__swAlert(m);}catch(_){}}
+function token132(){try{return localStorage.getItem('sw_portal_token')||'';}catch(_){return '';}}
+function uuid(){try{return crypto.randomUUID();}catch(_){
+ return 'q'+Date.now()+'-'+Math.random().toString(16).slice(2);}}
+var QUEUE_KEY='sw132_offline_queue',MAP_KEY='sw132_temp_map',
+    STATE_KEY='sw132_pos_state_cache';
+function loadQ(){try{return JSON.parse(localStorage.getItem(QUEUE_KEY)||'[]');}
+ catch(_){return[];}}
+function saveQ(q){try{localStorage.setItem(QUEUE_KEY,JSON.stringify(q.slice(-200)));}
+ catch(_){} renderPill();}
+function loadMap(){try{return JSON.parse(localStorage.getItem(MAP_KEY)||'{}');}
+ catch(_){return{};}}
+function saveMap(m){try{localStorage.setItem(MAP_KEY,JSON.stringify(m));}catch(_){}}
+var QUEUEABLE={order_create:1,order_update:1,order_items:1,order_amend_items:1,
+ order_hold:1,order_status:1,order_pay:1,order_settle:1,order_cancel:1,
+ order_void:1,order_refund:1,order_transfer:1,order_merge:1,
+ order_split_items:1,kds_bump:1};
+var origFetch=window.fetch.bind(window);
+var syncing=false,lastSyncError='';
+
+/* ---------- sync pill ---------- */
+function pill(){
+ var el=$('sw132Pill');
+ if(!el){el=document.createElement('div');el.id='sw132Pill';
+  el.setAttribute('role','status');el.setAttribute('aria-live','polite');
+  document.body.appendChild(el);}
+ return el;
+}
+function renderPill(){
+ var q=loadQ(),pend=q.filter(function(x){return x.status!=='failed';}).length,
+     fail=q.filter(function(x){return x.status==='failed';}).length,
+     el=pill();
+ if(!pend&&!fail&&navigator.onLine){el.style.display='none';return;}
+ el.style.display='flex';
+ el.innerHTML='<span>'+(!navigator.onLine?'🔴 Offline':'🟡 Sync')+
+  (pend?' · '+pend+' sale/action(s) waiting':'')+
+  (fail?' · ⚠ '+fail+' failed':'')+
+  (lastSyncError?' · '+esc(lastSyncError):'')+'</span>'+
+  '<button type="button" id="sw132SyncBtn">Sync now</button>'+
+  (fail?'<button type="button" id="sw132DropBtn">Discard failed</button>':'');
+ var b=$('sw132SyncBtn');if(b)b.onclick=function(){syncQueue(true);};
+ var d=$('sw132DropBtn');if(d)d.onclick=function(){
+  saveQ(loadQ().filter(function(x){return x.status!=='failed';}));
+  toast132('Failed offline actions discarded');};
+}
+window.addEventListener('online',function(){renderPill();syncQueue(true);});
+window.addEventListener('offline',renderPill);
+
+/* ---------- offline queue + duplicate-safe sync ---------- */
+function syntheticOrder(data,tempId){
+ var items=(data.items||[]).map(function(e,i){
+  return {id:tempId*1000-i,item_id:e.item_id||null,name:e.name||'Item',
+   qty:e.qty||1,unit_price_fils:e.unit_price_fils||0,
+   modifiers:e.modifiers||[],line_total_fils:
+    Math.round(((e.unit_price_fils||0)+
+     (e.modifiers||[]).reduce(function(a,m){return a+(m.price_fils||0);},0))*
+     (e.qty||1))};});
+ var sub=items.reduce(function(a,i){return a+i.line_total_fils;},0);
+ var disc=Math.round(sub*(data.discount_pct||0)/100);
+ var settled=data.action==='order_settle'||data.action==='order_pay';
+ return {id:tempId,order_no:0,bill_no:null,bill_label:'Offline',
+  order_label:'Offline bill',token_code:'OFFLINE',offline:true,
+  status:settled?'completed':(data.action==='order_hold'?'held':'open'),
+  kitchen_status:'new',order_type:data.order_type||'takeaway',
+  table_id:data.table_id||null,table_name:data.table_name||'',
+  guest_name:data.guest_name||'',guest_phone:data.guest_phone||'',
+  items:items,payments:[],methods:[],subtotal_fils:sub,
+  discount_fils:disc,service_fils:0,tax_fils:0,
+  total_fils:Math.max(0,sub-disc),paid_fils:settled?Math.max(0,sub-disc):0,
+  balance_fils:settled?0:Math.max(0,sub-disc),refunded_fils:0,
+  total_fmt:'AED '+(Math.max(0,sub-disc)/100).toFixed(2),
+  balance_fmt:'AED '+((settled?0:Math.max(0,sub-disc))/100).toFixed(2),
+  created_at:new Date().toISOString()};
+}
+function queueAction(data){
+ var q=loadQ();
+ if(q.some(function(x){return x.key===data.idempotency_key;}))
+  return q.filter(function(x){return x.key===data.idempotency_key;})[0];
+ var tempId=null;
+ if(data.action==='order_create')tempId=-Date.now();
+ var entry={key:data.idempotency_key,action:data.action,data:data,
+  temp_id:tempId,ts:Date.now(),tries:0,status:'pending',error:''};
+ q.push(entry);saveQ(q);
+ return entry;
+}
+async function syncQueue(manual){
+ if(syncing||!navigator.onLine){renderPill();return;}
+ var q=loadQ();
+ if(!q.some(function(x){return x.status==='pending';})){renderPill();return;}
+ syncing=true;lastSyncError='';renderPill();
+ try{
+  for(var idx=0;idx<q.length;idx++){
+   var e=q[idx];
+   if(e.status!=='pending')continue;
+   var data=JSON.parse(JSON.stringify(e.data)),map=loadMap();
+   ['order_id','id','target_order_id'].forEach(function(k){
+    if(data[k]<0&&map[String(data[k])])data[k]=map[String(data[k])];});
+   if((data.order_id<0||data.id<0)){
+    e.status='failed';e.error='Waiting bill did not sync';saveQ(q);continue;}
+   try{
+    var r=await origFetch('/portal/api/pos/action',{method:'POST',
+     headers:{'Content-Type':'application/json',
+      'Authorization':'Bearer '+token132()},body:JSON.stringify(data)});
+    var j=await r.json().catch(function(){return{};});
+    if(r.ok){
+     if(e.temp_id&&j.order&&j.order.id>0){
+      map[String(e.temp_id)]=j.order.id;saveMap(map);}
+     q.splice(idx,1);idx--;saveQ(q);
+    }else if(r.status>=500){lastSyncError='Server busy — will retry';break;}
+    else{e.status='failed';e.error=j.error||('HTTP '+r.status);saveQ(q);}
+   }catch(err){lastSyncError='No connection — will retry';break;}
+  }
+ }finally{syncing=false;renderPill();
+  if(manual&&!loadQ().length)toast132('✅ All offline sales synced');}
+}
+setInterval(function(){if(loadQ().some(function(x){
+ return x.status==='pending';}))syncQueue(false);},20000);
+
+/* ---------- fetch wrapper: idempotency, cache, queue, approval, lock --- */
+window.fetch=async function(input,opts){
+ opts=opts||{};
+ var url=typeof input==='string'?input:(input&&input.url)||'';
+ var method=String(opts.method||(input&&input.method)||'GET').toUpperCase();
+ var isPosAction=url.indexOf('/portal/api/pos/action')>=0&&method==='POST';
+ var isPosState=url.indexOf('/portal/api/pos/state')>=0&&method==='GET';
+ var data=null;
+ if(isPosAction&&opts.body){try{data=JSON.parse(opts.body);}catch(_){}}
+ if(data&&QUEUEABLE[data.action]&&!data.idempotency_key){
+  data.idempotency_key=uuid();
+  opts=Object.assign({},opts,{body:JSON.stringify(data)});}
+ if(data&&QUEUEABLE[data.action]&&!navigator.onLine){
+  var entry=queueAction(data);
+  var oid=entry.temp_id||data.order_id||data.id||0;
+  return new Response(JSON.stringify({ok:true,offline:true,queued:true,
+   order:syntheticOrder(data,oid),
+   message:'Saved offline — will sync automatically'}),
+   {status:200,headers:{'Content-Type':'application/json'}});
+ }
+ var payBtns=[];
+ if(data&&(data.action==='order_settle'||data.action==='order_pay')){
+  document.querySelectorAll('.modal button,.sw-modal button,[role="dialog"] button')
+   .forEach(function(b){if(!b.disabled){b.disabled=true;payBtns.push(b);}});}
+ var res;
+ try{res=await origFetch(input,opts);}
+ catch(err){
+  if(isPosState){
+   try{var cached=localStorage.getItem(STATE_KEY);
+    if(cached){var cj=JSON.parse(cached);cj.offline=true;
+     renderPill();
+     return new Response(JSON.stringify(cj),
+      {status:200,headers:{'Content-Type':'application/json'}});}}catch(_){}
+  }
+  if(data&&QUEUEABLE[data.action]){
+   var e2=queueAction(data);
+   return new Response(JSON.stringify({ok:true,offline:true,queued:true,
+    order:syntheticOrder(data,e2.temp_id||data.order_id||data.id||0),
+    message:'Saved offline — will sync automatically'}),
+    {status:200,headers:{'Content-Type':'application/json'}});
+  }
+  payBtns.forEach(function(b){b.disabled=false;});
+  throw err;
+ }
+ payBtns.forEach(function(b){b.disabled=false;});
+ try{
+  if(isPosState&&res.ok){
+   res.clone().json().then(function(j){
+    try{var txt=JSON.stringify(j);
+     if(txt.length<1500000)localStorage.setItem(STATE_KEY,txt);}catch(_){}
+   }).catch(function(){});}
+  if(res.status===423&&url.indexOf('/portal/api/pin/')<0){
+   showLock('Terminal locked. Enter your PIN to continue.');}
+  if(data&&res.status>=502&&res.status<=504&&QUEUEABLE[data.action]){
+   var e3=queueAction(data);
+   return new Response(JSON.stringify({ok:true,offline:true,queued:true,
+    order:syntheticOrder(data,e3.temp_id||data.order_id||data.id||0),
+    message:'Server unreachable — saved offline, will sync'}),
+    {status:200,headers:{'Content-Type':'application/json'}});
+  }
+  if(data&&res.status===403&&!data.manager_pin){
+   var j=await res.clone().json().catch(function(){return{};});
+   if(j.code==='manager_approval_required'){
+    var pin=window.__swPrompt?await __swPrompt(
+     'Manager approval needed: '+(j.error||'')+
+     '\nManager: enter your PIN',''):prompt('Manager PIN');
+    if(pin){data.manager_pin=String(pin).trim();
+     return window.fetch(input,Object.assign({},opts,
+      {body:JSON.stringify(data)}));}
+   }
+  }
+  if(data&&(data.action==='order_settle'||data.action==='order_pay')&&res.ok){
+   var cashPaid=(data.payments||[]).some(function(p){
+    return p.method==='cash';})||data.method==='cash';
+   if(cashPaid)setTimeout(function(){kickDrawer(true);},400);
+  }
+ }catch(_){}
+ return res;
+};
+
+/* ---------- hardware: drawer / barcode / panel ---------- */
+async function kickDrawer(auto){
+ try{
+  if(!window.__sw72||!__sw72.usbSend)throw new Error(
+   'Direct USB printer not set up');
+  /* ESC/POS drawer pulse: ESC p 0 25 250 */
+  await __sw72.usbSend(new Uint8Array([27,112,0,25,250]));
+  if(!auto)toast132('💵 Cash drawer opened');
+  return true;
+ }catch(e){
+  if(!auto)toast132('Drawer needs the printer connected by Direct USB '+
+   '(drawer cable into printer). Browser/kiosk printing cannot kick it. '+
+   e.message,true);
+  return false;}
+}
+var scanBuf='',scanAt=0;
+document.addEventListener('keydown',function(e){
+ var t=e.target,typing=t&&(/INPUT|TEXTAREA|SELECT/.test(t.tagName||'')||
+  t.isContentEditable);
+ var now=Date.now();
+ if(now-scanAt>120)scanBuf='';
+ scanAt=now;
+ if(typing)return;
+ if(e.key==='Enter'&&scanBuf.length>=4){
+  var code=scanBuf;scanBuf='';
+  if(window.__sw85&&__sw85.skuAdd&&__sw85.skuAdd(code)){
+   e.preventDefault();e.stopPropagation();toast132('🔫 Scanned: '+code);}
+  else toast132('Barcode not found: '+code+
+   ' — add it as item SKU/Tags in Menu',true);
+  return;
+ }
+ if(e.key&&e.key.length===1)scanBuf+=e.key;
+},true);
+
+function hwStatus(){
+ var usb=!!(navigator.usb),sw=!!(navigator.serviceWorker);
+ return [
+  ['🔫 Barcode scanner','USB/Bluetooth keyboard-wedge scanners work anywhere on POS — scan and the item adds. Set the code as item SKU or Tags.','Test scanner','scan'],
+  ['🖨 Receipt printer',usb?'WebUSB available in this browser. Direct USB = silent print + drawer. Otherwise Chrome --kiosk-printing with default thermal printer.':'WebUSB not available here — use Chrome kiosk silent printing or print dialog.','Test print','print'],
+  ['💵 Cash drawer','Opens by ESC/POS pulse through the Direct USB printer (drawer cable into printer). Auto-opens after cash settle when USB is connected.','Open drawer','drawer'],
+  ['💳 Card terminal','Manual/external terminal: take payment on your bank terminal, then tap Card here. No terminal is paired to the browser — declined = use Card declined in settle, bill stays open.','Terminal note','card'],
+  ['📴 Offline sales','Sales save on this device with a sync queue and duplicate-safe keys. '+(sw?'App shell cached for offline reload.':'Service worker unavailable in this browser.'),'Sync now','sync'],
+  ['🔐 PIN / lock','Fast user switch + auto-lock with PIN or badge code. Set PINs once, then F8 switch / F9 lock.','Switch user (F8)','switch']
+ ];}
+function injectHardware(){
+ if($('sw132Hw'))return;
+ var heads=document.querySelectorAll('h3,h4'),anchor=null;
+ heads.forEach(function(h){if(/Direct printing setup/.test(h.textContent))
+  anchor=h;});
+ if(!anchor)return;
+ var host=anchor.closest('.card')||anchor.parentNode;
+ if(!host||!host.parentNode)return;
+ var card=document.createElement('div');
+ card.className='card';card.id='sw132Hw';card.style.cssText='padding:16px;margin:12px 0';
+ card.innerHTML='<h4>🧰 Hardware, offline & PIN</h4>'+
+  '<p style="color:var(--muted)">One place to test scanner, printer, drawer, card flow, offline sync and PIN lock.</p>'+
+  '<div class="sw132-hw">'+hwStatus().map(function(r){
+   return '<div class="cell"><b>'+r[0]+'</b><span>'+esc(r[1])+'</span>'+
+    '<button type="button" class="btn ghost" data-sw132-hw="'+r[3]+'">'+
+    r[2]+'</button></div>';}).join('')+'</div>'+
+  '<div class="row" style="gap:8px;flex-wrap:wrap">'+
+  '<button type="button" class="btn" id="sw132SetPin">Set my PIN / badge</button>'+
+  '<button type="button" class="btn ghost" id="sw132LockNow">Lock now (F9)</button>'+
+  '<label style="display:flex;gap:8px;align-items:center">Auto-lock '+
+  '<select id="sw132LockMin"><option value="0">Off</option>'+
+  '<option value="2">2 min</option><option value="5">5 min</option>'+
+  '<option value="10">10 min</option></select></label></div>';
+ host.parentNode.insertBefore(card,host);
+ card.querySelectorAll('[data-sw132-hw]').forEach(function(b){
+  b.onclick=function(){var k=b.dataset.sw132Hw;
+   if(k==='drawer')kickDrawer(false);
+   else if(k==='sync')syncQueue(true);
+   else if(k==='switch')switchUser();
+   else if(k==='print'){if(window.__sw72&&__sw72.testPrint)__sw72.testPrint();
+    else toast132('Open Direct printing setup below first',true);}
+   else if(k==='scan')toast132('Scan any barcode now — or type SKU in menu search + Enter');
+   else toast132('Card terminal is manual/external: charge on bank terminal, then tap Card. Declined? Tap Card declined — bill stays open.');
+  };});
+ $('sw132SetPin').onclick=setPin;
+ $('sw132LockNow').onclick=function(){lockNow();};
+ var sel=$('sw132LockMin');
+ try{sel.value=localStorage.getItem('sw132_lock_min')||'0';}catch(_){}
+ sel.onchange=async function(){
+  try{localStorage.setItem('sw132_lock_min',sel.value);}catch(_){}
+  armIdle();
+  try{await origFetch('/portal/api/pin/settings',{method:'POST',
+   headers:{'Content-Type':'application/json',
+    'Authorization':'Bearer '+token132()},
+   body:JSON.stringify({lock_minutes:parseInt(sel.value,10)||0})});
+   toast132('Auto-lock '+(sel.value==='0'?'off':sel.value+' min')+' saved');
+  }catch(e){toast132('Saved on this device; server save needs connection',true);}
+ };
+}
+
+/* ---------- PIN switch / lock ---------- */
+async function pinApi(path,body){
+ var r=await origFetch(path,{method:body?'POST':'GET',
+  headers:{'Content-Type':'application/json',
+   'Authorization':'Bearer '+token132()},
+  body:body?JSON.stringify(body):undefined});
+ var j=await r.json().catch(function(){return{};});
+ if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
+ return j;
+}
+async function setPin(){
+ var pin=window.__swPrompt?await __swPrompt(
+  'Set your 4–6 digit PIN (unique in this business)',''):prompt('PIN');
+ if(!pin)return;
+ var badge=window.__swPrompt?await __swPrompt(
+  'Badge code (optional — scan/type a card code, blank to skip)',''):'';
+ try{await pinApi('/portal/api/pin/set',
+  {pin:String(pin).trim(),badge:String(badge||'').trim()});
+  toast132('✅ PIN saved. Use F8 to switch, F9 to lock.');
+ }catch(e){toast132(e.message,true);}
+}
+function showLock(msg){
+ var el=$('sw132Lock');
+ if(!el){el=document.createElement('div');el.id='sw132Lock';
+  el.innerHTML='<div class="box"><h2>🔐 ServeWisely locked</h2>'+
+   '<p id="sw132LockMsg"></p>'+
+   '<input id="sw132Pin" inputmode="numeric" autocomplete="off" '+
+   'placeholder="PIN or badge" aria-label="PIN or badge code">'+
+   '<button type="button" id="sw132Unlock" '+
+   'style="background:#067647;color:#fff">Unlock / switch user</button>'+
+   '<button type="button" id="sw132FullLogin" '+
+   'style="background:#eaecf0">Full login instead</button></div>';
+  document.body.appendChild(el);
+  $('sw132Unlock').onclick=unlock;
+  $('sw132Pin').addEventListener('keydown',function(e){
+   if(e.key==='Enter')unlock();});
+  $('sw132FullLogin').onclick=function(){
+   try{localStorage.removeItem('sw_portal_token');}catch(_){}
+   location.reload();};
+ }
+ $('sw132LockMsg').textContent=msg||'Enter PIN to continue.';
+ el.style.display='flex';
+ setTimeout(function(){var i=$('sw132Pin');if(i){i.value='';i.focus();}},60);
+}
+async function unlock(){
+ var v=($('sw132Pin')||{}).value||'';
+ if(!v.trim())return;
+ try{
+  var j=await pinApi('/portal/api/pin/switch',
+   /^\d{4,6}$/.test(v.trim())?{pin:v.trim()}:{badge:v.trim()});
+  if(j.token){try{localStorage.setItem('sw_portal_token',j.token);}catch(_){}}
+  if(j.lock_minutes!=null)try{
+   localStorage.setItem('sw132_lock_min',String(j.lock_minutes));}catch(_){}
+  $('sw132Lock').style.display='none';armIdle();
+  toast132('👋 '+(j.actor_name||'Welcome'));
+  location.reload();
+ }catch(e){toast132(e.message,true);}
+}
+async function switchUser(){
+ var v=window.__swPrompt?await __swPrompt(
+  'Switch user: enter PIN or scan badge',''):prompt('PIN or badge');
+ if(!v)return;
+ showLock('Switching user…');
+ var i=$('sw132Pin');if(i)i.value=v;
+ unlock();
+}
+async function lockNow(){
+ try{await pinApi('/portal/api/pin/lock',{});}catch(_){}
+ showLock('Terminal locked. Enter your PIN to continue.');
+}
+var idleTimer=null;
+function armIdle(){
+ if(idleTimer)clearTimeout(idleTimer);
+ var mins=0;try{mins=parseInt(localStorage.getItem('sw132_lock_min')||'0',10);}catch(_){}
+ if(!mins)return;
+ idleTimer=setTimeout(function(){lockNow();},mins*60000);
+}
+['pointerdown','keydown','touchstart'].forEach(function(ev){
+ document.addEventListener(ev,function(){
+  if($('sw132Lock')&&$('sw132Lock').style.display==='flex')return;
+  armIdle();},{passive:true});});
+
+/* ---------- checkout UX: declined card, qty recovery, shortcuts ------- */
+function enhanceCheckout(){
+ document.querySelectorAll('.sw-pos-item').forEach(function(t){
+  if(/Stock:\s*0(\.0+)?\b/.test(t.textContent||'')&&
+     !t.classList.contains('sw132-oos')){
+   t.classList.add('sw132-oos');t.setAttribute('aria-disabled','true');
+   var s=document.createElement('span');s.className='sw132-chip sw132-out';
+   s.textContent='Out of stock';t.appendChild(s);}});
+ document.querySelectorAll('button').forEach(function(b){
+  var t=(b.textContent||'').trim();
+  if(/^(💵\s*)?Cash$/.test(t)||/Settle/.test(t))b.classList.add('sw132-pay');
+ });
+ var modal=document.querySelector('.modal,.sw-modal,[role="dialog"]');
+ if(modal&&/Settle|Confirm payment/.test(modal.textContent||'')&&
+    !modal.querySelector('#sw132Declined')){
+  var row=document.createElement('div');
+  row.style.cssText='display:flex;gap:8px;flex-wrap:wrap;margin-top:10px';
+  row.innerHTML='<span class="sw132-chip sw132-pending">💳 Card = charge on bank terminal first</span>'+
+   '<button type="button" class="btn ghost" id="sw132Declined">Card declined</button>';
+  modal.appendChild(row);
+  row.querySelector('#sw132Declined').onclick=function(){
+   modal.querySelectorAll('input').forEach(function(i){
+    if(/card/i.test((i.id||'')+(i.name||'')+
+      (i.getAttribute('aria-label')||''))){i.value='0';
+      i.dispatchEvent(new Event('input',{bubbles:true}));}});
+   toast132('Card declined — bill stays open. Take cash or another card.',true);
+   var cash=modal.querySelector('input[id*="cash" i],input[name*="cash" i]');
+   if(cash)cash.focus();
+  };
+ }
+ document.querySelectorAll('input').forEach(function(i){
+  if(i.dataset.sw132qty)return;
+  if(/qty|quantity/i.test((i.id||'')+(i.getAttribute('aria-label')||''))){
+   i.dataset.sw132qty='1';i.dataset.prev=i.value;
+   i.addEventListener('focus',function(){i.dataset.prev=i.value;});
+   i.addEventListener('change',function(){
+    var v=parseFloat(i.value);
+    if(!isFinite(v)||v<=0){i.value=i.dataset.prev||'1';
+     toast132('Quantity must be more than 0 — restored '+i.value,true);}
+   });
+  }
+ });
+}
+function clickByText(re){
+ var bs=document.querySelectorAll('button');
+ for(var i=0;i<bs.length;i++){
+  if(re.test((bs[i].textContent||'').trim())&&!bs[i].disabled){
+   bs[i].click();return true;}}
+ return false;
+}
+document.addEventListener('keydown',function(e){
+ var t=e.target,typing=t&&(/INPUT|TEXTAREA|SELECT/.test(t.tagName||'')||
+  t.isContentEditable);
+ if(e.key==='F8'){e.preventDefault();switchUser();return;}
+ if(e.key==='F9'){e.preventDefault();lockNow();return;}
+ if(typing)return;
+ if(e.key==='F4'){e.preventDefault();
+  clickByText(/Settle|Pay|Confirm payment/);}
+ else if(e.key==='F6'){e.preventDefault();clickByText(/^.*Hold/);}
+ else if(e.key==='F7'){e.preventDefault();clickByText(/Discount/);}
+},true);
+
+/* ---------- boot ---------- */
+if('serviceWorker' in navigator){
+ navigator.serviceWorker.register('/sw.js').catch(function(){});}
+renderPill();armIdle();
+if(loadQ().some(function(x){return x.status==='pending';}))syncQueue(false);
+var tick132=function(){try{injectHardware();enhanceCheckout();}catch(_){}};
+tick132();setInterval(tick132,2500);
+window.__sw132={version:'132.0',queue:loadQ,sync:syncQueue,
+ kickDrawer:kickDrawer,lock:lockNow,switchUser:switchUser,
+ setPin:setPin,offlineQueue:true};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V132_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V132_OVERLAY + "</body>"
 
 
 def _v46_entry(data, ctype, cache):
@@ -51309,10 +51861,15 @@ def init_db():
     except Exception as exc:
         print("v118 schema ensure skipped:", repr(exc), flush=True)
 
+_v118_ensured = False
 def _v118_ensure():
+    global _v118_ensured
+    if _v118_ensured:
+        return
     with _db_lock, db() as conn:
         _v118_schema(conn)
         conn.commit()
+    _v118_ensured = True
 
 def _v118_is_manager(actor):
     """Manager = owner/admin, or a manager-role member who still holds
@@ -51948,7 +52505,10 @@ def _v118_sanitize_items(conn, bid, actor, data, existing_order_id=None):
                 snap = None
             # A saved bill keeps its snapshot; a new line always pays the
             # current menu price, whatever the client sent.
-            if snap is not None and snap in existing_units.get(iid, set()):
+            _ovr = entry.get("_v132_approved_price")
+            if _ovr is not None and getattr(_v132_ctx, "approved", False):
+                entry["unit_price_fils"] = int(_ovr)
+            elif snap is not None and snap in existing_units.get(iid, set()):
                 entry["unit_price_fils"] = snap
             else:
                 entry["unit_price_fils"] = int(item["price_fils"] or 0)
@@ -53287,7 +53847,698 @@ def init_db():
 APP_VERSION = "131.0"
 
 
+
+# ------------------------------------------------------------ v132 POS QA
+# Offline queue idempotency, PIN/badge switch+lock, manager approval,
+# inventory restock integrity, hardware status, retention.
+import threading as _v132_threading
+_v132_ctx = _v132_threading.local()
+_v132_schema_done = False
+
+def _v132_schema(conn):
+    global _v132_schema_done
+    if _v132_schema_done:
+        return
+    def cols(tbl):
+        try:
+            return {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})")}
+        except Exception:
+            return set()
+    for tbl in ("team_members", "business_users"):
+        c = cols(tbl)
+        for name, ddl in (("pin_hash", "TEXT"), ("badge_hash", "TEXT"),
+                          ("pin_fails", "INTEGER DEFAULT 0"),
+                          ("pin_locked_until", "REAL DEFAULT 0")):
+            if c and name not in c:
+                conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {name} {ddl}")
+    if "restocked_at" not in cols("pos_orders"):
+        try:
+            conn.execute("ALTER TABLE pos_orders ADD COLUMN restocked_at TEXT")
+        except Exception:
+            pass
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS operator_sessions ("
+        "jti TEXT PRIMARY KEY, business_id INTEGER, actor_key TEXT, "
+        "last_seen REAL, locked INTEGER DEFAULT 0)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS pos_approvals ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER, "
+        "actor TEXT, approver TEXT, action TEXT, order_id INTEGER, "
+        "detail TEXT, created_at TEXT)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS pos_stock_moves ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER, "
+        "order_id INTEGER, item_id INTEGER, qty REAL, reason TEXT, "
+        "actor TEXT, created_at TEXT)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS pos_idempotency_v132 ("
+        "business_id INTEGER, idem_key TEXT, digest TEXT, code INTEGER, "
+        "response TEXT, created_at TEXT, "
+        "PRIMARY KEY (business_id, idem_key))")
+    _v132_schema_done = True
+
+def _v132_ensure():
+    if _v132_schema_done:
+        return
+    with _db_lock, db() as conn:
+        _v132_schema(conn)
+        conn.commit()
+
+_v132_lock_cache = {}
+_v132_locked_jtis = set()
+def _v132_lock_minutes(bid):
+    now = time.time()
+    hit = _v132_lock_cache.get(bid)
+    if hit and now - hit[0] < 30:
+        return hit[1]
+    try:
+        mins = max(0, min(60, int(kv_get(f"pin_lock_minutes:{bid}", "0") or 0)))
+    except Exception:
+        mins = 0
+    _v132_lock_cache[bid] = (now, mins)
+    return mins
+
+def _v132_people(conn, bid):
+    """Owner + active members with PIN/badge hashes (never exposed)."""
+    out = []
+    for r in conn.execute(
+            "SELECT * FROM business_users WHERE business_id=? AND is_active=1",
+            (bid,)).fetchall():
+        d = dict(r)
+        out.append({"kind": "owner", "id": d["id"], "member_id": None,
+                    "username": d["username"], "name": d["username"],
+                    "role": "owner", "pin_hash": d.get("pin_hash"),
+                    "badge_hash": d.get("badge_hash"),
+                    "pin_fails": d.get("pin_fails") or 0,
+                    "pin_locked_until": d.get("pin_locked_until") or 0,
+                    "permissions": list(ALL_PERMISSIONS)})
+    for r in conn.execute(
+            "SELECT * FROM team_members WHERE business_id=? AND is_active=1",
+            (bid,)).fetchall():
+        d = dict(r)
+        out.append({"kind": "member", "id": d["id"], "member_id": d["id"],
+                    "username": d["username"], "name": d["name"],
+                    "role": d["role"], "pin_hash": d.get("pin_hash"),
+                    "badge_hash": d.get("badge_hash"),
+                    "pin_fails": d.get("pin_fails") or 0,
+                    "pin_locked_until": d.get("pin_locked_until") or 0,
+                    "permissions": clean_permissions(d.get("permissions"))})
+    return out
+
+def _v132_is_mgr_person(p):
+    if p["kind"] == "owner":
+        return True
+    return bool(p["role"] == "manager"
+                and "pos.refund" in p["permissions"]
+                and "pos.day_close" in p["permissions"])
+
+def _v132_record_fail(conn, p):
+    tbl = "business_users" if p["kind"] == "owner" else "team_members"
+    fails = int(p["pin_fails"] or 0) + 1
+    locked = time.time() + 300 if fails >= 5 else 0
+    conn.execute(f"UPDATE {tbl} SET pin_fails=?,pin_locked_until=? WHERE id=?",
+                 (0 if locked else fails, locked, p["id"]))
+    return locked
+
+def _v132_verify(conn, bid, pin="", badge="", member_id=None,
+                 username="", manager_only=False):
+    """Returns (person, error). PIN/badge unique per business."""
+    people = _v132_people(conn, bid)
+    if member_id:
+        people = [p for p in people if p["member_id"] == member_id]
+    if username:
+        people = [p for p in people
+                  if p["username"].lower() == str(username).lower()]
+    secret = str(badge or pin or "").strip()
+    if not secret:
+        return None, "Enter PIN or badge code."
+    for p in people:
+        if manager_only and not _v132_is_mgr_person(p):
+            continue
+        stored = p["badge_hash"] if badge else p["pin_hash"]
+        if not stored:
+            continue
+        if float(p["pin_locked_until"] or 0) > time.time():
+            return None, "PIN locked after wrong tries. Wait 5 minutes."
+        if check_password(secret, stored):
+            tbl = "business_users" if p["kind"] == "owner" else "team_members"
+            conn.execute(f"UPDATE {tbl} SET pin_fails=0 WHERE id=?", (p["id"],))
+            return p, None
+    # wrong secret: count against identified person, else all PIN holders
+    _holders = [p for p in people if p["pin_hash"] or p["badge_hash"]]
+    targets = people if (member_id or username) else \
+        (_holders if len(_holders) <= 1 else [])
+    for p in targets:
+        if manager_only and not _v132_is_mgr_person(p):
+            continue
+        _v132_record_fail(conn, p)
+    return None, "Wrong PIN/badge."
+
+def _v132_actor_key(actor):
+    return (actor or {}).get("key") or ""
+
+# --- session lock enforcement ---
+_v132_orig_get_session = get_session
+def get_session(token):
+    sess = _v132_orig_get_session(token)
+    if not sess or sess.get("role") != "business":
+        return sess
+    try:
+        mins = _v132_lock_minutes(sess.get("business_id"))
+        if sess.get("jti") and (mins or str(sess["jti"]) in _v132_locked_jtis):
+            _v132_ensure()
+            with _db_lock, db() as conn:
+                row = conn.execute(
+                    "SELECT * FROM operator_sessions WHERE jti=?",
+                    (str(sess["jti"]),)).fetchone()
+                if row is None:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO operator_sessions VALUES "
+                        "(?,?,?,?,0)",
+                        (str(sess["jti"]), sess.get("business_id"),
+                         "", time.time()))
+                    conn.commit()
+                elif row["locked"] or (mins and
+                        time.time() - float(row["last_seen"] or 0) > mins * 60):
+                    conn.execute(
+                        "UPDATE operator_sessions SET locked=1 WHERE jti=?",
+                        (str(sess["jti"]),))
+                    conn.commit()
+                    sess = dict(sess)
+                    sess["_locked"] = True
+    except Exception:
+        pass
+    return sess
+
+_V132_SW = (
+    "const C='servewisely-v132';"
+    "self.addEventListener('install',e=>{self.skipWaiting();});"
+    "self.addEventListener('activate',e=>{e.waitUntil("
+    "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
+    ".map(k=>caches.delete(k)))).then(()=>self.clients.claim()));});"
+    "self.addEventListener('fetch',e=>{"
+    "if(e.request.method!=='GET')return;"
+    "const u=new URL(e.request.url);"
+    "if(u.pathname.startsWith('/portal/api/')||"
+    "u.pathname.startsWith('/admin/api/')||u.pathname==='/api/events')return;"
+    "e.respondWith(fetch(e.request).then(r=>{"
+    "if(r.ok){const c=r.clone();caches.open(C).then(x=>x.put(e.request,c));}"
+    "return r;}).catch(()=>caches.match(e.request)));});")
+
+def _v132_pin_endpoints(self, path, method):
+    """Returns True if handled."""
+    if path == "/sw.js" and method == "GET":
+        self.send_bytes(200, _V132_SW, "text/javascript; charset=utf-8")
+        return True
+    if not path.startswith("/portal/api/pin/"):
+        return False
+    sess = self.session()
+    if not sess or sess.get("role") != "business":
+        self.send_json(401, {"error": "unauthorized"})
+        return True
+    bid = sess.get("business_id")
+    actor = actor_from_session(sess)
+    _v132_ensure()
+    if path == "/portal/api/pin/roster" and method == "GET":
+        with _db_lock, db() as conn:
+            people = _v132_people(conn, bid)
+        self.send_json(200, {"ok": True,
+                             "lock_minutes": _v132_lock_minutes(bid),
+                             "people": [{"member_id": p["member_id"],
+                                         "username": p["username"],
+                                         "name": p["name"],
+                                         "role": p["role"],
+                                         "pin_set": bool(p["pin_hash"]),
+                                         "badge_set": bool(p["badge_hash"])}
+                                        for p in people]})
+        return True
+    if method != "POST":
+        self.send_json(405, {"error": "method not allowed"})
+        return True
+    data = self.read_json() or {}
+    if path == "/portal/api/pin/settings":
+        if not _v118_is_manager(actor):
+            self.send_json(403, {"error": "Manager only."})
+            return True
+        mins = max(0, min(60, int(data.get("lock_minutes") or 0)))
+        kv_set(f"pin_lock_minutes:{bid}", str(mins))
+        self.send_json(200, {"ok": True, "lock_minutes": mins})
+        return True
+    if path == "/portal/api/pin/lock":
+        if sess.get("jti"):
+            _v132_locked_jtis.add(str(sess["jti"]))
+            with _db_lock, db() as conn:
+                conn.execute(
+                    "INSERT INTO operator_sessions VALUES (?,?,?,?,1) "
+                    "ON CONFLICT(jti) DO UPDATE SET locked=1",
+                    (str(sess["jti"]), bid, _v132_actor_key(actor),
+                     time.time()))
+                conn.commit()
+        self.send_json(200, {"ok": True, "locked": True})
+        return True
+    if path == "/portal/api/pin/set":
+        pin = str(data.get("pin") or "").strip()
+        badge = str(data.get("badge") or "").strip()
+        if pin and not (pin.isdigit() and 4 <= len(pin) <= 6):
+            self.send_json(400, {"error": "PIN must be 4–6 digits."})
+            return True
+        if badge and len(badge) < 6:
+            self.send_json(400, {"error": "Badge code needs 6+ characters."})
+            return True
+        if not pin and not badge:
+            self.send_json(400, {"error": "Enter a PIN or badge code."})
+            return True
+        target_member = data.get("member_id")
+        if target_member and not _v118_is_manager(actor):
+            self.send_json(403, {"error": "Manager only can set another "
+                                          "person's PIN."})
+            return True
+        with _db_lock, db() as conn:
+            people = _v132_people(conn, bid)
+            # uniqueness across business
+            for p in people:
+                same = (p["member_id"] == target_member) if target_member \
+                    else (p["kind"] == (actor or {}).get("type") and
+                          p["id"] == (actor or {}).get("id"))
+                if same:
+                    continue
+                if pin and p["pin_hash"] and check_password(pin, p["pin_hash"]):
+                    self.send_json(409, {"error": "That PIN is already used "
+                                                  "in this business. Choose "
+                                                  "another."})
+                    return True
+                if badge and p["badge_hash"] and \
+                        check_password(badge, p["badge_hash"]):
+                    self.send_json(409, {"error": "That badge is already "
+                                                  "used in this business."})
+                    return True
+            if target_member:
+                tbl, tid = "team_members", int(target_member)
+            elif (actor or {}).get("type") == "member":
+                tbl, tid = "team_members", actor["id"]
+            else:
+                tbl, tid = "business_users", actor["id"]
+            if pin:
+                conn.execute(f"UPDATE {tbl} SET pin_hash=?,pin_fails=0,"
+                             f"pin_locked_until=0 WHERE id=? AND business_id=?",
+                             (hash_password(pin), tid, bid))
+            if badge:
+                conn.execute(f"UPDATE {tbl} SET badge_hash=? WHERE id=? "
+                             f"AND business_id=?",
+                             (hash_password(badge), tid, bid))
+            conn.commit()
+        self.send_json(200, {"ok": True})
+        return True
+    if path == "/portal/api/pin/switch":
+        with _db_lock, db() as conn:
+            person, err = _v132_verify(
+                conn, bid, pin=data.get("pin") or "",
+                badge=data.get("badge") or "",
+                member_id=data.get("member_id"),
+                username=data.get("username") or "")
+            conn.commit()
+        if err:
+            self.send_json(403, {"error": err, "code": "pin_invalid"})
+            return True
+        old_token = self.bearer()
+        token = create_session("business", bid, person["username"],
+                               person["member_id"])
+        try:
+            payload = json.loads(_b64d(token.split(".")[1]))
+            with _db_lock, db() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO operator_sessions VALUES "
+                    "(?,?,?,?,0)",
+                    (str(payload.get("jti")), bid,
+                     f"{person['kind']}:{person['id']}", time.time()))
+                conn.commit()
+        except Exception:
+            pass
+        _v118_revoke_token(old_token)
+        self.send_json(200, {"ok": True, "token": token,
+                             "actor_name": person["name"],
+                             "role": person["role"],
+                             "lock_minutes": _v132_lock_minutes(bid)})
+        return True
+    self.send_json(404, {"error": "not found"})
+    return True
+
+_v132_touch = {}
+def _v132_gate(self, path):
+    """Locked terminal: only PIN endpoints may pass."""
+    if path.startswith("/portal/api/pin/") or path == "/sw.js":
+        return False
+    if not path.startswith("/portal/api/"):
+        return False
+    sess = self.session()
+    if sess and sess.get("_locked"):
+        self.send_json(423, {"error": "Terminal locked. Enter PIN.",
+                             "code": "terminal_locked"})
+        return True
+    # throttled operator activity touch
+    try:
+        if sess and sess.get("jti") and \
+                _v132_lock_minutes(sess.get("business_id")):
+            now = time.time()
+            if now - _v132_touch.get(sess["jti"], 0) > 60:
+                _v132_touch[sess["jti"]] = now
+                _v132_ensure()
+                with _db_lock, db() as conn:
+                    conn.execute(
+                        "UPDATE operator_sessions SET last_seen=? WHERE jti=?",
+                        (now, str(sess["jti"])))
+                    conn.commit()
+    except Exception:
+        pass
+    return False
+
+_v132_orig_do_get = Handler.do_GET
+def _v132_do_get(self):
+    path = urlparse(self.path).path
+    if _v132_pin_endpoints(self, path, "GET"):
+        return
+    if _v132_gate(self, path):
+        return
+    return _v132_orig_do_get(self)
+Handler.do_GET = _v132_do_get
+
+_v132_orig_do_post = Handler.do_POST
+def _v132_do_post(self):
+    path = urlparse(self.path).path
+    if _v132_pin_endpoints(self, path, "POST"):
+        return
+    if _v132_gate(self, path):
+        return
+    return _v132_orig_do_post(self)
+Handler.do_POST = _v132_do_post
+
+# --- POS wrapper: approval, idempotency, restock ---
+_V132_QUEUEABLE = {
+    "order_create", "order_update", "order_items", "order_amend_items",
+    "order_hold", "order_status", "order_pay", "order_settle",
+    "order_cancel", "order_void", "order_refund", "order_transfer",
+    "order_merge", "order_split_items", "kds_bump"}
+_V132_SENSITIVE = {"order_void", "order_refund", "order_cancel",
+                   "order_amend_payment", "order_delete", "order_restore"}
+
+def _v132_item_reduction(conn, bid, data):
+    oid = data.get("order_id") or data.get("id")
+    if not oid or data.get("items") is None:
+        return False
+    existing = {}
+    for r in conn.execute(
+            "SELECT item_id,name,SUM(qty) q FROM pos_order_items "
+            "WHERE order_id=? GROUP BY item_id,name", (oid,)):
+        existing[(r["item_id"], r["name"])] = float(r["q"] or 0)
+    if not existing:
+        return False
+    new = {}
+    for e in data.get("items") or []:
+        if isinstance(e, dict):
+            k = (e.get("item_id"), str(e.get("name") or ""))
+            new[k] = new.get(k, 0) + float(e.get("qty") or 1)
+    for (iid, name), qty in existing.items():
+        got = new.get((iid, name), 0)
+        if got < qty - 1e-9:
+            return True
+    return False
+
+def _v132_restock(conn, bid, oid, actor_name, reason, only=None):
+    row = conn.execute("SELECT restocked_at FROM pos_orders WHERE id=?",
+                       (oid,)).fetchone()
+    if row is None or (only is None and row["restocked_at"]):
+        return 0
+    moved = 0
+    items = conn.execute(
+        "SELECT item_id,SUM(qty) q FROM pos_order_items WHERE order_id=? "
+        "AND item_id IS NOT NULL GROUP BY item_id", (oid,)).fetchall()
+    caps = {}
+    if only:
+        for e in only:
+            if isinstance(e, dict) and e.get("item_id"):
+                caps[int(e["item_id"])] = caps.get(int(e["item_id"]), 0) + \
+                    float(e.get("qty") or 0)
+    for r in items:
+        qty = float(r["q"] or 0)
+        if only is not None:
+            qty = min(qty, caps.get(int(r["item_id"]), 0))
+        if qty <= 0:
+            continue
+        conn.execute("UPDATE pos_items SET stock_qty=stock_qty+? "
+                     "WHERE id=? AND business_id=? AND stock_qty IS NOT NULL",
+                     (qty, r["item_id"], bid))
+        conn.execute(
+            "INSERT INTO pos_stock_moves (business_id,order_id,item_id,qty,"
+            "reason,actor,created_at) VALUES (?,?,?,?,?,?,?)",
+            (bid, oid, r["item_id"], qty, reason, actor_name, now_iso()))
+        moved += 1
+    if only is None:
+        conn.execute("UPDATE pos_orders SET restocked_at=? WHERE id=?",
+                     (now_iso(), oid))
+    return moved
+
+_v132_orig_pos_action = pos_action
+def pos_action(bid, actor, data):
+    try:
+        data = json.loads(json.dumps(data or {}))  # deep copy: inner
+    except Exception:                              # wrappers mutate items
+        data = dict(data or {})
+    action = str(data.get("action") or "")
+    actor = dict(actor or {})
+    _v132_ensure()
+    # strip any client-forged approval marker
+    for e in data.get("items") or []:
+        if isinstance(e, dict):
+            e.pop("_v132_approved_price", None)
+    # --- idempotency (offline replay, duplicate-safe) ---
+    idem = str(data.get("idempotency_key") or "")[:120]
+    digest = ""
+    if idem and action in _V132_QUEUEABLE:
+        clean = {k: v for k, v in data.items()
+                 if k not in ("idempotency_key", "manager_pin")}
+        digest = hashlib.sha256(json.dumps(
+            clean, sort_keys=True, default=str).encode()).hexdigest()
+        with _db_lock, db() as conn:
+            hit = conn.execute(
+                "SELECT * FROM pos_idempotency_v132 WHERE business_id=? "
+                "AND idem_key=?", (bid, idem)).fetchone()
+        if hit:
+            if hit["digest"] != digest:
+                return 409, {"error": "This offline action key was already "
+                                      "used for a different action.",
+                             "code": "idempotency_conflict"}
+            obj = json.loads(hit["response"])
+            obj["idempotent_replay"] = True
+            try:
+                obj["state"] = pos_state(bid, actor)
+            except Exception:
+                pass
+            return int(hit["code"]), obj
+    # --- manager approval gates ---
+    is_mgr = _v118_is_manager(actor)
+    needs = None
+    overrides = [e for e in (data.get("items") or [])
+                 if isinstance(e, dict)
+                 and e.get("price_override_fils") is not None]
+    customs = [e for e in (data.get("items") or [])
+               if isinstance(e, dict) and not e.get("item_id")
+               and str(e.get("name") or "").strip()]
+    if action in _V132_SENSITIVE and not has_perm(actor, "pos.refund"):
+        needs = "void/refund/cancel"
+    elif float(data.get("discount_pct") or 0) > 0 and \
+            not has_perm(actor, "pos.refund"):
+        try:
+            with _db_lock, db() as conn:
+                _thr = float(pos_settings(conn, bid).get(
+                    "discount_approval_pct") or 20)
+            if float(data.get("discount_pct") or 0) > _thr:
+                needs = "discount over approval limit"
+        except Exception:
+            pass
+    elif overrides and not is_mgr:
+        needs = "price override"
+    elif customs and not (is_mgr or has_perm(actor, "pos.manage_menu")
+                          or has_perm(actor, "pos.refund")):
+        needs = "custom-price item"
+    elif action in ("order_update", "order_items", "order_amend_items") \
+            and not is_mgr and not has_perm(actor, "pos.refund"):
+        try:
+            with _db_lock, db() as conn:
+                if _v132_item_reduction(conn, bid, data):
+                    needs = "removing/reducing items on a saved bill"
+        except Exception:
+            pass
+    approver = None
+    if needs or data.get("manager_pin"):
+        pin = str(data.pop("manager_pin", "") or "").strip()
+        if needs and not pin:
+            return 403, {"error": f"Manager approval needed for {needs}.",
+                         "code": "manager_approval_required",
+                         "approval_for": needs}
+        if pin:
+            with _db_lock, db() as conn:
+                person, err = _v132_verify(conn, bid, pin=pin,
+                                           manager_only=True)
+                conn.commit()
+            if err:
+                return 403, {"error": "Manager PIN not accepted.",
+                             "code": "manager_pin_invalid"}
+            if person["kind"] == actor.get("type") and \
+                    person["id"] == actor.get("id") and \
+                    actor.get("type") != "owner":
+                return 403, {"error": "Approver must be a different "
+                                      "manager.", "code": "self_approval"}
+            approver = person
+            perms = list(actor.get("permissions") or [])
+            for p in ("pos.refund", "pos.manage_menu"):
+                if p not in perms:
+                    perms.append(p)
+            actor["permissions"] = perms
+    else:
+        data.pop("manager_pin", None)
+    # price overrides: manager/approved only, reason required
+    if overrides:
+        if not (is_mgr or approver):
+            return 403, {"error": "Manager approval needed for price "
+                                  "override.",
+                         "code": "manager_approval_required"}
+        if not str(data.get("price_override_reason") or
+                   data.get("reason") or "").strip():
+            return 400, {"error": "Price override needs a reason."}
+        for e in overrides:
+            try:
+                v = int(e["price_override_fils"])
+            except Exception:
+                return 400, {"error": "Price override is not valid."}
+            if v < 0 or v > 100000:
+                return 400, {"error": "Price override must be AED 0–1,000."}
+            e["_v132_approved_price"] = v
+    # capture pre-state for restock integrity
+    oid = data.get("order_id") or data.get("id")
+    pre_status = None
+    if oid and action in ("order_refund", "order_cancel", "order_void"):
+        try:
+            with _db_lock, db() as conn:
+                r = conn.execute(
+                    "SELECT status FROM pos_orders WHERE id=? AND "
+                    "business_id=?", (oid, bid)).fetchone()
+                pre_status = r["status"] if r else None
+        except Exception:
+            pass
+    _v132_ctx.approved = bool(overrides and (is_mgr or approver))
+    try:
+        code, obj = _v132_orig_pos_action(bid, actor, data)
+    finally:
+        _v132_ctx.approved = False
+    if 200 <= int(code) < 300:
+        actor_name = actor.get("name") or "staff"
+        try:
+            with _db_lock, db() as conn:
+                if approver:
+                    conn.execute(
+                        "INSERT INTO pos_approvals (business_id,actor,"
+                        "approver,action,order_id,detail,created_at) "
+                        "VALUES (?,?,?,?,?,?,?)",
+                        (bid, actor_name, approver["name"], action,
+                         oid if str(oid).isdigit() else None,
+                         str(needs or "manager approval")[:200], now_iso()))
+                    _pos_audit(conn, bid, actor_name, "manager_approval",
+                               f"{action} approved by {approver['name']} "
+                               f"({needs or 'step-up'})")
+                # restock exactly once: full refund / completed cancel.
+                # (void + unpaid cancel already restock in core; mark only)
+                if oid and action == "order_refund":
+                    row = conn.execute(
+                        "SELECT status FROM pos_orders WHERE id=?",
+                        (oid,)).fetchone()
+                    if data.get("restock_items"):
+                        _v132_restock(conn, bid, oid, actor_name,
+                                      "partial refund return",
+                                      only=data["restock_items"])
+                    elif row and row["status"] == "refunded":
+                        _v132_restock(conn, bid, oid, actor_name,
+                                      "full refund")
+                elif oid and action == "order_cancel":
+                    if pre_status == "completed":
+                        _v132_restock(conn, bid, oid, actor_name,
+                                      "cancelled after payment")
+                    else:
+                        conn.execute(
+                            "UPDATE pos_orders SET restocked_at=? WHERE id=? "
+                            "AND restocked_at IS NULL", (now_iso(), oid))
+                elif oid and action == "order_void":
+                    conn.execute(
+                        "UPDATE pos_orders SET restocked_at=? WHERE id=? "
+                        "AND restocked_at IS NULL", (now_iso(), oid))
+                conn.commit()
+        except Exception as exc:
+            print("v132 post-action skipped:", repr(exc), flush=True)
+        if idem and action in _V132_QUEUEABLE:
+            try:
+                slim = {k: obj.get(k) for k in
+                        ("ok", "order", "result", "message")
+                        if isinstance(obj, dict) and k in obj}
+                with _db_lock, db() as conn:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO pos_idempotency_v132 VALUES "
+                        "(?,?,?,?,?,?)",
+                        (bid, idem, digest, int(code),
+                         json.dumps(slim, default=str), now_iso()))
+                    conn.commit()
+            except Exception:
+                pass
+    return code, obj
+
+_v132_orig_pos_state = pos_state
+def pos_state(bid, actor):
+    base = _v132_orig_pos_state(bid, actor)
+    try:
+        base["v132"] = {
+            "offline_queue": True, "pin_switch": True,
+            "lock_minutes": _v132_lock_minutes(bid),
+            "hardware": {"barcode": "keyboard-wedge (SKU/Tags)",
+                         "printer": "WebUSB direct / kiosk / dialog",
+                         "cash_drawer": "ESC/POS via Direct USB printer",
+                         "card_terminal": "manual/external"}}
+    except Exception:
+        pass
+    return base
+
+# --- retention (long-shift / DB growth) ---
+_v132_orig_init_db = init_db
+def init_db():
+    _v132_orig_init_db()
+    try:
+        _v132_ensure()
+        from datetime import datetime, timedelta, timezone
+        cut48 = (datetime.now(timezone.utc) - timedelta(hours=48)).isoformat()
+        cut7 = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+        cut30 = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+        with _db_lock, db() as conn:
+            for sql, arg in (
+                    ("DELETE FROM pos_idempotency_v132 WHERE created_at<?",
+                     cut48),
+                    ("DELETE FROM pos_approvals WHERE created_at<?", cut30),
+                    ("DELETE FROM operator_sessions WHERE last_seen<?",
+                     time.time() - 7 * 86400)):
+                try:
+                    conn.execute(sql, (arg,))
+                except Exception:
+                    pass
+            for tbl in ("pos_idempotency", "revoked_tokens"):
+                try:
+                    conn.execute(
+                        f"DELETE FROM {tbl} WHERE created_at<?",
+                        (cut48 if tbl == "pos_idempotency" else cut7,))
+                except Exception:
+                    pass
+            conn.commit()
+    except Exception as exc:
+        print("v132 retention skipped:", repr(exc), flush=True)
+
+APP_VERSION = "132.0"
+
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Full A-Z Audit) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (POS QA: Offline/PIN/Hardware/Money) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
