@@ -17477,6 +17477,7 @@ def pos_init(conn):
             ("pos_categories", "name_ar", "TEXT DEFAULT ''"),
             ("pos_items", "name_ar", "TEXT DEFAULT ''"),
             ("pos_modifiers", "name_ar", "TEXT DEFAULT ''"),
+            ("pos_modifiers", "item_ids", "TEXT DEFAULT ''"),
             ("pos_orders", "kot_no", "INTEGER DEFAULT 0"),
             ("pos_orders", "bill_no", "INTEGER"),
             ("pos_orders", "token_code", "TEXT DEFAULT ''"),
@@ -17520,6 +17521,41 @@ def pos_init(conn):
                      "ELSE 'table' END WHERE channel IS NULL OR channel=''")
     except Exception:
         pass
+
+def _pos_mod_item_ids(row):
+    """v151: modifier scope. None = all items, list = those item ids.
+    Legacy rows: item_ids ''/NULL -> item_id single, or all when NULL."""
+    try:
+        raw = row["item_ids"]
+    except Exception:
+        raw = None
+    if raw not in (None, ""):
+        if str(raw).strip().lower() == "all":
+            return None
+        try:
+            vals = json.loads(raw) if isinstance(raw, str) else raw
+            out = []
+            for v in vals or []:
+                iv = int(v)
+                if iv not in out:
+                    out.append(iv)
+            return out
+        except Exception:
+            pass
+    try:
+        iid = row["item_id"]
+    except Exception:
+        iid = None
+    return [int(iid)] if iid else None
+
+def _pos_mod_applies(row, item_id):
+    ids = _pos_mod_item_ids(row)
+    if ids is None:
+        return True
+    try:
+        return int(item_id) in ids
+    except Exception:
+        return False
 
 def _pos_audit(conn, bid, actor, action, detail=""):
     conn.execute("INSERT INTO pos_audit (business_id,actor,action,detail,created_at) "
@@ -17942,18 +17978,23 @@ def pos_import_menu(conn, bid, data, mode="import", replace_example=False):
     return dict(preview, created=created, updated=updated)
 
 def _pos_upsert_modifier(conn, bid, item_id, group, name, name_ar, price_fils):
-    row = conn.execute(
-        "SELECT id FROM pos_modifiers WHERE business_id=? AND item_id=? "
-        "AND lower(group_name)=lower(?) AND lower(name)=lower(?) AND is_active=1",
-        (bid, item_id, group, name)).fetchone()
-    if row:
-        conn.execute("UPDATE pos_modifiers SET name_ar=?,price_fils=? WHERE id=?",
-                     (name_ar or "", int(price_fils), row["id"]))
-    else:
-        conn.execute(
-            "INSERT INTO pos_modifiers (business_id,item_id,group_name,name,name_ar,"
-            "price_fils,created_at) VALUES (?,?,?,?,?,?,?)",
-            (bid, item_id, group, name, name_ar or "", int(price_fils), now_iso()))
+    # v151: a multi-item / all-items modifier already covering this
+    # item must not be duplicated by seed or menu import.
+    for row in conn.execute(
+            "SELECT * FROM pos_modifiers WHERE business_id=? "
+            "AND lower(group_name)=lower(?) AND lower(name)=lower(?) "
+            "AND is_active=1", (bid, group, name)).fetchall():
+        if _pos_mod_applies(row, item_id):
+            if _pos_mod_item_ids(row) == [int(item_id)]:
+                conn.execute(
+                    "UPDATE pos_modifiers SET name_ar=?,price_fils=? WHERE id=?",
+                    (name_ar or "", int(price_fils), row["id"]))
+            return
+    conn.execute(
+        "INSERT INTO pos_modifiers (business_id,item_id,item_ids,group_name,name,name_ar,"
+        "price_fils,created_at) VALUES (?,?,?,?,?,?,?,?)",
+        (bid, item_id, json.dumps([int(item_id)]), group, name,
+         name_ar or "", int(price_fils), now_iso()))
 
 def _pos_is_grandpa(conn, bid):
     """Demo/GrandPa business: name contains GrandPa, or owner login is
@@ -18380,6 +18421,9 @@ def pos_state(bid, actor):
             "SELECT * FROM pos_modifiers WHERE business_id=? AND is_active=1 "
             "ORDER BY id", (bid,)).fetchall()]
         for m in mods:
+            _ids = _pos_mod_item_ids(m)
+            m["applies_all"] = _ids is None
+            m["item_ids"] = _ids or []
             m["price"] = round(int(m["price_fils"] or 0) / 100, 2)
         day = pos_open_day(conn, bid)
         orders = [pos_order_view(conn, r) for r in conn.execute(
@@ -18648,18 +18692,67 @@ def pos_action(bid, actor, data):
             if not name:
                 return _pos_err("Modifier name is required")
             name_ar = str(data.get("name_ar") or "")[:80]
+            group_name = str(data.get("group_name") or "Add-ons")[:60]
+            price_fils = _pos_money(data.get("price"))
+            # v151: one modifier, many items. applies_all, or item_ids
+            # list (deduped); legacy single item_id still accepted.
+            applies_all = data.get("applies_all") in (1, True, "1", "true")
+            raw_ids = data.get("item_ids")
+            if raw_ids is None and data.get("item_id"):
+                raw_ids = [data.get("item_id")]
+            item_ids = []
+            for _v in raw_ids or []:
+                try:
+                    _iv = int(_v)
+                except Exception:
+                    return _pos_err("Selected items are not valid. Refresh and try again.")
+                if _iv not in item_ids:
+                    item_ids.append(_iv)
+            if len(item_ids) > 1000:
+                return _pos_err("Too many items selected for one modifier.")
+            if not applies_all and not item_ids:
+                return _pos_err("Select at least one item, or tick All items.")
+            if item_ids:
+                _valid = {r["id"] for r in conn.execute(
+                    "SELECT id FROM pos_items WHERE business_id=? AND is_active=1",
+                    (bid,)).fetchall()}
+                if any(_iv not in _valid for _iv in item_ids):
+                    return _pos_err("One selected item is no longer on the menu. Refresh and try again.", 409)
+            scope = "all" if applies_all else json.dumps(item_ids)
+            first_id = None if applies_all else item_ids[0]
             if data.get("id"):
-                conn.execute("UPDATE pos_modifiers SET item_id=?,group_name=?,name=?,name_ar=?,price_fils=? "
-                             "WHERE id=? AND business_id=?",
-                             (data.get("item_id") or None,
-                              str(data.get("group_name") or "Add-ons")[:60], name, name_ar,
-                              _pos_money(data.get("price")), data["id"], bid))
+                _cur = conn.execute(
+                    "UPDATE pos_modifiers SET item_id=?,item_ids=?,group_name=?,name=?,name_ar=?,price_fils=? "
+                    "WHERE id=? AND business_id=?",
+                    (first_id, scope, group_name, name, name_ar,
+                     price_fils, data["id"], bid))
+                if not _cur.rowcount:
+                    return _pos_err("Modifier not found. Refresh and try again.", 404)
+                mod_id = int(data["id"])
             else:
-                conn.execute("INSERT INTO pos_modifiers (business_id,item_id,group_name,name,name_ar,price_fils,created_at) "
-                             "VALUES (?,?,?,?,?,?,?)",
-                             (bid, data.get("item_id") or None,
-                              str(data.get("group_name") or "Add-ons")[:60], name, name_ar,
-                              _pos_money(data.get("price")), now_iso()))
+                _cur = conn.execute(
+                    "INSERT INTO pos_modifiers (business_id,item_id,item_ids,group_name,name,name_ar,price_fils,created_at) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    (bid, first_id, scope, group_name, name, name_ar,
+                     price_fils, now_iso()))
+                mod_id = _cur.lastrowid
+            # v151 no duplicates: identical option (group+name+Arabic+
+            # price) rows fully covered by the new scope are retired,
+            # e.g. old per-item "Spice · Normal" rows after selecting
+            # those items on one modifier.
+            for _dup in conn.execute(
+                    "SELECT * FROM pos_modifiers WHERE business_id=? AND id!=? "
+                    "AND is_active=1 AND lower(group_name)=lower(?) "
+                    "AND lower(name)=lower(?) AND COALESCE(name_ar,'')=? "
+                    "AND price_fils=?",
+                    (bid, mod_id, group_name, name, name_ar,
+                     price_fils)).fetchall():
+                _dids = _pos_mod_item_ids(_dup)
+                if applies_all or (_dids is not None and
+                                   set(_dids) <= set(item_ids)):
+                    conn.execute(
+                        "UPDATE pos_modifiers SET is_active=0 WHERE id=?",
+                        (_dup["id"],))
         elif action == "modifier_delete":
             conn.execute("UPDATE pos_modifiers SET is_active=0 WHERE id=? AND business_id=?",
                          (data.get("id"), bid))
@@ -18990,9 +19083,9 @@ def _pos_validate_items(conn, bid, items_data, existing_order_id=None):
         if (not item["is_available"] or not item["is_active"]) and wanted[iid] > already:
             return _pos_err(f"{item['name']} is unavailable — it cannot be added.", 409)
         groups = {r["group_name"] for r in conn.execute(
-            "SELECT DISTINCT group_name FROM pos_modifiers WHERE business_id=? "
-            "AND item_id=? AND is_active=1 AND group_name IN ('Variant','Spice')",
-            (bid, iid)).fetchall()}
+            "SELECT * FROM pos_modifiers WHERE business_id=? "
+            "AND is_active=1 AND group_name IN ('Variant','Spice')",
+            (bid,)).fetchall() if _pos_mod_applies(r, iid)}
         chosen = {str(m.get("group_name") or "") for m in (entry.get("modifiers") or [])
                   if isinstance(m, dict)}
         for g in sorted(groups):
@@ -20221,6 +20314,8 @@ function morphKey115(el,textIdx){
   if(d.tableCard)return 'table:'+d.tableCard;
   if(d.kitchenBtn)return 'kbtn:'+d.kitchenBtn;
   if(d.kitchenPill)return 'kpill:'+d.kitchenPill;
+  if(d.itemId)return 'menuitem:'+d.itemId;
+  if(d.availId)return 'avail:'+d.availId;
   if(d.sw45Panel)return 'panel:'+d.sw45Panel;
   if(d.sw45Icon)return 'icon:'+d.sw45Icon;
   var oc=el.getAttribute&&el.getAttribute('onclick');
@@ -20701,7 +20796,12 @@ function viewOrders(){
   var _allItems=menuItems();
   var _catName={};(S.categories||[]).forEach(function(c){_catName[c.id]=c;});
   var _modCount={};(S.modifiers||[]).forEach(function(m){
-    if(m.item_id)_modCount[m.item_id]=(_modCount[m.item_id]||0)+1;});
+    var _ids=m.applies_all?null:((m.item_ids&&m.item_ids.length)?
+      m.item_ids:(m.item_id?[m.item_id]:null));
+    if(_ids)_ids.forEach(function(x){
+      _modCount[x]=(_modCount[x]||0)+1;});
+    else (S.items||[]).forEach(function(i){
+      _modCount[i.id]=(_modCount[i.id]||0)+1;});});
   var _lastCat='__none';
   var items=_allItems.slice(0,MENU_LIMIT).map(function(i){
     var head='';
@@ -21105,7 +21205,11 @@ function viewMenu(){
     sel=groups.length?String(groups[0].id):'all';
   if(window.__sw129)__sw129.cat=sel;
   var modsByItem={};(S.modifiers||[]).forEach(function(m){
-    if(m.item_id)(modsByItem[m.item_id]=modsByItem[m.item_id]||[]).push(m);});
+    var _ids=m.applies_all?null:((m.item_ids&&m.item_ids.length)?
+      m.item_ids:(m.item_id?[m.item_id]:null));
+    var _targets=_ids||(S.items||[]).map(function(i){return i.id;});
+    _targets.forEach(function(x){
+      (modsByItem[x]=modsByItem[x]||[]).push(m);});});
   function rowHtml(i,g){
     var mods=(modsByItem[i.id]||[]).slice(0,6).map(function(m){
       return '<span class="sw129-chip">'+E(m.group_name)+': '+E(m.name)+
@@ -21115,7 +21219,7 @@ function viewMenu(){
     var search=(i.name+' '+(i.name_ar||'')+' '+(i.sku||'')+' '+(i.tags||'')+
       ' '+(g.cat.name||'')).toLowerCase();
     return '<div class="sw129-row'+(i.is_available?'':' off')+'" data-sw129-row '+
-      'data-search="'+E(search)+'">'+
+      'data-item-id="'+i.id+'" data-search="'+E(search)+'">'+
       (i.image?'<img class="sw129-img" src="'+E(i.image)+'" alt="">':
         '<div class="sw129-img sw129-initials">'+E(i.name.split(/\s+/).slice(0,2).map(function(w){return w[0]||'';}).join('').toUpperCase())+'</div>')+
       '<div class="sw129-main"><b>'+E(i.name)+'</b>'+
@@ -21128,7 +21232,9 @@ function viewMenu(){
       (mods?'<div class="sw129-chips">'+mods+extra+'</div>':'')+'</div>'+
       '<div class="sw129-price">'+E(i.price_fmt)+'</div>'+
       '<label class="sw129-avail" title="Available to order"><input type="checkbox" '+
-      (i.is_available?'checked':'')+' onchange="__swPos.avail('+i.id+',this.checked)">'+
+      'class="sw153-avail-cb" data-avail-id="'+i.id+'" aria-label="Available: '+
+      E(i.name)+'" '+(i.is_available?'checked':'')+
+      ' onchange="__swPos.avail('+i.id+',this.checked,this)">'+
       '<span>Available</span></label>'+
       '<span class="sw129-actions"><button class="btn ghost sm" '+
       'onclick="__swPos.itemEdit('+i.id+')">Edit</button>'+
@@ -21159,15 +21265,98 @@ function viewMenu(){
         '<div class="empty">No items in this category yet. Tap + Add item.</div>')+
       '</section>';
   }).join('');
-  var mods=(S.modifiers||[]).slice(0,60).map(function(m){
-    var it=(S.items||[]).filter(function(x){return x.id===m.item_id;})[0];
-    return '<div class="sw-pos-total"><span>'+E(m.group_name)+' · '+E(m.name)+
-      (m.name_ar?' <span dir="rtl" lang="ar">'+E(m.name_ar)+'</span>':'')+
-      ' <small style="color:var(--muted)">'+(it?E(it.name):'all items')+'</small></span>'+
-      '<b>+'+money(m.price_fils)+'</b>'+
-      '<button class="btn ghost sm" onclick="__swPos.modEdit('+m.id+')">Edit</button>'+
-      '<button class="btn ghost sm" onclick="__swPos.modDelete('+m.id+')">Delete</button></div>';
+  /* v150: Modifiers & add-ons proper design. Old rows were one
+     space-between flex line, so price/Edit/Delete landed wherever the
+     text length pushed them (random, clipped at the right edge) and
+     only the first 60 modifiers showed. Now: grouped Variant / Spice /
+     Extra / Other sections, fixed aligned columns
+     Option | Applies to | Price | Actions, all modifiers, with
+     search + group filter chips (__sw150). */
+  var modState=(window.__sw150||{q:'',group:'all'});
+  function modBucket(m){
+    var g=String(m.group_name||'').toLowerCase();
+    if(g.indexOf('variant')>=0)return 'Variant';
+    if(g.indexOf('spice')>=0)return 'Spice';
+    if(g.indexOf('extra')>=0||g.indexOf('add')>=0)return 'Extra';
+    return 'Other';
+  }
+  var modOrder={Variant:0,Spice:1,Extra:2,Other:3};
+  var itemById={};(S.items||[]).forEach(function(x){itemById[x.id]=x;});
+  var allMods=(S.modifiers||[]).slice().sort(function(a,b){
+    var d=modOrder[modBucket(a)]-modOrder[modBucket(b)];if(d)return d;
+    var ia=itemById[(a.item_ids&&a.item_ids[0])||a.item_id],
+      ib=itemById[(b.item_ids&&b.item_ids[0])||b.item_id];
+    d=String(ia?ia.name:'').localeCompare(String(ib?ib.name:''));if(d)return d;
+    return String(a.name).localeCompare(String(b.name));});
+  var modCounts={all:allMods.length,Variant:0,Spice:0,Extra:0,Other:0};
+  allMods.forEach(function(m){modCounts[modBucket(m)]++;});
+  function modRow(m){
+    var bucket=modBucket(m);
+    var _ids=m.applies_all?null:((m.item_ids&&m.item_ids.length)?
+      m.item_ids:(m.item_id?[m.item_id]:null));
+    var _names=_ids?_ids.map(function(x){return itemById[x];})
+      .filter(Boolean):[];
+    var _applies=!_ids?'<span class="sw150-all">All items</span>':
+      (_names.length>1?
+        '<b class="sw151-count">'+_names.length+' items</b> · '+
+        E(_names.slice(0,2).map(function(i){return i.name;}).join(', '))+
+        (_names.length>2?' +'+(_names.length-2)+' more':''):
+        E(_names.length?_names[0].name:'Item removed'));
+    var search=(bucket+' '+(m.group_name||'')+' '+(m.name||'')+' '+
+      (m.name_ar||'')+' '+(!_ids?'all items':
+        _names.map(function(i){return i.name+' '+(i.name_ar||'');}).join(' '))
+      ).toLowerCase();
+    return '<div class="sw150-row" data-sw150-row data-group="'+bucket+
+      '" data-search="'+E(search)+'">'+
+      '<div class="sw150-opt"><b>'+E(m.name)+'</b>'+
+      (m.name_ar?' <span class="sw150-ar" dir="rtl" lang="ar">'+
+        E(m.name_ar)+'</span>':'')+
+      (bucket==='Other'&&m.group_name?
+        '<span class="sw150-grp">'+E(m.group_name)+'</span>':'')+'</div>'+
+      '<div class="sw150-item" title="'+E(!_ids?'All items':
+        _names.map(function(i){return i.name;}).join(', '))+'">'+
+        _applies+'</div>'+
+      '<div class="sw150-price">'+(m.price_fils?
+        '+'+money(m.price_fils):'<span class="sw150-free">Free</span>')+
+      '</div>'+
+      '<div class="sw150-actions">'+
+      '<button type="button" class="btn ghost sm" '+
+      'onclick="__swPos.modEdit('+m.id+')">Edit</button>'+
+      '<button type="button" class="btn ghost sm sw150-del" '+
+      'onclick="__swPos.modDelete('+m.id+')">Delete</button></div></div>';
+  }
+  var modSections=['Variant','Spice','Extra','Other'].map(function(bucket){
+    var rows=allMods.filter(function(m){return modBucket(m)===bucket;});
+    if(!rows.length)return '';
+    return '<section class="sw150-section" data-sw150-section="'+bucket+'">'+
+      '<div class="sw150-sechead"><h4>'+bucket+
+      (bucket==='Extra'?' add-ons':'')+'</h4>'+
+      '<span class="sw150-n">'+rows.length+'</span></div>'+
+      '<div class="sw150-colhead" aria-hidden="true"><span>Option</span>'+
+      '<span>Applies to</span><span class="sw150-r">Price</span>'+
+      '<span class="sw150-r">Actions</span></div>'+
+      rows.map(modRow).join('')+'</section>';
   }).join('');
+  var modChips=[['all','All'],['Variant','Variant'],['Spice','Spice'],
+    ['Extra','Extra'],['Other','Other']].filter(function(c){
+      return c[0]==='all'||modCounts[c[0]]>0;}).map(function(c){
+    return '<button type="button" class="sw150-chip'+
+      (modState.group===c[0]?' active':'')+'" data-sw150-chip="'+c[0]+
+      '" onclick="__sw150.setGroup(\''+c[0]+'\')">'+c[1]+
+      ' <span class="sw150-n">'+modCounts[c[0]]+'</span></button>';
+  }).join('');
+  var mods=allMods.length?
+    '<div class="sw150-tools">'+
+    '<input id="sw150ModSearch" type="search" autocomplete="off" '+
+    'placeholder="🔍 Search modifier, Arabic, item…" value="'+
+    E(modState.q||'')+'" oninput="__sw150.filter(this.value)">'+
+    '<div class="sw150-chips" role="group" aria-label="Modifier group">'+
+    modChips+'</div>'+
+    '<span id="sw150ModCount" class="sw150-count"></span></div>'+
+    modSections+
+    '<div id="sw150ModEmpty" class="empty" style="display:none">'+
+    'No modifiers match this search / group.</div>'
+    :'<div class="empty">No modifiers yet. Example: Extra cheese +AED 5.</div>';
   return '<div class="sw-pos-bar"><button class="btn" onclick="__sw129.addItem('+
     (sel!=='all'&&sel!=='0'?sel:'null')+')">+ Add item</button>'+
     '<button class="btn ghost" onclick="__swPos.catEdit()">+ Category</button>'+
@@ -21184,9 +21373,10 @@ function viewMenu(){
     E((window.__sw129&&__sw129.q)||'')+'" oninput="__sw129.filter(this.value)">'+
     '<span id="sw129Count" class="sw129-count"></span></div>'+
     (panels||'<div class="card empty">No categories yet. Tap + Category to start your menu.</div>')+
-    '<div class="card" style="margin-top:12px"><h3>Modifiers &amp; add-ons</h3>'+
-    (mods||'<div class="empty">No modifiers yet. Example: Extra cheese +AED 5.</div>')+
-    '</div></div></div>';
+    '<div class="card sw150-mods-card"><div class="sw150-head">'+
+    '<h3>Modifiers &amp; add-ons</h3>'+
+    '<span class="sw150-total">'+allMods.length+' option(s)</span></div>'+
+    mods+'</div></div></div>';
 }
 function viewDay(){
   /* v116: portal Day is owned by the v88 module; never emit the
@@ -21893,7 +22083,10 @@ window.__swPos={
       CART={order_type:'dine_in',items:[],guest_count:0};
       toast('Previous bill is settled — started a fresh new order');}
     var defMods=[];
-    var imods=(S.modifiers||[]).filter(function(m){return m.item_id===id;});
+    var imods=(S.modifiers||[]).filter(function(m){
+      return m.applies_all||((m.item_ids&&m.item_ids.length)?
+        m.item_ids.map(String).indexOf(String(id))>=0:
+        (!m.item_id||m.item_id===id));});
     var fv=imods.filter(function(m){return m.group_name==='Variant';})[0];
     if(fv)defMods.push({name:fv.name,name_ar:fv.name_ar||'',price_fils:fv.price_fils,group_name:'Variant'});
     var ns=imods.filter(function(m){return m.group_name==='Spice'&&m.name==='Normal';})[0];
@@ -21929,7 +22122,14 @@ window.__swPos={
       CART.items[idx].notes||'');if(n!==null){CART.items[idx].notes=n;if(!patchCartOnly())render();}},
   lineMods:function(idx){
     var l=CART.items[idx];
-    var mods=(S.modifiers||[]).filter(function(m){return !m.item_id||m.item_id===l.item_id;});
+    var mods=(S.modifiers||[]).filter(function(m){
+      return m.applies_all||((m.item_ids&&m.item_ids.length)?
+        m.item_ids.map(String).indexOf(String(l.item_id))>=0:
+        (!m.item_id||m.item_id===l.item_id));});
+    var _seen151={};mods=mods.filter(function(m){
+      var k=String(m.group_name||'').toLowerCase()+'|'+
+        String(m.name||'').toLowerCase();
+      if(_seen151[k])return false;_seen151[k]=1;return true;});
     if(!mods.length){toast('No modifiers defined. Add them in Menu tab.',true);return;}
     modal('<h3>Options & add-ons</h3>'+mods.map(function(m){
       var on=(l.modifiers||[]).some(function(x){return x.name===m.name&&
@@ -22355,24 +22555,128 @@ window.__swPos={
     is_available:$('itAvail').checked},true);closeModal();render();}catch(e){}},
   itemDelete:async function(id){if(!await __swConfirm('Delete this menu item?'))return;
     try{await act({action:'item_delete',id:id},true);render();}catch(e){}},
-  avail:async function(id,on){try{await act({action:'item_availability',id:id,
-    is_available:on},true);render();}catch(e){}},
+  avail:async function(id,on,cb){
+    /* v153: one toggle, patched in place. Old code awaited act()
+       (which renders) then render() again; the morph key included
+       the row class, so adding 'off' changed identity and rows/
+       checkboxes duplicated as ghosts. Now: optimistic row patch
+       only, deferRender, exact revert on failure, no scroll/blink. */
+    var item=(S.items||[]).filter(function(x){return x.id===id;})[0];
+    var prev=item?!!item.is_available:!on;
+    function patch(val){
+      if(item)item.is_available=val?1:0;
+      document.querySelectorAll('[data-sw129-row][data-item-id="'+id+'"]')
+        .forEach(function(row){
+          row.classList.toggle('off',!val);
+          row.querySelectorAll('.sw129-avail').forEach(function(lab,ix){
+            if(ix>0)lab.remove();});
+          var box=row.querySelector('input[data-avail-id="'+id+'"]')||
+            row.querySelector('.sw129-avail input[type="checkbox"]');
+          if(box&&box.checked!==val)box.checked=val;
+          var meta=row.querySelector('.sw129-meta');
+          if(meta){
+            var tag=meta.querySelector('.sw129-unavail');
+            if(!val&&!tag){
+              var b=document.createElement('b');
+              b.className='sw129-unavail';b.textContent='Unavailable';
+              meta.appendChild(document.createTextNode(' \u00b7 '));
+              meta.appendChild(b);
+            }else if(val&&tag){
+              var prevNode=tag.previousSibling;
+              if(prevNode&&prevNode.nodeType===3)
+                prevNode.nodeValue=prevNode.nodeValue.replace(/\s*\u00b7\s*$/,'');
+              tag.remove();
+            }
+          }
+        });
+      /* Orders menu tile (if present) disabled state follows */
+      document.querySelectorAll('.sw129-item').forEach(function(tile){
+        var oc=tile.getAttribute('onclick')||'';
+        if(oc.indexOf('addItem('+id+')')<0)return;
+        tile.classList.toggle('unavail',!val);
+        tile.disabled=!val;
+        if(val)tile.removeAttribute('aria-disabled');
+        else tile.setAttribute('aria-disabled','true');
+      });
+    }
+    if(cb)cb.disabled=true;
+    patch(on);
+    try{
+      await act({action:'item_availability',id:id,is_available:on},
+        true,{deferRender:true});
+      if(window.__sw153)__sw153.dedupe(document);
+      toast(on?'Item available':'Item unavailable — hidden from ordering');
+    }catch(e){patch(prev);}
+    finally{if(cb)cb.disabled=false;}
+  },
   modEdit:function(id){
     var m=(S.modifiers||[]).filter(function(x){return x.id===id;})[0]||{};
+    var _sel=m.applies_all?[]:((m.item_ids&&m.item_ids.length)?
+      m.item_ids.map(String):(m.item_id?[String(m.item_id)]:[]));
+    var _all=id?!_sel.length&&!!m.applies_all:true;
+    if(!id)_all=false;
+    var _catName={};(S.categories||[]).forEach(function(c){
+      _catName[c.id]=c.name;});
+    var _items=(S.items||[]).slice().sort(function(a,b){
+      return String(_catName[a.category_id]||'').localeCompare(
+        String(_catName[b.category_id]||''))||
+        String(a.name).localeCompare(String(b.name));});
     modal('<h3>'+(id?'Edit':'Add')+' modifier</h3><div class="sw-pos-form">'+
       '<label>Group</label><input id="mdGroup" value="'+E(m.group_name||'Add-ons')+'" placeholder="Add-ons / Spice level">'+
       '<label>Name</label><input id="mdName" value="'+E(m.name||'')+'" placeholder="Extra cheese">'+'<label>Arabic name</label><input id="mdNameAr" dir="rtl" value="'+E(m.name_ar||'')+'" placeholder="صغير">'+
       '<label>Extra price (AED)</label><input type="number" step="0.01" id="mdPrice" value="'+(m.price||0)+'">'+
-      '<label>Only for item (blank = all items)</label><select id="mdItem"><option value="">All items</option>'+
-      (S.items||[]).map(function(i){return '<option value="'+i.id+'"'+
-        (m.item_id===i.id?' selected':'')+'>'+E(i.name)+'</option>';}).join('')+'</select></div>'+
+      '<label>Applies to — select one or many items</label>'+
+      '<label class="sw151-allrow"><input type="checkbox" id="mdAll" '+
+      (_all?'checked ':'')+'onchange="__sw151.allToggle(this)"> '+
+      '<b>All items</b></label>'+
+      '<div id="mdItemsWrap"'+(_all?' style="display:none"':'')+'>'+
+      '<input id="mdItemSearch" type="search" autocomplete="off" '+
+      'placeholder="🔍 Search items, Arabic, category…" '+
+      'oninput="__sw151.filter()">'+
+      '<div class="sw151-tools"><select id="mdCat" '+
+      'onchange="__sw151.filter()" aria-label="Category filter">'+
+      '<option value="all">All categories</option>'+
+      (S.categories||[]).map(function(c){
+        return '<option value="'+c.id+'">'+E(c.name)+'</option>';}).join('')+
+      '<option value="0">Uncategorised</option></select>'+
+      '<button type="button" class="btn ghost sm" '+
+      'onclick="__sw151.selectVisible(true)">Select all shown</button>'+
+      '<button type="button" class="btn ghost sm" '+
+      'onclick="__sw151.selectVisible(false)">Clear shown</button></div>'+
+      '<div id="mdSelCount" class="sw151-selcount"></div>'+
+      '<div id="mdItemList" class="sw151-list">'+
+      (_items.length?_items.map(function(i){
+        var cn=_catName[i.category_id]||'Uncategorised';
+        var search=(i.name+' '+(i.name_ar||'')+' '+cn).toLowerCase();
+        return '<label class="sw151-itemrow" data-cat="'+
+          (i.category_id||0)+'" data-search="'+E(search)+'">'+
+          '<input type="checkbox" class="mdItemCb" value="'+i.id+'" '+
+          (_sel.indexOf(String(i.id))>=0?'checked ':'')+
+          'onchange="__sw151.count()">'+
+          '<span class="sw151-itemname">'+E(i.name)+
+          (i.name_ar?' <small dir="rtl" lang="ar">'+E(i.name_ar)+
+            '</small>':'')+'</span>'+
+          '<small class="sw151-cat">'+E(cn)+'</small></label>';
+      }).join(''):'<div class="empty">No menu items yet.</div>')+
+      '</div></div></div>'+
       '<div class="row" style="gap:8px;margin-top:14px"><button class="btn" onclick="__swPos.saveMod('+(id||0)+')">Save</button>'+
       '<button class="btn ghost" onclick="__swPos.closeModal()">Cancel</button></div>');
+    if(window.__sw151)__sw151.count();
   },
-  saveMod:async function(id){try{await act({action:'modifier_save',id:id||null,
-    group_name:val('mdGroup'),name:val('mdName'),name_ar:val('mdNameAr'),price:num('mdPrice'),
-    item_id:val('mdItem')?parseInt(val('mdItem'),10):null},true);
-    closeModal();render();}catch(e){}},
+  saveMod:async function(id){
+    var all=!!($('mdAll')&&$('mdAll').checked);
+    var ids=[];
+    document.querySelectorAll('.mdItemCb:checked').forEach(function(cb){
+      var v=parseInt(cb.value,10);
+      if(v&&ids.indexOf(v)<0)ids.push(v);});
+    if(!all&&!ids.length){
+      toast('Select at least one item, or tick All items.',true);return;}
+    try{await act({action:'modifier_save',id:id||null,
+      group_name:val('mdGroup'),name:val('mdName'),
+      name_ar:val('mdNameAr'),price:num('mdPrice'),
+      applies_all:all,item_ids:all?[]:ids,
+      item_id:(!all&&ids.length)?ids[0]:null},true);
+      closeModal();render();}catch(e){}},
   modDelete:async function(id){try{await act({action:'modifier_delete',id:id},true);render();}catch(e){}},
   settingsEdit:function(){
     var st=S.settings;
@@ -33039,8 +33343,21 @@ function cart60(){
   catch(_){return null;}}
 function itemMods(itemId){
   var S=posState60()||{};
-  return (S.modifiers||[]).filter(function(m){
-    return !m.item_id||String(m.item_id)===String(itemId);});
+  var mods=(S.modifiers||[]).filter(function(m){
+    return m.applies_all||((m.item_ids&&m.item_ids.length)?
+      m.item_ids.map(String).indexOf(String(itemId))>=0:
+      (!m.item_id||String(m.item_id)===String(itemId)));});
+  /* v151: never show the same option twice (old per-item rows +
+     new multi-item row); most specific scope first. */
+  mods.sort(function(a,b){
+    var sa=a.applies_all?1e9:((a.item_ids&&a.item_ids.length)||1);
+    var sb=b.applies_all?1e9:((b.item_ids&&b.item_ids.length)||1);
+    return sa-sb;});
+  var seen={};
+  return mods.filter(function(m){
+    var k=String(m.group_name||'').toLowerCase()+'|'+
+      String(m.name||'').toLowerCase();
+    if(seen[k])return false;seen[k]=1;return true;});
 }
 var modCtx=null;
 function recentCombos(itemId){
@@ -44119,7 +44436,7 @@ APP_VERSION = "94.0"
 V94_OVERLAY = r"""<style>
 /* ===== v94 smooth transitions: transform/opacity only, no replay ===== */
 html{scrollbar-gutter:stable}
-body.sw94-modal-open{overflow:hidden!important}
+body.sw94-modal-open{overscroll-behavior:none}
 body.sw94-modal-open #shell,body.sw94-modal-open main{
   pointer-events:none}
 .sw89-modal,.sw-pos-modal,.sw43-modal,.sw56-modal-back,.sw60-dlg-back,
@@ -44152,8 +44469,8 @@ button.sw94-busy::after{content:" …"}
    - Save/confirm buttons: busy state, no double submit. */
 (function(){
 "use strict";
-var MODAL_SEL='.sw89-modal,.sw-pos-modal,.sw43-modal,.sw56-modal-back,'+
-  '.sw60-dlg-back,.sw51-modal,.overlay.show,.modal.show,dialog[open]';
+var MODAL_SEL='.sw89-modal,.sw-pos-modal,.sw-bill-modal,.sw43-modal,.sw56-modal-back,'+
+  '.sw60-dlg-back,.sw51-modal,.overlay,.modal.show,dialog[open]';
 function $(id){return document.getElementById(id);}
 var stats={modalOpens:0,rendersDeferred:0,flushes:0,flushSkipped:0,
   dupRemoved:0,scrollRestores:0,busyBlocked:0};
@@ -48257,8 +48574,8 @@ table{overscroll-behavior-x:contain;overscroll-behavior-y:auto;
    applies the wheel so the same gesture scrolls the page. */
 (function(){
 "use strict";
-var MODAL_SEL='.sw89-modal,.sw-pos-modal,.sw43-modal,.sw56-modal-back,'+
-  '.sw60-dlg-back,.sw51-modal,.sw50-confirm,.overlay.show,'+
+var MODAL_SEL='.sw89-modal,.sw-pos-modal,.sw-bill-modal,.sw43-modal,.sw56-modal-back,'+
+  '.sw60-dlg-back,.sw51-modal,.sw50-confirm,.overlay,'+
   '.modal.show,dialog[open]';
 var stats={locksReleased:0,normalized:0,audits:0};
 function visible(el){
@@ -48724,8 +49041,8 @@ body,main,#page,#sw44Body,.sw44-tabpane{overflow-anchor:none}
 var stats={captures:0,restores:0,compensations:0,userCancels:0,
   sivBlocked:0,focusGuarded:0,modalHolds:0,fetchHolds:0};
 var anchor=null,restoreQueued=false;
-var MODAL_SEL='.sw89-modal,.sw-pos-modal,.sw43-modal,.sw56-modal-back,'+
-  '.sw60-dlg-back,.sw51-modal,.sw51-cust-modal,.overlay.show,'+
+var MODAL_SEL='.sw89-modal,.sw-pos-modal,.sw-bill-modal,.sw43-modal,.sw56-modal-back,'+
+  '.sw60-dlg-back,.sw51-modal,.sw51-cust-modal,.overlay,'+
   '.modal.show,dialog[open]';
 function modalOpen(){
   var els=document.querySelectorAll(MODAL_SEL);
@@ -55661,6 +55978,1059 @@ APP_VERSION = "147.0"
 
 
 
+
+# ------------------------------------------------------------ v148 search navigation
+# Usama video: topbar search "usama" showed Guests/Customers/Messages
+# but clicking did nothing. Legacy v17 hits relied on
+# rtAdapter.openGuest (wrapped/filter-guarded by later layers) and a
+# document click handler that could hide the box first; customer hits
+# had no detail route at all. v148 owns the dropdown end to end:
+# capture-phase input/key/click, own fetch + render with separate
+# Guests / Customers / Messages / Issues sections, and direct
+# navigation (sidebar nav + openThread/openGuest/crmDetail) with
+# retries, so no stacked layer can swallow the click.
+V148_OVERLAY = r"""<style>
+/* v148: search dropdown always clickable, above every layer */
+#swSearchBox{position:fixed!important;top:64px!important;right:18px!important;
+  z-index:10050!important;pointer-events:auto!important;
+  width:min(500px,95vw)!important;max-height:74vh!important;overflow:auto!important}
+#swSearchBox .sw-hit{pointer-events:auto!important;cursor:pointer!important;
+  display:block!important;padding:10px 12px!important;border-radius:12px!important}
+#swSearchBox .sw-hit:hover,#swSearchBox .sw-hit.sel{
+  background:rgba(20,211,162,.14)!important;outline:1px solid rgba(20,211,162,.45)}
+#swSearchBox .sw-hit .t{font-weight:700}
+#swSearchBox .sw-hit .s{color:var(--muted,#93a4c4);font-size:13px;
+  overflow-wrap:anywhere}
+#swSearchBox .sw-hit .go{float:right;font-size:12px;font-weight:800;
+  color:var(--accent,#14d3a2)}
+.sw148-flash{outline:3px solid #f59e0b!important;outline-offset:2px}
+@media(max-width:820px){#swSearchBox{right:8px!important;left:8px!important;
+  width:auto!important;top:112px!important}}
+</style>
+<script>
+/* ===== ServeWisely v148: topbar search navigation ===== */
+(function(){
+"use strict";
+if(window.__sw148)return;
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var items=[],sel=-1,seq=0,deb=null;
+var stats={searches:0,renders:0,clicks:0,navigations:0,keys:0};
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){
+  return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
+function input(){return $(IS_ADMIN?"globalSearch":"search")||$("globalSearch")||$("search");}
+function apiBase(){return IS_ADMIN?"/admin/api":"/portal/api";}
+function headers(){
+  try{if(window.rtAdapter&&rtAdapter.authHeaders)return rtAdapter.authHeaders();}
+  catch(_){}
+  var t="";try{t=localStorage.getItem(IS_ADMIN?"sw_admin_token":"sw_portal_token")||"";}catch(_){}
+  return t?{"Authorization":"Bearer "+t}:{};
+}
+function hide(){var b=$("swSearchBox");if(b)b.remove();items=[];sel=-1;}
+function box(){
+  var b=$("swSearchBox");
+  if(!b){b=document.createElement("div");b.id="swSearchBox";
+    b.setAttribute("role","listbox");document.body.appendChild(b);}
+  return b;
+}
+function section(title,rows,fn){
+  if(!rows||!rows.length)return "";
+  var h="<h4>"+title+"</h4>";
+  rows.forEach(function(r){
+    var it=fn(r);if(!it)return;
+    var idx=items.length;items.push(it);
+    h+='<div class="sw-hit" role="option" data-sw148="'+idx+'" tabindex="-1">'+
+      '<span class="go">'+esc(it.go)+'</span>'+
+      '<div class="t">'+esc(it.title)+'</div>'+
+      '<div class="s">'+esc(it.sub)+'</div></div>';
+  });
+  return h;
+}
+function render(data,q){
+  items=[];sel=-1;stats.renders++;
+  if(Array.isArray(data))data={guests:[],customers:[],messages:data,issues:[]};
+  data=data||{};
+  var html="";
+  html+=section("Guests",data.guests,function(g){return{
+    kind:"guest",business_id:g.business_id,guest_number:String(g.guest_number||""),
+    go:"Open chat ›",
+    title:"👤 "+(g.guest_name||g.wa_name||("Guest +"+g.guest_number))+(g.vip?" ⭐":""),
+    sub:"+"+g.guest_number+(g.business_name?" · "+g.business_name:"")+
+        (g.tags?" · "+g.tags:"")};});
+  html+=section("Customers",data.customers,function(c){return{
+    kind:"customer",business_id:c.business_id,customer_id:c.id,
+    guest_number:String(c.phone||""),go:"Customer detail ›",
+    title:"👥 "+(c.name||c.wa_name||("Customer +"+c.phone))+(c.vip?" ⭐":""),
+    sub:"+"+c.phone+(c.business_name?" · "+c.business_name:"")+
+        (c.email?" · "+c.email:"")+(c.tags?" · "+c.tags:"")};});
+  html+=section("Messages",data.messages,function(m){return{
+    kind:"message",business_id:m.business_id,
+    guest_number:String(m.guest_number||""),message_id:m.id,go:"Open message ›",
+    title:"💬 "+(m.guest_name||m.guest_wa_name||("+"+m.guest_number))+
+          (m.business_name?" · "+m.business_name:""),
+    sub:(m.role==="user"?"Guest":m.role==="manual"?"You":"AI")+": "+(m.text||"")};});
+  html+=section("Issues / Radar",(data.issues||data.alerts),function(m){return{
+    kind:"message",business_id:m.business_id,
+    guest_number:String(m.guest_number||""),message_id:m.id,go:"Open alert chat ›",
+    title:"⚠️ "+(m.issue||"Issue")+(m.risk!=null?" · "+m.risk+"% risk":""),
+    sub:"+"+m.guest_number+(m.business_name?" · "+m.business_name:"")+
+        " — "+(m.text||"")};});
+  box().innerHTML=html||'<div style="padding:16px;color:var(--muted,#93a4c4)">'+
+    'No results for “'+esc(q)+'”. Try a name, number, or a word from a message.</div>';
+  return items.length;
+}
+async function search(q){
+  q=String(q||"").trim();
+  var my=++seq;
+  if(q.length<2){hide();return 0;}
+  stats.searches++;
+  box().innerHTML='<div style="padding:16px;color:var(--muted,#93a4c4)">'+
+    'Searching guests, customers and messages…</div>';
+  try{
+    var r=await fetch(apiBase()+"/search?q="+encodeURIComponent(q),
+      {headers:headers()});
+    if(my!==seq)return 0;
+    if(!r.ok)throw new Error("HTTP "+r.status);
+    var data=await r.json();
+    if(my!==seq)return 0;
+    return render(data,q);
+  }catch(e){
+    if(my!==seq)return 0;
+    box().innerHTML='<div style="padding:16px;color:#f87171">Search failed: '+
+      esc(e&&e.message||e)+'</div>';
+    return 0;
+  }
+}
+function nav(page){
+  var sel2=IS_ADMIN?'nav button[data-view="'+page+'"]'
+                   :'#nav button[data-page="'+page+'"],nav button[data-page="'+page+'"]';
+  var b=document.querySelector(sel2);
+  if(b){b.click();return true;}
+  if(typeof window.show==="function"){window.show(page);return true;}
+  return false;
+}
+function highlight(mid){
+  if(mid==null)return;
+  var tries=0;
+  var iv=setInterval(function(){
+    var el=document.querySelector('#thread .bubble[data-mid="'+mid+'"]');
+    if(el){clearInterval(iv);
+      try{el.scrollIntoView({block:"center",behavior:"smooth"});}catch(_){}
+      el.classList.add("sw148-flash","sw-flash");
+      setTimeout(function(){el.classList.remove("sw148-flash","sw-flash");},2800);}
+    if(++tries>24)clearInterval(iv);
+  },300);
+}
+function openChat(it){
+  nav(IS_ADMIN?"conversations":"inbox");
+  var tries=0;
+  (function attempt(){
+    tries++;
+    try{
+      if(IS_ADMIN&&typeof window.openThread==="function"){
+        window.openThread(it.business_id,it.guest_number);return;}
+      if(!IS_ADMIN&&typeof window.openGuest==="function"){
+        window.openGuest(it.guest_number);return;}
+    }catch(_){}
+    if(tries<8)setTimeout(attempt,250);
+    else if(window.rtAdapter&&rtAdapter.openGuest){
+      try{rtAdapter.openGuest(it.business_id,it.guest_number);}catch(_){}}
+  })();
+  if(it.message_id!=null)setTimeout(function(){highlight(it.message_id);},500);
+}
+function navigate(it){
+  if(!it)return false;
+  stats.navigations++;
+  hide();
+  var inp=input();if(inp)inp.blur();
+  if(it.kind==="customer"){
+    nav("customers");
+    var tries=0;
+    (function attempt(){
+      tries++;
+      if(typeof window.crmDetail==="function"&&it.customer_id!=null){
+        try{window.crmDetail(it.business_id,it.customer_id);return;}catch(_){}
+      }
+      if(tries<8)setTimeout(attempt,250);
+      else openChat(it); /* no detail route: at least open the chat */
+    })();
+    return true;
+  }
+  openChat(it);
+  return true;
+}
+function paintSel(){
+  var hits=document.querySelectorAll("#swSearchBox .sw-hit[data-sw148]");
+  hits.forEach(function(h,i){
+    h.classList.toggle("sel",i===sel);
+    h.setAttribute("aria-selected",i===sel?"true":"false");
+    if(i===sel){try{h.scrollIntoView({block:"nearest"});}catch(_){}}
+  });
+}
+/* Capture phase: legacy layers can neither hide the box before the
+   click lands nor re-render over our results. */
+document.addEventListener("input",function(e){
+  var inp=input();
+  if(!inp||e.target!==inp)return;
+  e.stopPropagation();
+  clearTimeout(deb);
+  var q=inp.value;
+  deb=setTimeout(function(){search(q);},220);
+},true);
+document.addEventListener("keydown",function(e){
+  var inp=input();
+  if(!inp||e.target!==inp)return;
+  if(e.key==="ArrowDown"||e.key==="ArrowUp"){
+    if(!items.length)return;
+    e.preventDefault();e.stopPropagation();stats.keys++;
+    sel=e.key==="ArrowDown"?Math.min(items.length-1,sel+1)
+                           :Math.max(0,sel-1);
+    paintSel();
+  }else if(e.key==="Enter"){
+    if(!items.length)return;
+    e.preventDefault();e.stopPropagation();stats.keys++;
+    navigate(items[sel>=0?sel:0]);
+  }else if(e.key==="Escape"){
+    e.preventDefault();e.stopPropagation();stats.keys++;
+    hide();inp.blur();
+  }
+},true);
+document.addEventListener("mousedown",function(e){
+  var hit=e.target&&e.target.closest&&e.target.closest("#swSearchBox .sw-hit");
+  if(hit)e.preventDefault(); /* keep focus; click still fires */
+},true);
+document.addEventListener("click",function(e){
+  var hit=e.target&&e.target.closest&&
+    e.target.closest("#swSearchBox .sw-hit[data-sw148]");
+  if(hit){
+    e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
+    stats.clicks++;
+    navigate(items[+hit.getAttribute("data-sw148")]);
+    return;
+  }
+  var b=$("swSearchBox"),inp=input();
+  if(b&&!b.contains(e.target)&&e.target!==inp)hide();
+},true);
+window.__sw148={version:"148.0",stats:stats,search:search,render:render,
+  navigate:navigate,hide:hide,highlight:highlight,nav:nav,
+  items:function(){return items.slice();},
+  sel:function(){return sel;}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V148_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V148_OVERLAY + "</body>"
+APP_VERSION = "148.0"
+
+
+V149_OVERLAY = r"""<style>
+@media screen{
+/* ===== v149 rail footer clickable authority =====
+   Collapsed rail moon/logout/expand must always receive the click:
+   no legacy layer may set pointer-events:none, cover them, or leave
+   them under the page. Tooltip is visual only, never a click target. */
+#shell>aside{position:relative;z-index:60}
+#shell>aside .side-foot,#shell>aside>.sw55-theme-btn{
+  position:relative!important;z-index:61!important;
+  pointer-events:auto!important;flex:0 0 auto!important}
+#shell>aside .sw-foot-logout,#shell>aside .sw55-theme-btn,
+.sw55-theme-fab{pointer-events:auto!important;cursor:pointer!important;
+  position:relative!important;z-index:62!important}
+#sw102SideToggle{pointer-events:auto!important;cursor:pointer!important;
+  z-index:90!important}
+#sw129RailTip{pointer-events:none!important;z-index:400!important}
+@media(min-width:821px){
+ body.sw102-side-hidden #shell>aside .sw-foot-logout,
+ body.sw102-side-hidden #shell>aside .sw55-theme-btn{
+  width:50px!important;min-height:48px!important;margin:0 auto!important;
+  display:flex!important;align-items:center!important;
+  justify-content:center!important;padding:0!important}
+ body.sw102-side-hidden #sw102SideToggle{left:80px!important}
+}
+#shell>aside .sw-foot-logout:focus-visible,
+#shell>aside .sw55-theme-btn:focus-visible,
+#sw102SideToggle:focus-visible{outline:3px solid var(--accent,#14d3a2);
+  outline-offset:2px}
+}
+</style>
+<script>
+/* ===== ServeWisely v149: collapsed rail theme/logout/expand clickable =====
+   Screenshot: collapsed rail, tooltip "Dark / light mode" shows on hover
+   (pointer reaches the moon) but clicking does nothing. Stacked legacy
+   handlers (v55 onclick legacy key, v56 document-capture per-panel,
+   v60 observer) plus possible cloned boot-cache footer buttons make
+   the outcome unreliable. v149 is the single owner: a WINDOW capture
+   listener runs before every document/target handler, toggles exactly
+   once, persists to the per-panel key only (Admin and Portal stay
+   separate), and repairs/dedupes footer buttons. Logout and expand
+   keep their own handlers when present; v149 only rescues copies
+   whose handler was lost in a clone. */
+(function(){
+"use strict";
+if(window.__sw149)return;
+var IS_ADMIN=false;
+try{IS_ADMIN=!!document.querySelector('nav button[data-view]');}catch(_){}
+var PANEL=IS_ADMIN?'admin':'portal';
+var KEY='sw_theme_'+PANEL;
+var stats={themeClicks:0,logoutRescues:0,expandRescues:0,repairs:0,
+  clonesRemoved:0,expandAudits:0};
+function eff(t){
+  if(t==='system'){
+    try{return matchMedia('(prefers-color-scheme: light)').matches
+      ?'light':'dark';}catch(_){return 'dark';}}
+  return t==='light'?'light':'dark';
+}
+function current(){
+  try{
+    var v=localStorage.getItem(KEY);
+    if(v==='light'||v==='dark'||v==='system')return eff(v);
+  }catch(_){}
+  return document.documentElement.dataset.theme==='light'
+    ?'light':'dark';
+}
+function paintButtons(theme){
+  try{
+    document.querySelectorAll('[data-sw55-theme],.sw55-theme-btn')
+      .forEach(function(b){
+        b.textContent=theme==='light'?'🌙 Dark mode':'☀️ Light mode';
+        b.setAttribute('aria-label','Switch to '+
+          (theme==='light'?'dark':'light')+' mode');
+        b.setAttribute('aria-pressed',theme==='light'?'true':'false');
+        if(!b.dataset.sw129Tip)b.dataset.sw129Tip='Dark / light mode';
+      });
+  }catch(_){}
+}
+function applyTheme149(theme,persist){
+  var t=(theme==='light')?'light':'dark';
+  document.documentElement.dataset.theme=t;
+  document.documentElement.dataset.themeChoice=t;
+  document.documentElement.dataset.themePanel=PANEL;
+  if(persist){
+    try{
+      localStorage.setItem(KEY,t);
+      /* legacy shared key must never leak one panel's choice into
+         the other; per-panel keys are authoritative since v56 */
+      localStorage.removeItem('sw_theme');
+    }catch(_){}
+  }
+  paintButtons(t);
+  return t;
+}
+function toggleTheme149(){
+  var next=current()==='light'?'dark':'light';
+  applyTheme149(next,true);
+  stats.themeClicks++;
+  try{
+    if(window.toast)toast((IS_ADMIN?'Admin':'Portal')+' '+
+      (next==='light'?'☀️ Light mode on':'🌙 Dark mode on'));
+  }catch(_){}
+  return next;
+}
+function repair(){
+  try{
+    var aside=document.querySelector('#shell>aside')||
+      document.querySelector('#shell aside')||
+      document.querySelector('aside');
+    var tip=document.getElementById('sw129RailTip');
+    if(tip)tip.style.pointerEvents='none';
+    if(!aside)return false;
+    /* dedupe cloned theme buttons inside the rail: keep the first
+       (handler-bound original), remove boot-cache clones */
+    var themes=aside.querySelectorAll('.sw55-theme-btn');
+    for(var i=1;i<themes.length;i++){
+      themes[i].remove();stats.clonesRemoved++;}
+    var th=aside.querySelector('.sw55-theme-btn');
+    if(!th){
+      th=document.createElement('button');
+      th.className='sw55-theme-btn';
+      aside.appendChild(th);stats.repairs++;
+    }
+    th.type='button';
+    th.dataset.sw55Theme='1';
+    if(th.disabled)th.disabled=false;
+    try{th.removeAttribute('inert');}catch(_){}
+    th.style.pointerEvents='auto';
+    var lo=aside.querySelector('.sw-foot-logout');
+    if(lo){
+      lo.type='button';
+      if(lo.disabled)lo.disabled=false;
+      try{lo.removeAttribute('inert');}catch(_){}
+      lo.style.pointerEvents='auto';
+      if(!lo.dataset.sw129Tip)lo.dataset.sw129Tip='Log out';
+      if(!lo.getAttribute('aria-label'))
+        lo.setAttribute('aria-label','Log out');
+    }
+    var tg=document.getElementById('sw102SideToggle');
+    if(tg){
+      tg.type='button';
+      if(tg.disabled)tg.disabled=false;
+      try{tg.removeAttribute('inert');}catch(_){}
+      tg.style.pointerEvents='auto';
+    }
+    paintButtons(current());
+    stats.repairs++;
+    return true;
+  }catch(_){return false;}
+}
+/* WINDOW capture: runs before document-capture (v56) and target
+   handlers (v55 onclick), so the theme toggles exactly once. */
+window.addEventListener('click',function(e){
+  try{
+    var t=e.target;
+    if(!t||!t.closest)return;
+    var th=t.closest('[data-sw55-theme],.sw55-theme-btn');
+    if(th){
+      e.preventDefault();e.stopPropagation();
+      if(e.stopImmediatePropagation)e.stopImmediatePropagation();
+      toggleTheme149();
+      return;
+    }
+    var lo=t.closest('.sw-foot-logout');
+    if(lo&&!lo.getAttribute('onclick')){
+      /* cloned logout lost its inline handler: rescue it */
+      e.preventDefault();e.stopPropagation();
+      if(e.stopImmediatePropagation)e.stopImmediatePropagation();
+      stats.logoutRescues++;
+      if(typeof window.logout==='function')window.logout();
+      return;
+    }
+    if(t.closest('#sw102SideToggle'))stats.expandAudits++;
+  }catch(_){}
+},true);
+repair();
+try{
+  var queued=false;
+  new MutationObserver(function(){
+    if(queued)return;queued=true;
+    setTimeout(function(){queued=false;repair();},120);
+  }).observe(document.body,{childList:true,subtree:true});
+}catch(_){}
+setInterval(repair,4000);
+window.__sw149={version:'149.0',panel:PANEL,key:KEY,stats:stats,
+  toggleTheme:toggleTheme149,applyTheme:applyTheme149,
+  current:current,repair:repair};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V149_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V149_OVERLAY + "</body>"
+APP_VERSION = "149.0"
+
+
+# v150 modifiers design: grouped aligned Option | Applies to | Price |
+# Actions grid (source fix in viewMenu above), search + group chips,
+# delete confirmation. CSS/JS here ships in hashed bundles (before the
+# v46 split) for Admin + Portal.
+V150_OVERLAY = r"""<style>
+@media screen{
+/* ===== v150 Modifiers & add-ons proper design ===== */
+.sw150-mods-card{margin-top:12px;overflow:visible!important;min-width:0}
+.sw150-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.sw150-head h3{margin:0}
+.sw150-total{color:var(--muted);font-weight:750;font-size:13.5px}
+.sw150-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  margin:12px 0 4px}
+.sw150-tools input[type="search"]{flex:1 1 240px;min-width:0;min-height:46px;
+  box-sizing:border-box;border:1px solid var(--line);border-radius:12px;
+  padding:10px 14px;font-size:15.5px;background:rgba(148,163,184,.10);
+  color:var(--text)}
+.sw150-chips{display:flex;gap:7px;flex-wrap:wrap}
+.sw150-chip{display:inline-flex;align-items:center;gap:7px;min-height:42px;
+  padding:8px 14px;border-radius:999px;border:1px solid var(--line);
+  background:rgba(148,163,184,.10);color:var(--text);font-weight:800;
+  font-size:14px;cursor:pointer;pointer-events:auto}
+.sw150-chip.active{background:var(--brand,#14d3a2);border-color:transparent;
+  color:#04241a}
+.sw150-n{display:inline-flex;align-items:center;justify-content:center;
+  min-width:24px;padding:1px 7px;border-radius:999px;font-size:12px;
+  font-weight:850;background:rgba(148,163,184,.22);color:var(--text)}
+.sw150-chip.active .sw150-n{background:rgba(0,0,0,.18);color:#04241a}
+.sw150-count{color:var(--muted);font-weight:750;font-size:13.5px;
+  white-space:nowrap}
+.sw150-section{margin-top:16px;min-width:0}
+.sw150-sechead{display:flex;align-items:center;gap:9px;margin:0 0 8px}
+.sw150-sechead h4{margin:0;font-size:16.5px;font-weight:850;color:var(--text)}
+.sw150-colhead,.sw150-row{display:grid;align-items:center;gap:12px;
+  grid-template-columns:minmax(170px,1.25fr) minmax(150px,1fr) 112px 176px;
+  box-sizing:border-box;min-width:0}
+.sw150-colhead{padding:6px 12px;color:var(--muted);font-size:12px;
+  font-weight:850;letter-spacing:.06em;text-transform:uppercase}
+.sw150-colhead .sw150-r{text-align:right}
+.sw150-row{padding:10px 12px;border:1px solid var(--line);
+  border-radius:13px;margin-bottom:8px;background:rgba(148,163,184,.06)}
+.sw150-opt{min-width:0;overflow-wrap:anywhere;line-height:1.45}
+.sw150-opt b{font-size:15.5px;color:var(--text)}
+.sw150-ar{color:var(--muted);font-weight:650}
+.sw150-grp{display:inline-block;margin-left:8px;padding:1px 8px;
+  border-radius:999px;background:rgba(148,163,184,.20);color:var(--text);
+  font-size:12px;font-weight:800;vertical-align:1px}
+.sw150-item{min-width:0;overflow-wrap:anywhere;color:var(--muted);
+  font-weight:650;font-size:14.5px;line-height:1.45}
+.sw150-all{color:var(--text);font-weight:800}
+.sw150-price{text-align:right;font-weight:900;font-size:15.5px;
+  color:var(--text);white-space:nowrap;font-variant-numeric:tabular-nums}
+.sw150-free{color:var(--muted);font-weight:800;font-size:13.5px}
+.sw150-actions{display:flex;gap:8px;justify-content:flex-end}
+.sw150-actions .btn{flex:0 0 82px;min-height:42px;pointer-events:auto;
+  box-sizing:border-box}
+.sw150-actions .sw150-del{color:#f87171}
+html[data-theme="light"] .sw150-actions .sw150-del{color:#b91c1c}
+@media(max-width:900px){
+  .sw150-colhead{display:none}
+  .sw150-row{grid-template-columns:minmax(0,1fr) 112px;
+    grid-template-areas:"opt price" "item actions"}
+  .sw150-opt{grid-area:opt}.sw150-price{grid-area:price}
+  .sw150-item{grid-area:item}.sw150-actions{grid-area:actions}
+}
+@media(max-width:520px){
+  .sw150-row{grid-template-columns:minmax(0,1fr) auto;
+    grid-template-areas:"opt price" "item item" "actions actions"}
+  .sw150-actions{justify-content:stretch}
+  .sw150-actions .btn{flex:1 1 0}
+  .sw150-tools input[type="search"]{flex-basis:100%}
+}
+}
+</style>
+<script>
+/* ===== ServeWisely v150: modifiers search/group filter + delete
+   confirmation. Rendering/grouping is fixed at source in viewMenu;
+   this layer only filters the aligned rows in place (no re-render,
+   search focus and scroll are never stolen). ===== */
+(function(){
+"use strict";
+var state={q:'',group:'all'};
+function apply(){
+  var needle=String(state.q||'').trim().toLowerCase(),visible=0,total=0;
+  document.querySelectorAll('[data-sw150-section]').forEach(function(sec){
+    var shown=0;
+    sec.querySelectorAll('[data-sw150-row]').forEach(function(r){
+      total++;
+      var hit=(state.group==='all'||
+        r.getAttribute('data-group')===state.group)&&
+        (!needle||(r.getAttribute('data-search')||'').indexOf(needle)>=0);
+      var disp=hit?'':'none';
+      if(r.style.display!==disp)r.style.display=disp;
+      if(hit){shown++;visible++;}
+    });
+    var sdisp=shown?'':'none';
+    if(sec.style.display!==sdisp)sec.style.display=sdisp;
+  });
+  document.querySelectorAll('[data-sw150-chip]').forEach(function(c){
+    c.classList.toggle('active',
+      c.getAttribute('data-sw150-chip')===state.group);});
+  var empty=document.getElementById('sw150ModEmpty');
+  if(empty)empty.style.display=(total&&!visible)?'':'none';
+  var cnt=document.getElementById('sw150ModCount');
+  if(cnt)cnt.textContent=total?
+    (visible+' of '+total+' shown'):'';
+  return visible;
+}
+function wrapDelete(){
+  try{
+    if(window.__swPos&&__swPos.modDelete&&!__swPos.__sw150Del){
+      var orig=__swPos.modDelete;
+      __swPos.modDelete=async function(id){
+        if(window.__swConfirm&&
+           !await __swConfirm('Delete this modifier / add-on?'))return;
+        return orig(id);
+      };
+      __swPos.__sw150Del=true;
+    }
+  }catch(_){}
+}
+window.__sw150={version:'150.0',q:'',group:'all',
+  filter:function(q){state.q=q||'';window.__sw150.q=state.q;return apply();},
+  setGroup:function(g){state.group=g||'all';
+    window.__sw150.group=state.group;return apply();},
+  apply:apply};
+wrapDelete();
+try{
+  var queued=false;
+  new MutationObserver(function(){
+    if(queued)return;queued=true;
+    setTimeout(function(){queued=false;wrapDelete();
+      if(document.querySelector('[data-sw150-row]'))apply();},120);
+  }).observe(document.body,{childList:true,subtree:true});
+}catch(_){}
+apply();
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V150_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V150_OVERLAY + "</body>"
+APP_VERSION = "150.0"
+
+# ---------------------------------------------------------------------------
+# v151: modifier multiple items — picker helpers + styles. Scope is
+# stored server-side (item_ids JSON / 'all'); this layer only drives
+# the Applies-to checkbox picker in the Add/Edit modifier popup.
+# ---------------------------------------------------------------------------
+V151_OVERLAY = r"""
+<style>
+/* ===== v151 modifier Applies-to multi-select ===== */
+.sw151-allrow{display:flex;align-items:center;gap:10px;padding:11px 12px;
+  border:1px solid var(--line);border-radius:12px;cursor:pointer;
+  font-size:15px;color:var(--text)}
+.sw151-allrow input{width:20px;height:20px;flex:none}
+#mdItemsWrap{margin-top:10px;min-width:0}
+.sw151-tools{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.sw151-tools select{flex:1 1 170px;min-width:0}
+.sw151-tools .btn{min-height:42px}
+.sw151-selcount{margin:9px 2px 7px;color:var(--muted);font-weight:800;
+  font-size:13.5px}
+.sw151-list{max-height:248px;overflow-y:auto;border:1px solid var(--line);
+  border-radius:12px;padding:6px;overscroll-behavior:contain}
+.sw151-itemrow{display:flex;align-items:center;gap:10px;padding:9px 10px;
+  border-radius:9px;cursor:pointer;min-width:0}
+.sw151-itemrow:hover{background:rgba(148,163,184,.12)}
+.sw151-itemrow input{width:19px;height:19px;flex:none}
+.sw151-itemname{flex:1 1 auto;min-width:0;overflow-wrap:anywhere;
+  font-weight:650;color:var(--text);line-height:1.4}
+.sw151-itemname small{color:var(--muted);font-weight:600}
+.sw151-cat{flex:none;color:var(--muted);font-weight:750;font-size:12.5px}
+.sw151-count{color:var(--text);font-weight:900;white-space:nowrap}
+@media(max-width:520px){.sw151-cat{display:none}
+  .sw151-tools .btn{flex:1 1 0}}
+</style>
+<script>
+/* ===== ServeWisely v151: modifier Applies-to picker ===== */
+(function(){
+"use strict";
+function idsOf(m){
+  if(!m||m.applies_all)return null;
+  if(m.item_ids&&m.item_ids.length)return m.item_ids.map(String);
+  return m.item_id?[String(m.item_id)]:null;
+}
+function applies(m,itemId){
+  var ids=idsOf(m);
+  return !ids||ids.indexOf(String(itemId))>=0;
+}
+function rowHit(search,cat,q,catSel){
+  return (catSel==='all'||String(cat)===String(catSel))&&
+    (!q||String(search||'').indexOf(q)>=0);
+}
+function rows(){
+  return Array.prototype.slice.call(
+    document.querySelectorAll('#mdItemList .sw151-itemrow'));
+}
+function count(){
+  var boxes=document.querySelectorAll('.mdItemCb:checked');
+  var el=document.getElementById('mdSelCount');
+  if(el)el.textContent=boxes.length?
+    (boxes.length+' item(s) selected — this one modifier will show '+
+     'on all of them'):'No items selected yet';
+  return boxes.length;
+}
+function filter(){
+  var qEl=document.getElementById('mdItemSearch');
+  var cEl=document.getElementById('mdCat');
+  var q=String(qEl?qEl.value:'').trim().toLowerCase();
+  var cat=cEl?cEl.value:'all',shown=0;
+  rows().forEach(function(r){
+    var hit=rowHit(r.getAttribute('data-search'),
+      r.getAttribute('data-cat'),q,cat);
+    r.style.display=hit?'':'none';
+    if(hit)shown++;
+  });
+  count();
+  return shown;
+}
+function selectVisible(on){
+  rows().forEach(function(r){
+    if(r.style.display==='none')return;
+    var cb=r.querySelector('.mdItemCb');
+    if(cb)cb.checked=!!on;
+  });
+  return count();
+}
+function allToggle(cb){
+  var wrap=document.getElementById('mdItemsWrap');
+  if(wrap)wrap.style.display=cb&&cb.checked?'none':'';
+  count();
+}
+window.__sw151={version:'151.0',idsOf:idsOf,applies:applies,
+  rowHit:rowHit,filter:filter,selectVisible:selectVisible,
+  allToggle:allToggle,count:count};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V151_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V151_OVERLAY + "</body>"
+APP_VERSION = "151.0"
+
+# ---------------------------------------------------------------------------
+# v152: action click scroll preservation. Edit/Delete/action clicks
+# scrolled the screen up, then the popup appeared. Causes: modal body
+# overflow lock clamped scrollY (fixed at source in v94), billing
+# modal missing from modal detection, v114 only covered POS area,
+# v143 treated post-click programmatic scroll as user scroll, and
+# href="#" / focus / scrollIntoView / render height-shrink moved the
+# page. v152 captures exact window + ancestor scrollers on
+# pointerdown (before any handler) for action clicks in Admin+Portal
+# (POS/menu/billing/notifications/everywhere), holds through popup
+# open/close + fetch + rerender, blocks programmatic jumps during
+# the hold, and centers every popup. Navigation clicks are excluded.
+# ---------------------------------------------------------------------------
+V152_OVERLAY = r"""
+<style>
+/* ===== v152: popup centered, background never jumps ===== */
+body.sw94-modal-open,body.sw48-lock,body.sw51-lock{
+  overflow:visible!important;overscroll-behavior:none}
+.sw-bill-modal,.sw-pos-modal,.sw43-modal,.sw89-modal,.sw51-modal,
+.sw56-modal-back,.sw60-dlg-back,.overlay{
+  align-items:center!important;justify-content:center!important;
+  padding:16px!important;overscroll-behavior:contain}
+.sw-bill-sheet,.sw-pos-sheet,.sw43-sheet,.sw89-box,.sw60-dlg,
+.sw56-modal,.overlay>.modal{
+  margin:auto!important;max-height:calc(100dvh - 32px)!important;
+  overflow-y:auto;overscroll-behavior:contain}
+@media(max-width:700px){
+  .sw-bill-modal,.sw-pos-modal,.sw43-modal,.sw89-modal,.sw51-modal,
+  .sw56-modal-back,.sw60-dlg-back,.overlay{padding:10px!important}
+  .sw-bill-sheet,.sw-pos-sheet,.sw43-sheet,.sw89-box,.sw60-dlg,
+  .sw56-modal,.overlay>.modal{
+    max-height:calc(100dvh - 20px)!important;border-radius:18px!important}
+}
+@media print{.sw-bill-modal{align-items:stretch!important;padding:0!important}
+  .sw-bill-sheet{max-height:none!important}}
+</style>
+<script>
+/* ===== ServeWisely v152: exact scroll on action clicks + popups ===== */
+(function(){
+"use strict";
+if(window.__sw152)return;
+var stats={captures:0,restores:0,blockedScrollTo:0,blockedSiv:0,
+  modalHolds:0,userCancels:0,hashBlocked:0,fetchHolds:0};
+var hold=null,restoreQueued=false,restoring=false;
+var MODAL_SEL='.sw-bill-modal,.sw-pos-modal,.sw89-modal,.sw43-modal,'+
+  '.sw56-modal-back,.sw60-dlg-back,.sw51-modal,.overlay,dialog[open]';
+var NAV_SEL='#nav,#swBottomNav,[data-page],[data-view],[data-pos-tab],'+
+  '[data-backend-tab],[data-more],.sw92-tabs,.sw49-tabs,.sw44-tabs,'+
+  '.sw150-chips,.sw-notif-tabs';
+function modalOpen(){
+  try{
+    var els=document.querySelectorAll(MODAL_SEL);
+    for(var i=0;i<els.length;i++){
+      var el=els[i];
+      if(el.classList&&el.classList.contains('overlay')&&
+         typeof getComputedStyle!=="undefined"&&
+         getComputedStyle(el).display==='none')continue;
+      return true;
+    }
+  }catch(_){}
+  return false;
+}
+function isNavOnclick(oc){
+  return /scrollIntoView|__sw44\.tab|__sw49\.backend|__swPos\.board\(|\bshow\(|openGuest|openThread|crmDetail|location\.|window\.open|tableTap|newBoardOrder/.test(oc||'');
+}
+function scrollersFor(el){
+  var out=[{el:null,x:window.scrollX||0,y:window.scrollY||0}];
+  var seen=[];
+  function add(node){
+    if(!node||node===document.body||
+       node===document.documentElement)return;
+    if(seen.indexOf(node)>=0)return;
+    try{
+      if(node.scrollHeight>node.clientHeight+2||
+         node.scrollWidth>node.clientWidth+2||
+         node.scrollTop||node.scrollLeft){
+        seen.push(node);
+        out.push({el:node,x:node.scrollLeft||0,y:node.scrollTop||0});
+      }
+    }catch(_){}
+  }
+  var n=el;
+  while(n&&n!==document.body){add(n);n=n.parentElement;}
+  ['main','#page','#swNotifList','.sw-notif-list','#convList']
+    .forEach(function(sel){
+      try{add(document.querySelector(sel));}catch(_){}
+    });
+  return out;
+}
+function capture(el,why){
+  hold={why:why||'action',at:Date.now(),until:Date.now()+3000,
+    scroll:scrollersFor(el),modalWas:modalOpen(),userMoved:false};
+  stats.captures++;
+  schedule();
+  return hold;
+}
+function extend(ms){
+  if(hold&&!hold.userMoved)
+    hold.until=Math.max(hold.until,Date.now()+(ms||1500));
+}
+var rawScrollTo=null;
+try{rawScrollTo=window.scrollTo.bind(window);}catch(_){}
+function restore(){
+  if(!hold||hold.userMoved)return false;
+  var open=modalOpen();
+  if(open&&!hold.modalWas){
+    hold.modalWas=true;stats.modalHolds++;extend(60000);
+  }else if(!open&&hold.modalWas){
+    hold.modalWas=false;hold.until=Date.now()+2000;schedule();
+  }
+  if(Date.now()>hold.until&&!open){hold=null;return false;}
+  var moved=false;
+  restoring=true;
+  try{
+    hold.scroll.forEach(function(s){
+      if(!s.el){
+        if(Math.abs((window.scrollY||0)-s.y)>1||
+           Math.abs((window.scrollX||0)-s.x)>1){
+          if(rawScrollTo)rawScrollTo(s.x,s.y);
+          moved=true;
+        }
+      }else if(!document.contains||document.contains(s.el)){
+        if(Math.abs((s.el.scrollTop||0)-s.y)>1){
+          s.el.scrollTop=s.y;moved=true;}
+        if(Math.abs((s.el.scrollLeft||0)-s.x)>1){
+          s.el.scrollLeft=s.x;moved=true;}
+      }
+    });
+  }catch(_){}
+  restoring=false;
+  if(moved)stats.restores++;
+  return moved;
+}
+function queueRestore(){
+  if(restoreQueued||!hold||hold.userMoved)return;
+  restoreQueued=true;
+  var run=function(){restoreQueued=false;restore();};
+  if(typeof Promise!=="undefined")Promise.resolve().then(run);
+  else run();
+  try{requestAnimationFrame(restore);}catch(_){}
+}
+function schedule(){
+  [0,30,80,180,400,800,1500,2400].forEach(function(ms){
+    setTimeout(restore,ms);});
+}
+function actionTarget(t){
+  if(!t||!t.closest)return null;
+  if(t.closest(NAV_SEL))return null;
+  var el=t.closest('button,a,[onclick],[role="button"],'+
+    'input[type="checkbox"],input[type="radio"],select,label');
+  if(!el)return null;
+  /* notification/guest/customer row = navigation, its buttons act */
+  if(el.closest&&el.closest('.sw-notif-row,.guest,[data-guest]')&&
+     !t.closest('button,a,[onclick]'))return null;
+  var oc=el.getAttribute?el.getAttribute('onclick')||'':'';
+  if(isNavOnclick(oc))return null;
+  if(el.tagName==='A'){
+    var href=el.getAttribute('href')||'';
+    if(href&&href!=='#'&&href.indexOf('javascript:')!==0&&
+       !oc)return null; /* real link navigation */
+  }
+  if(el.tagName==='LABEL'&&
+     !el.querySelector('input[type="checkbox"],'+
+       'input[type="radio"]'))return null;
+  return el;
+}
+function onPointer(e){
+  try{
+    var el=actionTarget(e.target);
+    if(el)capture(el,'pointer');
+  }catch(_){}
+}
+try{
+  document.addEventListener('pointerdown',onPointer,true);
+  document.addEventListener('mousedown',function(e){
+    if(!hold||Date.now()-hold.at>400)onPointer(e);
+  },true);
+  document.addEventListener('touchstart',onPointer,
+    {passive:true,capture:true});
+  document.addEventListener('click',function(e){
+    try{
+      var a=e.target&&e.target.closest?
+        e.target.closest('a[href="#"],a[href=""]'):null;
+      if(a){e.preventDefault();stats.hashBlocked++;}
+      if(hold&&!hold.userMoved)queueRestore();
+    }catch(_){}
+  },true);
+  document.addEventListener('keydown',function(e){
+    try{
+      if(/^(PageDown|PageUp|Home|End)$/.test(e.key||'')&&
+         !modalOpen()){
+        if(hold){hold.userMoved=true;stats.userCancels++;}
+        return;
+      }
+      if((e.key==='Enter'||e.key===' ')&&document.activeElement){
+        var el=actionTarget(document.activeElement);
+        if(el)capture(el,'key');
+      }
+    }catch(_){}
+  },true);
+  ['wheel','touchmove'].forEach(function(ev){
+    window.addEventListener(ev,function(e){
+      if(!hold||hold.userMoved)return;
+      if(modalOpen())return; /* popup internal scroll; bg held */
+      hold.userMoved=true;stats.userCancels++;
+    },{passive:true,capture:true});
+  });
+  document.addEventListener('scroll',function(){
+    if(hold&&!hold.userMoved&&!restoring)queueRestore();
+  },{passive:true,capture:true});
+  new MutationObserver(function(){
+    if(hold&&!hold.userMoved)queueRestore();
+  }).observe(document.body,{childList:true,subtree:true,
+    attributes:true,attributeFilter:['class','style']});
+}catch(_){}
+/* programmatic jumps during the hold are blocked; popup-internal
+   scroll (sheet/list) still works */
+try{
+  if(rawScrollTo){
+    var prevScrollTo=window.scrollTo;
+    window.scrollTo=function(){
+      if(hold&&!hold.userMoved&&!restoring){
+        var a=arguments,x=0,y=0;
+        if(a.length===1&&a[0]&&typeof a[0]==='object'){
+          x=+a[0].left||0;y=+a[0].top||0;
+        }else{x=+a[0]||0;y=+a[1]||0;}
+        var s=hold.scroll[0];
+        if(Math.abs(y-s.y)>1||Math.abs(x-s.x)>1){
+          stats.blockedScrollTo++;queueRestore();return;
+        }
+      }
+      return prevScrollTo.apply(window,arguments);
+    };
+    var prevScrollBy=window.scrollBy;
+    window.scrollBy=function(){
+      if(hold&&!hold.userMoved&&!restoring){
+        stats.blockedScrollTo++;queueRestore();return;
+      }
+      return prevScrollBy.apply(window,arguments);
+    };
+  }
+  var prevSiv=Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView=function(){
+    if(hold&&!hold.userMoved&&!restoring){
+      var inside=false;
+      try{inside=!!(this.closest&&this.closest(MODAL_SEL));}
+      catch(_){}
+      if(!inside){stats.blockedSiv++;queueRestore();return;}
+    }
+    return prevSiv.apply(this,arguments);
+  };
+  var prevFocus=HTMLElement.prototype.focus;
+  HTMLElement.prototype.focus=function(opts){
+    var o={};
+    if(opts&&typeof opts==='object')
+      for(var k in opts)o[k]=opts[k];
+    o.preventScroll=true;
+    return prevFocus.call(this,o);
+  };
+}catch(_){}
+/* fetch during hold (save/delete/action): hold through rerender */
+try{
+  var prevFetch=window.fetch?window.fetch.bind(window):null;
+  if(prevFetch)window.fetch=async function(input,opts){
+    var method=String((opts&&opts.method)||'GET').toUpperCase();
+    if(hold&&!hold.userMoved&&method!=='GET'){
+      extend(5000);stats.fetchHolds++;
+    }
+    try{
+      var res=await prevFetch(input,opts);
+      if(hold&&!hold.userMoved){extend(2000);schedule();}
+      return res;
+    }catch(err){
+      if(hold&&!hold.userMoved){extend(1500);schedule();}
+      throw err;
+    }
+  };
+}catch(_){}
+window.__sw152={version:'152.0',stats:stats,capture:capture,
+  restore:restore,extend:extend,modalOpen:modalOpen,
+  isNavOnclick:isNavOnclick,actionTarget:actionTarget,
+  hold:function(){return hold;},
+  cancel:function(){if(hold)hold.userMoved=true;}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V152_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V152_OVERLAY + "</body>"
+APP_VERSION = "152.0"
+
+# ---------------------------------------------------------------------------
+# v153: Available toggle — one toggle per item, no duplicates/ghosts.
+# Root cause: morph key included row className; toggling 'off' changed
+# identity, pool rows misaligned and clones/ghosts appeared. Fixed at
+# source (data-item-id morph key + in-place patch in avail()). This
+# layer is the safety net for cached/legacy DOM: dedupe toggles and
+# duplicate rows per panel, keep unavailable styling clear.
+# ---------------------------------------------------------------------------
+V153_OVERLAY = r"""
+<style>
+/* ===== v153 Available toggle ===== */
+.sw129-row.off .sw129-main b,.sw129-row.off .sw129-price{
+  text-decoration:line-through;text-decoration-thickness:1px}
+.sw129-row.off .sw129-avail{opacity:1}
+.sw129-avail input.sw153-avail-cb{width:22px;height:22px;cursor:pointer}
+.sw129-avail input.sw153-avail-cb:disabled{cursor:wait;opacity:.55}
+.sw129-item.unavail{opacity:.55;cursor:not-allowed}
+.sw129-item.unavail .sw129-name{text-decoration:line-through}
+</style>
+<script>
+/* ===== ServeWisely v153: Available toggle dedupe guard ===== */
+(function(){
+"use strict";
+if(window.__sw153)return;
+var stats={dedupedToggles:0,dedupedRows:0,runs:0};
+function dedupe(root){
+  root=root||document;stats.runs++;
+  var removed=0;
+  try{
+    /* one Available toggle per row */
+    root.querySelectorAll('[data-sw129-row]').forEach(function(row){
+      var labs=row.querySelectorAll('.sw129-avail');
+      for(var i=1;i<labs.length;i++){labs[i].remove();
+        stats.dedupedToggles++;removed++;}
+      var boxes=row.querySelectorAll(
+        '.sw129-avail input[type="checkbox"]');
+      for(var j=1;j<boxes.length;j++){boxes[j].remove();
+        stats.dedupedToggles++;removed++;}
+    });
+    /* one row per item per panel (All-items + category panels may
+       legitimately both hold the item; duplicates inside one panel
+       are ghosts) */
+    root.querySelectorAll('[data-sw129-panel]').forEach(function(pn){
+      var seen={};
+      pn.querySelectorAll('[data-sw129-row][data-item-id]')
+        .forEach(function(row){
+          var id=row.getAttribute('data-item-id');
+          if(seen[id]){row.remove();stats.dedupedRows++;removed++;}
+          else seen[id]=1;
+        });
+    });
+  }catch(_){}
+  return removed;
+}
+var queued=false;
+function schedule(){
+  if(queued)return;queued=true;
+  var run=function(){queued=false;dedupe(document);};
+  if(window.requestAnimationFrame)requestAnimationFrame(run);
+  else setTimeout(run,50);
+}
+try{
+  if(typeof MutationObserver!=="undefined"&&document.body){
+    new MutationObserver(function(muts){
+      for(var i=0;i<muts.length;i++){
+        if(muts[i].addedNodes&&muts[i].addedNodes.length){
+          schedule();return;}
+      }
+    }).observe(document.body,{childList:true,subtree:true});
+  }
+}catch(_){}
+if(document.addEventListener)
+  document.addEventListener('DOMContentLoaded',schedule);
+schedule();
+window.__sw153={version:'153.0',dedupe:dedupe,stats:stats};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V153_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V153_OVERLAY + "</body>"
+APP_VERSION = "153.0"
+
+
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
         data = data.encode()
@@ -57074,9 +58444,15 @@ def _v118_sanitize_items(conn, bid, actor, data, existing_order_id=None):
             db_mods = {}
             for m in conn.execute(
                     "SELECT * FROM pos_modifiers WHERE business_id=? "
-                    "AND (item_id=? OR item_id IS NULL) AND is_active=1",
-                    (bid, iid)):
-                db_mods.setdefault(str(m["name"]).strip().lower(), []).append(m)
+                    "AND is_active=1 ORDER BY id", (bid,)):
+                if _pos_mod_applies(m, iid):
+                    db_mods.setdefault(str(m["name"]).strip().lower(),
+                                       []).append(m)
+            for _cands in db_mods.values():
+                # exact single-item option wins over multi, then all
+                _cands.sort(key=lambda _m: (
+                    10 ** 9 if _pos_mod_item_ids(_m) is None
+                    else len(_pos_mod_item_ids(_m))))
             clean_mods = []
             for m in entry.get("modifiers") or []:
                 if not isinstance(m, dict):
@@ -59371,9 +60747,9 @@ def pos_action(bid, actor, data):
             return 400, {"error": str(exc)}
     return _v146_orig_pos_action(bid, actor, data)
 
-APP_VERSION = "147.0"
+APP_VERSION = "153.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (No red borders, time alerts) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Available toggle fix) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
