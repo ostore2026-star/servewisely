@@ -1300,7 +1300,7 @@ def prepare_guest_message(phone_number_id, guest, text, wa_inbound_id=None,
     maybe_auto_assign(biz["id"], guest)
     # A new guest message reopens an archived chat.
     with _db_lock, db() as conn:
-        conn.execute("UPDATE chat_assignments SET archived=0 WHERE business_id=? "
+        conn.execute("UPDATE chat_assignments SET archived=0,status='open' WHERE business_id=? "
                      "AND guest_number=? AND COALESCE(archived,0)=1", (biz["id"], guest))
     try:
         mid = store_message(biz["id"], guest, "user", text, manual_mode=manual_mode,
@@ -1363,10 +1363,24 @@ def process_guest_analysis(ctx):
         return
     try:
         result = ai_reply(biz, guest, text)
-        reply = result.get("reply", "Thank you for your message.")
-        risk = max(0, min(100, int(result.get("risk", 0) or 0)))
-        issue = result.get("issue", "No issue") or "No issue"
+        if not isinstance(result, dict):
+            raise ValueError("AI result is not an object")
+        _reply = result.get("reply", "Thank you for your message.")
+        reply = _reply if isinstance(_reply, str) else str(_reply or "")
+        reply = reply[:4096]
+        try:
+            risk = max(0, min(100, int(float(result.get("risk", 0) or 0))))
+        except Exception:
+            risk = 0
+        _issue = result.get("issue", "No issue")
+        issue = (_issue if isinstance(_issue, str) else str(_issue or "No issue"))[:300] or "No issue"
         alert_manager = bool(result.get("alert_manager"))
+        _kw_risk, _kw_issue, _kw_alert = keyword_risk(text)
+        if _kw_risk > risk:
+            risk = _kw_risk
+            if issue == "No issue":
+                issue = _kw_issue
+        alert_manager = alert_manager or _kw_alert or risk >= 60
         analysis_ok = True
         print("AI RESULT", biz["name"], result, flush=True)
     except urllib.error.HTTPError as exc:
@@ -1409,7 +1423,7 @@ def process_guest_analysis(ctx):
         print("MANUAL MODE (paused/AI off) - Radar analyzed, no auto-reply. "
               f"risk={risk} issue={issue}", flush=True)
 
-    if _radar_on and risk >= 60:
+    if _radar_on and (risk >= 60 or alert_manager):
         notify_admin(biz["id"], "radar_alert",
                      f"Radar alert {risk}% risk · {biz['name']}",
                      f"{issue} — guest +{guest}: \u201c{text[:140]}\u201d",
@@ -3430,13 +3444,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(403, {"error": "attachment belongs to another business"})
         data = bytes(row["data"])
         mime = row["mime"] or "application/octet-stream"
-        inline = mime.startswith(("image/","audio/","video/")) or mime == "application/pdf"
+        inline = (mime.startswith(("image/","audio/","video/")) and mime not in ("image/svg+xml",)) or mime == "application/pdf"
         self.send_response(200)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "private, max-age=3600")
+        _fn = re.sub(r"[^A-Za-z0-9._-]", "_", str(row["filename"] or "attachment"))[:120]
         self.send_header("Content-Disposition",
-                         f"{'inline' if inline else 'attachment'}; filename=\"{row['filename'] or 'attachment'}\"")
+                         f"{'inline' if inline else 'attachment'}; filename=\"{_fn}\"")
+        if not inline:
+            self.send_header("Content-Security-Policy", "sandbox")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(data)
@@ -3459,7 +3476,7 @@ class Handler(BaseHTTPRequestHandler):
                     rows = list_customers(bid)
                 elif kind == "conversations":
                     rows = [dict(r) for r in conn.execute(
-                        "SELECT m.*, b.name AS business_name FROM messages m LEFT JOIN businesses b ON b.id=m.business_id ORDER BY m.id").fetchall()]
+                        "SELECT m.*, b.name AS business_name FROM messages m LEFT JOIN businesses b ON b.id=m.business_id WHERE (? IS NULL OR m.business_id=?) ORDER BY m.id", (bid, bid)).fetchall()]
                 else:
                     rows = [dict(r) for r in conn.execute("SELECT * FROM businesses ORDER BY id").fetchall()]
             if fmt == "csv" and rows:
@@ -25069,13 +25086,14 @@ def pos_action(bid, actor, data):
         except Exception:
             pass
         code, obj = _pos44_dispatch(bid, actor, data)
-        try:
-            with _db_lock, db() as conn:
-                conn.execute(
-                    "INSERT OR IGNORE INTO pos_idempotency VALUES (?,?,?,?,?)",
-                    (bid, _idem, code, json.dumps(obj), now_iso()))
-        except Exception:
-            pass
+        if 200 <= int(code) < 300:
+            try:
+                with _db_lock, db() as conn:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO pos_idempotency VALUES (?,?,?,?,?)",
+                        (bid, _idem, code, json.dumps(obj), now_iso()))
+            except Exception:
+                pass
         return code, obj
     return _pos44_dispatch(bid, actor, data)
 
@@ -35317,7 +35335,8 @@ class _V72Esc:
         self.arabic = arabic
         self.buf = bytearray(b"\x1b@")          # init
     def _enc(self, text):
-        text = str(text or "")
+        text = "".join(c for c in str(text or "")
+                       if c == "\n" or ord(c) >= 32)
         if not self.arabic:
             text = "".join(c for c in text if ord(c) < 0x600 or ord(c) > 0x6FF)
         return text.encode("utf-8", "replace")
@@ -46482,9 +46501,9 @@ html[data-theme="light"] #sw102SideToggle{background:#ffffff;color:#12233d;
  border-color:#dbe4f0}
 html[data-theme="light"] #sw102SideToggle:hover{background:var(--teal,#14d3a2);
  color:#04241b}
-body.sw102-side-hidden #sw102SideToggle{left:0}
+body.sw102-side-hidden #sw102SideToggle{left:80px}
 @media(min-width:821px){
- body.sw102-side-hidden aside{display:none!important}
+ /* v130: collapsed = slim icon rail, never fully hidden (v129/v130) */
  body.sw102-side-hidden main{max-width:none!important;width:100%!important}}
 @media(max-width:820px){#sw102SideToggle{display:none!important}}
 /* ===== v102: true fullscreen — no sidebar, no top chrome ===== */
@@ -48654,13 +48673,13 @@ function toastOnce(msg){
   setTimeout(function(){try{if(window.toast)toast(msg);}catch(_){}},1500);
 }
 /* ---- duplicate-tab leader election (BroadcastChannel + focus claim) ---- */
-var tabId=Math.random().toString(36).slice(2),lastBeat=0;
+var tabId=Math.random().toString(36).slice(2),lastBeat=0,lastOtherBeat=0;
 try{
   var bc=new BroadcastChannel('sw57-leader');
   bc.onmessage=function(e){
     var d=e.data||{};
     if(d.id===tabId)return;
-    if(d.type==='beat'&&stats.leader&&d.at>lastBeat){stats.leader=false;}
+    if(d.type==='beat'){lastOtherBeat=now();if(stats.leader&&d.at>lastBeat)stats.leader=false;}
     if(d.type==='claim'){stats.leader=false;}
   };
   function claim(){stats.leader=true;lastBeat=now();
@@ -48669,7 +48688,8 @@ try{
   document.addEventListener('visibilitychange',function(){
     if(!document.hidden)claim();});
   if(!document.hidden)claim();
-  setInterval(function(){ /* native timer below is not yet wrapped here */
+  setInterval(function(){
+    if(!stats.leader&&now()-lastOtherBeat>9000)claim();
     if(stats.leader){lastBeat=now();
       try{bc.postMessage({type:'beat',id:tabId,at:lastBeat});}catch(_){}}
   },4000);
@@ -48677,7 +48697,7 @@ try{
 /* ---- setInterval: throttle, pause, budget circuit breaker ---- */
 var _si=window.setInterval,_ci=window.clearInterval;
 var winStart=now(),winMs=0;
-var enhancers=[],enhCursor=0,enhLastRun=0,enhRuns=0;
+var enhancers=[],enhCursor=0,enhLastRun=0,enhRuns=0,enhSeq=0,enhById={};
 window.__swRunEnhancers=function(){
   var t=now();
   if(t-enhLastRun<200||document.hidden)return 0;
@@ -48688,7 +48708,8 @@ window.__swRunEnhancers=function(){
      none can freeze the frame; signature-guarded injectors no-op */
   for(var i=0;i<n;i++){
     var e=enhancers[(enhCursor+i)%n];
-    try{e.fn();}catch(_){}
+    if(e.dead||t-(e.last||0)<e.delay)continue;
+    e.last=t;try{e.fn.apply(null,e.args||[]);}catch(_){}
     ran++;
     if(performance.now()-start>40)break;
   }
@@ -48696,7 +48717,7 @@ window.__swRunEnhancers=function(){
   stats.enhancerBatches=enhRuns;
   return ran;
 };
-window.setInterval=function(fn,delay){
+window.setInterval=function(fn,delay){var extraArgs=[].slice.call(arguments,2);
   var d=+delay||0;stats.intervals++;
   var origDelay=d;
   if(d>0&&d<1500)d=1500;               /* enhancers: max ~0.7/s each */
@@ -48707,7 +48728,7 @@ window.setInterval=function(fn,delay){
     if(window.__sw52Scrolling&&origDelay>=400){stats.skipped++;return;}
     if(!stats.leader&&origDelay>=8000){stats.skipped++;return;}
     var t0=performance.now();
-    try{return fn.apply(this,arguments);}
+    try{return fn.apply(this,extraArgs.length?extraArgs:arguments);}
     finally{
       var dur=performance.now()-t0;
       stats.intervalRuns++;stats.intervalMs+=dur;
@@ -48719,17 +48740,27 @@ window.setInterval=function(fn,delay){
       }
     }
   };
-  if(origDelay>0&&origDelay<=1500)
-    enhancers.push({fn:wrapped,delay:origDelay});
-  return _si.call(window,wrapped,d);
+  if(origDelay>0&&origDelay<=1500){
+    var eid=++enhSeq,entry={id:eid,fn:wrapped,delay:origDelay,args:extraArgs,last:0,dead:false};
+    enhancers.push(entry);enhById[eid]=entry;
+    /* native heartbeat only drives enhancer registry; fn itself is not
+       also registered natively, so no double execution */
+    entry.native=_si.call(window,function(){window.__swRunEnhancers();},1500);
+    return -eid;
+  }
+  return _si.apply(window,[wrapped,d].concat(extraArgs));
 };
-window.clearInterval=function(id){return _ci.call(window,id);};
+window.clearInterval=function(id){
+  if(id<0&&enhById[-id]){var e=enhById[-id];e.dead=true;
+    delete enhById[-id];enhancers=enhancers.filter(function(x){return x!==e;});
+    if(e.native)_ci.call(window,e.native);return;}
+  return _ci.call(window,id);};
 /* ---- MutationObserver: coalesce + storm circuit breaker ---- */
 var _MO=window.MutationObserver;
 if(_MO){
   window.MutationObserver=function(cb){
     stats.observers++;
-    var pending=false,timer=null,args=null,obs=null,times=[],dead=false;
+    var pending=false,timer=null,args=null,obs=null,times=[],dead=false,queued=[];
     function fire(records){
       var t=now();
       times=times.filter(function(x){return t-x<2000;});
@@ -48749,18 +48780,20 @@ if(_MO){
         (performance.now()-_t0);
     }
     obs=new _MO(function(records){
+      queued=queued.concat(records||[]);
       if(pending)return;pending=true;
       /* v70: coalesce to the next animation frame (before paint)
          instead of a fixed 200ms delay that made widgets stagger */
       var raf=window.requestAnimationFrame||
         function(f){return setTimeout(f,16);};
-      timer=raf(function(){pending=false;fire(records);});
+      timer=raf(function(){pending=false;var all=queued;queued=[];fire(all);});
     });
     var _observe=obs.observe.bind(obs),_disconnect=obs.disconnect.bind(obs);
     obs.observe=function(target,opts){args=[target,opts];dead=false;
       return _observe(target,opts);};
-    obs.disconnect=function(){dead=true;clearTimeout(timer);
-      pending=false;return _disconnect();};
+    obs.disconnect=function(){dead=true;queued=[];
+      if(window.cancelAnimationFrame)cancelAnimationFrame(timer);
+      clearTimeout(timer);pending=false;return _disconnect();};
     return obs;
   };
   window.MutationObserver.prototype=_MO.prototype;
@@ -48834,7 +48867,8 @@ try{
     var url=typeof input==='string'?input:(input&&input.url)||'';
     /* POST/PUT/etc. and caller-abortable requests are never deduped */
     if((method!=='GET'&&method!=='HEAD')||!url||opts.body||
-       opts.signal||(input&&input.signal))
+       opts.signal||(input&&input.signal)||
+       /\/(media|export|pdf|download)(\/|\?|$)|\.pdf(\?|$)/i.test(url))
       return _fetch(input,opts);
     var key=dedupeKey(input,opts,method,url);
     if(inflight[key]){stats.fetchDeduped++;
@@ -48845,7 +48879,7 @@ try{
     if(ctrl&&/\/api\//.test(url)){
       var _bootApi=/\/(stats|me|businesses|conversations|alerts|profile)(\?|$)/.test(url);
       timer=setTimeout(function(){timedOut=true;
-        try{ctrl.abort();}catch(_){}},_bootApi?10000:25000);
+        try{ctrl.abort();}catch(_){}},_bootApi?10000:(/report|export|backup/.test(url)?60000:25000));
     }
     var shared=_fetch(input,fetchOpts).then(function(r){
       return r.arrayBuffer().then(function(buf){
@@ -48864,7 +48898,7 @@ try{
       if(timer)clearTimeout(timer);
       /* brief settle window so near-simultaneous duplicate pollers
          share the snapshot; each still gets its own fresh Response */
-      setTimeout(function(){if(inflight[key]===shared)delete inflight[key];},300);
+      if(inflight[key]===shared)delete inflight[key];
       return snap;
     },function(err){
       if(timer)clearTimeout(timer);
@@ -50248,6 +50282,281 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V129_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V129_OVERLAY + "</body>"
 APP_VERSION = "129.0"
 
+# v130 rail visible + strong readability.
+# Screenshot: collapsed sidebar completely hidden except tiny arrow;
+# text/sections/buttons low visibility. Root cause: the v102 rule
+# the v102 collapsed-aside display:none rule sat AFTER the
+# v129 rail CSS in the bundle and won the cascade, so the 70px rail
+# never painted. Fixed at source above (v102 no longer hides aside)
+# and here with a high-specificity 80px rail that always stays visible.
+# Readability is now strong, not subtle: 16.5px body, secondary text
+# >=13.5px with darker muted contrast both themes, bigger headings,
+# 48px bold buttons/inputs, stronger card borders/shadows/spacing,
+# bigger nav/tabs/tables/POS menu/cart/Day/Billing text. Brand palette
+# variables are respected (never overridden); print styles untouched
+# (all rules are @media screen).
+V130_OVERLAY = r"""<style>
+@media screen{
+/* ===== v130 strong readability: contrast tokens ===== */
+:root{--text:#f2f6ff;--muted:#b9c9e4;--line:#35507c}
+html[data-theme="light"]{--text:#0a1e38;--muted:#2f4767;--line:#aebfd8;
+  --panel2:#e8eff9}
+body{font-size:16.5px;line-height:1.62;font-weight:500}
+main{padding:26px 32px 64px}
+.topbar h1{font-size:30px;font-weight:850}
+.topbar .sub{font-size:15px;font-weight:650;color:var(--muted);margin-top:4px}
+h1{font-size:30px;font-weight:850}h2{font-size:23px;font-weight:820}
+h3{font-size:18.5px;font-weight:800}
+small{font-size:13.5px}
+.muted,.sub,.hint,.help{color:var(--muted)!important;font-weight:600}
+.card{padding:22px;border:1.5px solid var(--line);border-radius:18px;
+  box-shadow:0 14px 36px rgba(0,0,0,.30);margin-bottom:18px}
+html[data-theme="light"] .card{box-shadow:0 10px 28px rgba(18,42,78,.14)}
+.card h3{font-size:19px;margin-bottom:14px}
+.card li{font-size:16px;line-height:1.75;margin:3px 0}
+.btn{min-height:48px;font-size:16px;font-weight:820;padding:12px 20px;
+  border-radius:12px}
+.btn.sm{min-height:41px;font-size:14.5px;padding:8px 14px}
+.btn.ghost{border:1.5px solid var(--line);color:var(--text);font-weight:800}
+input,select,textarea{min-height:48px;font-size:16px;padding:12px 14px;
+  border:1.5px solid var(--line);border-radius:12px;font-weight:600}
+input::placeholder,textarea::placeholder{color:var(--muted);opacity:.95;
+  font-weight:600}
+label{font-size:14.5px;font-weight:780;color:var(--muted);margin-bottom:7px}
+table th{font-size:13px;font-weight:850;color:var(--muted);
+  padding:12px 10px;letter-spacing:.05em}
+table td{font-size:15.5px;padding:13px 10px;line-height:1.5}
+.kpi{padding:20px;border:1.5px solid var(--line)}
+.kpi .label{font-size:13px;font-weight:850}
+.kpi .value{font-size:36px}
+.kpi .delta{font-size:14px;font-weight:650}
+.badge{font-size:13px;font-weight:800;padding:4px 11px}
+.chip{min-height:41px;font-size:14.5px;font-weight:750;padding:8px 15px;
+  border:1.5px solid var(--line)}
+.empty{font-size:16px;font-weight:650;color:var(--muted);padding:30px 18px}
+.toast{font-size:15.5px;font-weight:750;padding:14px 18px}
+.modal{padding:28px;border:1.5px solid var(--line)}
+.modal h2{font-size:24px}
+/* nav + tabs: big, bold, easy targets */
+aside nav button{font-size:16px;font-weight:750;min-height:49px;
+  padding:13px 14px;border-radius:12px;color:var(--muted)}
+aside nav button:hover,aside nav button.active{color:var(--text)}
+html[data-theme="light"] aside nav button{color:#243d5f}
+html[data-theme="light"] aside nav button.active{color:#053d2b}
+nav .count{font-size:12px;padding:2px 8px}
+.sw44-main-tabs button,.sw49-tabs button,.sw92-tab,.sw-pos-tabs button,
+.sw47-cats button,.sw-pos-bar button,.sw129-tab{
+  min-height:49px!important;font-size:15.5px!important;font-weight:820!important;
+  padding:11px 18px!important;border-radius:13px!important}
+.sw129-sidehead{font-size:13px;color:var(--muted)}
+.sw129-count{font-size:14px}
+.sw129-panelhead h3{font-size:20px}
+.sw129-main b{font-size:17px}
+.sw129-ar{font-size:14.5px;color:var(--muted);font-weight:650}
+.sw129-desc{font-size:14.5px;color:var(--muted);font-weight:600}
+.sw129-meta{font-size:13.5px;color:var(--muted);font-weight:650}
+.sw129-chip{font-size:12.5px;padding:3px 9px}
+.sw129-price{font-size:18.5px;font-weight:900}
+.sw129-name{font-size:16px;line-height:1.35}
+.sw129-item .sw129-ar{font-size:13.5px}
+.sw129-foot .pr{font-size:18px;font-weight:900}
+.sw129-grouphead{font-size:18px;padding-top:16px}
+.sw129-steps{font-size:15.5px}
+.sw129-cols{font-size:14.5px}
+/* POS cart / Day / Billing inherit bigger text */
+.sw47-cart,.sw-pos-cart{font-size:16px}
+.sw47-cart b,.sw-pos-cart b{font-size:16.5px}
+#sw88Day{font-size:16px}
+#sw88Day h3{font-size:19px}
+.side-foot{font-size:13.5px;font-weight:650}
+.logo{font-size:23px}
+.logo small{font-size:12px;color:var(--muted)}
+/* ===== v130 slim rail: ALWAYS visible when collapsed ===== */
+@media(min-width:821px){
+ aside{width:248px;flex:0 0 248px}
+ #sw102SideToggle{left:248px;width:34px;height:56px;font-size:24px;
+  font-weight:900;z-index:120;border:1.5px solid var(--line);border-left:0;
+  box-shadow:3px 6px 18px rgba(0,0,0,.35)}
+ body.sw102-side-hidden #shell aside{display:flex!important;
+  visibility:visible!important;opacity:1!important;transform:none!important;
+  width:80px!important;min-width:80px!important;max-width:80px!important;
+  flex:0 0 80px!important;padding:16px 10px!important;align-items:center;
+  overflow-x:hidden!important}
+ body.sw102-side-hidden #sw102SideToggle{left:80px!important;width:36px;
+  height:60px;font-size:26px;
+  background:var(--brand-button,var(--accent,#14d3a2))!important;
+  color:var(--brand-on-button,#04241a)!important}
+ body.sw102-side-hidden aside nav{width:100%}
+ body.sw102-side-hidden aside nav button{width:56px;min-height:53px;
+  margin:2px auto;justify-content:center!important;padding:12px 0!important;
+  border-radius:14px}
+ body.sw102-side-hidden .sw129-navicon{font-size:23px}
+ body.sw102-side-hidden aside nav button .count{top:2px;right:2px;
+  font-size:11px!important;min-width:19px;padding:1px 5px}
+ body.sw102-side-hidden .sw-foot-logout,
+ body.sw102-side-hidden .sw55-theme-btn{width:50px;min-height:48px}
+ body.sw102-side-hidden aside .logo::before{width:48px;height:48px;
+  font-size:23px;border-radius:14px}
+ /* true fullscreen still hides everything, rail included */
+ body.sw102-fullscreen #shell aside,body.sw-fullscreen #shell aside,
+ :root:fullscreen #shell aside{display:none!important}
+ body.sw102-fullscreen #sw102SideToggle,body.sw-fullscreen #sw102SideToggle,
+ :root:fullscreen #sw102SideToggle{display:none!important}
+}
+@media(max-width:820px){
+ body{font-size:16px}
+ main{padding:20px 16px 100px}
+ .card{padding:18px}
+ .topbar h1{font-size:26px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+}
+</style>
+<script>
+/* ===== ServeWisely v130: rail visible + strong readability ===== */
+(function(){
+"use strict";
+if(window.__sw130)return;
+window.__sw130={version:'130.0',
+  railVisible:function(){
+    var a=document.querySelector('#shell aside')||
+      document.querySelector('aside');
+    if(!a)return false;
+    if(!document.body.classList.contains('sw102-side-hidden'))return true;
+    var r=a.getBoundingClientRect();
+    return r.width>=70&&r.width<=92&&
+      getComputedStyle(a).display!=='none';}};
+try{if(window.__sw129&&__sw129.railEnhance)__sw129.railEnhance();}catch(_){}
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V130_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V130_OVERLAY + "</body>"
+APP_VERSION = "130.0"
+
+
+
+# v131 full A-Z audit: UI/UX/a11y/responsive/performance consolidation.
+V131_OVERLAY = r"""<style>
+@media screen{
+/* shell aside rules must not squeeze menu category rail / CRM drawer */
+.sw129-side{width:auto!important;height:auto!important;max-height:none!important;position:static!important}
+.crm-drawer{width:min(420px,94vw)!important}
+#shell>aside{flex:none}
+:focus-visible{outline:3px solid var(--brand-button,#14d3a2)!important;outline-offset:2px}
+.btn.sm,.chip{min-height:44px!important}
+button,input,select,textarea{font-size:16px}
+small,.muted,.when,.meta{font-size:13.5px!important;line-height:1.5}
+#swBottomNav button{font-size:12px!important;min-height:56px}
+.guest{cursor:pointer}
+.guest:focus-visible{outline:3px solid var(--brand-button,#14d3a2);outline-offset:-3px}
+[role="tab"]{min-height:44px}
+.sw131-skip{position:fixed;left:12px;top:-60px;z-index:999;background:#fff;color:#111;padding:12px 16px;border-radius:10px;font-weight:800}
+.sw131-skip:focus{top:12px}
+.sw131-empty{padding:22px;text-align:center}
+@media(max-width:1180px) and (min-width:821px){
+ main{padding-left:18px!important;padding-right:18px!important}
+ .sw-pos-grid{grid-template-columns:minmax(0,1fr) clamp(380px,40%,440px)!important}
+}
+@media(max-width:820px){
+ main{overflow-x:hidden}
+ table{display:block;overflow-x:auto;max-width:100%}
+ .card{overflow-wrap:anywhere}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+}
+</style>
+<script>
+/* ===== ServeWisely v131 A-Z audit: accessibility + UX guards ===== */
+(function(){"use strict";
+if(window.__sw131)return;
+var seq=0;
+function txt(el){return (el&&el.textContent||'').replace(/\s+/g,' ').trim();}
+function enhance(root){
+ root=root||document;
+ try{
+  if(!document.querySelector('.sw131-skip')){
+   var a=document.createElement('a');a.className='sw131-skip';a.href='#page';
+   a.textContent='Skip to content';document.body.insertBefore(a,document.body.firstChild);}
+  var page=document.getElementById('page');
+  if(page){page.setAttribute('tabindex','-1');page.setAttribute('aria-label','Main content');}
+  root.querySelectorAll('label:not([for])').forEach(function(l){
+   var c=l.querySelector('input,select,textarea')||
+     (l.parentElement&&l.parentElement.querySelector('input,select,textarea'));
+   if(c){if(!c.id)c.id='sw131f'+(++seq);l.htmlFor=c.id;}
+  });
+  root.querySelectorAll('input,select,textarea').forEach(function(c){
+   if(!c.getAttribute('aria-label')&&!c.getAttribute('aria-labelledby')){
+    var lab=c.id&&document.querySelector('label[for="'+c.id+'"]');
+    var name=lab?txt(lab):(c.placeholder||c.name||c.id||'Field');
+    if(name)c.setAttribute('aria-label',name.replace(/\*$/,'').trim());
+   }
+   var hint=((c.id||'')+' '+(c.placeholder||'')+' '+(c.getAttribute('aria-label')||'')).toLowerCase();
+   if(/phone|whatsapp|mobile/.test(hint)&&c.tagName==='INPUT'){c.inputMode='tel';c.autocomplete=c.autocomplete||'tel';}
+   if(/amount|price|cash|total|charge/.test(hint)&&c.tagName==='INPUT')c.inputMode='decimal';
+   if(/search/.test(hint)&&c.tagName==='INPUT'&&c.type==='text')c.type='search';
+  });
+  root.querySelectorAll('button').forEach(function(b){
+   if(!b.type)b.type='button';
+   var t=txt(b);
+   if(/^(edit|delete|remove|available)$/i.test(t)&&!b.getAttribute('aria-label')){
+    var row=b.closest('tr,li,.card,div');var ctx=row?txt(row).slice(0,80):'';
+    b.setAttribute('aria-label',t+(ctx?': '+ctx:''));}
+  });
+  root.querySelectorAll('.guest').forEach(function(g){
+   if(!g.hasAttribute('tabindex'))g.tabIndex=0;
+   if(!g.getAttribute('role'))g.setAttribute('role','button');
+   if(!g.getAttribute('aria-label'))g.setAttribute('aria-label','Open chat '+txt(g).slice(0,80));
+  });
+  root.querySelectorAll('#nav button,#swBottomNav button').forEach(function(b){
+   if(b.classList.contains('active'))b.setAttribute('aria-current','page');
+   else b.removeAttribute('aria-current');});
+  root.querySelectorAll('[role="tab"]').forEach(function(b){
+   b.setAttribute('aria-selected',b.classList.contains('active')?'true':'false');});
+  root.querySelectorAll('th:not([scope])').forEach(function(th){th.scope='col';});
+  var toast=document.getElementById('toast');
+  if(toast){toast.setAttribute('role','status');toast.setAttribute('aria-live','polite');}
+  var toasts=document.getElementById('toasts');
+  if(toasts){toasts.setAttribute('aria-live','polite');}
+  ['li_err','loginErr'].forEach(function(id){var e=document.getElementById(id);
+   if(e){e.setAttribute('role','alert');e.setAttribute('aria-live','assertive');}});
+  var badge=document.getElementById('swVersionBadge');
+  if(badge&&badge.textContent!=='ServeWisely v131')badge.textContent='ServeWisely v131';
+  var af=document.getElementById('alertFilter');
+  if(af&&!af.dataset.sw131){af.dataset.sw131='1';
+   Array.prototype.slice.call(af.options).forEach(function(o){
+    if(/^(open|resolved)$/i.test(o.value))o.remove();});
+   af.setAttribute('aria-label','Radar severity filter');}
+ }catch(_){}
+}
+var pending=false;
+function schedule(){if(pending)return;pending=true;
+ requestAnimationFrame(function(){pending=false;enhance(document);});}
+try{new MutationObserver(schedule).observe(document.documentElement,{childList:true,subtree:true});}catch(_){}
+document.addEventListener('keydown',function(e){
+ var g=e.target&&e.target.closest&&e.target.closest('.guest');
+ if(g&&(e.key==='Enter'||e.key===' ')&&e.target===g){e.preventDefault();g.click();}
+ var dlg=e.target&&e.target.closest&&e.target.closest('[role="dialog"]');
+ if(dlg&&e.key==='Enter'&&/delete|remove|cancel order|suspend/i.test(txt(dlg))){
+  var cancel=[].slice.call(dlg.querySelectorAll('button')).find(function(b){return /^cancel$/i.test(txt(b));});
+  if(cancel&&document.activeElement!==cancel&&!/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)){
+   e.preventDefault();cancel.focus();}}
+},true);
+document.addEventListener('click',function(e){
+ var b=e.target.closest&&e.target.closest('button');
+ if(b&&/^(sign in|log in|login)$/i.test(txt(b))&&!b.disabled){
+  b.disabled=true;b.dataset.sw131Label=txt(b);b.textContent='Signing in…';
+  setTimeout(function(){b.disabled=false;if(b.dataset.sw131Label)b.textContent=b.dataset.sw131Label;},12000);}
+},true);
+enhance(document);
+window.__sw131={version:'131.0',enhance:enhance};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V131_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V131_OVERLAY + "</body>"
+APP_VERSION = "131.0"
+
 
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
@@ -51011,8 +51320,7 @@ def _v118_is_manager(actor):
     'manager' through a single permission tick."""
     if not actor:
         return False
-    if actor.get("type") in ("owner", "admin") or \
-            actor.get("role") in ("owner", "admin"):
+    if actor.get("type") in ("owner", "admin"):
         return True
     return bool(actor.get("role") == "manager"
                 and has_perm(actor, "pos.refund")
@@ -51057,12 +51365,12 @@ def get_session(token):
                     (str(jti),)).fetchone()
             if hit:
                 return None
-        if sess.get("role") == "admin" and "aver" in sess:
+        if sess.get("role") == "admin":
             if int(sess.get("aver") or 1) != int(
                     kv_get("admin_session_version", "1") or 1):
                 return None
     except Exception:
-        pass
+        return None
     return sess
 
 def _v118_revoke_token(token):
@@ -52283,8 +52591,7 @@ def _v118_do_get(self):
         if path in ("/health", "/healthz"):
             return self.send_json(200, {
                 "ok": True, "version": APP_VERSION,
-                "uptime_s": round(time.time() - _V48_STARTED, 1),
-                "setup": _v118_setup_status()})
+                "uptime_s": round(time.time() - _V48_STARTED, 1)})
         if path == "/admin/api/backup/export":
             if not self.authed():
                 return self.send_json(401, {"error": "unauthorized"})
@@ -52721,9 +53028,266 @@ Handler.do_PATCH = _v127_method_not_allowed
 Handler.do_DELETE = _v127_method_not_allowed
 Handler.do_TRACE = _v127_method_not_allowed
 
-APP_VERSION = "129.0"
+APP_VERSION = "130.0"
+
+
+# ================================================================ v131
+# Full A-Z audit hardening. Source fixes above (scheduler/fetch/AI/
+# resolved-reopen/ESC/manager/session/health/export/media) plus this
+# outermost validation/access layer. No feature removal; persistent DB
+# and v124-v130 behaviour preserved.
+import math as _v131_math
+import hashlib as _v131_hashlib
+
+def _v131_num(v, lo, hi, field):
+    try:
+        x = float(v)
+    except Exception:
+        return f"{field} is not valid."
+    if not _v131_math.isfinite(x) or x < lo or x > hi:
+        return f"{field} must be between {lo:g} and {hi:g}."
+    return None
+
+def _v131_err(msg, status=400):
+    return status, {"error": msg, "code": "validation_error"}
+
+# --- team role escalation / owner profile ---
+_v131_orig_team_post = team_post
+def team_post(business_id, path, data, actor):
+    data = dict(data or {})
+    if actor and actor.get("type") == "member":
+        if str(data.get("role") or "").lower() in ("owner", "admin"):
+            return 403, {"error": "Team members cannot be given owner/admin role.",
+                         "code": "permission_denied"}
+        if path.endswith(("/team/owner-profile", "/team/auto-assign")):
+            return 403, {"error": "Only the owner can change this.",
+                         "code": "permission_denied"}
+    return _v131_orig_team_post(business_id, path, data, actor)
+
+# --- billing amount validation ---
+_v131_orig_billing_admin_post = billing_admin_post
+def billing_admin_post(path, data):
+    data = dict(data or {})
+    for f in ("amount", "setup_fee", "monthly", "quarterly", "yearly"):
+        if data.get(f) is not None:
+            e = _v131_num(data[f], 0, 10000000, f)
+            if e:
+                return _v131_err(e)
+    return _v131_orig_billing_admin_post(path, data)
+
+# --- POS validation + printer allowlist + idempotency binding ---
+_V131_PRINTER_KINDS = {"kot", "bill", "cancel", "report_opening",
+                       "report_closing", "opening", "closing", "z",
+                       "z_report", "receipt", "cancelled"}
+_V131_IDEM_LOCK = threading.Lock()
+_v131_orig_pos_action = pos_action
+def pos_action(bid, actor, data):
+    data = dict(data or {})
+    action = str(data.get("action") or "")
+    # validation
+    checks = []
+    if action in ("item_save", "menu_item_save"):
+        if data.get("price") is not None:
+            checks.append(_v131_num(data["price"], 0, 100000, "Price"))
+        if data.get("cost") is not None:
+            checks.append(_v131_num(data["cost"], 0, 100000, "Cost"))
+    if action in ("modifier_save", "add_on_save"):
+        if data.get("price") is not None:
+            checks.append(_v131_num(data["price"], 0, 100000, "Modifier price"))
+    if action in ("settings_save", "pos_settings_save", "adv_settings_save"):
+        for f in ("vat_pct", "tax_pct", "service_pct", "service_charge_pct"):
+            if data.get(f) is not None:
+                checks.append(_v131_num(data[f], 0, 100, f))
+        for f in ("delivery_fee", "free_delivery_threshold"):
+            if data.get(f) is not None:
+                checks.append(_v131_num(data[f], 0, 100000, f))
+    if action in ("expense_add", "expense_edit", "cash_move_add",
+                  "cash_in", "cash_out"):
+        if data.get("amount") is not None:
+            checks.append(_v131_num(data["amount"], 0, 1000000, "Amount"))
+        m = data.get("method") or data.get("pay_method")
+        if m is not None and str(m).lower() not in (
+                "cash", "card", "online", "bank", "transfer", "wallet",
+                "credit", "other"):
+            return _v131_err("Unknown payment method.")
+        k = data.get("kind")
+        if action == "cash_move_add" and k is not None and \
+                str(k).lower() not in ("in", "out", "cash_in", "cash_out"):
+            return _v131_err("Cash movement must be in or out.")
+    for e in checks:
+        if e:
+            return _v131_err(e)
+    if action == "printer_payload":
+        kind = str(data.get("kind") or "").strip().lower()
+        if kind not in _V131_PRINTER_KINDS:
+            return _v131_err("Unknown print type.")
+        data["kind"] = kind
+        if kind in ("report_opening", "report_closing", "opening",
+                    "closing", "z", "z_report"):
+            if not (actor and (actor.get("type") in ("owner", "admin")
+                               or has_perm(actor, "pos.reports"))):
+                return 403, {"error": "Reports permission required.",
+                             "code": "permission_denied"}
+    # idempotency: bind key to action+payload+actor, serialize same key,
+    # never let a different action reuse a cached response.
+    idem = str(data.get("idempotency_key") or "")[:120]
+    if idem and action in ("order_settle", "order_pay", "order_create",
+                           "order_cancel"):
+        payload = {k: v for k, v in data.items()
+                   if k != "idempotency_key"}
+        digest = _v131_hashlib.sha256(json.dumps(
+            {"a": action, "p": payload,
+             "actor": (actor or {}).get("id") or (actor or {}).get("username")},
+            sort_keys=True, default=str).encode()).hexdigest()
+        with _V131_IDEM_LOCK:
+            try:
+                with _db_lock, db() as conn:
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS pos_idempotency_v131 ("
+                        "business_id INTEGER, idem_key TEXT, digest TEXT, "
+                        "code INTEGER, response TEXT, created_at TEXT, "
+                        "PRIMARY KEY(business_id, idem_key))")
+                    row = conn.execute(
+                        "SELECT digest,code,response FROM "
+                        "pos_idempotency_v131 WHERE business_id=? AND "
+                        "idem_key=?", (bid, idem)).fetchone()
+                    conn.commit()
+                if row:
+                    if row["digest"] != digest:
+                        return 409, {"error": "This action key was already "
+                                     "used for a different action. Please "
+                                     "retry the action.",
+                                     "code": "idempotency_conflict"}
+                    return row["code"], json.loads(row["response"])
+            except Exception:
+                pass
+            code, obj = _v131_orig_pos_action(bid, actor, data)
+            if 200 <= int(code) < 300:
+                try:
+                    with _db_lock, db() as conn:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO pos_idempotency_v131 "
+                            "VALUES (?,?,?,?,?,?)",
+                            (bid, idem, digest, code, json.dumps(obj),
+                             now_iso()))
+                        conn.commit()
+                except Exception:
+                    pass
+            return code, obj
+    return _v131_orig_pos_action(bid, actor, data)
+
+# --- backup import completeness validation (before destructive restore) ---
+_v131_orig_backup_import = _v118_backup_import
+def _v118_backup_import(payload):
+    if isinstance(payload, dict):
+        tables = payload.get("tables")
+        counts = payload.get("table_counts")
+        if not isinstance(tables, dict) or not isinstance(counts, dict):
+            return _v118_err("Backup is incomplete (missing tables/counts). "
+                             "Nothing was restored.", 409)
+        if set(tables) != set(counts):
+            return _v118_err("Backup table list does not match its manifest. "
+                             "Nothing was restored.", 409)
+        for name, rows in tables.items():
+            if not isinstance(rows, list) or counts.get(name) != len(rows):
+                return _v118_err(f"Backup table {name} is damaged. "
+                                 "Nothing was restored.", 409)
+            if any(not isinstance(r, dict) for r in rows):
+                return _v118_err(f"Backup table {name} has invalid rows. "
+                                 "Nothing was restored.", 409)
+        if "businesses" not in tables or not tables.get("businesses"):
+            return _v118_err("Backup has no businesses. Nothing was restored.",
+                             409)
+    return _v131_orig_backup_import(payload)
+
+# --- Graph host / ID validation ---
+_v131_orig_graph_raw = _graph_raw
+def _graph_raw(method, url, data=None, headers=None, timeout=30):
+    host = (urlparse(str(url)).hostname or "").lower()
+    if host not in ("graph.facebook.com", "lookaside.fbsbx.com",
+                    "graph-video.facebook.com"):
+        raise ValueError("Blocked non-Meta media host")
+    return _v131_orig_graph_raw(method, url, data=data, headers=headers,
+                                timeout=timeout)
+
+# --- admin header auth: rate-limit + bytes compare (legacy shim only) ---
+_v131_header_fails = {}
+_v131_orig_authed = Handler.authed
+def _v131_authed(self):
+    supplied = self.headers.get("X-Admin-Password", "")
+    if supplied:
+        ip = self.client_ip() if hasattr(self, "client_ip") else "?"
+        now = time.time()
+        fails = [t for t in _v131_header_fails.get(ip, []) if now - t < 600]
+        _v131_header_fails[ip] = fails
+        if len(fails) >= 10:
+            return False
+        ok = bool(ADMIN_PASSWORD) and hmac.compare_digest(
+            supplied.encode("utf-8", "ignore"),
+            str(ADMIN_PASSWORD).encode("utf-8", "ignore"))
+        if not ok:
+            fails.append(now)
+            _v131_header_fails[ip] = fails
+            sess = self.session()
+            return bool(sess and sess.get("role") == "admin")
+        return True
+    sess = self.session()
+    return bool(sess and sess.get("role") == "admin")
+Handler.authed = _v131_authed
+
+# --- health/ready + bounded handler concurrency ---
+_V131_SEM = threading.BoundedSemaphore(48)
+_v131_orig_do_get = Handler.do_GET
+def _v131_do_get(self):
+    path = urlparse(self.path).path
+    if path == "/health/ready":
+        try:
+            with db() as conn:
+                conn.execute("SELECT 1").fetchone()
+            return self.send_json(200, {"ok": True, "ready": True,
+                                        "version": APP_VERSION})
+        except Exception:
+            return self.send_json(503, {"ok": False, "ready": False,
+                                        "version": APP_VERSION})
+    return _v131_orig_do_get(self)
+Handler.do_GET = _v131_do_get
+try:
+    Handler.timeout = 30
+except Exception:
+    pass
+
+# --- extra indexes + integrity (once at startup via init_db wrap) ---
+_v131_orig_init_db = init_db
+def init_db():
+    _v131_orig_init_db()
+    try:
+        db_dir = os.path.dirname(os.path.abspath(DB_PATH))
+        if db_dir:
+            os.makedirs(db_dir, exist_ok=True)
+        with _db_lock, db() as conn:
+            tables = {r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            for tbl, ddl in (
+                ("messages", "CREATE INDEX IF NOT EXISTS idx_v131_msg_role "
+                             "ON messages(business_id,guest_number,role,id)"),
+                ("messages", "CREATE INDEX IF NOT EXISTS idx_v131_msg_risk "
+                             "ON messages(business_id,guest_number,risk,id)"),
+                ("pos_orders", "CREATE INDEX IF NOT EXISTS idx_v131_orders_day "
+                               "ON pos_orders(business_id,business_date,status)"),
+            ):
+                if tbl in tables:
+                    try:
+                        conn.execute(ddl)
+                    except Exception:
+                        pass
+            conn.commit()
+    except Exception as exc:
+        print("v131 init warm-up skipped:", repr(exc), flush=True)
+
+APP_VERSION = "131.0"
+
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Menu Understandable + Design Polish) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Full A-Z Audit) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
