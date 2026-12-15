@@ -41863,7 +41863,8 @@ function restoreScroll(){
 document.addEventListener('click',function(e){
   var nav=e.target.closest&&e.target.closest(
     '#nav button[data-page],[data-pos-tab],#swBottomNav button,'+
-    '.sw92-tab,[data-backend-tab]');
+    '[data-backend-tab]'); /* v103: .sw92-tab excluded — Day tabs
+    switch in place; restoring scroll 180ms later jumped/ghosted */
   if(nav){
     rememberScroll();
     requestAnimationFrame(function(){
@@ -45140,6 +45141,152 @@ setInterval(paint,2000);
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V102_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V102_OVERLAY + "</body>"
 APP_VERSION = "102.0"
+
+# ------------------------------------------------------------ v103 atomic tab transitions + lower sidebar arrow
+# Video (Expenses -> History -> Close Day -> Open Day): old hero/KPI
+# content ghosted over the new panel and the page jumped. Root causes:
+# (1) v94 scroll-restore treated Day tabs like page switches and
+#     scrollTo()d 180ms after the click (fixed at source above: Day
+#     tabs excluded); (2) panel/card fade-slide animations replayed on
+#     every switch/sync; (3) enhancers painted widgets a frame or more
+#     after the switch, staggering content in. v103: one atomic paint
+#     per switch — old panel hidden before new shown in the same task,
+#     no fade/transform on panes/cards/steps, enhancers + dedupe run
+#     synchronously before paint, rapid clicks newest-token wins,
+#     reserved heights so nothing shifts. Sidebar arrow moves from
+#     top:88px to the lower side (bottom:96px, above Dark mode).
+V103_OVERLAY = r"""<style>
+/* ===== v103: atomic transitions — no fade, no slide, no ghost ===== */
+html{scroll-behavior:auto!important}
+#page>.card,#page .card,#page .kpi,.sw44-tabpane,#sw44Body,
+.sw92-panel,.sw92-panel.active,#sw88Day .sw88-step,#sw88Day .sw88-card,
+#sw88Day .sw89-hero,#sw88Day .sw89-kpis,#sw88Day .sw91-formula,
+.sw44-main-tabs,.sw49-tabs,.sw92-tabs,
+.sw44-main-tabs button,.sw49-tabs button,.sw92-tab,
+[class*="sw96-"] button{
+ animation:none!important;transition:none!important;
+ transform:none!important}
+.sw92-panel{display:none!important;opacity:1!important}
+.sw92-panel.active{display:block!important;opacity:1!important;
+ min-height:380px}
+.sw92-tabs{min-height:60px}
+#sw88Day .sw89-kpis .sw88-card{min-height:86px}
+body.sw103-switching #page,body.sw103-switching #sw88Day{
+ scroll-behavior:auto!important}
+body.sw103-switching #page *,body.sw103-switching #sw88Day *{
+ animation:none!important;transition:none!important}
+@media(max-width:700px){.sw92-panel.active{min-height:300px}}
+/* ===== v103: sidebar arrow on the LOWER side, above Dark mode ===== */
+#sw102SideToggle{top:auto!important;bottom:96px!important}
+</style>
+<script>
+/* ===== ServeWisely v103: atomic Day/POS tab switch =====
+   One paint per switch: dedupe + single-active enforcement runs in
+   the click task itself (bubble phase, after the tab's own handler,
+   before the browser paints), then once more on the next animation
+   frame for enhancers that queue on mutation. A monotonic token
+   makes rapid clicks newest-only. Writes happen only on mismatch,
+   so idle syncs mutate nothing. */
+(function(){
+"use strict";
+var stats={switches:0,enforces:0,dupRemoved:0,staleIgnored:0};
+var token=0,switchTimer=null;
+function dedupeIn(root,sel){
+  var els=root.querySelectorAll(sel),removed=0;
+  for(var i=1;i<els.length;i++){els[i].remove();removed++;}
+  return removed;
+}
+function enforce(){
+  var removed=0;
+  try{
+    var day=document.getElementById('sw88Day');
+    if(day){
+      if(window.__sw92day&&__sw92day.apply&&
+         !day.querySelector(':scope > .sw92-tabs'))
+        __sw92day.apply();
+      removed+=dedupeIn(day,':scope > .sw92-tabs');
+      removed+=dedupeIn(day,':scope > .sw89-kpis');
+      removed+=dedupeIn(day,':scope > .sw89-hero');
+      var seen={};
+      day.querySelectorAll('.sw92-panel').forEach(function(p){
+        var k=p.dataset.sw92Panel;
+        if(seen[k]){p.remove();removed++;}
+        else seen[k]=1;
+      });
+      var want=(window.__sw92day&&__sw92day.tab&&__sw92day.tab())||null;
+      if(!want){
+        var act=day.querySelector('.sw92-tab.active');
+        want=act?act.dataset.sw92Tab:null;
+      }
+      if(want){
+        day.querySelectorAll('.sw92-tab').forEach(function(b){
+          var on=b.dataset.sw92Tab===want;
+          if(b.classList.contains('active')!==on)
+            b.classList.toggle('active',on);
+          var sel=on?'true':'false';
+          if(b.getAttribute('aria-selected')!==sel)
+            b.setAttribute('aria-selected',sel);
+        });
+        /* hide old BEFORE showing new, same task = single paint */
+        var panels=day.querySelectorAll('.sw92-panel'),target=null;
+        panels.forEach(function(p){
+          if(p.dataset.sw92Panel===want)target=p;
+          else{
+            if(p.classList.contains('active'))
+              p.classList.remove('active');
+            if(p.style.display!=='none')p.style.display='none';
+          }
+        });
+        if(target){
+          if(!target.classList.contains('active'))
+            target.classList.add('active');
+          if(target.style.display!=='block')
+            target.style.display='block';
+        }
+      }
+    }
+    var page=document.getElementById('page');
+    if(page){
+      removed+=dedupeIn(page,':scope > .sw44-main-tabs');
+      removed+=dedupeIn(page,':scope > .sw49-tabs');
+    }
+    if(window.__sw94&&__sw94.dedupe)removed+=__sw94.dedupe()||0;
+  }catch(_){}
+  stats.enforces++;stats.dupRemoved+=removed;
+  return removed;
+}
+var TAB_SEL='.sw92-tab,[data-pos-tab],[data-backend-tab],' +
+  '#nav button[data-page],#swBottomNav button';
+document.addEventListener('click',function(e){
+  var nav=e.target.closest&&e.target.closest(TAB_SEL);
+  if(!nav)return;
+  var my=++token;stats.switches++;
+  document.body.classList.add('sw103-switching');
+  clearTimeout(switchTimer);
+  switchTimer=setTimeout(function(){
+    document.body.classList.remove('sw103-switching');},400);
+  enforce(); /* same task, before paint */
+  requestAnimationFrame(function(){
+    if(my!==token){stats.staleIgnored++;return;}
+    enforce(); /* enhancers that queued on mutation, pre-paint */
+  });
+},false);
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;enforce();});
+}
+try{new MutationObserver(queue).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+window.__sw103={version:'103.0',stats:stats,enforce:enforce,
+  token:function(){return token;}};
+enforce();
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V103_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V103_OVERLAY + "</body>"
+APP_VERSION = "103.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
