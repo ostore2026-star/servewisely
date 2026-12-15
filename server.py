@@ -45010,6 +45010,137 @@ APP_VERSION = "101.0"
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
 APP_VERSION = "101.0"
 
+# ------------------------------------------------------------ v102 no sticky tabs / true fullscreen / sidebar arrow
+# User: POS + Day tabs must NOT be sticky headers (scroll away naturally);
+# Expand must be truly full screen with no left column; one arrow toggles
+# the left sidebar hide/show. Root cause fullscreen: native
+# documentElement.requestFullscreen() never added the sw54-fs fallback
+# class that hides the sidebar, so the left column stayed in fullscreen.
+V102_OVERLAY = r"""<style>
+/* ===== v102: POS/Day/Backend tabs scroll away, never sticky ===== */
+.sw44-main-tabs,.sw49-tabs,.sw92-tabs,
+.sw51-fs .sw44-main-tabs,.sw51-fs .sw49-tabs,
+#sw44Shell:fullscreen .sw44-main-tabs,
+body.sw102-fullscreen .sw44-main-tabs,
+body.sw102-fullscreen .sw49-tabs,
+body.sw102-fullscreen .sw92-tabs{
+ position:relative!important;top:auto!important;z-index:auto!important;
+ box-shadow:none!important;opacity:1!important}
+/* ===== v102: sidebar collapse arrow (desktop) ===== */
+#sw102SideToggle{position:fixed;top:88px;left:218px;z-index:80;
+ width:28px;height:44px;border-radius:0 10px 10px 0;
+ border:1px solid var(--line,#223254);border-left:0;
+ background:var(--panel2,#16223c);color:var(--text,#e8eefc);
+ font-size:20px;font-weight:800;line-height:1;cursor:pointer;
+ display:flex;align-items:center;justify-content:center;padding:0;
+ box-shadow:2px 4px 14px rgba(0,0,0,.28);
+ transition:left .2s ease,background .15s ease}
+#sw102SideToggle:hover{background:var(--teal,#14d3a2);color:#04241b}
+html[data-theme="light"] #sw102SideToggle{background:#ffffff;color:#12233d;
+ border-color:#dbe4f0}
+html[data-theme="light"] #sw102SideToggle:hover{background:var(--teal,#14d3a2);
+ color:#04241b}
+body.sw102-side-hidden #sw102SideToggle{left:0}
+@media(min-width:821px){
+ body.sw102-side-hidden aside{display:none!important}
+ body.sw102-side-hidden main{max-width:none!important;width:100%!important}}
+@media(max-width:820px){#sw102SideToggle{display:none!important}}
+/* ===== v102: true fullscreen — no sidebar, no top chrome ===== */
+body.sw102-fullscreen aside,body.sw102-fullscreen #swMobileTop,
+body.sw102-fullscreen #swBottomNav,body.sw102-fullscreen #swMoreSheet,
+body.sw102-fullscreen #swMoreBackdrop,body.sw102-fullscreen #sw102SideToggle,
+body.sw-fullscreen #sw102SideToggle,
+:root:fullscreen aside,:root:fullscreen #swMobileTop,
+:root:fullscreen #swBottomNav,:root:fullscreen #sw102SideToggle{
+ display:none!important}
+body.sw102-fullscreen main,:root:fullscreen main{
+ max-width:none!important;width:100%!important;box-sizing:border-box;
+ padding:10px 14px 24px!important;margin:0!important}
+body.sw102-fullscreen main>.topbar,:root:fullscreen main>.topbar{
+ display:none!important}
+body.sw102-fullscreen #shell,:root:fullscreen #shell{min-height:100dvh}
+</style>
+<script>
+/* ===== ServeWisely v102: sidebar arrow + true fullscreen sync ===== */
+(function(){
+"use strict";
+var PANEL=(location.pathname.indexOf('/admin')===0)?'admin':'portal';
+var KEY='sw102_sidebar_'+PANEL;
+function collapsed(){
+  try{return localStorage.getItem(KEY)==='hidden';}catch(_){return false;}
+}
+function fsActive(){
+  return !!document.fullscreenElement||
+    document.body.classList.contains('sw54-fs')||
+    document.body.classList.contains('sw-fullscreen');
+}
+function shellVisible(){
+  var shell=document.getElementById('shell');
+  if(!shell)return false;
+  if(shell.classList.contains('hidden'))return false;
+  if(document.body.classList.contains('sw-booting'))return false;
+  return true;
+}
+function paint(){
+  var btn=document.getElementById('sw102SideToggle');
+  var hide=collapsed();
+  if(document.body.classList.contains('sw102-side-hidden')!==hide)
+    document.body.classList.toggle('sw102-side-hidden',hide);
+  var fs=fsActive();
+  if(document.body.classList.contains('sw102-fullscreen')!==fs)
+    document.body.classList.toggle('sw102-fullscreen',fs);
+  if(!btn)return;
+  var show=shellVisible()&&!fs&&window.innerWidth>820;
+  btn.style.display=show?'flex':'none';
+  var label=hide?'Show sidebar':'Hide sidebar';
+  btn.textContent=hide?'›':'‹';
+  btn.title=label;
+  btn.setAttribute('aria-label',label);
+  btn.setAttribute('aria-expanded',hide?'false':'true');
+}
+function toggleSidebar(){
+  var hide=!collapsed();
+  try{localStorage.setItem(KEY,hide?'hidden':'shown');}catch(_){}
+  paint();
+  return hide;
+}
+function ensure(){
+  var aside=document.querySelector('#shell aside')||
+    document.querySelector('aside');
+  if(aside&&!aside.id)aside.id='sw102Aside';
+  var btn=document.getElementById('sw102SideToggle');
+  if(!btn){
+    btn=document.createElement('button');
+    btn.type='button';btn.id='sw102SideToggle';
+    btn.setAttribute('aria-controls','sw102Aside');
+    btn.addEventListener('click',toggleSidebar);
+    document.body.appendChild(btn);
+  }
+  /* dedupe any stray copies */
+  var all=document.querySelectorAll('#sw102SideToggle');
+  for(var i=1;i<all.length;i++)all[i].remove();
+  paint();
+}
+window.__sw102={version:'102.0',toggleSidebar:toggleSidebar,
+  isCollapsed:collapsed,isFullscreen:fsActive,paint:paint};
+ensure();
+document.addEventListener('fullscreenchange',function(){
+  paint();setTimeout(paint,60);
+});
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape')setTimeout(paint,60);
+});
+window.addEventListener('resize',paint);
+try{new MutationObserver(function(){ensure();}).observe(document.body,
+  {childList:true,attributes:true,attributeFilter:['class']});}catch(_){}
+setInterval(paint,2000);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V102_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V102_OVERLAY + "</body>"
+APP_VERSION = "102.0"
+
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
    Root causes of Page Unresponsive: ~60 setInterval injectors (several
