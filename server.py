@@ -16923,8 +16923,11 @@ function ensureBells(){
   }
   paintBadges();
 }
+window.__swNotifBound=window.__swNotifBound||new WeakSet();
 function ensurePanel(){
-  var p=$('swNotifPanel');if(p)return p;
+  var p=$('swNotifPanel');
+  if(p&&window.__swNotifBound.has(p))return p;
+  if(p)p.remove(); /* unbound clone (boot cache) has no handler */
   p=document.createElement('div');p.id='swNotifPanel';
   p.className='sw-notif-panel';p.setAttribute('role','dialog');
   p.setAttribute('aria-label','Notifications');
@@ -16962,6 +16965,7 @@ function ensurePanel(){
     var item=e.target.closest('.sw-notif-item');
     if(item)openItem(+item.dataset.nid);
   });
+  window.__swNotifBound.add(p);
   p.addEventListener('keydown',function(e){
     if(e.key!=='Enter'&&e.key!==' ')return;
     var item=e.target.closest&&e.target.closest('.sw-notif-item');
@@ -17083,7 +17087,7 @@ async function refresh(manual){
 }
 function announce(n){
   ring();
-  if(n&&n.type==='kds_overdue')return; /* v146: own bar + kitchen bell */
+  if(n&&['kds_overdue','kds_escalate','ready','ready_wait','delivery_delay','unpaid_long','day_closing'].indexOf(n.type)>=0)return; /* v146: own bar + role sound */
   if(typeof toast==='function')toast((n.icon||'🔔')+' '+n.title);
   var soundOn=state.prefs.sound&&
     !(window.RT&&RT.sound===false)&&
@@ -17237,8 +17241,12 @@ setInterval(function(){if(!document.hidden)refresh(false);},15000);
 setTimeout(function(){ensureBells();refresh(false);},1200);
 document.addEventListener('visibilitychange',function(){
   if(!document.hidden)refresh(false);});
-window.__swV37={version:'145.0',refresh:refresh,toggle:togglePanel,
-  state:function(){return state;},openItem:openItem};
+window.__swV37={version:'146.0',refresh:refresh,toggle:togglePanel,
+  state:function(){return state;},openItem:openItem,
+  ensurePanel:ensurePanel,
+  setTab:function(t){state.tab=t;renderPanel(true);},
+  markAll:markAll,clearRead:clearRead,clearAll:clearAll,
+  toggleRead:toggleRead,deleteItem:deleteItem};
 })();
 </script>
 """
@@ -40177,7 +40185,6 @@ function flagKds(){
      after a DB reset can alert again */
   Object.keys(kdsToasted).forEach(function(id){
     if(!overIds[String(id)])delete kdsToasted[id];});
-  if(window.__sw146)__sw146.sync(over);
 }
 
 /* ---- rules settings card (POS Backend -> Advanced POS) ---- */
@@ -53267,6 +53274,12 @@ function normalize(){
     document.querySelectorAll('.sw-notif-panel').forEach(function(el){
       if(el!==p){el.remove();stats.panelsRemoved++;}
     });
+    if(window.__swNotifBound&&!window.__swNotifBound.has(p)&&
+       window.__swV37&&__swV37.ensurePanel){
+      var wasOpen=p.classList.contains('open');
+      p=__swV37.ensurePanel();
+      if(wasOpen)p.classList.add('open');
+    }
     if(p.parentElement!==document.body){
       document.body.appendChild(p);stats.reparented++;
     }
@@ -53279,7 +53292,12 @@ function normalize(){
       if(b&&head.firstChild!==b)head.insertBefore(b,head.firstChild);
       ['.sw-notif-tabs','.sw-notif-actions'].forEach(function(sel){
         var el=head.querySelector(sel);
-        if(el)head.appendChild(el);
+        if(el&&head.lastChild!==el&&
+           !(sel==='.sw-notif-tabs'&&
+             el.nextElementSibling&&
+             el.nextElementSibling.classList.contains(
+               'sw-notif-actions')))
+          head.appendChild(el);
       });
     }
     /* rows: ico / main(title,body,time) / dot, in that order */
@@ -53296,14 +53314,13 @@ function normalize(){
           var el=item.querySelector(sel);
           if(el&&el.parentElement!==main){
             main.appendChild(el);stats.rowsRepaired++;
-          }else if(el)main.appendChild(el);
+          }
         });
       var rowact=item.querySelector('.sw-notif-rowact');
       if(rowact&&rowact.parentElement!==main)main.appendChild(rowact);
-      else if(rowact)main.appendChild(rowact);
-      if(ico)item.insertBefore(ico,item.firstChild);
-      item.appendChild(main);
-      if(dot)item.appendChild(dot);
+      if(ico&&item.firstChild!==ico)item.insertBefore(ico,item.firstChild);
+      if(main.parentElement!==item)item.appendChild(main);
+      if(dot&&item.lastChild!==dot)item.appendChild(dot);
       if(item.style.height||item.style.maxHeight){
         item.style.height='';item.style.maxHeight='';
       }
@@ -55133,6 +55150,13 @@ html[data-theme="dark"] .sw146-overdue-chip{color:#fcd34d;
   padding:8px 12px;font-weight:700;cursor:pointer;min-height:38px}
 #sw146KdsBar button.sw146-primary{background:#d97706;border-color:#d97706;
   color:#fff}
+/* v146: notification panel always clickable, above topbar/toasts */
+#swNotifPanel.sw-notif-panel{z-index:9995!important;
+  pointer-events:auto!important}
+#swNotifPanel button,#swNotifPanel .sw-notif-item,
+#swNotifPanel input,#swNotifPanel label{pointer-events:auto!important}
+#page button,#page .guest,#page .kpi,#view-overview button,
+#view-overview .guest{pointer-events:auto!important}
 @media(max-width:820px){#sw146KdsBar{left:10px;right:10px;width:auto;
   bottom:calc(76px + env(safe-area-inset-bottom,0px))}}
 </style>
@@ -55140,7 +55164,7 @@ html[data-theme="dark"] .sw146-overdue-chip{color:#fcd34d;
 /* ===== ServeWisely v146: KDS overdue alert, once per threshold ===== */
 (function(){
 "use strict";
-var KEY="sw146_kds_alerts";
+var KEY="sw146_time_alerts";
 var stats={shown:0,dismissed:0,snoozed:0,cleared:0,sounds:0,
   browserAlerts:0};
 var audioCtx=null;
@@ -55160,51 +55184,7 @@ function soundAllowed(){
   return !!p.sound&&localStorage.getItem("sw_sound")!=="0"&&
     !(window.RT&&RT.sound===false);
 }
-/* Distinct kitchen service-bell: two bright strikes, unlike the
-   guest-message beep. Created/resumed on user gesture so browsers
-   allow it; if still suspended the visual bar + badge still show. */
-function kitchenBell(force){
-  if(!force&&!soundAllowed())return false;
-  try{
-    var AC=window.AudioContext||window.webkitAudioContext;
-    if(!AC)return false;
-    audioCtx=audioCtx||new AC();
-    if(audioCtx.state==="suspended")audioCtx.resume();
-    var ctx=audioCtx,t0=ctx.currentTime+0.02;
-    [0,0.38].forEach(function(off){
-      [[2093,0.16],[2637,0.07],[1568,0.05]].forEach(function(part){
-        var o=ctx.createOscillator(),g=ctx.createGain();
-        o.type="sine";o.frequency.value=part[0];
-        g.gain.setValueAtTime(part[1],t0+off);
-        g.gain.exponentialRampToValueAtTime(0.0008,t0+off+0.55);
-        o.connect(g);g.connect(ctx.destination);
-        o.start(t0+off);o.stop(t0+off+0.6);
-      });
-    });
-    stats.sounds++;return true;
-  }catch(_){return false;}
-}
-function browserAlert(o){
-  var p=prefs();
-  if(!p.browser||!("Notification" in window)||
-     Notification.permission!=="granted")return;
-  try{
-    var n=new Notification(
-      "⏰ KDS overdue: "+(o.token_code||("#"+o.order_no)),
-      {body:"Waiting "+(o.age_minutes||0)+" min (prep "+
-        (o.prep_minutes||0)+" min) — not marked Ready yet.",
-       tag:"servewisely-kds-overdue-"+o.id+"-"+bucket(o)});
-    n.onclick=function(){window.focus();n.close();};
-    stats.browserAlerts++;
-  }catch(_){}
-}
-["pointerdown","keydown","touchstart"].forEach(function(ev){
-  document.addEventListener(ev,function(){
-    try{if(audioCtx&&audioCtx.state==="suspended")audioCtx.resume();}
-    catch(_){}
-  },{passive:true});
-});
-var current=null; /* order id currently in the bar */
+var current=null;
 function load(){try{return JSON.parse(localStorage.getItem(KEY)||"{}");}
   catch(_){return{};}}
 function save(m){try{localStorage.setItem(KEY,JSON.stringify(m));}catch(_){}}
@@ -55214,82 +55194,221 @@ function bucket(o){
 }
 function esc(x){return String(x==null?"":x).replace(/[&<>"]/g,function(c){
   return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];});}
+["pointerdown","keydown","touchstart"].forEach(function(ev){
+  document.addEventListener(ev,function(){
+    try{if(audioCtx&&audioCtx.state==="suspended")audioCtx.resume();}
+    catch(_){}
+  },{passive:true});
+});
 function bar(){return document.getElementById("sw146KdsBar");}
 function hide(){var b=bar();if(b)b.remove();current=null;}
-function show(o){
-  hide();current=String(o.id);stats.shown++;
+var SOUNDS={
+  prep_warn:[[1175,0.08,0]],
+  kds_overdue:[[2093,0.16,0],[2637,0.07,0],[2093,0.16,0.38],
+    [2637,0.07,0.38]],
+  kds_escalate:[[2093,0.18,0],[2093,0.18,0.3],[2637,0.2,0.6]],
+  ready:[[784,0.12,0],[1175,0.16,0.18]],
+  ready_wait:[[988,0.12,0],[988,0.12,0.3]],
+  delivery_delay:[[659,0.14,0],[659,0.14,0.32]],
+  unpaid_long:[[587,0.12,0],[587,0.12,0.32]],
+  day_closing:[[880,0.14,0],[659,0.18,0.25]]
+};
+function playKind(kind,force){
+  if(!force&&!soundAllowed())return false;
+  try{
+    var AC=window.AudioContext||window.webkitAudioContext;
+    if(!AC)return false;
+    audioCtx=audioCtx||new AC();
+    if(audioCtx.state==="suspended")audioCtx.resume();
+    var ctx=audioCtx,t0=ctx.currentTime+0.02;
+    (SOUNDS[kind]||SOUNDS.kds_overdue).forEach(function(part){
+      var o=ctx.createOscillator(),g=ctx.createGain();
+      o.type="sine";o.frequency.value=part[0];
+      g.gain.setValueAtTime(part[1],t0+part[2]);
+      g.gain.exponentialRampToValueAtTime(0.0008,t0+part[2]+0.55);
+      o.connect(g);g.connect(ctx.destination);
+      o.start(t0+part[2]);o.stop(t0+part[2]+0.6);
+    });
+    stats.sounds++;return true;
+  }catch(_){return false;}
+}
+function kitchenBell(force){return playKind("kds_overdue",force);}
+function myRoles(){
+  var roles=["cashier","kitchen"];
+  try{
+    var S=window.__swPos&&__swPos._state&&__swPos._state();
+    var perms=(S&&S.permissions)||[];
+    var isAdmin=location.pathname.indexOf("/admin")===0;
+    if(isAdmin||perms.indexOf("pos.refund")>=0||
+       perms.indexOf("pos.day_close")>=0||
+       perms.indexOf("pos.reports")>=0||!perms.length)
+      roles.push("manager");
+  }catch(_){roles.push("manager");}
+  return roles;
+}
+function show(a){
+  hide();current=a.key;stats.shown++;
   var m0=load(),r0=m0[current]||{};
-  r0.alertedBucket=bucket(o);r0.snoozeUntil=0;r0.snoozed=0;
+  r0.alertedBucket=a.bucket;r0.snoozeUntil=0;r0.snoozed=0;
   m0[current]=r0;save(m0);
   var d=document.createElement("div");d.id="sw146KdsBar";
   d.setAttribute("role","alert");
-  d.innerHTML="<b>⏰ KDS overdue: "+
-    esc(o.token_code||("#"+o.order_no))+" waiting "+
-    (o.age_minutes||0)+" min</b>"+
-    '<div class="sw146-sub">Prep time '+(o.prep_minutes||0)+
-    " min — kitchen has not marked it Ready yet. "+
-    "This alert shows once; it will not keep repeating.</div>"+
+  d.style.borderLeftColor=a.color||"#d97706";
+  d.innerHTML="<b>"+esc(a.icon||"⏰")+" "+esc(a.title)+"</b>"+
+    '<div class="sw146-sub">'+esc(a.body||"")+
+    " Shows once per threshold — no repeat spam.</div>"+
     '<div class="sw146-row">'+
-    '<button type="button" class="sw146-primary" data-sw146="kds">'+
-    "Open KDS</button>"+
+    '<button type="button" class="sw146-primary" data-sw146="go">'+
+    esc(a.action_label||"Open")+"</button>"+
     '<button type="button" data-sw146="snooze">Snooze 10 min</button>'+
     '<button type="button" data-sw146="test">🔊 Test sound</button>'+
-    '<button type="button" data-sw146="dismiss">Dismiss ✕</button></div>';
+    '<button type="button" data-sw146="dismiss">Acknowledge ✓</button>'+
+    "</div>";
   d.addEventListener("click",function(e){
     var b=e.target.closest?e.target.closest("[data-sw146]"):null;
     if(!b)return;
     var act=b.getAttribute("data-sw146"),m=load(),rec=m[current]||{};
-    if(act==="test"){kitchenBell(true);return;}
+    if(act==="test"){playKind(a.kind,true);return;}
     if(act==="dismiss"){rec.dismissed=1;stats.dismissed++;}
     if(act==="snooze"){rec.snoozeUntil=Date.now()+10*60000;
       rec.snoozed=1;stats.snoozed++;}
-    if(act==="kds"){
-      try{if(window.__sw44&&__sw44.tab)__sw44.tab("kds");
-        else if(window.__swPos&&__swPos.tab)__swPos.tab("kds");}
-      catch(_){}
+    if(act==="go"){
+      try{
+        if(a.order_id&&window.__swPos&&__swPos.openOrderById&&
+           a.kind!=="kds_overdue"&&a.kind!=="prep_warn"&&
+           a.kind!=="kds_escalate")
+          __swPos.openOrderById(a.order_id);
+        else if(window.__sw44&&__sw44.tab)
+          __sw44.tab(a.tab||"kds");
+        else if(window.__swPos&&__swPos.tab)__swPos.tab(a.tab||"kds");
+      }catch(_){}
     }
     m[current]=rec;save(m);hide();
   });
   document.body.appendChild(d);
-  kitchenBell(false);   /* once per order per 15-min threshold */
-  browserAlert(o);
+  playKind(a.kind,false);
+  browserAlert(a);
 }
-function sync(over){
-  over=over||[];
+function browserAlert(a){
+  var p=prefs();
+  if(!p.browser||!("Notification" in window)||
+     Notification.permission!=="granted")return;
+  try{
+    var n=new Notification((a.icon||"⏰")+" "+a.title,
+      {body:a.body||"",tag:"servewisely-"+a.key+"-"+a.bucket});
+    n.onclick=function(){window.focus();n.close();};
+    stats.browserAlerts++;
+  }catch(_){}
+}
+function syncAlerts(alerts){
+  alerts=(alerts||[]).slice().sort(function(x,y){
+    return (y.priority||0)-(x.priority||0);});
+  var roles=myRoles();
+  alerts=alerts.filter(function(a){
+    return !a.roles||a.roles.some(function(r){
+      return roles.indexOf(r)>=0;});});
   var m=load(),now=Date.now(),changed=false;
-  var ids={};over.forEach(function(o){ids[String(o.id)]=o;});
-  /* order Ready/Done/cancelled -> forget it, close its bar */
-  Object.keys(m).forEach(function(id){
-    if(!ids[id]){delete m[id];changed=true;stats.cleared++;
-      if(current===id)hide();}
+  var keys={};alerts.forEach(function(a){keys[a.key]=a;});
+  Object.keys(m).forEach(function(k){
+    if(!keys[k]){delete m[k];changed=true;stats.cleared++;
+      if(current===k)hide();}
   });
-  if(current&&!ids[current])hide();
+  if(current&&!keys[current])hide();
   if(changed)save(m);
-  if(current)return; /* one bar at a time */
-  for(var i=0;i<over.length;i++){
-    var o=over[i],rec=m[String(o.id)]||{};
-    if(rec.dismissed)continue;
+  if(current)return;
+  for(var i=0;i<alerts.length;i++){
+    var a=alerts[i],rec=m[a.key]||{};
+    if(rec.dismissed&&a.kind!=="kds_escalate")continue;
+    if(rec.dismissed&&rec.alertedBucket>=a.bucket)continue;
     if(rec.snoozeUntil&&rec.snoozeUntil>now)continue;
     var snoozeExpired=!!(rec.snoozed&&rec.snoozeUntil&&
       rec.snoozeUntil<=now);
-    if(rec.alertedBucket!=null&&bucket(o)<=rec.alertedBucket&&
+    if(rec.alertedBucket!=null&&a.bucket<=rec.alertedBucket&&
        !snoozeExpired)continue;
-    show(o);return;
+    show(a);return;
   }
+}
+/* compat: overdue orders -> alerts (offline / old state payloads) */
+function sync(over){
+  syncAlerts((over||[]).map(function(o){
+    return {key:"kds_overdue:"+o.id,kind:"kds_overdue",order_id:o.id,
+      bucket:bucket(o),priority:80,icon:"⏰",tab:"kds",
+      roles:["kitchen","cashier","manager"],
+      title:"KDS overdue: "+(o.token_code||("#"+o.order_no))+
+        " waiting "+(o.age_minutes||0)+" min",
+      body:"Prep time "+(o.prep_minutes||0)+
+        " min — kitchen has not marked it Ready yet.",
+      action_label:"Open KDS"};
+  }));
 }
 function tick(){
   try{
     var S=window.__swPos&&__swPos._state&&__swPos._state();
-    if(S&&S.orders)sync(S.orders.filter(function(o){
+    if(S&&S.time_alerts)syncAlerts(S.time_alerts);
+    else if(S&&S.orders)sync(S.orders.filter(function(o){
       return o.kitchen_overdue;}));
   }catch(_){}
+  injectSettingsCard();
+}
+var TH_FIELDS=[
+  ["prep_warn_before","Prep warning before due (min)"],
+  ["overdue_grace","Overdue grace after prep (min)"],
+  ["escalate_after","Escalate to manager after overdue (min)"],
+  ["repeat_every","Repeat alert every (min)"],
+  ["ready_wait","Ready not served/picked up after (min)"],
+  ["delivery_delay","Delivery out too long after (min)"],
+  ["unpaid_long","Unpaid/open bill too long after (min)"],
+  ["day_close_warn","Day closing warning before close (min)"]];
+function injectSettingsCard(){
+  if(document.getElementById("sw146AlertCard"))return;
+  var anchor=document.getElementById("sw85RulesCard");
+  if(!anchor||!anchor.parentNode)return;
+  var S=null;try{S=__swPos._state();}catch(_){}
+  var th=(S&&S.alert_thresholds)||{};
+  var card=document.createElement("div");
+  card.className="card";card.id="sw146AlertCard";
+  card.style.cssText="padding:16px;margin:12px 0";
+  card.innerHTML="<h4>⏰ Time alerts — cashier, kitchen & manager</h4>"+
+    '<p style="color:var(--muted);margin:6px 0 12px">Prep warning, '+
+    "overdue, manager escalation, ready, delivery delay, unpaid bill "+
+    "and day-closing alerts. Each alert sounds once per threshold, "+
+    "can be snoozed or acknowledged, and lands in the bell.</p>"+
+    '<div class="sw-pos-form">'+TH_FIELDS.map(function(f){
+      return "<label>"+f[1]+'</label><input type="number" min="0" '+
+        'max="720" step="1" id="sw146th_'+f[0]+'" value="'+
+        (th[f[0]]!=null?th[f[0]]:"")+'">';
+    }).join("")+"</div>"+
+    '<div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">'+
+    '<button type="button" class="btn" id="sw146ThSave">'+
+    "Save alert timings</button>"+
+    '<button type="button" class="btn ghost" id="sw146ThTest">'+
+    "🔊 Test sounds</button></div>";
+  anchor.parentNode.insertBefore(card,anchor.nextSibling);
+  document.getElementById("sw146ThTest").onclick=function(){
+    ["prep_warn","kds_overdue","ready"].forEach(function(k,i){
+      setTimeout(function(){playKind(k,true);},i*900);});
+  };
+  document.getElementById("sw146ThSave").onclick=async function(){
+    var payload={action:"alert_settings_save"};
+    TH_FIELDS.forEach(function(f){
+      payload[f[0]]=parseInt(
+        document.getElementById("sw146th_"+f[0]).value,10)||0;});
+    try{
+      var r=await fetch("/portal/api/pos/action",{method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify(payload)});
+      var d=await r.json().catch(function(){return{};});
+      if(!r.ok)throw new Error(d.error||("HTTP "+r.status));
+      if(window.toast)toast("Alert timings saved ✅");
+    }catch(e){if(window.toast)toast(e.message,true);}
+  };
 }
 function injectTestSound(){
   var pf=document.getElementById("swNotifPrefs");
   if(!pf||pf.querySelector("[data-sw146-test]"))return;
   var b=document.createElement("button");
   b.type="button";b.setAttribute("data-sw146-test","1");
-  b.textContent="🔊 Test KDS sound";
+  b.textContent="🔊 Test alert sounds";
   b.title="Hear the kitchen overdue bell (alerts follow the Sound "+
     "and Browser alerts switches above)";
   b.style.cssText="border:1px solid var(--line,#cbd5e1);background:"+
@@ -55298,11 +55417,103 @@ function injectTestSound(){
   b.addEventListener("click",function(){kitchenBell(true);});
   pf.appendChild(b);
 }
+/* Overview navigation rescue (admin + portal): card buttons/rows
+   with inline show('...') / openGuest(...) route through the proven
+   sidebar nav instead of stacked show() wrappers. KPI cards become
+   clickable to their section. */
+function navTarget(page){
+  var isAdmin=location.pathname.indexOf("/admin")===0;
+  if(isAdmin&&page==="inbox")page="conversations";
+  if(!isAdmin&&page==="conversations")page="inbox";
+  return page;
+}
+function goPage(page){
+  page=navTarget(page);
+  var btn=document.querySelector(
+    '#nav button[data-page="'+page+'"],'+
+    'nav button[data-view="'+page+'"],'+
+    '#swBottomNav button[data-mpage="'+page+'"]');
+  if(btn){btn.click();return true;}
+  if(window.show){show(page);return true;}
+  return false;
+}
+document.addEventListener("click",function(e){
+  var el=e.target.closest&&e.target.closest(
+    "#page button[onclick],#page .guest[onclick],"+
+    "#view-overview button[onclick],#view-overview .guest[onclick],"+
+    ".kpi[data-sw146-nav]");
+  if(!el)return;
+  if(el.classList.contains("kpi")){
+    e.preventDefault();e.stopPropagation();
+    goPage(el.getAttribute("data-sw146-nav"));return;
+  }
+  var oc=el.getAttribute("onclick")||"";
+  var m=/show\('([a-z_]+)'\)/.exec(oc);
+  var g=/openGuest\('([^']+)'\)/.exec(oc);
+  var crm=/crmOpenChat\((\d+),'([^']+)'\)/.exec(oc);
+  if(!m&&!g&&!crm)return;
+  e.preventDefault();e.stopPropagation();
+  if(crm){
+    goPage("inbox");
+    setTimeout(function(){
+      try{if(window.openThread)openThread(+crm[1],crm[2]);
+        else if(window.openGuest)openGuest(crm[2]);}catch(_){}
+    },250);
+    return;
+  }
+  if(m)goPage(m[1]);
+  else if(g)goPage("inbox");
+  if(g)setTimeout(function(){
+    try{if(window.openGuest)openGuest(g[1]);}catch(_){}
+  },250);
+},true);
+function tagKpis(){
+  var map=[["Radar alerts","alerts"],["Open alerts","alerts"],
+    ["Guest messages","inbox"],["AI replies","inbox"],
+    ["Avg bad-review","alerts"],["AI assistant","profile"]];
+  document.querySelectorAll(".kpi:not([data-sw146-nav])")
+    .forEach(function(k){
+      var t=k.textContent||"";
+      for(var i=0;i<map.length;i++){
+        if(t.indexOf(map[i][0])>=0){
+          k.setAttribute("data-sw146-nav",map[i][1]);
+          k.style.cursor="pointer";
+          k.title="Open "+map[i][1];
+          break;
+        }
+      }
+    });
+}
+setInterval(tagKpis,3000);setTimeout(tagKpis,1200);
+/* Notification click rescue: if a cloned/snapshot panel without the
+   delegated handler is ever on screen, handle its clicks here.
+   Bound panels keep their own handler (no double action). */
+document.addEventListener("click",function(e){
+  var p=e.target.closest&&e.target.closest("#swNotifPanel");
+  if(!p)return;
+  if(window.__swNotifBound&&window.__swNotifBound.has(p))return;
+  if(!window.__swV37)return;
+  e.stopPropagation();
+  var tab=e.target.closest("[data-ntab]");
+  if(tab){__swV37.setTab(tab.dataset.ntab);return;}
+  if(e.target.closest("#swNotifReadAll")){__swV37.markAll();return;}
+  if(e.target.closest("#swNotifClear")){__swV37.clearRead();return;}
+  if(e.target.closest("#swNotifClearAll")){__swV37.clearAll();return;}
+  var act=e.target.closest("[data-nact]");
+  if(act){var aid=+act.dataset.nid;
+    if(act.dataset.nact==="toggle")__swV37.toggleRead(aid);
+    else if(act.dataset.nact==="delete")__swV37.deleteItem(aid);
+    return;}
+  var item=e.target.closest(".sw-notif-item");
+  if(item)__swV37.openItem(+item.dataset.nid);
+},true);
 try{new MutationObserver(function(){injectTestSound();})
   .observe(document.body,{childList:true,subtree:true});}catch(_){}
 setInterval(function(){tick();injectTestSound();},5000);
 setTimeout(function(){tick();injectTestSound();},1500);
-window.__sw146={version:"146.0",stats:stats,sync:sync,bucket:bucket,
+window.__sw146={version:"146.0",stats:stats,sync:sync,
+  syncAlerts:syncAlerts,playKind:playKind,bucket:bucket,
+  goPage:goPage,navTarget:navTarget,
   testSound:function(){return kitchenBell(true);},
   soundAllowed:soundAllowed,
   dismiss:function(){var m=load();if(current){m[current]={dismissed:1};
@@ -58773,46 +58984,261 @@ def init_db():
     except Exception as exc:
         print("v134 index warm-up skipped:", repr(exc), flush=True)
 
-# v146: KDS overdue bell — one notification per order per 15-min
-# threshold past prep+5, portal + admin, dedupe-keyed so polling
-# pos_state never repeats it. Ready/Done stops new alerts by itself
-# (kitchen_overdue goes false server-side).
+# v146: time-passage alert rules — cashier + KDS + manager.
+# One engine, evaluated on pos_state (already polled/SSE-refreshed):
+#   prep_warn      kitchen: prep time nearly up (before due)
+#   kds_overdue    kitchen+cashier: past prep+grace, repeats per bucket
+#   kds_escalate   manager: still overdue after escalate_after
+#   ready          cashier: kitchen marked Ready (once)
+#   ready_wait     cashier: Ready sitting unserved/unpicked
+#   delivery_delay cashier+manager: out for delivery too long
+#   unpaid_long    cashier+manager: open/unpaid bill too long
+#   day_closing    manager+cashier: closing approaching / past close
+# Every alert: key+bucket, so visual bar + sound + bell each fire
+# once per threshold, never spam. Bell rows dedupe-keyed in DB.
+# Thresholds per business (Advanced POS -> Time alerts card).
+_V146_DEFAULTS = {"prep_warn_before": 3, "overdue_grace": 5,
+                  "escalate_after": 15, "repeat_every": 15,
+                  "ready_wait": 5, "delivery_delay": 30,
+                  "unpaid_long": 60, "day_close_warn": 30}
 _V146_BELLED = set()
+_v146_cols_ready = False
+
+def _v146_ensure(conn):
+    global _v146_cols_ready
+    if _v146_cols_ready:
+        return
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(businesses)")}
+    for k, v in _V146_DEFAULTS.items():
+        col = "pos_alert_" + k
+        if col not in cols:
+            conn.execute(f"ALTER TABLE businesses ADD COLUMN {col} "
+                         f"INTEGER DEFAULT {int(v)}")
+    conn.commit()
+    _v146_cols_ready = True
+
+def _v146_thresholds(conn, bid):
+    _v146_ensure(conn)
+    row = conn.execute("SELECT * FROM businesses WHERE id=?",
+                       (bid,)).fetchone()
+    d = dict(row) if row else {}
+    out = {}
+    for k, v in _V146_DEFAULTS.items():
+        try:
+            out[k] = max(0, min(720, int(d.get("pos_alert_" + k)
+                                         if d.get("pos_alert_" + k)
+                                         is not None else v)))
+        except Exception:
+            out[k] = v
+    if out["repeat_every"] < 1:
+        out["repeat_every"] = 15
+    return out
+
+def _v146_age_min(ts):
+    try:
+        from datetime import datetime as _dt
+        t = _dt.fromisoformat(str(ts or "").replace("Z", "+00:00"))
+        now = _dt.fromisoformat(now_iso().replace("Z", "+00:00"))
+        if t.tzinfo is None and now.tzinfo is not None:
+            t = t.replace(tzinfo=now.tzinfo)
+        return max(0, int((now - t).total_seconds() // 60))
+    except Exception:
+        return 0
+
+def _v146_alerts(conn, bid, base, th):
+    alerts = []
+    for o in (base.get("orders") or []):
+        if o.get("status") in ("completed", "cancelled", "void",
+                               "refunded"):
+            continue
+        oid = o.get("id")
+        token = o.get("token_code") or ("#" + str(o.get("order_no")))
+        age = int(o.get("age_minutes") or 0)
+        prep = int(o.get("prep_minutes") or 0)
+        ks = o.get("kitchen_status") or "new"
+        due_in = prep - age
+        if prep and ks in ("new", "preparing"):
+            if 0 <= due_in <= th["prep_warn_before"]:
+                alerts.append({
+                    "key": f"prep_warn:{oid}", "kind": "prep_warn",
+                    "order_id": oid, "bucket": 0, "priority": 40,
+                    "icon": "👨‍🍳", "tab": "kds", "color": "#0ea5e9",
+                    "roles": ["kitchen"],
+                    "title": f"Prep finishing soon: {token}",
+                    "body": f"Ready in about {due_in} min "
+                            f"(prep {prep} min, waiting {age} min).",
+                    "action_label": "Open KDS"})
+            over = age - (prep + th["overdue_grace"])
+            if over > 0:
+                bucket = over // th["repeat_every"]
+                alerts.append({
+                    "key": f"kds_overdue:{oid}", "kind": "kds_overdue",
+                    "order_id": oid, "bucket": bucket, "priority": 80,
+                    "icon": "⏰", "tab": "kds", "color": "#d97706",
+                    "roles": ["kitchen", "cashier", "manager"],
+                    "title": f"KDS overdue: {token} waiting {age} min",
+                    "body": f"Prep {prep} min + {th['overdue_grace']} "
+                            f"min grace — not marked Ready yet.",
+                    "action_label": "Open KDS"})
+                if over >= th["escalate_after"]:
+                    alerts.append({
+                        "key": f"kds_escalate:{oid}",
+                        "kind": "kds_escalate", "order_id": oid,
+                        "bucket": (over - th["escalate_after"])
+                                  // th["repeat_every"],
+                        "priority": 95, "icon": "🚨", "tab": "kds",
+                        "color": "#dc2626", "roles": ["manager"],
+                        "title": f"Manager: {token} overdue {over} min",
+                        "body": f"Kitchen order waiting {age} min "
+                                f"(prep {prep} min). Please check "
+                                f"the kitchen now.",
+                        "action_label": "Open KDS"})
+        if ks == "ready":
+            since = _v146_age_min(o.get("updated_at"))
+            alerts.append({
+                "key": f"ready:{oid}", "kind": "ready", "order_id": oid,
+                "bucket": 0, "priority": 60, "icon": "✅",
+                "tab": "order", "color": "#16a34a",
+                "roles": ["cashier", "manager"],
+                "title": f"Ready: {token}",
+                "body": "Kitchen marked it Ready — serve / hand over "
+                        "to the customer.",
+                "action_label": "Open order"})
+            if since >= th["ready_wait"]:
+                alerts.append({
+                    "key": f"ready_wait:{oid}", "kind": "ready_wait",
+                    "order_id": oid,
+                    "bucket": (since - th["ready_wait"])
+                              // th["repeat_every"],
+                    "priority": 70, "icon": "🍽", "tab": "order",
+                    "color": "#d97706",
+                    "roles": ["cashier", "manager"],
+                    "title": f"Ready waiting: {token} ({since} min)",
+                    "body": "Food is Ready but not served / picked "
+                            "up yet — it is getting cold.",
+                    "action_label": "Open order"})
+        if ks == "out_for_delivery":
+            since = _v146_age_min(o.get("updated_at"))
+            if since >= th["delivery_delay"]:
+                alerts.append({
+                    "key": f"delivery_delay:{oid}",
+                    "kind": "delivery_delay", "order_id": oid,
+                    "bucket": (since - th["delivery_delay"])
+                              // th["repeat_every"],
+                    "priority": 75, "icon": "🛵", "tab": "order",
+                    "color": "#d97706",
+                    "roles": ["cashier", "manager"],
+                    "title": f"Delivery delay: {token} out {since} min",
+                    "body": "Rider has been out longer than "
+                            f"{th['delivery_delay']} min — check with "
+                            "the rider / customer.",
+                    "action_label": "Open order"})
+        due = int(o.get("due_fils") or o.get("balance_fils") or 0)
+        if due > 0 and age >= th["unpaid_long"] and \
+                ks not in ("new", "preparing"):
+            alerts.append({
+                "key": f"unpaid_long:{oid}", "kind": "unpaid_long",
+                "order_id": oid,
+                "bucket": (age - th["unpaid_long"])
+                          // th["repeat_every"],
+                "priority": 50, "icon": "🧾", "tab": "order",
+                "color": "#7c3aed", "roles": ["cashier", "manager"],
+                "title": f"Unpaid bill open long: {token} ({age} min)",
+                "body": f"Due {o.get('due_fmt') or ''} still open — "
+                        "settle or check the table/customer.",
+                "action_label": "Open order"})
+    # day closing
+    try:
+        info = v55_period_info(conn, bid)
+        mins = info.get("minutes_to_close")
+        if info.get("day_open") and mins is not None and \
+                mins <= th["day_close_warn"]:
+            bucket = 0 if mins >= 0 else \
+                (-mins) // th["repeat_every"]
+            alerts.append({
+                "key": f"day_closing:{info.get('business_date')}",
+                "kind": "day_closing", "order_id": None,
+                "bucket": bucket, "priority": 65, "icon": "🌙",
+                "tab": "day", "color": "#334155",
+                "roles": ["manager", "cashier"],
+                "title": ("Day closing in " + str(mins) + " min"
+                          if mins >= 0 else
+                          "Past closing time by " + str(-mins) + " min"),
+                "body": "Finish open bills, count cash and close the "
+                        "day — or extend closing if still serving.",
+                "action_label": "Day Open/Close"})
+    except Exception:
+        pass
+    alerts.sort(key=lambda a: -(a.get("priority") or 0))
+    return alerts
+
+def _v146_bell(bid, alerts):
+    for a in alerts:
+        if a["kind"] == "prep_warn":
+            continue  # kitchen visual/sound only, bell would spam
+        key = (bid, a["key"], a["bucket"])
+        if key in _V146_BELLED:
+            continue
+        if len(_V146_BELLED) > 5000:
+            _V146_BELLED.clear()
+        _V146_BELLED.add(key)
+        dk = "time-alert:%s:%s:%s" % (bid, a["key"], a["bucket"])
+        notify_business(bid, a["kind"], a["icon"] + " " + a["title"],
+                        a["body"], icon=a["icon"], link_page="pos",
+                        dedupe_key=dk + ":portal", category="system")
+        if a["kind"] in ("kds_escalate", "day_closing",
+                         "delivery_delay"):
+            notify_admin(bid, a["kind"], a["icon"] + " " + a["title"],
+                         a["body"], icon=a["icon"], link_page="pos",
+                         dedupe_key=dk + ":admin", category="system")
+
 _v146_orig_pos_state = pos_state
 def pos_state(bid, actor):
     base = _v146_orig_pos_state(bid, actor)
     try:
-        for o in (base.get("orders") or []):
-            if not o.get("kitchen_overdue"):
-                continue
-            over = int(o.get("age_minutes") or 0) - \
-                (int(o.get("prep_minutes") or 0) + 5)
-            bucket = max(0, over // 15)
-            key = (bid, o.get("id"), bucket)
-            if key in _V146_BELLED:
-                continue
-            if len(_V146_BELLED) > 5000:
-                _V146_BELLED.clear()
-            _V146_BELLED.add(key)
-            token = o.get("token_code") or ("#" + str(o.get("order_no")))
-            title = "⏰ KDS overdue: " + str(token)
-            body = ("Waiting " + str(o.get("age_minutes") or 0) +
-                    " min (prep " + str(o.get("prep_minutes") or 0) +
-                    " min) — kitchen has not marked it Ready yet.")
-            dk = "kds-overdue:%s:%s:%s" % (bid, o.get("id"), bucket)
-            notify_business(bid, "kds_overdue", title, body, icon="⏰",
-                            link_page="pos", dedupe_key=dk + ":portal",
-                            category="system")
-            notify_admin(bid, "kds_overdue", title, body, icon="⏰",
-                         link_page="pos", dedupe_key=dk + ":admin",
-                         category="system")
+        if base.get("allowed"):
+            with _db_lock, db() as conn:
+                th = _v146_thresholds(conn, bid)
+                alerts = _v146_alerts(conn, bid, base, th)
+            base["alert_thresholds"] = th
+            base["time_alerts"] = alerts
+            _v146_bell(bid, alerts)
     except Exception:
         pass
     return base
+
+_v146_orig_pos_action = pos_action
+def pos_action(bid, actor, data):
+    action = str((data or {}).get("action") or "")
+    if action == "alert_settings_save":
+        if not (has_perm(actor, "pos.manage_menu")
+                or _v118_is_manager(actor)):
+            return 403, {"error": "Manager permission needed to "
+                                  "change alert timings."}
+        try:
+            with _db_lock, db() as conn:
+                _v146_ensure(conn)
+                sets, vals = [], []
+                for k in _V146_DEFAULTS:
+                    if k in (data or {}):
+                        sets.append("pos_alert_" + k + "=?")
+                        vals.append(max(0, min(720,
+                                               int(data[k] or 0))))
+                if sets:
+                    conn.execute(
+                        f"UPDATE businesses SET {','.join(sets)} "
+                        f"WHERE id=?", (*vals, bid))
+                    conn.commit()
+                th = _v146_thresholds(conn, bid)
+            return 200, {"ok": True, "alert_thresholds": th,
+                         "state": pos_state(bid, actor)}
+        except Exception as exc:
+            return 400, {"error": str(exc)}
+    return _v146_orig_pos_action(bid, actor, data)
 
 APP_VERSION = "146.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (No red borders, KDS overdue alert) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (No red borders, time alerts) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
