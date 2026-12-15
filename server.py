@@ -4566,12 +4566,12 @@ function riskBadge(r){
 }
 async function login(){
   PW=$('pw').value;
-  try{const r=await fetch('/admin/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:PW})});
+  try{const _lc=new AbortController();setTimeout(()=>_lc.abort(),12000);const r=await fetch('/admin/api/login',{method:'POST',headers:{'Content-Type':'application/json'},signal:_lc.signal,body:JSON.stringify({password:PW})});
     const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error('bad');
     ADMIN_TOKEN=d.token;localStorage.setItem('sw_admin_token',ADMIN_TOKEN);
     localStorage.setItem('sw_pw',PW);_sessionExpiredShown=false;
     window.__swManualLogin=true;enter();}
-  catch(e){$('loginErr').textContent='Wrong password. Try again.';}
+  catch(e){$('loginErr').textContent=(e&&e.name==='AbortError')?'Connection timed out. Please retry.':'Wrong password. Try again.';}
 }
 function logout(){if(window.RT&&RT.es)RT.es.close();
   try{sessionStorage.removeItem('sw_admin_alive');}catch(_){}
@@ -5024,7 +5024,7 @@ setInterval(()=>{ /* safety net only: signature-guarded soft refresh, never full
   if($('shell').classList.contains('hidden'))return;
   if(window.rtAdapter&&window.rtAdapter.softRefresh)window.rtAdapter.softRefresh();
 },30000);
-if(PW){api('/admin/api/stats').then(enter).catch(()=>{});}
+if(PW||ADMIN_TOKEN){api('/admin/api/stats').then(enter).catch(function(e){if(window.__sw124)__sw124.fail('Could not reach ServeWisely. Check your connection and retry.');});}
 
 /* ===== ServeWisely v5 real-time engine (SSE + notifications) ===== */
 const RT={es:null,connected:false,retry:1000,poll:null,sound:localStorage.getItem('sw_sound')!=='0',
@@ -6672,7 +6672,8 @@ function riskBadge(r){if(r==null)return'';
 async function doLogin(){
   $('li_err').textContent='';
   try{
-    const r=await fetch('/portal/api/login',{method:'POST',
+    const _lc=new AbortController();setTimeout(()=>_lc.abort(),12000);
+    const r=await fetch('/portal/api/login',{method:'POST',signal:_lc.signal,
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify({username:$('li_user').value.trim(),password:$('li_pass').value})});
     const d=await r.json().catch(()=>({}));
@@ -7054,7 +7055,7 @@ setInterval(()=>{ /* safety net only: signature-guarded soft refresh, never full
   if(!TOKEN||$('shell').classList.contains('hidden'))return;
   if(window.rtAdapter&&window.rtAdapter.softRefresh)window.rtAdapter.softRefresh();
 },30000);
-if(TOKEN){enter().catch(()=>{TOKEN='';localStorage.removeItem('sw_portal_token');});}
+if(TOKEN){enter().catch(function(e){TOKEN='';localStorage.removeItem('sw_portal_token');try{document.body.classList.remove('sw-booting','sw100-pending');var _sp=document.getElementById('swSplash');if(_sp)_sp.remove();var _sp2=document.getElementById('sw100Splash');if(_sp2)_sp2.remove();$('shell').classList.add('hidden');$('login').classList.remove('hidden');var _le=$('li_err');if(_le)_le.textContent='Session could not be verified. Please log in again.';}catch(_){}});}
 
 /* ===== ServeWisely v5 real-time engine (SSE + notifications) ===== */
 const RT={es:null,connected:false,retry:1000,poll:null,sound:localStorage.getItem('sw_sound')!=='0',
@@ -36359,8 +36360,25 @@ function b64bytes(b64){
 }
 /* ---------- WebUSB direct thermal ---------- */
 var usbDevice=null,usbEndpoint=null,usbIface=null;
+function usbDenied72(e,dev){
+  var name=(dev&&dev.productName)||'this printer';
+  var err=new Error('Windows blocked direct USB access to '+name+
+    ' (Access denied). This is normal when the Windows printer driver '+
+    'already owns the printer: Chrome cannot open it directly while '+
+    'Windows printing uses it. Your print was sent to the browser / '+
+    'default printer instead, so nothing is lost. For silent one-click '+
+    'printing on this computer, use Chrome kiosk mode with this printer '+
+    'as the Windows default (recommended), or install a WinUSB driver '+
+    'for the printer (advanced: Windows printing to it will stop).');
+  err.swUsbDenied=true;err.cause=e;return err;
+}
+function usbEvent72(name,detail){
+  try{window.dispatchEvent(new CustomEvent(name,{detail:detail||{}}));}
+  catch(_){}
+}
 async function usbOpen(dev){
-  if(!dev.opened)await dev.open();
+  try{if(!dev.opened)await dev.open();}
+  catch(e){throw usbDenied72(e,dev);}
   if(dev.configuration===null)await dev.selectConfiguration(1);
   var cfg=dev.configuration,found=null;
   for(var i=0;i<cfg.interfaces.length&&!found;i++){
@@ -36378,7 +36396,8 @@ async function usbOpen(dev){
   }
   if(!found)throw new Error('This USB device has no bulk OUT endpoint '+
     '(not a direct thermal printer). Use Browser/Kiosk mode.');
-  await dev.claimInterface(found.iface);
+  try{await dev.claimInterface(found.iface);}
+  catch(e){throw usbDenied72(e,dev);}
   try{await dev.selectAlternateInterface(found.iface,found.alt);}catch(_){}
   usbDevice=dev;usbEndpoint=found.endpoint;usbIface=found.iface;
   return dev;
@@ -36404,7 +36423,19 @@ async function usbSelect(){
     {vendorId:0x28e9},{vendorId:0x0483},{vendorId:0x6868},
     {vendorId:0x1fc9},{vendorId:0x1504},{vendorId:0x0dd4},
     {vendorId:0x0416},{vendorId:0x20d1},{vendorId:0x0a5f}];
-  var dev=await navigator.usb.requestDevice({filters:filters});
+  var stEl=$('sw72Status');
+  if(stEl)stEl.textContent='In the Chrome window, click the USB printer '+
+    'row first — the Connect button stays grey until a printer is '+
+    'selected — then click Connect.';
+  var dev;
+  try{dev=await navigator.usb.requestDevice({filters:filters});}
+  catch(e){
+    if(e&&(e.name==='NotFoundError'||/no device selected/i.test(e.message||'')))
+      throw new Error('No printer was selected. Tap Select USB printer '+
+        'once again, click the USB printer row in the Chrome window '+
+        '(Connect stays grey until you click the row), then click Connect.');
+    throw e;
+  }
   await usbOpen(dev);
   cacheCfg({printer_mode:'usb',printer_name:dev.productName||'USB thermal printer',
     printer_vendor_id:dev.vendorId,printer_product_id:dev.productId,
@@ -36531,7 +36562,7 @@ function buildSlipHtml72(kind,res){
       E(i.name)+'</div>'+ar(i.name_ar)+mods+
       (i.notes?'<div class="mod sw67-note-print">📝 NOTE: '+E(i.notes)+
         '</div>':'')+'</td><td class="r b sw67-qty"'+(_rm82?' style="text-decoration:line-through"':'')+'>'+(_delta83&&!_rm82?'+':'')+Number(i.qty||0)+
-      '</td>'+(kind==='bill'
+      '</td>'+((kind==='bill'||kind==='cancel')
         ?'<td class="r">'+(Number(i.unit_price_fils||0)/100).toFixed(2)+
          '</td><td class="r"><b>'+
          (Number(i.line_total_fils||0)/100).toFixed(2)+'</b></td>':'')+
@@ -36553,13 +36584,19 @@ function buildSlipHtml72(kind,res){
       (st.address?'<div>'+E(st.address)+' '+E(st.city||'')+'</div>':'')+
       (st.contact_phone?'<div>Contact No: '+E(st.contact_phone)+'</div>':'')+
       (st.show_trn&&st.trn?'<div>TRN No: '+E(st.trn)+'</div>':'')+
-      '<div class="b">Customer Copy</div><div class="b">KOT No: '+
+      (kind==='cancel'?'<div class="dup">✕ CANCELLED</div>'+
+        (o.cancel_reason?'<div class="b">Reason: '+E(o.cancel_reason)+
+          '</div>':'')+
+        (o.cancelled_by?'<div>Cancelled by: '+E(o.cancelled_by)+
+          '</div>':'')
+        :'<div class="b">Customer Copy</div>')+
+      '<div class="b">KOT No: '+
       E(o.kot_no||o.order_no||'')+'</div>'+
       (o.bill_no?'<div class="b">Bill No: '+E(o.bill_no)+'</div>':'')+
       '<div class="b">'+E(o.token_code||o.table_name||'')+'</div></div>';
   }
   var totals='';
-  if(kind==='bill'){
+  if(kind==='bill'||kind==='cancel'){
     totals='<div class="rule"></div><table class="tot">'+
       '<tr><td>Subtotal</td><td class="r">'+amt(o.subtotal_fils)+'</td></tr>'+
       (o.discount_fils?'<tr><td>Discount</td><td class="r">-'+
@@ -36570,14 +36607,24 @@ function buildSlipHtml72(kind,res){
       '<tr class="grand"><td>Grand Total</td><td class="r">'+
       amt(o.total_fils)+'</td></tr>'+
       (o.balance_fils?'<tr><td><b>Balance</b></td><td class="r"><b>'+
-        amt(o.balance_fils)+'</b></td></tr>':'')+'</table>'+
+        amt(o.balance_fils)+'</b></td></tr>':'')+
+      (kind==='cancel'?
+        '<tr><td>Paid</td><td class="r">'+amt(o.paid_fils)+'</td></tr>'+
+        (o.cancel_charge_fils?'<tr><td><b>Cancel charge</b></td>'+
+          '<td class="r"><b>'+amt(o.cancel_charge_fils)+' · '+
+          E(o.cancel_charge_method_label||'Method not recorded')+
+          '</b></td></tr>':'')+
+        '<tr><td>Net refund</td><td class="r">'+
+          amt(o.net_refund_fils!=null?o.net_refund_fils:
+            Math.max(0,(o.paid_fils||0)-(o.refunded_fils||0)))+
+          '</td></tr>':'')+'</table>'+
       '<div class="rule"></div><div class="c">'+
       E(st.receipt_footer||'')+'<div>Powered by ServeWisely</div></div>';
   }
   return '<div class="sw-thermal'+(st.paper_width===58?' w58':'')+'">'+
     (res.duplicate?'<div class="dup">DUPLICATE</div>':'')+head+
     '<div class="rule"></div><table><thead><tr><th>Item</th>'+
-    '<th class="r">Qty</th>'+(kind==='bill'
+    '<th class="r">Qty</th>'+((kind==='bill'||kind==='cancel')
       ?'<th class="r">Rate</th><th class="r">Total</th>':'')+
     '</tr></thead><tbody>'+rows+'</tbody></table>'+totals+'</div>';
 }
@@ -36622,17 +36669,37 @@ async function directPrint(kind,orderId,opts){
        'or kiosk setup is done');
     return res;
   }catch(e){
-    if(mode==='usb'&&res&&res.escpos_b64){
-      if(!opts.quiet)toast72(e.message,true);
-      setupPromptOnce('usb');
-      if(opts.html){
-        await iframePrint(kind,opts.html,(CFG||{}).printer_paper_width);
-        await confirmKotPrint(orderId,res);
-        toast72('Fallback print opened. Reconnect USB printer for '+
-          'one-click direct printing.');
-        return res;
+    if(mode==='usb'&&(res||opts.html)){
+      /* v126: direct USB blocked (Windows driver owns the printer) or
+         not connected — the print must still come out. Build the slip
+         from the payload when no preview HTML was passed (auto-print
+         on save/settle/cancel has no preview), and send it to the
+         browser/default printer. In Chrome kiosk-printing this is
+         silent; in normal Chrome the print dialog opens. */
+      var fbHtml=opts.html;
+      if(!fbHtml&&res){
+        try{fbHtml=buildSlipHtml72(kind,res);}catch(_){}
       }
-      throw e;
+      if(fbHtml){
+        var fbTitle=kind==='kot'?'KOT':kind==='cancel'?'Cancelled bill':
+          kind==='bill'?'Bill':'ServeWisely print';
+        usbEvent72('sw126-print-fallback',{kind:kind,orderId:orderId||null,
+          title:fbTitle,html:fbHtml,
+          error:(e&&e.message)||String(e),
+          denied:!!(e&&e.swUsbDenied)});
+        var fbCopies=(res&&res.copies)||opts.copies||1;
+        for(var fc=0;fc<fbCopies;fc++)
+          await iframePrint(fbTitle,fbHtml,
+            (CFG||{}).printer_paper_width);
+        if(res)await confirmKotPrint(orderId,res);
+        if(!opts.quiet)toast72(e&&e.swUsbDenied
+          ?'🖨 Direct USB blocked by Windows driver — print sent to '+
+           'browser/default printer instead. See the printer banner '+
+           'below for silent kiosk setup.'
+          :'🖨 USB printer not reachable — print sent to browser/'+
+           'default printer instead.');
+        return res||{fallback:true};
+      }
     }
     if(!opts.quiet)toast72(e.message,true);
     throw e;
@@ -36813,6 +36880,19 @@ function cardHtml(cfg){
     :mode==='kiosk'?'Kiosk mode: start Chrome with --kiosk-printing and '+
       'set the thermal printer as computer default.'
     :'Browser dialog fallback until USB or kiosk setup is saved.')+'</p>'+
+  '<p class="sw72-note"><b>Selecting the USB printer:</b> tap '+
+  '<b>Select USB printer once</b>, then in the Chrome window '+
+  '<b>click the USB printer row</b> — the <b>Connect</b> button stays '+
+  'grey/disabled until a row is selected — then click <b>Connect</b>.</p>'+
+  '<p class="sw72-note"><b>“Access denied” on Windows?</b> That means '+
+  'the Windows printer driver already owns the printer, so Chrome '+
+  'cannot open it directly. This is normal for most USB receipt '+
+  'printers with a Windows driver. Your KOT/bill still prints through '+
+  'the browser/default printer automatically. For silent one-click '+
+  'printing use <b>Chrome kiosk mode</b> below (recommended, Windows '+
+  'printing keeps working). The other route is a <b>WinUSB driver</b> '+
+  '(e.g. Zadig) for Direct USB mode — advanced, and Windows will then '+
+  'no longer print to that printer normally.</p>'+
   '<p class="sw72-note"><b>Chrome silent kiosk (Windows):</b> set the '+
   'thermal printer as Windows default, paper 80mm roll, then make a '+
   'Chrome shortcut with target ending:</p>'+
@@ -36888,18 +36968,46 @@ async function selectUsb(){
       printer_vendor_id:dev.vendorId,printer_product_id:dev.productId});
     toast72('🔌 USB printer connected and remembered: '+
       (dev.productName||'thermal printer'));
-  }catch(e){toast72(e.message,true);}
+  }catch(e){
+    var st2=$('sw72Status');
+    if(st2)st2.textContent='Status: '+(e.message||e);
+    if(e&&e.swUsbDenied)
+      usbEvent72('sw126-usb-denied',{error:e.message,source:'select'});
+    toast72(e.message,true);
+  }
 }
 async function testPrint(){
   try{
     var cfg=await loadCfg();
-    if((cfg.printer_mode||'browser')==='usb'&&!usbDevice)
-      await usbRemembered();
+    if((cfg.printer_mode||'browser')==='usb'&&!usbDevice){
+      /* v126: remembered-device open can throw Access denied; do not
+         die here — usbSend below retries and falls back to browser */
+      try{await usbRemembered();}catch(_){}
+    }
     var r=await posAct72({action:'printer_test_payload'});
     var res=r.result||r;
     if((cfg.printer_mode||'browser')==='usb'){
-      await usbSend(b64bytes(res.escpos_b64),1);
-      toast72('🧪 Test printed directly — setup ready');
+      try{
+        await usbSend(b64bytes(res.escpos_b64),1);
+        toast72('🧪 Test printed directly — setup ready');
+        usbEvent72('sw126-test-result',{ok:true,mode:'usb'});
+        return;
+      }catch(e){
+        usbEvent72('sw126-usb-denied',{error:e.message,source:'test'});
+        usbEvent72('sw126-test-result',{ok:false,mode:'usb',
+          error:e.message,denied:!!e.swUsbDenied});
+        await iframePrint('ServeWisely test',
+          '<div class="sw-thermal"><div class="c b" '+
+          'style="font-size:19px">ServeWisely</div>'+
+          '<div class="c b">Printer test (browser fallback)</div>'+
+          '<div class="c">Direct USB was blocked, so this test came '+
+          'through the browser/default printer. KOT and bills will '+
+          'print the same way.</div></div>',cfg.printer_paper_width);
+        toast72('🧪 Direct USB blocked — test sent to browser/default '+
+          'printer instead. See printer banner for silent kiosk setup.',
+          true);
+        return;
+      }
     }else{
       await iframePrint('ServeWisely test',
         '<div class="sw-thermal"><div class="c b" style="font-size:19px">'+
@@ -45758,8 +45866,13 @@ function bootstrap(force,tokOverride){
   clearSnapshots('');gate(false);return Promise.resolve(null);}
  if(B.bootPromise&&B.bootToken===t&&!force)return B.bootPromise;
  B.bootToken=t;gate(true);
+ var _bc=(typeof AbortController!=='undefined')?new AbortController():null;
+ var _bt=_bc?setTimeout(function(){try{_bc.abort();}catch(_){}},8000):null;
  B.bootPromise=rawFetch('/portal/api/me',
-  {headers:{'Authorization':'Bearer '+t,'Accept':'application/json'}})
+  {headers:{'Authorization':'Bearer '+t,'Accept':'application/json'},
+   signal:_bc?_bc.signal:undefined})
+  .then(function(r){if(_bt)clearTimeout(_bt);return r;},
+        function(e){if(_bt)clearTimeout(_bt);throw e;})
   .then(function(r){return r.ok?r.json():null;})
   .then(function(me){
    if(!tokOverride&&token()!==t)return null;
@@ -48413,8 +48526,9 @@ try{
     var timer=null,timedOut=false;
     var fetchOpts=ctrl?Object.assign({},opts,{signal:ctrl.signal}):opts;
     if(ctrl&&/\/api\//.test(url)){
+      var _bootApi=/\/(stats|me|businesses|conversations|alerts|profile)(\?|$)/.test(url);
       timer=setTimeout(function(){timedOut=true;
-        try{ctrl.abort();}catch(_){}},25000);
+        try{ctrl.abort();}catch(_){}},_bootApi?10000:25000);
     }
     var shared=_fetch(input,fetchOpts).then(function(r){
       return r.arrayBuffer().then(function(buf){
@@ -48453,6 +48567,751 @@ window.__sw57={version:'59.0',stats:stats,
 })();
 </script>"""
 
+# ------------------------------------------------- v124 admin loading fast
+# Root cause: v118 stops persisting the raw admin password (sw_pw), but
+# core admin boot only auto-entered when PW existed. Token-only reloads
+# (valid sw_admin_token, no PW, boot cache purged by v100) left the
+# branded splash up forever: v36 bootWatch only finishes when the shell
+# shows or the token disappears. v124: token boot at source (above),
+# /me + login + boot-API timeouts, and this early watchdog (inline in
+# the shell, runs before the 1.2MB bundle) so loading always finishes
+# or offers Retry / Go to login within seconds. Stale hashed assets
+# from a cached shell fall back to the current bundle server-side.
+_V124_EARLY = """<style data-sw124>
+#swSplash{position:fixed;inset:0;z-index:200;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#0b1220;color:#e8eefc;font-family:Inter,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;text-align:center;padding:20px}
+#swSplash .sw-splash-logo{font-size:34px;font-weight:850}#swSplash .sw-splash-logo span{color:#14d3a2}
+#swSplash .sw-splash-sub{color:#93a4c4;font-size:12px;font-weight:700;letter-spacing:.09em;text-transform:uppercase}
+#swSplash .sw-spin{width:34px;height:34px;border-radius:50%;border:3px solid #223254;border-top-color:#14d3a2;animation:sw124spin .8s linear infinite}
+@keyframes sw124spin{to{transform:rotate(360deg)}}
+.sw124-box{max-width:340px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:16px;padding:16px}
+.sw124-box p{margin:0 0 12px;font-size:14px;line-height:1.45;color:#cbd8f5}
+.sw124-box button{display:block;width:100%;min-height:46px;margin:8px 0 0;border:0;border-radius:12px;background:#14d3a2;color:#04241b;font-size:15px;font-weight:800;cursor:pointer}
+.sw124-box button.ghost{background:transparent;color:#e8eefc;border:1px solid rgba(255,255,255,.3)}
+</style>
+<script data-sw124>
+(function(){
+"use strict";
+var t0=Date.now(),shown=false,done=false;
+function $(id){return document.getElementById(id);}
+function splash(){return $('swSplash')||$('sw100Splash');}
+function visible(el){return !!(el&&!el.classList.contains('hidden')&&
+  getComputedStyle(el).display!=='none');}
+function clearCaches(){try{Object.keys(localStorage).forEach(function(k){
+  if(k.indexOf('sw_boot_cache_')===0||k.indexOf('sw100_snap_')===0)
+    localStorage.removeItem(k);});}catch(_){}}
+function finish(){
+  done=true;clearInterval(iv);
+  document.body.classList.remove('sw-booting','sw100-pending');
+  var sp=$('swSplash');if(sp)sp.remove();
+  var sp2=$('sw100Splash');if(sp2)sp2.remove();}
+function showBox(msg){
+  if(done||shown)return;shown=true;
+  var sp=splash();
+  if(!sp){sp=document.createElement('div');sp.id='swSplash';
+    sp.innerHTML='<div class="sw-splash-logo">Serve<span>Wisely</span></div>';
+    document.body.appendChild(sp);}
+  var sub=sp.querySelector('.sw-splash-sub,.sub');
+  if(sub)sub.textContent='Loading is taking longer than usual';
+  var box=document.createElement('div');box.className='sw124-box';
+  box.setAttribute('role','alert');
+  box.innerHTML='<p></p><button type="button" id="sw124Retry">↻ Retry loading</button>'+
+    '<button type="button" class="ghost" id="sw124Login">Go to login</button>';
+  box.querySelector('p').textContent=msg;
+  sp.appendChild(box);
+  $('sw124Retry').onclick=function(){clearCaches();
+    location.replace(location.pathname+'?retry='+Date.now()+location.hash);};
+  $('sw124Login').onclick=function(){
+    try{localStorage.removeItem('sw_admin_token');
+      localStorage.removeItem('sw_portal_token');
+      localStorage.removeItem('sw_pw');}catch(_){}
+    clearCaches();finish();
+    var shell=$('shell');if(shell)shell.classList.add('hidden');
+    var login=$('loginWrap')||$('login');
+    if(login)login.classList.remove('hidden');};}
+var iv=setInterval(function(){
+  var sp=splash(),shell=$('shell'),login=$('loginWrap')||$('login');
+  var booting=document.body.classList.contains('sw-booting')||
+    document.body.classList.contains('sw100-pending');
+  if(!sp&&!booting){done=true;clearInterval(iv);return;}
+  if(visible(login)&&sp){finish();return;}
+  if(visible(shell)&&sp&&
+     !document.body.classList.contains('sw100-pending')&&
+     Date.now()-t0>2500){finish();return;}
+  if(Date.now()-t0>5000)
+    showBox('ServeWisely is taking longer than usual to load. '+
+      'Retry, or go to login and sign in again.');
+},400);
+window.__sw124={version:'124.0',startedAt:t0,
+  fail:function(m){showBox(m||'Could not finish loading. Retry, or go to login.');},
+  assetFail:function(){showBox('The app files could not be downloaded '+
+    '(connection or an old cached copy). Retry loading.');},
+  done:function(){return done;}};
+})();
+</script>"""
+V124_OVERLAY = """<script>
+/* ===== ServeWisely v124: boot finished marker (watchdog is early/inline) ===== */
+(function(){"use strict";
+var prev=window.__sw124||{};
+window.__sw124={version:'124.0',startedAt:prev.startedAt||Date.now(),
+  fail:prev.fail||function(){},assetFail:prev.assetFail||function(){},
+  done:prev.done||function(){return true;},
+  bootMs:function(){return Date.now()-(prev.startedAt||Date.now());}};
+})();
+</script>"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V124_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V124_OVERLAY + "</body>"
+
+# v125 touch keyboard overlay must be appended BEFORE the _v46 static
+# split below so it lands in the hashed bundle actually served.
+V125_OVERLAY = r"""<style>
+#sw125kb{position:fixed;left:0;right:0;bottom:0;z-index:2147483000;background:rgba(13,20,32,.97);border-top:1px solid rgba(255,255,255,.14);padding:6px 6px calc(8px + env(safe-area-inset-bottom));box-shadow:0 -8px 30px rgba(0,0,0,.45);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;user-select:none;-webkit-user-select:none;touch-action:manipulation}
+#sw125kb[hidden]{display:none!important}
+#sw125kb .sw125-head{display:flex;align-items:center;gap:6px;max-width:980px;margin:0 auto 6px;color:#cbd5e1;font-size:12px}
+#sw125kb .sw125-title{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.85}
+#sw125kb button{appearance:none;border:1px solid rgba(255,255,255,.12);background:#1e293b;color:#f1f5f9;border-radius:9px;min-height:48px;font-size:17px;cursor:pointer;padding:0 4px;touch-action:manipulation}
+#sw125kb button:active{background:#14d3a2;color:#06281e}
+#sw125kb .sw125-head button{min-height:34px;font-size:13px;padding:0 12px;border-radius:8px}
+#sw125kb .sw125-rows{max-width:980px;margin:0 auto;display:flex;flex-direction:column;gap:6px}
+#sw125kb .sw125-row{display:flex;gap:6px}
+#sw125kb .sw125-row button{flex:1}
+#sw125kb .sw125-wide{flex:1.6!important}
+#sw125kb .sw125-space{flex:4!important}
+#sw125kb .sw125-num{max-width:420px}
+#sw125kb .sw125-num button{min-height:56px;font-size:21px}
+#sw125fab{position:fixed;right:14px;bottom:14px;z-index:2147482999;width:52px;height:52px;border-radius:50%;border:1px solid rgba(255,255,255,.2);background:#0f766e;color:#fff;font-size:23px;box-shadow:0 6px 20px rgba(0,0,0,.4);cursor:pointer;touch-action:manipulation}
+#sw125fab[hidden]{display:none!important}
+html[data-theme="light"] #sw125kb{background:rgba(248,250,252,.98);border-top-color:#cbd5e1}
+html[data-theme="light"] #sw125kb button{background:#fff;color:#0f172a;border-color:#cbd5e1}
+html[data-theme="light"] #sw125kb .sw125-head{color:#334155}
+@media (max-width:640px){#sw125kb button{min-height:46px;font-size:16px;border-radius:7px}#sw125kb .sw125-row{gap:4px}#sw125kb .sw125-rows{gap:4px}}
+</style>
+<script>
+/* ===== ServeWisely v125: touch on-screen keyboard =====
+   Windows touchscreen POS: tapping a field does not open the Windows
+   keyboard unless the OS setting is on. This in-app keyboard opens on
+   touch/pen tap of text/number fields (login, POS, customer, search,
+   Day/expenses, modals, fullscreen), with a numpad for number fields.
+   Physical keyboard and mouse use are unaffected (auto mode).
+   Mode (localStorage sw125_kb): auto (touch only) | on (always) | off.
+   VirtualKeyboard API is used when present; if the OS keyboard really
+   appears (geometrychange height > 0) the fallback hides itself. */
+(function(){
+"use strict";
+if(window.__sw125)return;
+var LS='sw125_kb';
+function getMode(){try{var m=localStorage.getItem(LS);return (m==='on'||m==='off')?m:'auto';}catch(_){return 'auto';}}
+var mode=getMode();
+var touchCapable=(navigator.maxTouchPoints||0)>0;
+var lastPointerTouch=false,current=null,layout='text',shift=false,symbols=false,open=false,minimized=false,osKbVisible=false;
+var kb=null,fab=null,rowsEl=null,titleEl=null,modeBtn=null;
+
+function isField(el){
+  if(!el||!el.tagName)return false;
+  if(el.readOnly||el.disabled)return false;
+  var t=el.tagName.toLowerCase();
+  if(t==='textarea')return true;
+  if(t!=='input')return false;
+  var type=(el.type||'text').toLowerCase();
+  return ['text','search','email','tel','url','password','number'].indexOf(type)>=0;
+}
+function layoutFor(el){
+  if(!el)return 'text';
+  var type=(el.type||'').toLowerCase();
+  var im=(el.getAttribute&&el.getAttribute('inputmode')||'').toLowerCase();
+  if(type==='number'||type==='tel'||(el.dataset&&el.dataset.sw125num)||im==='numeric'||im==='decimal'||im==='tel')return 'num';
+  return 'text';
+}
+function fieldLabel(el){
+  if(!el)return 'Keyboard';
+  var ph=el.getAttribute&&el.getAttribute('placeholder');
+  if(ph)return ph;
+  var id=el.id||'';
+  if(/pass|pw/i.test(id))return 'Password';
+  if(/user/i.test(id))return 'Username';
+  return layoutFor(el)==='num'?'Enter number':'Keyboard';
+}
+
+/* ---- VirtualKeyboard API (Chrome/Edge) ---- */
+var vk=navigator.virtualKeyboard||null;
+if(vk){try{vk.overlaysContent=true;}catch(_){}}
+if(vk&&vk.addEventListener){
+  vk.addEventListener('geometrychange',function(){
+    try{
+      var r=vk.boundingRect;
+      osKbVisible=!!(r&&r.height>0);
+      if(osKbVisible&&open)hideFallback();
+    }catch(_){}
+  });
+}
+function vkShow(){if(vk&&vk.show){try{vk.show();}catch(_){}}}
+function vkHide(){if(vk&&vk.hide){try{vk.hide();}catch(_){}}}
+
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function keyBtn(k,label,cls){
+  return '<button type="button" tabindex="-1" data-k="'+esc(k)+'"'+(cls?' class="'+cls+'"':'')+'>'+esc(label)+'</button>';
+}
+function render(){
+  if(!rowsEl)return;
+  var rows=[];
+  if(layout==='num'){
+    rowsEl.className='sw125-rows sw125-num';
+    var num=[['7','8','9'],['4','5','6'],['1','2','3'],['.','0','-']];
+    num.forEach(function(r){rows.push('<div class="sw125-row">'+r.map(function(k){return keyBtn(k,k);}).join('')+'</div>');});
+    rows.push('<div class="sw125-row">'+keyBtn('__clear','Clear')+keyBtn('__back','⌫')+keyBtn('__done','Done ✓','sw125-wide')+'</div>');
+  }else{
+    rowsEl.className='sw125-rows';
+    var alpha=symbols
+      ?[['1','2','3','4','5','6','7','8','9','0'],['@','#','%','&','*','-','+','=','(',')'],['!','?',"'",'"',':',';','/','_','.',',']]
+      :[['q','w','e','r','t','y','u','i','o','p'],['a','s','d','f','g','h','j','k','l'],['z','x','c','v','b','n','m']];
+    alpha.forEach(function(r,i){
+      var html=r.map(function(k){
+        var ch=(!symbols&&shift)?k.toUpperCase():k;
+        return keyBtn(ch,ch);
+      }).join('');
+      if(i===2&&!symbols)html=keyBtn('__shift',shift?'⇧ ON':'⇧','sw125-wide')+html+keyBtn('__back','⌫','sw125-wide');
+      if(i===2&&symbols)html=keyBtn('__sym','ABC','sw125-wide')+html+keyBtn('__back','⌫','sw125-wide');
+      rows.push('<div class="sw125-row">'+html+'</div>');
+    });
+    rows.push('<div class="sw125-row">'+
+      (symbols?'':keyBtn('__sym','?123','sw125-wide'))+
+      keyBtn('@','@')+keyBtn('.','.')+
+      keyBtn(' ','Space','sw125-space')+
+      keyBtn('__enter','↵ Enter','sw125-wide')+
+      keyBtn('__done','Done ✓','sw125-wide')+'</div>');
+  }
+  rowsEl.innerHTML=rows.join('');
+  if(titleEl)titleEl.textContent='⌨ '+fieldLabel(current);
+  if(modeBtn)modeBtn.textContent='Touch keyboard: '+(mode==='auto'?'Auto':mode==='on'?'Always':'Off');
+}
+function build(){
+  if(kb)return;
+  kb=document.createElement('div');
+  kb.id='sw125kb';kb.hidden=true;
+  kb.setAttribute('role','group');kb.setAttribute('aria-label','On-screen keyboard');
+  kb.innerHTML='<div class="sw125-head"><span class="sw125-title"></span>'+
+    '<button type="button" tabindex="-1" data-k="__layout">123 / ABC</button>'+
+    '<button type="button" tabindex="-1" data-k="__mode"></button>'+
+    '<button type="button" tabindex="-1" data-k="__min" aria-label="Minimize keyboard">–</button>'+
+    '<button type="button" tabindex="-1" data-k="__close" aria-label="Close keyboard">✕</button></div>'+
+    '<div class="sw125-rows"></div>';
+  rowsEl=kb.querySelector('.sw125-rows');
+  titleEl=kb.querySelector('.sw125-title');
+  modeBtn=kb.querySelector('[data-k="__mode"]');
+  /* pointerdown + preventDefault keeps focus/caret in the field */
+  kb.addEventListener('pointerdown',function(e){
+    e.preventDefault();
+    var b=e.target&&e.target.closest?e.target.closest('[data-k]'):null;
+    if(b)press(b.getAttribute('data-k'));
+  });
+  kb.addEventListener('mousedown',function(e){e.preventDefault();});
+  fab=document.createElement('button');
+  fab.id='sw125fab';fab.type='button';fab.textContent='⌨';
+  fab.setAttribute('aria-label','Open touch keyboard');
+  fab.title='Touch keyboard';
+  fab.addEventListener('pointerdown',function(e){
+    e.preventDefault();
+    if(open){closeKb();return;}
+    var el=isField(document.activeElement)?document.activeElement:(current&&document.contains(current)?current:null);
+    if(el){openFor(el,true);}
+    else{ /* no field yet: arm always-on for next tap */
+      setMode(mode==='on'?'auto':'on');
+      updateFab();
+    }
+  });
+  attach();
+  updateFab();
+}
+function attach(){
+  var host=document.fullscreenElement||document.body;
+  if(!host)return;
+  if(kb&&kb.parentNode!==host)host.appendChild(kb);
+  if(fab&&fab.parentNode!==host)host.appendChild(fab);
+}
+function updateFab(){
+  if(!fab)return;
+  fab.hidden=!(touchCapable||mode==='on')||open;
+}
+function padBody(){
+  try{
+    if(open&&kb&&!kb.hidden){
+      document.body.style.paddingBottom=(kb.offsetHeight||300)+'px';
+    }else{
+      document.body.style.paddingBottom='';
+    }
+  }catch(_){}
+}
+function showFallback(){
+  build();attach();
+  kb.hidden=false;open=true;minimized=false;
+  render();padBody();updateFab();
+  if(current&&current.scrollIntoView){
+    setTimeout(function(){try{current.scrollIntoView({block:'center',behavior:'smooth'});}catch(_){}},60);
+  }
+}
+function hideFallback(){
+  if(kb)kb.hidden=true;
+  open=false;padBody();updateFab();
+}
+function convertNum(el){
+  /* type=number sanitizes "10." to "" when set from JS, breaking decimal
+     entry; edit as text+decimal inputmode while keyboard is open. */
+  try{
+    if(el.type==='number'){
+      el.dataset.sw125num='1';
+      if(!el.getAttribute('inputmode'))el.setAttribute('inputmode','decimal');
+      el.type='text';
+    }
+  }catch(_){}
+}
+function restoreNum(el){
+  try{
+    if(el&&el.dataset&&el.dataset.sw125num){
+      delete el.dataset.sw125num;
+      el.type='number';
+    }
+  }catch(_){}
+}
+function openFor(el,force){
+  if(!isField(el))return false;
+  if(mode==='off'&&!force)return false;
+  if(current&&current!==el)restoreNum(current);
+  current=el;
+  layout=layoutFor(el);shift=false;symbols=false;
+  convertNum(el);
+  vkShow();
+  if(osKbVisible){open=true;return true;}
+  showFallback();
+  return true;
+}
+function closeKb(){
+  hideFallback();vkHide();restoreNum(current);
+}
+function setMode(m){
+  mode=m;
+  try{localStorage.setItem(LS,m);}catch(_){}
+  if(mode==='off')closeKb();
+  render();updateFab();
+  return mode;
+}
+
+/* ---- editing: execCommand keeps native input events; fallback manual ---- */
+function dispatchInput(el,data,inputType){
+  try{
+    el.dispatchEvent(new InputEvent('input',{bubbles:true,data:data||null,inputType:inputType||'insertText'}));
+  }catch(_){
+    var ev=document.createEvent('Event');ev.initEvent('input',true,false);el.dispatchEvent(ev);
+  }
+}
+function insertText(el,text){
+  el.focus();
+  var ok=false;
+  try{ok=document.execCommand&&document.execCommand('insertText',false,text);}catch(_){ok=false;}
+  if(!ok){
+    var s=el.selectionStart,e=el.selectionEnd,v=el.value||'';
+    if(s==null){el.value=v+text;}
+    else{el.value=v.slice(0,s)+text+v.slice(e);
+      try{el.setSelectionRange(s+text.length,s+text.length);}catch(_){}}
+    dispatchInput(el,text,'insertText');
+  }
+}
+function backspace(el){
+  el.focus();
+  var ok=false;
+  try{ok=document.execCommand&&document.execCommand('delete');}catch(_){ok=false;}
+  if(!ok){
+    var s=el.selectionStart,e=el.selectionEnd,v=el.value||'';
+    if(s==null){el.value=v.slice(0,-1);}
+    else if(s!==e){el.value=v.slice(0,s)+v.slice(e);
+      try{el.setSelectionRange(s,s);}catch(_){}}
+    else if(s>0){el.value=v.slice(0,s-1)+v.slice(s);
+      try{el.setSelectionRange(s-1,s-1);}catch(_){}}
+    dispatchInput(el,null,'deleteContentBackward');
+  }
+}
+function press(k){
+  if(k==='__close'){closeKb();return;}
+  if(k==='__min'){hideFallback();restoreNum(current);return;}
+  if(k==='__mode'){
+    setMode(mode==='auto'?'on':mode==='on'?'off':'auto');
+    if(mode!=='off'&&current)openFor(current,true);
+    return;
+  }
+  if(k==='__layout'){layout=(layout==='num')?'text':'num';render();padBody();return;}
+  if(k==='__shift'){shift=!shift;render();return;}
+  if(k==='__sym'){symbols=!symbols;render();return;}
+  var el=current;
+  if(!el||!document.contains(el))return;
+  if(k==='__done'){closeKb();try{el.blur();}catch(_){}return;}
+  if(k==='__clear'){
+    el.focus();el.value='';
+    try{el.setSelectionRange(0,0);}catch(_){}
+    dispatchInput(el,null,'deleteContentBackward');return;
+  }
+  if(k==='__back'){backspace(el);return;}
+  if(k==='__enter'){
+    if(el.tagName&&el.tagName.toLowerCase()==='textarea'){insertText(el,'\n');return;}
+    ['keydown','keyup'].forEach(function(t){
+      try{el.dispatchEvent(new KeyboardEvent(t,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));}catch(_){}
+    });
+    return;
+  }
+  insertText(el,k);
+  if(shift&&layout==='text'&&!symbols){shift=false;render();}
+}
+
+/* ---- wiring ---- */
+document.addEventListener('pointerdown',function(e){
+  if(e.pointerType==='touch'||e.pointerType==='pen')lastPointerTouch=true;
+  else if(e.pointerType==='mouse')lastPointerTouch=false;
+},true);
+document.addEventListener('focusin',function(e){
+  var el=e.target;
+  if(!isField(el))return;
+  current=el;
+  if(mode==='off')return;
+  if(mode==='on'||lastPointerTouch)openFor(el);
+  else updateFab();
+});
+document.addEventListener('focusout',function(e){
+  setTimeout(function(){
+    if(open&&!isField(document.activeElement))closeKb();
+  },120);
+});
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape'&&open)closeKb();
+});
+document.addEventListener('fullscreenchange',function(){attach();padBody();});
+if(document.readyState==='loading'){
+  document.addEventListener('DOMContentLoaded',build);
+}else{build();}
+
+window.__sw125={version:'125.0',openFor:openFor,close:closeKb,press:press,
+  isField:isField,layoutFor:layoutFor,setMode:setMode,
+  getMode:function(){return mode;},
+  isOpen:function(){return open;},
+  setLastPointerTouch:function(v){lastPointerTouch=!!v;}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V125_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V125_OVERLAY + "</body>"
+APP_VERSION = "125.0"
+
+# v126 printer access fallback overlay must be appended BEFORE the _v46
+# static split below so it lands in the hashed bundle actually served.
+# Screenshots: Chrome WebUSB chooser "USB Printer P - Paired" with Connect
+# greyed (row not clicked), then "Failed to execute 'open' on
+# 'USBDevice': Access denied" and auto prints not coming. Root causes:
+# (1) Windows printer driver owns the printer, so WebUSB open() is denied;
+# (2) v72 directPrint only fell back to browser print when preview HTML
+# was passed — auto-print on save/settle/cancel passes none, so it threw
+# silently and nothing printed. Source fixes above: plain Access-denied
+# error, chooser guidance, always-fallback slip built from the payload,
+# test-print fallback. This overlay adds the retry queue + banner, the
+# plain-language options modal (Chrome kiosk default printer recommended
+# / WinUSB driver advanced), and test-print diagnostics in the card.
+V126_OVERLAY = r"""<style>
+#sw126banner{position:fixed;left:12px;right:12px;bottom:12px;z-index:2147482998;max-width:760px;margin:0 auto;background:#1c1207;color:#fde68a;border:1px solid #b45309;border-radius:14px;padding:12px 14px;box-shadow:0 10px 34px rgba(0,0,0,.5);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:13.5px;line-height:1.5}
+#sw126banner b{color:#fff}
+#sw126banner .sw126-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:9px}
+#sw126banner button,#sw126modal button{appearance:none;border:0;border-radius:9px;min-height:42px;padding:0 14px;font-size:13.5px;font-weight:800;cursor:pointer;background:#f59e0b;color:#1c1207}
+#sw126banner button.ghost,#sw126modal button.ghost{background:transparent;color:#fde68a;border:1px solid rgba(253,230,138,.5)}
+#sw126modal{position:fixed;inset:0;z-index:2147483001;background:rgba(2,6,16,.72);display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+#sw126modal .sw126-box{background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:16px;max-width:560px;width:100%;max-height:88vh;overflow:auto;padding:18px;line-height:1.55;font-size:14px}
+#sw126modal h3{margin:0 0 8px;color:#fff;font-size:17px}
+#sw126modal ol{margin:6px 0 10px;padding-left:20px}
+#sw126modal .sw126-opt{border:1px solid #334155;border-radius:12px;padding:12px;margin:10px 0}
+#sw126modal .sw126-opt b{color:#5eead4}
+#sw126modal .sw126-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+#sw126diag{border-top:1px dashed rgba(148,163,184,.4);margin-top:12px;padding-top:10px;font-size:13px;line-height:1.6}
+#sw126diag code{font-family:ui-monospace,monospace;font-size:12px;word-break:break-all}
+#sw126diag .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+</style>
+<script>
+/* ===== ServeWisely v126: printer access fallback =====
+   Direct USB blocked by the Windows driver must never lose a print:
+   v72 now falls back to browser/default-printer printing for every
+   KOT/bill/cancel (auto-print included) and fires
+   sw126-print-fallback / sw126-usb-denied. Here: retry queue + banner,
+   plain options modal, and diagnostics in the printing setup card. */
+(function(){
+"use strict";
+if(window.__sw126)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+function $(id){return document.getElementById(id);}
+function E(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function toast126(m,err){if(window.toast)toast(m,err);else console.log(m);}
+var QKEY='sw126_print_queue',lastError='',lastTest=null;
+function queue(){try{return JSON.parse(localStorage.getItem(QKEY)||'[]');}
+  catch(_){return[];}}
+function saveQueue(q){try{localStorage.setItem(QKEY,
+  JSON.stringify(q.slice(-20)));}catch(_){}}
+function cfg126(){return (window.__sw72&&__sw72._cfg&&__sw72._cfg())||{};}
+function iframePrint126(title,html,paper){
+  var w=(paper===58)?58:80;
+  var frame=document.createElement('iframe');
+  frame.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;'+
+    'border:0;visibility:hidden';
+  frame.setAttribute('aria-hidden','true');
+  document.body.appendChild(frame);
+  var doc=frame.contentWindow.document;
+  doc.open();
+  doc.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>'+
+    E(title)+'</title><style>@page{size:'+w+'mm auto;margin:0}'+
+    'html,body{margin:0;padding:0;background:#fff;color:#111}'+
+    'body{width:'+w+'mm;font-family:Arial,Helvetica,sans-serif}'+
+    '.sw-thermal{background:#fff;color:#111;width:'+w+'mm;'+
+    'box-sizing:border-box;padding:4mm 3mm;font-size:'+
+    (w===58?'11.5px':'13px')+';line-height:1.45}'+
+    '.sw-thermal .c{text-align:center}.sw-thermal .b{font-weight:800}'+
+    '.sw-thermal .big{font-size:19px;font-weight:900}'+
+    '.sw-thermal .logo{max-width:34mm;max-height:30mm;'+
+    'object-fit:contain;filter:grayscale(1) contrast(1.25);'+
+    'display:block;margin:0 auto 2mm}'+
+    '.sw-thermal .rule{border-top:1.5px solid #111;margin:2.2mm 0}'+
+    '.sw-thermal table{width:100%;border-collapse:collapse}'+
+    '.sw-thermal th,.sw-thermal td{vertical-align:top;padding:.6mm 0;'+
+    'text-align:left}.sw-thermal .r{text-align:right}'+
+    '.sw-thermal .ar{direction:rtl;unicode-bidi:isolate}'+
+    '.sw-thermal .mod{padding-left:3mm;line-height:1.5}'+
+    '.sw-thermal .sw67-item-name{font-weight:900;font-size:1.08em}'+
+    '.sw-thermal .sw67-item-row td{padding:1.4mm 0;'+
+    'border-bottom:1px dashed #999}'+
+    '.sw-thermal .sw67-mod-tag{font-weight:900;'+
+    'text-transform:uppercase;font-size:.78em}'+
+    '.sw-thermal .sw67-note-print{font-weight:900;'+
+    'border:1.5px solid #111;padding:1mm 1.5mm;margin-top:1mm}'+
+    '.sw-thermal .sw67-qty{font-weight:900}'+
+    '.sw-thermal .grand{font-size:19px;font-weight:900}'+
+    '.sw-thermal .dup{border:2px solid #111;text-align:center;'+
+    'font-weight:900;padding:1mm;margin:2mm 0}'+
+    '.avoid{page-break-inside:avoid}</style></head><body>'+html+
+    '</body></html>');
+  doc.close();
+  return new Promise(function(resolve){
+    setTimeout(function(){
+      try{frame.contentWindow.focus();frame.contentWindow.print();}
+      catch(e){console.warn('[ServeWisely v126 print]',e);}
+      setTimeout(function(){frame.remove();resolve(true);},1200);
+    },250);
+  });
+}
+function renderBanner(){
+  var old=$('sw126banner');if(old)old.remove();
+  var q=queue();if(!q.length||IS_ADMIN)return;
+  var last=q[q.length-1];
+  var div=document.createElement('div');div.id='sw126banner';
+  div.setAttribute('role','alert');
+  div.innerHTML='<b>🖨 Direct USB printer blocked — prints are going '+
+    'to the browser/default printer.</b><br>'+E(last.title||'Print')+
+    ' was sent by fallback'+(q.length>1?' ('+q.length+
+    ' fallback prints waiting here)':'')+
+    '. If a Chrome print window opened, choose your thermal printer '+
+    'and Print. For silent one-click printing, switch to Chrome '+
+    'kiosk mode with the thermal printer as Windows default.'+
+    '<div class="sw126-row">'+
+    '<button type="button" id="sw126Reprint">🖨 Print again</button>'+
+    '<button type="button" id="sw126Kiosk">Use kiosk mode</button>'+
+    '<button type="button" class="ghost" id="sw126Why">Why? / options</button>'+
+    '<button type="button" class="ghost" id="sw126Dismiss">Dismiss</button>'+
+    '</div>';
+  document.body.appendChild(div);
+  $('sw126Reprint').onclick=function(){reprintQueue();};
+  $('sw126Kiosk').onclick=function(){useKiosk();};
+  $('sw126Why').onclick=function(){showDenied(lastError);};
+  $('sw126Dismiss').onclick=function(){saveQueue([]);renderBanner();};
+}
+async function reprintQueue(){
+  var q=queue();if(!q.length)return;
+  var job=q[q.length-1];
+  await iframePrint126(job.title||'ServeWisely print',job.html,
+    cfg126().printer_paper_width);
+  q.pop();saveQueue(q);renderBanner();
+  toast126('🖨 Sent to browser/default printer again');
+}
+async function useKiosk(){
+  var cfg=cfg126();
+  try{
+    var r=await fetch('/portal/api/pos/action',{method:'POST',
+      headers:{'Content-Type':'application/json',
+        'Authorization':'Bearer '+
+          (localStorage.getItem('sw_portal_token')||'')},
+      body:JSON.stringify({action:'printer_settings_save',
+        printer_mode:'kiosk',
+        printer_paper_width:cfg.printer_paper_width||80,
+        kot_copies:cfg.kot_copies||1,bill_copies:cfg.bill_copies||1,
+        cancel_copies:cfg.cancel_copies||1,
+        kot_auto_print:!!cfg.kot_auto_print,
+        bill_auto_print:!!cfg.bill_auto_print,
+        cancel_auto_print:cfg.cancel_auto_print!==false,
+        printer_arabic:cfg.printer_arabic!==false,
+        printer_cut:cfg.printer_cut!==false,
+        printer_name:cfg.printer_name||'',
+        printer_vendor_id:cfg.printer_vendor_id||0,
+        printer_product_id:cfg.printer_product_id||0,
+        printer_setup_done:true})});
+    var j=await r.json().catch(function(){return{};});
+    if(!r.ok)throw new Error(j.error||('Save failed ('+r.status+')'));
+    var modeEl=$('sw72Mode');if(modeEl)modeEl.value='kiosk';
+    toast126('🖨 Kiosk mode saved. Now: set the thermal printer as '+
+      'Windows default, close Chrome, and reopen ServeWisely from the '+
+      '--kiosk-printing shortcut. Prints will then be silent.');
+    showDenied(lastError,true);
+  }catch(e){toast126(e.message,true);}
+}
+function showDenied(error,kioskSaved){
+  if(IS_ADMIN)return;
+  var old=$('sw126modal');if(old)old.remove();
+  var div=document.createElement('div');div.id='sw126modal';
+  div.innerHTML='<div class="sw126-box" role="dialog" '+
+    'aria-label="Printer access blocked">'+
+    '<h3>🖨 Windows blocked direct USB printing</h3>'+
+    '<p>'+E(error||lastError||
+      'Chrome got “Access denied” opening the USB printer.')+'</p>'+
+    '<p><b>Why:</b> the Windows printer driver already owns this '+
+    'printer, so Chrome cannot open it directly while Windows '+
+    'printing uses it. Nothing is broken and no print is lost — '+
+    'KOT/bill/cancel automatically print through the browser/default '+
+    'printer instead.</p>'+
+    '<div class="sw126-opt"><b>Option 1 — Chrome kiosk mode '+
+    '(recommended)</b><ol>'+
+    '<li>Windows Settings → Bluetooth &amp; devices → Printers &amp; '+
+    'scanners → your thermal printer → <b>Set as default</b>. '+
+    'Turn OFF “Let Windows manage my default printer”.</li>'+
+    '<li>Printer paper: <b>80mm roll</b> (printer Preferences).</li>'+
+    '<li>Right-click desktop → New → Shortcut. Location:<br>'+
+    '<code>"C:\\Program Files\\Google\\Chrome\\Application\\'+
+    'chrome.exe" --kiosk-printing '+
+    '--app=https://servewisely.onrender.com/portal</code><br>'+
+    'Name it <b>ServeWisely POS</b>.</li>'+
+    '<li>Close all Chrome windows, open the new shortcut, log in. '+
+    'KOT/bill now print silently to the default printer, no '+
+    'window.</li></ol>'+
+    (kioskSaved?'<p><b>✅ Kiosk mode is saved in ServeWisely.</b></p>':
+      '<div class="sw126-row"><button type="button" '+
+      'id="sw126ModalKiosk">Save kiosk mode in ServeWisely</button></div>')+
+    '</div>'+
+    '<div class="sw126-opt"><b>Option 2 — WinUSB driver (advanced)</b>'+
+    '<p>Install a WinUSB driver for the printer (e.g. with Zadig: '+
+    'Options → List All Devices → select the USB printer → WinUSB → '+
+    'Replace Driver), then Select USB printer once again for Direct '+
+    'USB mode. <b>Warning:</b> Windows will then no longer print to '+
+    'this printer normally, and other POS software using the Windows '+
+    'driver will stop printing. Only do this if the printer is '+
+    'dedicated to ServeWisely.</p></div>'+
+    '<div class="sw126-opt"><b>Option 3 — Keep browser fallback</b>'+
+    '<p>Do nothing: every print opens the Chrome print window; '+
+    'choose the thermal printer and Print. Safe, just one extra '+
+    'click.</p></div>'+
+    '<div class="sw126-row"><button type="button" class="ghost" '+
+    'id="sw126ModalClose">Close</button></div></div>';
+  document.body.appendChild(div);
+  $('sw126ModalClose').onclick=function(){div.remove();};
+  div.addEventListener('click',function(ev){
+    if(ev.target===div)div.remove();});
+  var kb=$('sw126ModalKiosk');
+  if(kb)kb.onclick=function(){useKiosk();};
+}
+async function diagnostics(){
+  var cfg=cfg126(),paired=[];
+  if(navigator.usb&&navigator.usb.getDevices){
+    try{paired=(await navigator.usb.getDevices()).map(function(d){
+      return (d.productName||'USB device')+' ('+
+        d.vendorId.toString(16)+':'+d.productId.toString(16)+')';});}
+    catch(e){paired=['getDevices failed: '+e.message];}
+  }
+  return {version:'126.0',mode:cfg.printer_mode||'browser',
+    printer_name:cfg.printer_name||'',
+    paper_width:cfg.printer_paper_width||80,
+    auto_kot:!!cfg.kot_auto_print,auto_bill:!!cfg.bill_auto_print,
+    auto_cancel:cfg.cancel_auto_print!==false,
+    webusb:!!navigator.usb,paired:paired,
+    fallback_queue:queue().length,last_error:lastError,
+    last_test:lastTest,
+    browser:navigator.userAgent};
+}
+async function injectDiag(){
+  if(IS_ADMIN)return;
+  var card=$('sw72PrinterCard');
+  if(!card||$('sw126diag'))return;
+  var d=await diagnostics();
+  if(!$('sw72PrinterCard')||$('sw126diag'))return;
+  var div=document.createElement('div');div.id='sw126diag';
+  div.innerHTML='<b>🧪 Printer diagnostics</b><br>'+
+    'Mode: <code>'+E(d.mode)+'</code> · Paper: '+d.paper_width+'mm · '+
+    'Auto KOT/bill/cancel: '+(d.auto_kot?'on':'off')+'/'+
+    (d.auto_bill?'on':'off')+'/'+(d.auto_cancel?'on':'off')+'<br>'+
+    'WebUSB in this browser: '+(d.webusb?'yes':'no')+
+    ' · Paired USB devices: '+
+    E(d.paired.length?d.paired.join(', '):'none')+'<br>'+
+    'Fallback prints waiting: '+d.fallback_queue+
+    (d.last_error?'<br>Last printer error: <code>'+E(d.last_error)+
+      '</code>':'')+
+    '<div class="row">'+
+    '<button type="button" class="btn ghost" id="sw126TestBrowser">'+
+    '🧪 Test browser/default print</button>'+
+    '<button type="button" class="btn ghost" id="sw126TestDirect">'+
+    '🔌 Test direct USB</button>'+
+    '<button type="button" class="btn ghost" id="sw126CopyDiag">'+
+    '📋 Copy diagnostics</button></div>';
+  card.appendChild(div);
+  $('sw126TestBrowser').onclick=async function(){
+    await iframePrint126('ServeWisely test',
+      '<div class="sw-thermal"><div class="c b" '+
+      'style="font-size:19px">ServeWisely</div>'+
+      '<div class="c b">Printer test (browser/default)</div>'+
+      '<div class="c">If this printed on the thermal printer, '+
+      'kiosk mode will print silently here.</div></div>',
+      cfg126().printer_paper_width);
+    toast126('🧪 Browser/default test sent');
+  };
+  $('sw126TestDirect').onclick=function(){
+    if(window.__sw72&&__sw72.testPrint)__sw72.testPrint();
+  };
+  $('sw126CopyDiag').onclick=async function(){
+    var txt=JSON.stringify(await diagnostics(),null,2);
+    try{await navigator.clipboard.writeText(txt);
+      toast126('📋 Diagnostics copied');}
+    catch(_){toast126(txt);}
+  };
+}
+window.addEventListener('sw126-print-fallback',function(ev){
+  var d=ev.detail||{};
+  lastError=d.error||lastError;
+  var q=queue();
+  q.push({kind:d.kind||'',orderId:d.orderId||null,
+    title:d.title||'ServeWisely print',html:d.html||'',
+    error:d.error||'',at:Date.now()});
+  saveQueue(q);renderBanner();
+  var diag=$('sw126diag');if(diag)diag.remove();
+});
+window.addEventListener('sw126-usb-denied',function(ev){
+  var d=ev.detail||{};
+  lastError=d.error||lastError;
+  showDenied(lastError);
+  var diag=$('sw126diag');if(diag)diag.remove();
+});
+window.addEventListener('sw126-test-result',function(ev){
+  lastTest=ev.detail||null;
+  var diag=$('sw126diag');if(diag)diag.remove();
+});
+renderBanner();
+setInterval(injectDiag,1500);
+injectDiag();
+window.__sw126={version:'126.0',queue:queue,renderBanner:renderBanner,
+  reprintQueue:reprintQueue,useKiosk:useKiosk,showDenied:showDenied,
+  diagnostics:diagnostics,iframePrint:iframePrint126,
+  _setError:function(e){lastError=e||'';}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V126_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V126_OVERLAY + "</body>"
+APP_VERSION = "126.0"
+
+
+
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
         data = data.encode()
@@ -48478,14 +49337,18 @@ def _v46_split(html, name):
                    f'<link rel="stylesheet" href="{css_path}">',
                    shell, count=1, flags=re.S)
     shell = re.sub(r"<style>.*?</style>", "", shell, flags=re.S)
+    shell = shell.replace("</head>",
+                          f'<link rel="preload" as="script" href="{js_path}"></head>', 1)
     shell = shell.replace("</body>",
-                          f'<script src="{js_path}"></script></body>', 1)
+                          f'<script src="{js_path}" '
+                          f'onerror="window.__sw124&&__sw124.assetFail()"></script></body>', 1)
     imm = "public, max-age=31536000, immutable"
     return shell, {js_path: _v46_entry(js, "text/javascript; charset=utf-8", imm),
                    css_path: _v46_entry(css, "text/css; charset=utf-8", imm)}
 
 _V46_STATIC = {}
 _V46_PAGES = {}
+_V46_CURRENT = {}
 for _name, _html in (("portal", PORTAL_HTML), ("admin", ADMIN_HTML)):
     _html = _html.replace("ServeWisely v45 · Fast POS",
                           "ServeWisely v60 · Polish")
@@ -48512,10 +49375,14 @@ for _name, _html in (("portal", PORTAL_HTML), ("admin", ADMIN_HTML)):
                     "document.documentElement.dataset.theme=_e;"
                     "document.documentElement.dataset.themeChoice=_t||'dark';}catch(_){}</script>")
     _html = _html.replace("</head>", _theme_early + "</head>", 1)
+    _html = _html.replace('<body class="sw-booting">',
+                          '<body class="sw-booting">' + _V124_EARLY, 1)
     _shell, _assets = _v46_split(_html, _name)
     if _shell:
         _shell = _shell.replace("</head>", _theme_early + "</head>", 1)
     _V46_STATIC.update(_assets)
+    for _p in _assets:
+        _V46_CURRENT[(_name, _p.rsplit(".", 1)[-1])] = _p
     _V46_PAGES[_name] = {
         "shell": _v46_entry(_shell or _html, "text/html; charset=utf-8",
                             "no-store, must-revalidate"),
@@ -48524,12 +49391,12 @@ for _name, _html in (("portal", PORTAL_HTML), ("admin", ADMIN_HTML)):
     }
 del _name, _html, _shell, _assets
 
-def _v46_serve(self, entry):
+def _v46_serve(self, entry, cache_override=None):
     inm = self.headers.get("If-None-Match", "")
     if entry["etag"] in [t.strip().removeprefix("W/") for t in inm.split(",")]:
         self.send_response(304)
         self.send_header("ETag", entry["etag"])
-        self.send_header("Cache-Control", entry["cache"])
+        self.send_header("Cache-Control", cache_override or entry["cache"])
         self.send_header("X-ServeWisely-Version", APP_VERSION)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -48542,7 +49409,7 @@ def _v46_serve(self, entry):
         self.send_header("Content-Encoding", "gzip")
         self.send_header("Vary", "Accept-Encoding")
     self.send_header("ETag", entry["etag"])
-    self.send_header("Cache-Control", entry["cache"])
+    self.send_header("Cache-Control", cache_override or entry["cache"])
     self.send_header("X-ServeWisely-Version", APP_VERSION)
     self.send_header("Content-Length", str(len(data)))
     self.end_headers()
@@ -48559,6 +49426,12 @@ def _v46_do_get(self):
         return _v46_serve(self, page["inline"] if q.get("inline") else page["shell"])
     if path in _V46_STATIC:
         return _v46_serve(self, _V46_STATIC[path])
+    _m = re.match(r"^/static/(admin|portal)-[0-9a-f]+\.(js|css)$", path)
+    if _m:  # stale cached shell -> current bundle, never a dead splash
+        _cur = _V46_CURRENT.get((_m.group(1), _m.group(2)))
+        if _cur in _V46_STATIC:
+            return _v46_serve(self, _V46_STATIC[_cur],
+                              cache_override="no-store")
     return _v46_orig_get(self)
 Handler.do_GET = _v46_do_get
 
@@ -48568,6 +49441,12 @@ def _v46_do_head(self):
         return _v46_serve(self, _V46_PAGES[path[1:]]["shell"])
     if path in _V46_STATIC:
         return _v46_serve(self, _V46_STATIC[path])
+    _m = re.match(r"^/static/(admin|portal)-[0-9a-f]+\.(js|css)$", path)
+    if _m:
+        _cur = _V46_CURRENT.get((_m.group(1), _m.group(2)))
+        if _cur in _V46_STATIC:
+            return _v46_serve(self, _V46_STATIC[_cur],
+                              cache_override="no-store")
     return self.send_bytes(200, "ServeWisely OK")
 Handler.do_HEAD = _v46_do_head
 
@@ -50791,9 +51670,9 @@ window.__sw123={version:'123.0',
 """
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V123_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V123_OVERLAY + "</body>"
-APP_VERSION = "123.0"
+APP_VERSION = "126.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Cancellation Charges) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Printer Access Fallback) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
