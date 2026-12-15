@@ -14820,6 +14820,22 @@ def _notif_visibility(audience, business_id, reader_key, can_billing=True):
         params += list(NOTIF_BILLING_CATEGORIES)
     return where, params
 
+def _notif_counts(conn, where, params, reader_key):
+    """Authoritative All/Unread/Read counts for this reader (cleared
+    rows excluded everywhere)."""
+    row = conn.execute(
+        "SELECT COUNT(*) AS total, "
+        "SUM(CASE WHEN r.notification_id IS NULL THEN 1 ELSE 0 END) AS unread, "
+        "SUM(CASE WHEN r.state='read' THEN 1 ELSE 0 END) AS read_c "
+        "FROM notifications n LEFT JOIN notification_reads r "
+        "ON r.notification_id=n.id AND r.reader_key=? WHERE " + where +
+        " AND COALESCE(r.state,'')<>'cleared'",
+        [reader_key] + params).fetchone()
+    total = int(row["total"] or 0)
+    unread = int(row["unread"] or 0)
+    read_c = int(row["read_c"] or 0)
+    return {"all": total, "unread": unread, "read": read_c}
+
 def notifications_list(audience, business_id, reader_key, can_billing=True,
                        limit=50):
     limit = max(1, min(200, int(limit or 50)))
@@ -14842,22 +14858,24 @@ def notifications_list(audience, business_id, reader_key, can_billing=True,
             " AND COALESCE(r.state,'')<>'cleared' "
             "ORDER BY n.id DESC LIMIT ?",
             [reader_key] + params + [limit]).fetchall()
-        unread = conn.execute(
-            "SELECT COUNT(*) c FROM notifications n "
-            "LEFT JOIN notification_reads r ON r.notification_id=n.id "
-            "AND r.reader_key=? WHERE " + where +
-            " AND r.notification_id IS NULL",
-            [reader_key] + params).fetchone()["c"]
+        counts = _notif_counts(conn, where, params, reader_key)
         prefs = _notif_prefs(conn, reader_key)
-    return {"notifications": [_notif_view(r, is_read=bool(r["read_state"]))
-                              for r in rows],
-            "unread_count": unread, "prefs": prefs, "version": APP_VERSION}
+    return {"notifications": [
+                _notif_view(r, is_read=(r["read_state"] == "read"))
+                for r in rows],
+            "unread_count": counts["unread"], "read_count": counts["read"],
+            "total_count": counts["all"], "counts": counts,
+            "prefs": prefs, "version": APP_VERSION}
 
 def notifications_post(audience, business_id, reader_key, can_billing,
                        path, data):
-    """Shared admin/portal notification mutations. Returns (code, obj)."""
+    """Shared admin/portal notification mutations. Returns (code, obj).
+    Per-reader state: 'read' | 'cleared' in notification_reads; no row =
+    unread. Cleared is final for that reader: read-all must never
+    resurrect a cleared notification (v145 root-cause fix)."""
     where, params = _notif_visibility(audience, business_id, reader_key,
                                       can_billing)
+    data = data or {}
     with _db_lock, db() as conn:
         notifications_init(conn)
         if path.endswith("/notifications/prefs"):
@@ -14876,39 +14894,106 @@ def notifications_post(audience, business_id, reader_key, can_billing,
             conn.commit()
             return 200, {"ok": True, "prefs": cur}
         if path.endswith("/notifications/read-all"):
+            # Mark every visible, non-cleared row read for THIS reader.
             conn.execute(
-                "INSERT OR REPLACE INTO notification_reads "
+                "INSERT INTO notification_reads "
                 "(notification_id,reader_key,state,read_at) "
-                "SELECT n.id,?,'read',? FROM notifications n WHERE " + where,
-                [reader_key, now_iso()] + params)
+                "SELECT n.id,?,'read',? FROM notifications n "
+                "LEFT JOIN notification_reads r ON r.notification_id=n.id "
+                "AND r.reader_key=? WHERE " + where +
+                " AND COALESCE(r.state,'')<>'cleared' "
+                "ON CONFLICT(notification_id,reader_key) DO UPDATE SET "
+                "state='read',read_at=excluded.read_at "
+                "WHERE notification_reads.state<>'cleared'",
+                [reader_key, now_iso(), reader_key] + params)
             if audience == "admin":
-                conn.execute("UPDATE notifications SET is_read=1,read_at=? "
-                             "WHERE audience='admin' AND is_read=0",
-                             (now_iso(),))
+                conn.execute(
+                    "UPDATE notifications SET is_read=1,read_at=? "
+                    "WHERE audience='admin' AND is_read=0 AND id IN "
+                    "(SELECT notification_id FROM notification_reads "
+                    "WHERE reader_key=? AND state='read')",
+                    (now_iso(), reader_key))
             conn.commit()
-            return 200, {"ok": True, "unread_count": 0}
+            counts = _notif_counts(conn, where, params, reader_key)
+            return 200, {"ok": True, "unread_count": counts["unread"],
+                         "read_count": counts["read"],
+                         "total_count": counts["all"], "counts": counts}
         if path.endswith("/notifications/clear-read"):
-            conn.execute(
+            cur = conn.execute(
                 "UPDATE notification_reads SET state='cleared' "
-                "WHERE reader_key=? AND state='read'", (reader_key,))
+                "WHERE reader_key=? AND state='read' AND notification_id IN "
+                "(SELECT n.id FROM notifications n WHERE " + where + ")",
+                [reader_key] + params)
             conn.commit()
-            return 200, {"ok": True}
-        if path.endswith("/notifications/read"):
+            counts = _notif_counts(conn, where, params, reader_key)
+            return 200, {"ok": True, "cleared": cur.rowcount,
+                         "unread_count": counts["unread"],
+                         "read_count": counts["read"],
+                         "total_count": counts["all"], "counts": counts}
+        if path.endswith("/notifications/clear-all"):
+            conn.execute(
+                "INSERT INTO notification_reads "
+                "(notification_id,reader_key,state,read_at) "
+                "SELECT n.id,?,'cleared',? FROM notifications n "
+                "LEFT JOIN notification_reads r ON r.notification_id=n.id "
+                "AND r.reader_key=? WHERE " + where +
+                " AND COALESCE(r.state,'')<>'cleared' "
+                "ON CONFLICT(notification_id,reader_key) DO UPDATE SET "
+                "state='cleared',read_at=excluded.read_at",
+                [reader_key, now_iso(), reader_key] + params)
+            conn.commit()
+            counts = _notif_counts(conn, where, params, reader_key)
+            return 200, {"ok": True, "unread_count": counts["unread"],
+                         "read_count": counts["read"],
+                         "total_count": counts["all"], "counts": counts}
+        # Single-item actions: read / unread / delete (clear for me)
+        action = None
+        for suffix, name in (("/notifications/read", "read"),
+                             ("/notifications/unread", "unread"),
+                             ("/notifications/delete", "delete")):
+            if path.endswith(suffix):
+                action = name
+                break
+        if action:
             nid = data.get("id")
             row = conn.execute(
-                "SELECT n.* FROM notifications n WHERE n.id=? AND " + where,
-                [nid] + params).fetchone()
+                "SELECT n.* FROM notifications n "
+                "LEFT JOIN notification_reads r ON r.notification_id=n.id "
+                "AND r.reader_key=? WHERE n.id=? AND " + where +
+                " AND COALESCE(r.state,'')<>'cleared'",
+                [reader_key, nid] + params).fetchone()
             if not row:
                 return 404, {"error": "notification not found"}
-            conn.execute(
-                "INSERT OR REPLACE INTO notification_reads "
-                "(notification_id,reader_key,state,read_at) VALUES (?,?,"
-                "'read',?)", (nid, reader_key, now_iso()))
-            if audience == "admin" or row["user_key"] == reader_key:
-                conn.execute("UPDATE notifications SET is_read=1,read_at=? "
-                             "WHERE id=?", (now_iso(), nid))
+            if action == "read":
+                conn.execute(
+                    "INSERT OR REPLACE INTO notification_reads "
+                    "(notification_id,reader_key,state,read_at) VALUES "
+                    "(?,?,'read',?)", (nid, reader_key, now_iso()))
+                if audience == "admin" or row["user_key"] == reader_key:
+                    conn.execute(
+                        "UPDATE notifications SET is_read=1,read_at=? "
+                        "WHERE id=?", (now_iso(), nid))
+            elif action == "unread":
+                conn.execute(
+                    "DELETE FROM notification_reads WHERE "
+                    "notification_id=? AND reader_key=? AND state='read'",
+                    (nid, reader_key))
+                if audience == "admin" or row["user_key"] == reader_key:
+                    conn.execute(
+                        "UPDATE notifications SET is_read=0,read_at=NULL "
+                        "WHERE id=?", (nid,))
+            else:  # delete = cleared for this reader only
+                conn.execute(
+                    "INSERT OR REPLACE INTO notification_reads "
+                    "(notification_id,reader_key,state,read_at) VALUES "
+                    "(?,?,'cleared',?)", (nid, reader_key, now_iso()))
             conn.commit()
-            return 200, {"ok": True, "id": nid}
+            counts = _notif_counts(conn, where, params, reader_key)
+            return 200, {"ok": True, "id": nid, "action": action,
+                         "is_read": action == "read",
+                         "unread_count": counts["unread"],
+                         "read_count": counts["read"],
+                         "total_count": counts["all"], "counts": counts}
     return 404, {"error": "not found"}
 
 def _notify_renewal_thresholds(conn, bid, biz_name, sub_row, status, days,
@@ -16708,15 +16793,33 @@ V37_OVERLAY = r"""
   color:var(--text,#e8eefc);border:1px solid var(--line,#22304d);
   border-radius:18px;box-shadow:0 28px 70px rgba(0,0,0,.6);overflow:hidden}
 .sw-notif-panel.open{display:flex}
-.sw-notif-head{display:flex;align-items:center;gap:8px;padding:14px 16px 10px;
+.sw-notif-head{padding:14px 16px 10px;
   border-bottom:1px solid var(--line,#22304d)}
-.sw-notif-head b{font-size:16px;flex:1}
-.sw-notif-head button{background:none;border:0;color:#5eead4;font-size:12.5px;
-  font-weight:700;cursor:pointer;min-height:36px;padding:4px 6px}
+.sw-notif-head b{font-size:16px;display:block;line-height:1.3}
+.sw-notif-head b .sw-notif-unread-n{color:#14d3a2;font-size:13px}
+.sw-notif-tabs{display:flex;gap:6px;margin-top:10px;background:var(--panel2,#16223c);
+  border:1px solid var(--line,#22304d);border-radius:12px;padding:4px}
+.sw-notif-tabs button{flex:1;background:none;border:0;border-radius:9px;
+  color:var(--muted,#93a4c4);font-size:13px;font-weight:750;cursor:pointer;
+  min-height:38px;padding:6px 4px;white-space:nowrap}
+.sw-notif-tabs button.active{background:#14d3a2;color:#04241a}
+.sw-notif-actions{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
+.sw-notif-actions button{background:none;border:0;color:#0b9d7c;font-size:13px;
+  font-weight:750;cursor:pointer;min-height:38px;padding:4px 8px;border-radius:9px}
+.sw-notif-actions button:hover{background:rgba(20,211,162,.1)}
+.sw-notif-actions button:disabled{opacity:.38;cursor:default;background:none}
+.sw-notif-actions button.danger{color:#e11d48}
 .sw-notif-list{overflow-y:auto;-webkit-overflow-scrolling:touch}
-.sw-notif-item{display:flex;gap:11px;width:100%;text-align:left;background:none;
-  border:0;border-bottom:1px solid rgba(148,163,184,.13);color:inherit;
+.sw-notif-item{display:flex;gap:11px;width:100%;text-align:left;
+  background:transparent;border:0;border-radius:0;
+  border-bottom:1px solid rgba(148,163,184,.13);color:inherit;
   padding:13px 16px;cursor:pointer;min-height:44px;box-sizing:border-box}
+.sw-notif-rowact{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.sw-notif-rowact button{background:var(--panel2,#16223c);
+  border:1px solid var(--line,#22304d);border-radius:99px;
+  color:var(--muted,#93a4c4);font-size:12px;font-weight:700;cursor:pointer;
+  min-height:34px;padding:4px 12px}
+.sw-notif-rowact button:hover{color:#0b9d7c;border-color:#14d3a2}
 .sw-notif-item:hover{background:rgba(20,211,162,.07)}
 .sw-notif-item:focus-visible{outline:2px solid #14d3a2;outline-offset:-2px}
 .sw-notif-ico{font-size:20px;flex:none;width:34px;height:34px;border-radius:11px;
@@ -16768,8 +16871,13 @@ function headers(){var h={'Content-Type':'application/json',
   'Authorization':'Bearer '+token()};
   if(IS_ADMIN)h['X-Admin-Password']=localStorage.getItem('sw_pw')||'';
   return h;}
-var state={items:[],unread:0,prefs:{sound:true,browser:true,radar:true,
+var state={items:[],unread:0,counts:{all:0,unread:0,read:0},tab:'all',
+  prefs:{sound:true,browser:true,radar:true,
   billing:true},loaded:false,open:false,seenIds:{},firstLoad:true};
+function syncCounts(d){
+  if(d&&d.counts){state.counts=d.counts;state.unread=d.counts.unread||0;}
+  else if(d&&typeof d.unread_count==='number')state.unread=d.unread_count;
+}
 
 function timeAgo(iso){
   var t=Date.parse(iso||'');if(!t)return '';
@@ -16820,15 +16928,45 @@ function ensurePanel(){
   p=document.createElement('div');p.id='swNotifPanel';
   p.className='sw-notif-panel';p.setAttribute('role','dialog');
   p.setAttribute('aria-label','Notifications');
-  p.innerHTML='<div class="sw-notif-head"><b>🔔 Notifications</b>'+
+  p.innerHTML='<div class="sw-notif-head"><b>🔔 Notifications '+
+    '<span class="sw-notif-unread-n" id="swNotifUnreadN"></span></b>'+
+    '<div class="sw-notif-tabs" role="tablist" aria-label="Filter notifications">'+
+    '<button type="button" role="tab" data-ntab="all">All '+
+    '<span data-ncount="all"></span></button>'+
+    '<button type="button" role="tab" data-ntab="unread">Unread '+
+    '<span data-ncount="unread"></span></button>'+
+    '<button type="button" role="tab" data-ntab="read">Read '+
+    '<span data-ncount="read"></span></button></div>'+
+    '<div class="sw-notif-actions">'+
     '<button type="button" id="swNotifReadAll">Mark all read</button>'+
-    '<button type="button" id="swNotifClear">Clear read</button></div>'+
+    '<button type="button" id="swNotifClear">Clear read</button>'+
+    '<button type="button" id="swNotifClearAll" class="danger">Clear all</button>'+
+    '</div></div>'+
     '<div class="sw-notif-list" id="swNotifList"></div>'+
     '<div class="sw-notif-prefs" id="swNotifPrefs"></div>';
   document.body.appendChild(p);
-  $('swNotifReadAll').addEventListener('click',markAll);
-  $('swNotifClear').addEventListener('click',clearRead);
-  p.addEventListener('click',function(e){e.stopPropagation();});
+  /* One delegated handler on the panel itself: tabs, actions and rows
+     keep working after every realtime re-render (v145). */
+  p.addEventListener('click',function(e){
+    e.stopPropagation();
+    var tab=e.target.closest('[data-ntab]');
+    if(tab){state.tab=tab.dataset.ntab;renderPanel(true);return;}
+    if(e.target.closest('#swNotifReadAll')){markAll();return;}
+    if(e.target.closest('#swNotifClear')){clearRead();return;}
+    if(e.target.closest('#swNotifClearAll')){clearAll();return;}
+    var act=e.target.closest('[data-nact]');
+    if(act){var aid=+act.dataset.nid;
+      if(act.dataset.nact==='toggle')toggleRead(aid);
+      else if(act.dataset.nact==='delete')deleteItem(aid);
+      return;}
+    var item=e.target.closest('.sw-notif-item');
+    if(item)openItem(+item.dataset.nid);
+  });
+  p.addEventListener('keydown',function(e){
+    if(e.key!=='Enter'&&e.key!==' ')return;
+    var item=e.target.closest&&e.target.closest('.sw-notif-item');
+    if(item&&e.target===item){e.preventDefault();openItem(+item.dataset.nid);}
+  });
   return p;
 }
 function prefHtml(){
@@ -16843,29 +16981,59 @@ function prefHtml(){
     (p.billing?' checked':'')+'> Billing &amp; plans</label>';
   return h;
 }
-function renderPanel(){
+function paintHead(){
+  var un=$('swNotifUnreadN');
+  if(un)un.textContent=state.unread?'· '+state.unread+' unread':'';
+  document.querySelectorAll('#swNotifPanel [data-ntab]').forEach(function(b){
+    var on=b.dataset.ntab===state.tab;
+    b.classList.toggle('active',on);b.setAttribute('aria-selected',on?'true':'false');
+  });
+  document.querySelectorAll('#swNotifPanel [data-ncount]').forEach(function(s){
+    var v=state.counts[s.dataset.ncount];
+    s.textContent='('+(typeof v==='number'?v:0)+')';
+  });
+  var ra=$('swNotifReadAll'),cr=$('swNotifClear'),ca=$('swNotifClearAll');
+  if(ra)ra.disabled=!state.counts.unread;
+  if(cr)cr.disabled=!state.counts.read;
+  if(ca)ca.disabled=!state.counts.all;
+}
+function renderPanel(resetScroll){
   var list=$('swNotifList');if(!list)return;
+  var scroll=resetScroll?0:list.scrollTop;
+  paintHead();
+  var shown=state.items.filter(function(n){
+    return state.tab==='all'||(state.tab==='unread'?!n.is_read:n.is_read);});
   if(!state.loaded){
     list.innerHTML='<div class="sw-notif-skel" aria-label="Loading notifications">'+
       '<i style="width:72%"></i><i style="width:92%"></i><i style="width:60%"></i></div>';
-  }else if(!state.items.length){
+  }else if(!shown.length){
+    var empty=state.tab==='unread'
+      ?'<b>No unread notifications</b><div>You are all caught up. 🎉</div>'
+      :state.tab==='read'
+      ?'<b>No read notifications</b><div>Notifications you open or mark read will appear here.</div>'
+      :'<b>No notifications yet</b><div>Plan requests, payments, renewals '+
+       'and important updates will appear here.</div>';
     list.innerHTML='<div class="sw-notif-empty"><div class="big">🔔</div>'+
-      '<b>No notifications yet</b><div>Plan requests, payments, renewals '+
-      'and important updates will appear here.</div></div>';
+      empty+'</div>';
   }else{
-    list.innerHTML=state.items.map(function(n){
-      return '<button type="button" class="sw-notif-item'+
-        (n.is_read?'':' unread')+'" data-nid="'+n.id+'">'+
+    list.innerHTML=shown.map(function(n){
+      return '<div class="sw-notif-item'+(n.is_read?' read':' unread')+
+        '" data-nid="'+n.id+'" tabindex="0" role="button" aria-label="'+
+        esc(n.title)+(n.is_read?' (read)':' (unread)')+'">'+
         '<span class="sw-notif-ico">'+esc(n.icon||'🔔')+'</span>'+
         '<span class="sw-notif-main"><span class="sw-notif-title">'+
         esc(n.title)+'</span><div class="sw-notif-body">'+esc(n.body)+
         '</div><div class="sw-notif-time">'+esc(timeAgo(n.created_at))+
-        '</div></span><span class="sw-notif-dot"></span></button>';
+        (n.is_read?' · Read':' · Unread')+'</div>'+
+        '<div class="sw-notif-rowact">'+
+        '<button type="button" data-nact="toggle" data-nid="'+n.id+'">'+
+        (n.is_read?'↩ Mark unread':'✓ Mark read')+'</button>'+
+        '<button type="button" data-nact="delete" data-nid="'+n.id+
+        '" aria-label="Delete notification">✕ Delete</button>'+
+        '</div></span><span class="sw-notif-dot"></span></div>';
     }).join('');
-    list.querySelectorAll('.sw-notif-item').forEach(function(el){
-      el.addEventListener('click',function(){
-        openItem(+el.dataset.nid);});});
   }
+  if(list.scrollTop!==scroll)list.scrollTop=scroll;
   var pf=$('swNotifPrefs');
   if(pf){pf.innerHTML=prefHtml();
     pf.querySelectorAll('input[data-pref]').forEach(function(inp){
@@ -16898,11 +17066,11 @@ async function refresh(manual){
   if(!loggedIn()||refreshing)return;
   refreshing=true;
   try{
-    var d=await api('/notifications?limit=50');
+    var d=await api('/notifications?limit=200');
     var fresh=(d.notifications||[]).filter(function(n){
       return !n.is_read&&!state.seenIds[n.id];});
     state.items=d.notifications||[];
-    state.unread=d.unread_count||0;
+    syncCounts(d);
     if(d.prefs)state.prefs=d.prefs;
     state.loaded=true;
     state.items.forEach(function(n){state.seenIds[n.id]=1;});
@@ -16915,6 +17083,7 @@ async function refresh(manual){
 }
 function announce(n){
   ring();
+  if(n&&n.type==='kds_overdue')return; /* v146: own bar + kitchen bell */
   if(typeof toast==='function')toast((n.icon||'🔔')+' '+n.title);
   var soundOn=state.prefs.sound&&
     !(window.RT&&RT.sound===false)&&
@@ -16927,26 +17096,74 @@ function announce(n){
       bn.onclick=function(){window.focus();openItem(n.id);};}catch(_){}
   }
 }
+function applyCounts(d){syncCounts(d);paintBadges();paintHead();}
 async function markRead(id){
   var n=state.items.filter(function(x){return x.id===id;})[0];
   if(n&&!n.is_read){n.is_read=true;
-    state.unread=Math.max(0,state.unread-1);paintBadges();
-    if(state.open)renderPanel();}
-  try{await api('/notifications/read',{method:'POST',
-    body:JSON.stringify({id:id})});}catch(_){}
+    state.counts.unread=Math.max(0,state.counts.unread-1);
+    state.counts.read+=1;state.unread=state.counts.unread;
+    paintBadges();if(state.open)renderPanel();}
+  try{applyCounts(await api('/notifications/read',{method:'POST',
+    body:JSON.stringify({id:id})}));}catch(_){}
+}
+async function toggleRead(id){
+  var n=state.items.filter(function(x){return x.id===id;})[0];
+  if(!n)return;
+  var toRead=!n.is_read;
+  n.is_read=toRead;
+  state.counts.unread=Math.max(0,state.counts.unread+(toRead?-1:1));
+  state.counts.read=Math.max(0,state.counts.read+(toRead?1:-1));
+  state.unread=state.counts.unread;paintBadges();renderPanel();
+  try{applyCounts(await api(toRead?'/notifications/read':'/notifications/unread',
+    {method:'POST',body:JSON.stringify({id:id})}));
+    if(state.open)renderPanel();
+  }catch(e){if(typeof toast==='function')toast(e.message,true);refresh(true);}
+}
+async function deleteItem(id){
+  var n=state.items.filter(function(x){return x.id===id;})[0];
+  state.items=state.items.filter(function(x){return x.id!==id;});
+  if(n){state.counts.all=Math.max(0,state.counts.all-1);
+    if(n.is_read)state.counts.read=Math.max(0,state.counts.read-1);
+    else state.counts.unread=Math.max(0,state.counts.unread-1);
+    state.unread=state.counts.unread;}
+  paintBadges();renderPanel();
+  try{applyCounts(await api('/notifications/delete',{method:'POST',
+    body:JSON.stringify({id:id})}));if(state.open)renderPanel();}
+  catch(e){if(typeof toast==='function')toast(e.message,true);refresh(true);}
 }
 async function markAll(){
+  if(!state.counts.unread)return;
   state.items.forEach(function(n){n.is_read=true;});
-  state.unread=0;paintBadges();renderPanel();
-  try{await api('/notifications/read-all',{method:'POST',body:'{}'});
-    if(typeof toast==='function')toast('All notifications marked read');
-  }catch(e){if(typeof toast==='function')toast(e.message,true);}
+  state.counts.read=state.counts.all;state.counts.unread=0;state.unread=0;
+  paintBadges();renderPanel();
+  try{applyCounts(await api('/notifications/read-all',{method:'POST',body:'{}'}));
+    if(typeof toast==='function')toast('All notifications marked read ✅');
+    if(state.open)renderPanel();
+  }catch(e){if(typeof toast==='function')toast(e.message,true);refresh(true);}
 }
 async function clearRead(){
+  if(!state.counts.read)return;
   state.items=state.items.filter(function(n){return !n.is_read;});
-  renderPanel();
-  try{await api('/notifications/clear-read',{method:'POST',body:'{}'});}
-  catch(e){if(typeof toast==='function')toast(e.message,true);}
+  state.counts.all=state.counts.unread;state.counts.read=0;
+  paintBadges();renderPanel();
+  try{applyCounts(await api('/notifications/clear-read',{method:'POST',body:'{}'}));
+    if(typeof toast==='function')toast('Read notifications cleared ✅');
+    if(state.open)renderPanel();
+  }catch(e){if(typeof toast==='function')toast(e.message,true);refresh(true);}
+}
+async function clearAll(){
+  if(!state.counts.all)return;
+  if(typeof window.__swConfirm==='function'){
+    var ok=await window.__swConfirm(
+      'Clear all notifications? This removes them from your list only.');
+    if(!ok)return;
+  }
+  state.items=[];state.counts={all:0,unread:0,read:0};state.unread=0;
+  paintBadges();renderPanel();
+  try{applyCounts(await api('/notifications/clear-all',{method:'POST',body:'{}'}));
+    if(typeof toast==='function')toast('All notifications cleared ✅');
+    if(state.open)renderPanel();
+  }catch(e){if(typeof toast==='function')toast(e.message,true);refresh(true);}
 }
 async function savePref(key,val){
   state.prefs[key]=val;
@@ -17000,7 +17217,9 @@ function attachSse(){
       if(n&&!state.seenIds[n.id]){
         state.seenIds[n.id]=1;
         state.items.unshift(n);
-        if(!n.is_read)state.unread+=1;
+        state.counts.all+=1;
+        if(!n.is_read){state.counts.unread+=1;state.unread=state.counts.unread;}
+        else state.counts.read+=1;
         state.loaded=true;paintBadges();
         if(state.open)renderPanel();
         announce(n);
@@ -17018,7 +17237,7 @@ setInterval(function(){if(!document.hidden)refresh(false);},15000);
 setTimeout(function(){ensureBells();refresh(false);},1200);
 document.addEventListener('visibilitychange',function(){
   if(!document.hidden)refresh(false);});
-window.__swV37={version:'37.0',refresh:refresh,toggle:togglePanel,
+window.__swV37={version:'145.0',refresh:refresh,toggle:togglePanel,
   state:function(){return state;},openItem:openItem};
 })();
 </script>
@@ -39660,7 +39879,7 @@ APP_VERSION = "85.0"
 # keyboard shortcuts help, KDS prep-overdue highlight, rules settings
 # card in POS Backend -> Advanced POS. v82-v84 flow untouched.
 V85_OVERLAY = r"""<style>
-.sw85-kds-overdue{outline:2px solid #f87171!important;outline-offset:-2px}
+.sw85-kds-overdue{outline:none!important;box-shadow:inset 0 0 0 1px rgba(217,119,6,.45)!important}
 .sw85-rules input[type=number]{width:90px}
 </style>
 <script>
@@ -39905,30 +40124,60 @@ function injectSearchTools(){
   if(inp.parentNode)inp.parentNode.insertBefore(b,inp.nextSibling);
 }
 
-/* ---- KDS prep-overdue highlight ---- */
+/* ---- KDS prep-overdue highlight (v146: own card only, subtle) ---- */
 var kdsToasted={};
 function flagKds(){
   var S=state();if(!S)return;
   var over=(S.orders||[]).filter(function(o){return o.kitchen_overdue;});
-  over.forEach(function(o){
-    if(!kdsToasted[o.id]){
-      kdsToasted[o.id]=1;stats.kdsFlagged++;
-      say('👨‍🍳 KDS overdue: '+(o.token_code||('#'+o.order_no))+
-        ' waiting '+(o.age_minutes||0)+' min (prep '+
-        (o.prep_minutes||0)+' min)',true);
+  var overIds={};over.forEach(function(o){overIds[String(o.id)]=o;});
+  /* clear stale marks first: Ready / Served / Done / cancelled lose it */
+  document.querySelectorAll('.sw85-kds-overdue').forEach(function(el){
+    var oid=el.getAttribute('data-open-order')||
+      el.getAttribute('data-order-box')||el.getAttribute('data-order-id')||
+      el.getAttribute('data-sw146-order')||'';
+    if(!overIds[String(oid)]){
+      el.classList.remove('sw85-kds-overdue');
+      el.removeAttribute('data-sw146-order');
+      var chip=el.querySelector('[data-sw146-chip]');
+      if(chip)chip.remove();
     }
   });
-  if(!over.length)return;
-  document.querySelectorAll('*').forEach(function(el){
-    if(el.children&&el.children.length>12)return;
-    var tx=el.textContent||'';
-    if(tx.length>400)return;
-    over.forEach(function(o){
-      if(o.token_code&&tx.indexOf(o.token_code)>=0&&
-         /Preparing|New|Ready/.test(tx))
-        el.classList.add('sw85-kds-overdue');
+  over.forEach(function(o){
+    if(!kdsToasted[o.id]){kdsToasted[o.id]=1;stats.kdsFlagged++;}
+    var targets=[];
+    document.querySelectorAll(
+      '[data-open-order="'+o.id+'"],[data-order-box="'+o.id+'"],'+
+      '[data-table-card][data-order-id="'+o.id+'"]'
+    ).forEach(function(el){targets.push(el);});
+    /* KDS card: pill's own card, only when it is a kitchen card
+       (has kitchen step buttons, no Settle bill) — never panels/cart */
+    document.querySelectorAll('[data-kitchen-pill="'+o.id+'"]')
+      .forEach(function(pill){
+        var card=pill.closest?pill.closest('.card'):null;
+        if(card&&card.querySelector('[data-kitchen-btn]')&&
+           !/Settle bill/.test(card.textContent||'')&&
+           targets.indexOf(card)<0)targets.push(card);
+      });
+    targets.forEach(function(el){
+      el.classList.add('sw85-kds-overdue');
+      el.setAttribute('data-sw146-order',String(o.id));
+      if(!el.querySelector('[data-sw146-chip]')){
+        var chip=document.createElement('span');
+        chip.className='sw146-overdue-chip';
+        chip.setAttribute('data-sw146-chip','1');
+        chip.textContent='⏰ Overdue '+(o.age_minutes||0)+'m';
+        el.appendChild(chip);
+      }else{
+        el.querySelector('[data-sw146-chip]').textContent=
+          '⏰ Overdue '+(o.age_minutes||0)+'m';
+      }
     });
   });
+  /* forget toasted ids that cleared, so a later order reusing the id
+     after a DB reset can alert again */
+  Object.keys(kdsToasted).forEach(function(id){
+    if(!overIds[String(id)])delete kdsToasted[id];});
+  if(window.__sw146)__sw146.sync(over);
 }
 
 /* ---- rules settings card (POS Backend -> Advanced POS) ---- */
@@ -52891,6 +53140,8 @@ V137_OVERLAY = r"""<style>
   overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
   scrollbar-width:thin;box-sizing:border-box!important}
 #swNotifPanel .sw-notif-item{display:grid!important;position:static!important;
+  border-radius:0!important;background:transparent!important;
+  box-shadow:none!important;
   grid-template-columns:36px minmax(0,1fr) 10px!important;gap:11px!important;
   align-items:start!important;width:100%!important;height:auto!important;
   min-height:72px!important;max-height:none!important;margin:0!important;
@@ -52900,7 +53151,38 @@ V137_OVERLAY = r"""<style>
   border-bottom:1px solid rgba(148,163,184,.16)!important;
   color:var(--text,#e8eefc)!important;cursor:pointer!important;
   box-sizing:border-box!important;font:inherit!important}
-#swNotifPanel .sw-notif-item.unread{background:rgba(20,211,162,.06)!important}
+#swNotifPanel .sw-notif-item.unread{background:rgba(20,211,162,.07)!important}
+#swNotifPanel .sw-notif-item.read{opacity:.82}
+#swNotifPanel .sw-notif-tabs{display:flex!important;gap:6px!important;
+  margin-top:10px!important;border-radius:12px!important;padding:4px!important;
+  box-sizing:border-box!important}
+#swNotifPanel .sw-notif-tabs button{flex:1 1 0!important;min-height:38px!important;
+  border-radius:9px!important;white-space:nowrap!important;cursor:pointer!important}
+#swNotifPanel .sw-notif-actions{display:flex!important;flex-wrap:wrap!important;
+  gap:4px!important;margin-top:6px!important}
+#swNotifPanel .sw-notif-actions button{min-height:38px!important;
+  border-radius:9px!important;white-space:nowrap!important}
+#swNotifPanel .sw-notif-actions button:disabled{opacity:.38!important}
+#swNotifPanel .sw-notif-rowact{display:flex!important;flex-wrap:wrap!important;
+  gap:6px!important;margin-top:8px!important}
+#swNotifPanel .sw-notif-rowact button{min-height:34px!important;
+  border-radius:99px!important;white-space:nowrap!important;cursor:pointer!important}
+html[data-theme="light"] #swNotifPanel .sw-notif-tabs{background:#eef3fa!important;
+  border:1px solid #d7e1ef!important}
+html[data-theme="light"] #swNotifPanel .sw-notif-tabs button{color:#43597a!important;
+  background:transparent!important}
+html[data-theme="light"] #swNotifPanel .sw-notif-tabs button.active{
+  background:#0b9d7c!important;color:#ffffff!important}
+html[data-theme="light"] #swNotifPanel .sw-notif-rowact button{
+  background:#eef3fa!important;border:1px solid #d7e1ef!important;color:#43597a!important}
+html[data-theme="dark"] #swNotifPanel .sw-notif-tabs{background:#16223c!important;
+  border:1px solid #22304d!important}
+html[data-theme="dark"] #swNotifPanel .sw-notif-tabs button{color:#a9bcd9!important;
+  background:transparent!important}
+html[data-theme="dark"] #swNotifPanel .sw-notif-tabs button.active{
+  background:#14d3a2!important;color:#04241a!important}
+html[data-theme="dark"] #swNotifPanel .sw-notif-rowact button{
+  background:#16223c!important;border:1px solid #22304d!important;color:#a9bcd9!important}
 #swNotifPanel .sw-notif-item:hover{background:rgba(20,211,162,.09)!important}
 #swNotifPanel .sw-notif-item:focus-visible{outline:2px solid var(--accent,#14d3a2)!important;
   outline-offset:-2px!important}
@@ -52995,9 +53277,9 @@ function normalize(){
     if(head){
       var b=head.querySelector('b');
       if(b&&head.firstChild!==b)head.insertBefore(b,head.firstChild);
-      ['swNotifReadAll','swNotifClear'].forEach(function(id){
-        var btn=document.getElementById(id);
-        if(btn&&btn.parentElement===head)head.appendChild(btn);
+      ['.sw-notif-tabs','.sw-notif-actions'].forEach(function(sel){
+        var el=head.querySelector(sel);
+        if(el)head.appendChild(el);
       });
     }
     /* rows: ico / main(title,body,time) / dot, in that order */
@@ -53016,6 +53298,9 @@ function normalize(){
             main.appendChild(el);stats.rowsRepaired++;
           }else if(el)main.appendChild(el);
         });
+      var rowact=item.querySelector('.sw-notif-rowact');
+      if(rowact&&rowact.parentElement!==main)main.appendChild(rowact);
+      else if(rowact)main.appendChild(rowact);
       if(ico)item.insertBefore(ico,item.firstChild);
       item.appendChild(main);
       if(dot)item.appendChild(dot);
@@ -54806,8 +55091,228 @@ window.__sw143={version:"143.0",stats:stats,state:S,idle:idle,
 """
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V143_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V143_OVERLAY + "</body>"
-APP_VERSION = "144.0"
+APP_VERSION = "145.0"
 
+
+# ------------------------------------------------------------ v146
+# Remove red borders + KDS overdue alert done properly.
+# Screenshot root cause: v85 flagKds() scanned EVERY element whose
+# text contained the token + New/Preparing/Ready and added a red
+# outline class — so the Open orders panel, the order card, the cart
+# panel and the bill header all got red borders, and the class was
+# never removed. v146 fixes flagKds at source (own card/pill only,
+# subtle amber inset + "Overdue Xm" chip, cleared on Ready/Done) and
+# replaces the repeating bottom toast with one calm alert bar:
+# once per order per 15-min threshold, Dismiss / Snooze 10 min,
+# persisted in localStorage so reloads do not repeat it, positioned
+# bottom-left so it never blocks the cart. Server also drops one
+# bell notification per order per threshold (dedupe key), portal +
+# admin, from the pos_state wrapper at the end of this file.
+V146_OVERLAY = r"""<style>
+/* v146: no red debug borders anywhere in POS */
+.sw85-kds-overdue{outline:none!important;
+  box-shadow:inset 0 0 0 1px rgba(217,119,6,.45)!important}
+.sw146-overdue-chip{display:inline-flex;align-items:center;gap:4px;
+  margin:6px 0 0;padding:2px 9px;border-radius:999px;font-size:11.5px;
+  font-weight:800;color:#92400e;background:rgba(245,158,11,.16);
+  border:1px solid rgba(217,119,6,.35);white-space:nowrap}
+html[data-theme="dark"] .sw146-overdue-chip{color:#fcd34d;
+  background:rgba(245,158,11,.14)}
+#sw146KdsBar{position:fixed;left:16px;bottom:16px;z-index:9990;
+  width:min(360px,calc(100vw - 32px));background:var(--panel,#fff);
+  color:var(--text,#0f172a);border:1px solid rgba(217,119,6,.45);
+  border-left:5px solid #d97706;border-radius:14px;
+  box-shadow:0 14px 40px rgba(2,6,23,.28);padding:13px 15px;
+  font-size:14px;line-height:1.45}
+#sw146KdsBar b{font-size:15px}
+#sw146KdsBar .sw146-sub{color:var(--muted,#64748b);font-size:12.5px;
+  margin:2px 0 10px}
+#sw146KdsBar .sw146-row{display:flex;gap:8px;flex-wrap:wrap}
+#sw146KdsBar button{border:1px solid var(--line,#cbd5e1);
+  background:transparent;color:inherit;border-radius:9px;
+  padding:8px 12px;font-weight:700;cursor:pointer;min-height:38px}
+#sw146KdsBar button.sw146-primary{background:#d97706;border-color:#d97706;
+  color:#fff}
+@media(max-width:820px){#sw146KdsBar{left:10px;right:10px;width:auto;
+  bottom:calc(76px + env(safe-area-inset-bottom,0px))}}
+</style>
+<script>
+/* ===== ServeWisely v146: KDS overdue alert, once per threshold ===== */
+(function(){
+"use strict";
+var KEY="sw146_kds_alerts";
+var stats={shown:0,dismissed:0,snoozed:0,cleared:0,sounds:0,
+  browserAlerts:0};
+var audioCtx=null;
+function prefs(){
+  try{
+    var st=window.__swV37&&__swV37.state&&__swV37.state();
+    if(st&&st.prefs)return st.prefs;
+  }catch(_){}
+  var snd=document.querySelector(
+    '#swNotifPrefs input[data-pref="sound"]');
+  var br=document.querySelector(
+    '#swNotifPrefs input[data-pref="browser"]');
+  return {sound:snd?snd.checked:true,browser:br?br.checked:true};
+}
+function soundAllowed(){
+  var p=prefs();
+  return !!p.sound&&localStorage.getItem("sw_sound")!=="0"&&
+    !(window.RT&&RT.sound===false);
+}
+/* Distinct kitchen service-bell: two bright strikes, unlike the
+   guest-message beep. Created/resumed on user gesture so browsers
+   allow it; if still suspended the visual bar + badge still show. */
+function kitchenBell(force){
+  if(!force&&!soundAllowed())return false;
+  try{
+    var AC=window.AudioContext||window.webkitAudioContext;
+    if(!AC)return false;
+    audioCtx=audioCtx||new AC();
+    if(audioCtx.state==="suspended")audioCtx.resume();
+    var ctx=audioCtx,t0=ctx.currentTime+0.02;
+    [0,0.38].forEach(function(off){
+      [[2093,0.16],[2637,0.07],[1568,0.05]].forEach(function(part){
+        var o=ctx.createOscillator(),g=ctx.createGain();
+        o.type="sine";o.frequency.value=part[0];
+        g.gain.setValueAtTime(part[1],t0+off);
+        g.gain.exponentialRampToValueAtTime(0.0008,t0+off+0.55);
+        o.connect(g);g.connect(ctx.destination);
+        o.start(t0+off);o.stop(t0+off+0.6);
+      });
+    });
+    stats.sounds++;return true;
+  }catch(_){return false;}
+}
+function browserAlert(o){
+  var p=prefs();
+  if(!p.browser||!("Notification" in window)||
+     Notification.permission!=="granted")return;
+  try{
+    var n=new Notification(
+      "⏰ KDS overdue: "+(o.token_code||("#"+o.order_no)),
+      {body:"Waiting "+(o.age_minutes||0)+" min (prep "+
+        (o.prep_minutes||0)+" min) — not marked Ready yet.",
+       tag:"servewisely-kds-overdue-"+o.id+"-"+bucket(o)});
+    n.onclick=function(){window.focus();n.close();};
+    stats.browserAlerts++;
+  }catch(_){}
+}
+["pointerdown","keydown","touchstart"].forEach(function(ev){
+  document.addEventListener(ev,function(){
+    try{if(audioCtx&&audioCtx.state==="suspended")audioCtx.resume();}
+    catch(_){}
+  },{passive:true});
+});
+var current=null; /* order id currently in the bar */
+function load(){try{return JSON.parse(localStorage.getItem(KEY)||"{}");}
+  catch(_){return{};}}
+function save(m){try{localStorage.setItem(KEY,JSON.stringify(m));}catch(_){}}
+function bucket(o){
+  var over=(o.age_minutes||0)-((o.prep_minutes||0)+5);
+  return Math.max(0,Math.floor(over/15));
+}
+function esc(x){return String(x==null?"":x).replace(/[&<>"]/g,function(c){
+  return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];});}
+function bar(){return document.getElementById("sw146KdsBar");}
+function hide(){var b=bar();if(b)b.remove();current=null;}
+function show(o){
+  hide();current=String(o.id);stats.shown++;
+  var m0=load(),r0=m0[current]||{};
+  r0.alertedBucket=bucket(o);r0.snoozeUntil=0;r0.snoozed=0;
+  m0[current]=r0;save(m0);
+  var d=document.createElement("div");d.id="sw146KdsBar";
+  d.setAttribute("role","alert");
+  d.innerHTML="<b>⏰ KDS overdue: "+
+    esc(o.token_code||("#"+o.order_no))+" waiting "+
+    (o.age_minutes||0)+" min</b>"+
+    '<div class="sw146-sub">Prep time '+(o.prep_minutes||0)+
+    " min — kitchen has not marked it Ready yet. "+
+    "This alert shows once; it will not keep repeating.</div>"+
+    '<div class="sw146-row">'+
+    '<button type="button" class="sw146-primary" data-sw146="kds">'+
+    "Open KDS</button>"+
+    '<button type="button" data-sw146="snooze">Snooze 10 min</button>'+
+    '<button type="button" data-sw146="test">🔊 Test sound</button>'+
+    '<button type="button" data-sw146="dismiss">Dismiss ✕</button></div>';
+  d.addEventListener("click",function(e){
+    var b=e.target.closest?e.target.closest("[data-sw146]"):null;
+    if(!b)return;
+    var act=b.getAttribute("data-sw146"),m=load(),rec=m[current]||{};
+    if(act==="test"){kitchenBell(true);return;}
+    if(act==="dismiss"){rec.dismissed=1;stats.dismissed++;}
+    if(act==="snooze"){rec.snoozeUntil=Date.now()+10*60000;
+      rec.snoozed=1;stats.snoozed++;}
+    if(act==="kds"){
+      try{if(window.__sw44&&__sw44.tab)__sw44.tab("kds");
+        else if(window.__swPos&&__swPos.tab)__swPos.tab("kds");}
+      catch(_){}
+    }
+    m[current]=rec;save(m);hide();
+  });
+  document.body.appendChild(d);
+  kitchenBell(false);   /* once per order per 15-min threshold */
+  browserAlert(o);
+}
+function sync(over){
+  over=over||[];
+  var m=load(),now=Date.now(),changed=false;
+  var ids={};over.forEach(function(o){ids[String(o.id)]=o;});
+  /* order Ready/Done/cancelled -> forget it, close its bar */
+  Object.keys(m).forEach(function(id){
+    if(!ids[id]){delete m[id];changed=true;stats.cleared++;
+      if(current===id)hide();}
+  });
+  if(current&&!ids[current])hide();
+  if(changed)save(m);
+  if(current)return; /* one bar at a time */
+  for(var i=0;i<over.length;i++){
+    var o=over[i],rec=m[String(o.id)]||{};
+    if(rec.dismissed)continue;
+    if(rec.snoozeUntil&&rec.snoozeUntil>now)continue;
+    var snoozeExpired=!!(rec.snoozed&&rec.snoozeUntil&&
+      rec.snoozeUntil<=now);
+    if(rec.alertedBucket!=null&&bucket(o)<=rec.alertedBucket&&
+       !snoozeExpired)continue;
+    show(o);return;
+  }
+}
+function tick(){
+  try{
+    var S=window.__swPos&&__swPos._state&&__swPos._state();
+    if(S&&S.orders)sync(S.orders.filter(function(o){
+      return o.kitchen_overdue;}));
+  }catch(_){}
+}
+function injectTestSound(){
+  var pf=document.getElementById("swNotifPrefs");
+  if(!pf||pf.querySelector("[data-sw146-test]"))return;
+  var b=document.createElement("button");
+  b.type="button";b.setAttribute("data-sw146-test","1");
+  b.textContent="🔊 Test KDS sound";
+  b.title="Hear the kitchen overdue bell (alerts follow the Sound "+
+    "and Browser alerts switches above)";
+  b.style.cssText="border:1px solid var(--line,#cbd5e1);background:"+
+    "transparent;color:inherit;border-radius:9px;padding:6px 10px;"+
+    "font-weight:700;cursor:pointer";
+  b.addEventListener("click",function(){kitchenBell(true);});
+  pf.appendChild(b);
+}
+try{new MutationObserver(function(){injectTestSound();})
+  .observe(document.body,{childList:true,subtree:true});}catch(_){}
+setInterval(function(){tick();injectTestSound();},5000);
+setTimeout(function(){tick();injectTestSound();},1500);
+window.__sw146={version:"146.0",stats:stats,sync:sync,bucket:bucket,
+  testSound:function(){return kitchenBell(true);},
+  soundAllowed:soundAllowed,
+  dismiss:function(){var m=load();if(current){m[current]={dismissed:1};
+    save(m);}hide();}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V146_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V146_OVERLAY + "</body>"
+APP_VERSION = "146.0"
 
 
 def _v46_entry(data, ctype, cache):
@@ -58268,9 +58773,46 @@ def init_db():
     except Exception as exc:
         print("v134 index warm-up skipped:", repr(exc), flush=True)
 
-APP_VERSION = "144.0"
+# v146: KDS overdue bell — one notification per order per 15-min
+# threshold past prep+5, portal + admin, dedupe-keyed so polling
+# pos_state never repeats it. Ready/Done stops new alerts by itself
+# (kitchen_overdue goes false server-side).
+_V146_BELLED = set()
+_v146_orig_pos_state = pos_state
+def pos_state(bid, actor):
+    base = _v146_orig_pos_state(bid, actor)
+    try:
+        for o in (base.get("orders") or []):
+            if not o.get("kitchen_overdue"):
+                continue
+            over = int(o.get("age_minutes") or 0) - \
+                (int(o.get("prep_minutes") or 0) + 5)
+            bucket = max(0, over // 15)
+            key = (bid, o.get("id"), bucket)
+            if key in _V146_BELLED:
+                continue
+            if len(_V146_BELLED) > 5000:
+                _V146_BELLED.clear()
+            _V146_BELLED.add(key)
+            token = o.get("token_code") or ("#" + str(o.get("order_no")))
+            title = "⏰ KDS overdue: " + str(token)
+            body = ("Waiting " + str(o.get("age_minutes") or 0) +
+                    " min (prep " + str(o.get("prep_minutes") or 0) +
+                    " min) — kitchen has not marked it Ready yet.")
+            dk = "kds-overdue:%s:%s:%s" % (bid, o.get("id"), bucket)
+            notify_business(bid, "kds_overdue", title, body, icon="⏰",
+                            link_page="pos", dedupe_key=dk + ":portal",
+                            category="system")
+            notify_admin(bid, "kds_overdue", title, body, icon="⏰",
+                         link_page="pos", dedupe_key=dk + ":admin",
+                         category="system")
+    except Exception:
+        pass
+    return base
+
+APP_VERSION = "146.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Billing year + month filters) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (No red borders, KDS overdue alert) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
