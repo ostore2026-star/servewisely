@@ -6798,7 +6798,7 @@ function show(p){
   renderPage();}
 function renderTeamPage(){
   const host=$('page');if(!host)return;
-  if(!document.getElementById('teamPage'))host.innerHTML='<div id="teamPage"></div>';
+  if(!document.getElementById('teamPage'))host.innerHTML='<div id="teamPage"><div class="card empty">👥 Loading team…</div></div>'; /* v133 */
   if(window.__swTeam)window.__swTeam.loadTeam();
   else host.innerHTML='<div class="card empty">Loading team…</div>';
 }
@@ -6906,9 +6906,7 @@ async function openGuest(guest){
   try{localStorage.setItem('sw_portal_guest',guest);}catch(_){}
   const seq=rtBeginThread(MY_BID,guest);
   RT.manualNote=!!c.paused;
-  if(page!=='inbox'){page='inbox';
-    document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page==='inbox'));
-    renderPage();}
+  if(page!=='inbox'){show('inbox');} /* v133: nav authority restores live inbox DOM first */
   drawThread();renderConvList();
   try{
     const d=await api('/portal/api/thread?format=v2&limit=200&guest='+encodeURIComponent(guest));
@@ -8735,11 +8733,15 @@ function showCreds105(kind,d,name){
   if(card)card.scrollIntoView({behavior:'smooth',block:'center'});
 }
 async function loadTeam(){
-  const host=$('teamPage');if(!host)return;
+  let host=$('teamPage');
+  if(!host){var _pg=$('page');if(!_pg)return;
+    _pg.innerHTML='<div id="teamPage"><div class="card empty">👥 Loading team…</div></div>';
+    host=$('teamPage');if(!host)return;} /* v133 self-heal */
   const _seq=window._navSeq||0;
   try{
     TEAM=await api('/team'+bizQS());
-    if((window._navSeq||0)!==_seq||!document.getElementById('teamPage'))return;
+    if((window._navSeq||0)!==_seq)return;
+    if(!document.getElementById('teamPage')){var _pg2=$('page');if(!_pg2)return;_pg2.innerHTML='<div id="teamPage"></div>';host=$('teamPage');} /* v133 */
   }catch(e){host.innerHTML='<div class="card"><b>Team</b><p>'+esc(e.message)+'</p>'+
     (IS_ADMIN?'<p>Select a business in the filter first, then open Team.</p>':'')+'</div>';return;}
   const presets=TEAM.role_presets||{};
@@ -10787,6 +10789,7 @@ function stash(p){
   var box=cache[p];
   if(!box){box=document.createElement('div');box.dataset.swCache=p;
     cacheHost().appendChild(box);cache[p]=box;}
+  while(box.firstChild)box.removeChild(box.firstChild); /* v133 never append-poison */
   while(host.firstChild)box.appendChild(host.firstChild);
 }
 function restore(p){
@@ -14992,7 +14995,7 @@ function renderAdminBilling(){
     '<td>'+E(u.plan_name)+'<div style="color:var(--muted)">'+E(u.cycle_label)+'</div>'+
     '<div style="color:var(--muted);font-size:12px">'+(u.features_on?u.features_on.length:0)+' features on'+
     (u.read_only?' · 🔒 read-only':'')+
-    (u.entitlements&&u.entitlements.limits?' · seats '+u.entitlements.limits.team_seats_used+'/'+E(u.entitlements.limits.limits.team_seats_label):'')+
+    (u.entitlements&&u.entitlements.limits?' · seats '+u.entitlements.limits.team_seats_used+'/'+E(u.entitlements.limits.team_seats_label):'')+
     '</div></td>'+
     '<td><b>'+E(u.amount_fmt)+'</b><div style="color:var(--muted)">'+E(u.monthly_equiv_fmt)+'/mo equiv.</div></td>'+
     '<td>'+E(u.start_date||'—')+'</td><td><b>'+E(u.renewal_date||'—')+'</b><div>'+daysTxt(u)+'</div></td>'+
@@ -15707,6 +15710,12 @@ function finishBoot(showLogin){
 function skeleton(){
   var host=IS_ADMIN?$('view-overview'):$('page');
   if(!host)return;
+  /* v133: skeleton is Overview-boot only. Any existing node (e.g. empty
+     #teamPage placeholder during loadTeam fetch) owns #page; never
+     replace another page with the dashboard skeleton. */
+  if(host.firstElementChild)return;
+  if(!IS_ADMIN){var _ap=document.querySelector('#nav button.active');
+    if(_ap&&_ap.dataset.page&&_ap.dataset.page!=='overview')return;}
   var txt=(host.textContent||'').trim();
   if(txt&&!/^Loading/.test(txt))return;
   if(host.querySelector('.sw-skel'))return;
@@ -15727,7 +15736,7 @@ function paintCache(){
   if(!IS_ADMIN){
     if(c.bizName&&$('bizName'))$('bizName').textContent=c.bizName;
     if(c.bizMeta&&$('bizMeta'))$('bizMeta').textContent=c.bizMeta;
-    if(c.pageHtml&&$('page'))$('page').innerHTML=c.pageHtml;
+    if(c.pageHtml&&!/sw-skel|Loading your dashboard/.test(c.pageHtml)&&$('page'))$('page').innerHTML=c.pageHtml; /* v133 */
     document.querySelectorAll('#nav button').forEach(function(b){
       b.classList.toggle('active',b.dataset.page===c.page);});
   }else if(c.sections){
@@ -15762,7 +15771,7 @@ function captureCache(){
     c.bizName=$('bizName')?$('bizName').textContent:'';
     c.bizMeta=$('bizMeta')?$('bizMeta').textContent:'';
     var pg=$('page');var html=pg?pg.innerHTML:'';
-    if(html.length<220000&&!/^<div class="card empty">/.test(html))c.pageHtml=html;
+    if(html.length<220000&&!/^<div class="card empty">/.test(html)&&!/sw-skel|Loading your dashboard/.test(html))c.pageHtml=html; /* v133 */
   }
   try{var raw=JSON.stringify(c);
     if(raw.length<480000)localStorage.setItem(CACHE_KEY,raw);}catch(_){}
@@ -34365,7 +34374,7 @@ function forceApply(pal){
    '--brand-price-safe:'+fit(price,surface)+'!important;'+
    '--brand-button-safe:'+button+'!important;'+
    '--brand-on-button-safe:'+onColor(button)+'!important;'+
-   '--brand-sidebar-safe:'+sidebar+'!important;'+
+   '--brand-sidebar-safe:'+fit(sidebar,'#ffffff',7)+'!important;' /* v133 */+
    '--price:'+fit(price,surface)+'!important;'+
    '--link:'+fit(accent,surface)+'!important;'+
    '--accent:'+fit(accent,surface)+'!important;'+
@@ -46167,7 +46176,7 @@ function captureSnapshot(){
   var page=active?active.dataset.page:'';
   if(!pageOk(page))return;
   var html=pageEl?pageEl.innerHTML:'';
-  if(html.length>220000)return;
+  if(html.length>220000||/sw-skel|Loading your dashboard/.test(html))return; /* v133 */
   localStorage.setItem('sw100_snap_'+B.sig,JSON.stringify({
    sig:B.sig,businessId:B.businessId,user:B.actor.key||B.actor.username,
    page:page,pageHtml:html,ts:Date.now()}));
@@ -48520,7 +48529,7 @@ function applyCss(pal){
    '!important;--brand-accent-safe:'+fit(pal.accent,surface)+
    '!important;--brand-button-safe:'+pal.button+'!important;'+
    '--brand-on-button-safe:'+onColor(pal.button)+'!important;'+
-   '--brand-sidebar-safe:'+pal.sidebar+'!important;'+
+   '--brand-sidebar-safe:'+fit(pal.sidebar,'#ffffff',7)+'!important;' /* v133 */+
    '--brand-price-safe:'+fit(pal.price,surface)+'!important;'+
    '--teal:'+fit(pal.primary,surface)+'!important;'+
    '--accent:'+fit(pal.accent,surface)+'!important;'+
@@ -48750,17 +48759,17 @@ window.__swRunEnhancers=function(){
   if(t-enhLastRun<200||document.hidden)return 0;
   enhLastRun=t;
   if(!enhancers.length)return 0;
-  var start=performance.now(),ran=0,n=enhancers.length;
+  var start=performance.now(),ran=0,list=enhancers.slice(),n=list.length; /* v133 snapshot: fn may clearInterval/shrink live array */
   /* round-robin with a 40ms budget: every enhancer gets run soon,
      none can freeze the frame; signature-guarded injectors no-op */
   for(var i=0;i<n;i++){
-    var e=enhancers[(enhCursor+i)%n];
-    if(e.dead||t-(e.last||0)<e.delay)continue;
+    var e=list[(enhCursor+i)%n];
+    if(!e||e.dead||t-(e.last||0)<e.delay)continue;
     e.last=t;try{e.fn.apply(null,e.args||[]);}catch(_){}
     ran++;
     if(performance.now()-start>40)break;
   }
-  enhCursor=(enhCursor+ran)%n;enhRuns++;
+  enhCursor=enhancers.length?(enhCursor+ran)%enhancers.length:0;enhRuns++;
   stats.enhancerBatches=enhRuns;
   return ran;
 };
@@ -51108,6 +51117,223 @@ window.__sw132={version:'132.0',queue:loadQ,sync:syncQueue,
 """
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V132_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V132_OVERLAY + "</body>"
+
+# ---------------------------------------------------------------------------
+# v133: screenshot errors + contrast. Source fixes above (scheduler snapshot,
+# skeleton page authority, Team self-heal, billing limits path); this layer
+# owns inbox dedupe/page authority, rail bottom pinning and theme-safe pairs.
+V133_OVERLAY = r"""<style>
+@media screen{
+/* ===== v133 contrast: every surface pairs bg+text from same theme ===== */
+#threadCard>.row:first-child,#threadWrap>.row:first-child{
+  background:var(--panel)!important;color:var(--text)!important;
+  position:static!important}
+#threadCard>.row:first-child b,#threadCard>.row:first-child span,
+#threadWrap>.row:first-child b,#threadWrap>.row:first-child span{
+  color:var(--text)}
+#threadCard #thCount{color:var(--muted)!important}
+#threadCard .row:has(>textarea){
+  background:var(--panel)!important;color:var(--text)!important;
+  position:static!important}
+.date-sep,.unread-sep{position:static!important;
+  background:var(--panel2)!important;color:var(--text)!important;
+  border:1px solid var(--line)}
+.unread-sep{background:#7f1d1d!important;color:#fee2e2!important}
+html[data-theme="light"] .unread-sep{background:#fee2e2!important;
+  color:#991b1b!important}
+.thread{background:var(--panel2)!important;color:var(--text)!important}
+.bubble{color:var(--text)!important}
+.bubble.user{background:var(--panel)!important;color:var(--text)!important;
+  border:1px solid var(--line)}
+html[data-theme="dark"] .bubble.assistant{background:#0c3a2f!important;color:#d1fae5!important}
+html[data-theme="light"] .bubble.assistant{background:#d3f8e3!important;color:#064e3b!important}
+html[data-theme="dark"] .bubble.manual{background:#173a63!important;color:#dbeafe!important}
+html[data-theme="light"] .bubble.manual{background:#dbeafe!important;color:#1e3a8a!important}
+#threadCard .quick{height:auto!important;min-height:52px!important;
+  max-height:none!important;overflow-y:visible!important;
+  background:var(--panel);align-items:center;padding:6px 16px!important}
+#threadCard .quick button{min-height:44px!important;
+  background:var(--panel2)!important;color:var(--text)!important;
+  border:1px solid var(--line)!important}
+.v13-bar{background:var(--panel)!important;color:var(--text)!important}
+.quote,.alert-card blockquote{background:var(--panel2)!important;
+  color:var(--text)!important}
+code{background:var(--panel2)!important;color:var(--text)!important}
+.badge.grey{background:var(--panel2)!important;color:var(--text)!important}
+input,select,textarea{background:var(--panel)!important;
+  color:var(--text)!important}
+input::placeholder,textarea::placeholder{color:var(--muted)!important;opacity:1}
+option{background:var(--panel);color:var(--text)}
+table th{background:var(--panel2)!important;color:var(--text)!important}
+table td{color:var(--text)}
+.modal,.sw60-dlg,.sw51-sheet,.sw50-confirm-box,.drawer,.sw-notif-panel{
+  background:var(--panel)!important;color:var(--text)!important}
+.sw-skel,.skel{background:linear-gradient(90deg,var(--panel2),var(--line),var(--panel2))!important;
+  background-size:200% 100%!important}
+.bar,.progress{background:var(--panel2)!important}
+.chip,.pill,.tagchip{background:var(--panel2)!important;color:var(--text)!important;
+  border:1px solid var(--line)}
+/* brand buttons keep palette pair (already contrast-fitted) */
+.btn:not(.ghost):not(.danger){background:var(--brand-button,var(--teal));
+  color:var(--brand-on-button,#04241a)}
+
+/* v133 contrast audit: status tokens + modal interiors + white surfaces */
+:root{--ok:#4ade80;--warn:#fbbf24;--bad:#fca5a5;--info:#93c5fd}
+html[data-theme="light"]{--ok:#15803d;--warn:#b45309;--bad:#b91c1c;--info:#1d4ed8}
+#guestInfo{color:var(--muted)!important}
+html[data-theme="light"] #swBottomNav{background:var(--panel)!important;color:var(--muted)!important}
+html[data-theme="light"] #swMobileTop .sw-m-live{color:#067647!important}
+.sw-invoice,.sw-invoice :is(h1,h2,h3,h4,td,th,p,small,span,b,div),
+#sw132Lock .box :is(h2,p),.sw95-zwrap,.sw95-zwrap *{color:#111827!important}
+#sw132Lock input{background:#fff!important;color:#101828!important}
+.v13-bar .chip.on,#v16Filters .chip.on,.sw91-steps .sw88-num,
+.sw96-years button.on,.sw96-months button.on,.sw98-seg button.active,
+.sw101-filter-on{background:var(--brand-button-safe,var(--brand-button,#14d3a2))!important;
+ color:var(--brand-on-button-safe,var(--brand-on-button,#04241a))!important}
+.sw129-price,.sw129-foot .pr,.sw91-day .sw89-amt{
+ color:var(--brand-price-safe,var(--price,var(--ok)))!important}
+html[data-brand="1"] .logo span{color:var(--brand-primary-safe)!important}
+:focus-visible{outline-color:var(--brand-primary-safe,var(--teal))!important}
+.tagchip{color:var(--info)!important}.tagchip.pri-urgent{color:var(--bad)!important}
+.tagchip.pri-high,#v24Summary .v24chip{color:var(--warn)!important}
+.tagchip.resolved{color:var(--ok)!important}
+.bubble.note{color:var(--warn)!important}
+.sw-pos-item .pr,.sw47-item .pr,.sw47-grand span:last-child,.sw78-sel-lbl,
+.sw50-saved-note,.sw88-match,.sw96-pill.open,.sw98-amt-in{color:var(--ok)!important}
+.sw47-open-due b,.sw88-excess,.sw96-excess,.sw123-cancel-charge{color:var(--warn)!important}
+.sw98-amt-out,.sw75-closing-err,.sw51-err{color:var(--bad)!important}
+.sw89-tag.cancel{color:var(--bad)!important}.sw89-tag.edit{color:var(--warn)!important}
+.sw89-tag.adj{color:var(--info)!important}.sw89-tag.lock{color:var(--muted)!important}
+.sw-pos-form label,.sw43-sheet label,.sw-bill-sheet label,.sw51-body label,
+.sw51-head p,.sw51-summary small,.sw51-drop-list small,.sw50-confirm-box p,
+.sw53-day-box p{color:var(--muted)!important}
+.sw51-foot{background:var(--panel)!important}
+.sw51-recent button,.sw51-x,.sw50-table-tools button{
+ background:var(--panel2)!important;color:var(--text)!important}
+.sw47-save{color:#fff!important}
+.toast small,.warn small,.sw-bill-banner small{color:inherit!important}
+.sw-notif-head button{color:var(--ok)!important}
+html[data-theme="light"] [style*="color:#fbbf24"],
+html[data-theme="light"] [style*="color:#ffb020"],
+html[data-theme="light"] [style*="color:#f59e0b"]{color:#b45309!important}
+html[data-theme="light"] [style*="color:#f87171"],
+html[data-theme="light"] [style*="color:#fca5a5"],
+html[data-theme="light"] [style*="color:#fb7185"]{color:#b91c1c!important}
+html[data-theme="light"] [style*="color:#94a3b8"],
+html[data-theme="light"] [style*="color:#93a4c4"]{color:#46597a!important}
+html[data-theme="light"] [style*="color:#22c55e"],
+html[data-theme="light"] [style*="color:#5eead4"]{color:#15803d!important}
+/* ===== v133 rail: footer pinned, only nav scrolls, arrow clamped ===== */
+@media(min-width:821px){
+ #shell>aside{height:100dvh!important;max-height:100dvh!important;
+  overflow:hidden!important;align-self:flex-start}
+ #shell>aside>nav{flex:1 1 auto!important;min-height:0!important;
+  overflow-y:auto!important;overflow-x:hidden!important;scrollbar-width:thin}
+ #shell>aside>.logo,#shell>aside>.bizhead,#shell>aside>.side-foot,
+ #shell>aside>.sw55-theme-btn{flex:0 0 auto!important}
+ #shell>aside>.side-foot{margin-top:0!important}
+ #sw102SideToggle{top:auto!important;
+  bottom:min(96px,calc(100dvh - 72px))!important}
+}
+@media(min-width:821px) and (max-height:760px){
+ body.sw102-side-hidden #shell aside{padding:10px 8px!important;gap:4px!important}
+ body.sw102-side-hidden #shell aside nav button{min-height:44px!important;
+  padding:8px 0!important;margin:1px auto}
+ body.sw102-side-hidden #shell aside .logo::before{width:40px;height:40px}
+ body.sw102-side-hidden #shell .side-foot{padding:6px 2px!important}
+ body.sw102-side-hidden #shell .sw-foot-logout,
+ body.sw102-side-hidden #shell .sw55-theme-btn{width:44px;min-height:44px!important}
+ body.sw102-side-hidden #shell .sw55-theme-btn{margin-top:6px!important}
+}
+@media(min-width:821px) and (max-height:560px){
+ body.sw102-side-hidden #shell aside .bizhead,
+ body.sw102-side-hidden #shell .sw-foot-status{display:none!important}
+ body.sw102-side-hidden #shell aside .logo::before{width:36px;height:36px}
+ #sw102SideToggle{height:48px;bottom:min(84px,calc(100dvh - 60px))!important}
+}
+}
+</style>
+<script>
+/* ===== ServeWisely v133: inbox single layer + page authority ===== */
+(function(){
+"use strict";
+if(window.__sw133)return;
+var stats={cacheCleaned:0,chatwrapsRemoved:0,idsDeduped:0,sepsRemoved:0};
+function $(id){return document.getElementById(id);}
+var ROOTS={inbox:'.chatwrap',team:'#teamPage'};
+function cleanCacheBoxes(){
+  document.querySelectorAll('#swPageCache>[data-sw-cache]').forEach(function(box){
+    var p=box.dataset.swCache,sel=ROOTS[p];
+    if(!sel)return;
+    var roots=box.querySelectorAll(':scope > '+sel);
+    /* foreign layers (poisoned stash) + duplicate roots: keep first root */
+    Array.prototype.slice.call(box.children).forEach(function(ch){
+      if(!ch.matches(sel)){ch.remove();stats.cacheCleaned++;}});
+    for(var i=1;i<roots.length;i++){roots[i].remove();stats.cacheCleaned++;}
+  });
+  /* live inbox wins over cached copy */
+  var page=$('page');
+  if(page&&page.querySelector('.chatwrap')){
+    document.querySelectorAll('#swPageCache .chatwrap').forEach(function(w){
+      w.remove();stats.cacheCleaned++;});
+  }
+}
+function dedupeInbox(){
+  var page=$('page');if(!page)return;
+  cleanCacheBoxes();
+  var wraps=page.querySelectorAll('.chatwrap');
+  if(wraps.length>1){
+    var cur=null;try{cur=(typeof current!=='undefined'&&current)?current.guest:null;}catch(_){}
+    var keep=wraps[0];
+    wraps.forEach(function(w){var tc=w.querySelector('#threadCard');
+      if(cur&&tc&&tc.dataset.guest===String(cur))keep=w;});
+    wraps.forEach(function(w){if(w!==keep){w.remove();stats.chatwrapsRemoved++;}});
+  }
+  ['threadCard','convList','thread','replyText','guestDetailsCard',
+   'rtGuestPanel','assignSlot','v13ComposerBar','scrollBottomBtn',
+   'teamPage'].forEach(function(id){
+    var els=page.querySelectorAll('#'+id);
+    for(var i=1;i<els.length;i++){els[i].remove();stats.idsDeduped++;}
+  });
+  var card=page.querySelector('#threadCard');
+  if(card){
+    var quicks=card.querySelectorAll(':scope > .quick');
+    for(var q=1;q<quicks.length;q++){quicks[q].remove();stats.idsDeduped++;}
+    var rows=card.querySelectorAll(':scope > .row');
+    var heads=0,composers=0;
+    rows.forEach(function(r){
+      if(r.querySelector('textarea')){composers++;
+        if(composers>1){r.remove();stats.idsDeduped++;}}
+      else{heads++;if(heads>1){r.remove();stats.idsDeduped++;}}
+    });
+  }
+  var th=page.querySelector('#thread');
+  if(th){
+    var seen={};
+    th.querySelectorAll('.date-sep,.unread-sep').forEach(function(sep){
+      var k=sep.dataset.sep||sep.textContent.trim();
+      if(seen[k]){sep.remove();stats.sepsRemoved++;}else seen[k]=1;
+    });
+    if(th.querySelector('.bubble'))
+      th.querySelectorAll('.sw-skel').forEach(function(s){s.remove();});
+  }
+}
+var queued=false;
+function queue(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{dedupeInbox();}catch(_){}});}
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+document.addEventListener('click',function(){setTimeout(queue,60);},true);
+queue();
+window.__sw133={version:'133.0',stats:stats,dedupeInbox:dedupeInbox,
+  cleanCacheBoxes:cleanCacheBoxes};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V133_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V133_OVERLAY + "</body>"
+APP_VERSION = "133.0"
 
 
 def _v46_entry(data, ctype, cache):
@@ -54536,9 +54762,9 @@ def init_db():
     except Exception as exc:
         print("v132 retention skipped:", repr(exc), flush=True)
 
-APP_VERSION = "132.0"
+APP_VERSION = "133.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (POS QA: Offline/PIN/Hardware/Money) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Screenshot errors + contrast) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
