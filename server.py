@@ -4894,7 +4894,7 @@ function renderConversations(){
       onclick="openThread(${c.business_id},'${c.guest_number}')" onkeydown="if(event.key==='Enter')openThread(${c.business_id},'${c.guest_number}')">
       <div class="avatar">${esc(String(c.guest_number||'').slice(-2))}${c.needs_attention?'<span class="unread"></span>':''}</div>
       <div class="meta"><div class="name">${c.vip?'⭐ ':''}${c.guest_name?esc(c.guest_name)+' · ':''}+${esc(c.guest_number)} ${riskBadge(c.latest_risk)} ${c.unread?`<span class="badge red">${c.unread} new</span>`:''} ${c.paused?'<span class="badge off">AI paused</span>':''}</div>
-      <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':esc(c.business_name||'')+' · '+(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(String(c.last_text||'').replace(/^\[Template sent: (.+)\]$/,'Template: $1'))}</div></div>
+      <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':esc(c.business_name||'')+' · '+(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(String(c.last_text||'').replace(/^\[Template sent: (.+)\]$/,'Template: $1'))}</div><div class="assign-tag" data-sig="${esc((c.assigned_key||'')+'|'+(c.chat_status||c.status||'open')+'|'+(c.priority||'normal')+'|'+(c.last_actor_name||''))}">${c.assigned_name?'<span class="tagchip">'+esc(c.assigned_name)+'</span>':'<span class="tagchip" style="opacity:.65">Unassigned</span>'}${(c.chat_status||c.status)==='resolved'?'<span class="tagchip resolved">✅ Resolved</span>':''}${(c.priority==='urgent'||c.priority==='high')?'<span class="tagchip pri-'+esc(c.priority)+'">'+esc(c.priority)+'</span>':''}${c.last_actor_name?'<span class="tagchip">↩️ '+esc(c.last_actor_name)+'</span>':''}</div></div>
       <span class="when" data-time="${c.last_at}">${fmtTime(c.last_at)}</span></div>`).join('')
     :(convs.length?'<div class="empty"><div class="big">💬</div>No chats available for these filters.<br><button class="btn ghost sm" style="margin-top:10px" onclick="var b=document.getElementById(\'v16Clear\');if(b)b.click();">Clear filters</button></div>'
       :'<div class="empty"><div class="big">💬</div>No guest chats yet — when a guest messages your WhatsApp number, the chat will appear here live.</div>');
@@ -6901,7 +6901,7 @@ function renderConvList(){
       <div class="meta"><div class="name">${c.vip?'⭐ ':''}${c.guest_name?esc(c.guest_name)+' · ':''}+${esc(c.guest_number)} ${riskBadge(c.latest_risk)}
         ${c.unread?`<span class="badge red">${c.unread} new</span>`:''}
         ${c.paused?'<span class="badge off">AI paused</span>':''}</div>
-      <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(String(c.last_text||'').replace(/^\[Template sent: (.+)\]$/,'Template: $1'))}</div></div>
+      <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(String(c.last_text||'').replace(/^\[Template sent: (.+)\]$/,'Template: $1'))}</div><div class="assign-tag" data-sig="${esc((c.assigned_key||'')+'|'+(c.chat_status||c.status||'open')+'|'+(c.priority||'normal')+'|'+(c.last_actor_name||''))}">${c.assigned_name?'<span class="tagchip">'+esc(c.assigned_name)+'</span>':'<span class="tagchip" style="opacity:.65">Unassigned</span>'}${(c.chat_status||c.status)==='resolved'?'<span class="tagchip resolved">✅ Resolved</span>':''}${(c.priority==='urgent'||c.priority==='high')?'<span class="tagchip pri-'+esc(c.priority)+'">'+esc(c.priority)+'</span>':''}${c.last_actor_name?'<span class="tagchip">↩️ '+esc(c.last_actor_name)+'</span>':''}</div></div>
       <span class="when" data-time="${c.last_at}">${fmtTime(c.last_at)}</span></div>`).join('')
     :(convs.length?'<div class="empty"><div class="big">💬</div>No chats available for these filters.<br><button class="btn ghost sm" style="margin-top:10px" onclick="var b=document.getElementById(\'v16Clear\');if(b)b.click();">Clear filters</button></div>'
       :'<div class="empty"><div class="big">💬</div>No guest chats yet — when a guest messages your WhatsApp number, the chat will appear here live.</div>');
@@ -9145,10 +9145,10 @@ async function decorateConvList(){
     const m=item.textContent.match(/\+?(\d{9,15})/);if(!m)return;
     const c=byGuest[m[1]];if(!c)return;
     /* v20: visibility owned by unified filters only; tags only here. */
-    const sig=(c.assigned_key||'')+c.chat_status+c.priority+(c.last_actor_name||'');
+    const sig=(c.assigned_key||'')+'|'+(c.chat_status||c.status||'open')+'|'+(c.priority||'normal')+'|'+(c.last_actor_name||'');
     let tag=item.querySelector('.assign-tag');
     if(!tag){tag=document.createElement('div');tag.className='assign-tag';
-      tag.style.cssText='margin-top:4px';item.appendChild(tag);}
+      tag.style.cssText='margin-top:4px';(item.querySelector('.meta')||item).appendChild(tag);}
     if(tag.dataset.sig!==sig){
       tag.dataset.sig=sig;
       tag.innerHTML=(c.assigned_name?
@@ -9429,10 +9429,13 @@ function needsReply(c){
   if(typeof c.needs_attention==='boolean')return c.needs_attention;
   return c.last_role==='user';}
 function highRisk(c){
-  if(typeof c.high_risk==='boolean'&&c.risk==null&&c.latest_risk==null)
-    return c.high_risk;
-  var r=(c.risk!=null?c.risk:(c.latest_risk!=null?c.latest_risk:c.max_risk));
-  return r!=null&&Number(r)>60;}
+  /* v136: any known score above 60 counts (latest, unresolved, max);
+     a stale boolean false must not hide a visible 95% badge. */
+  var vals=[c.risk,c.latest_risk,c.unresolved_risk,c.max_risk]
+    .filter(function(v){return v!=null&&v!==''&&!isNaN(Number(v));})
+    .map(Number);
+  if(vals.length)return Math.max.apply(null,vals)>60;
+  return c.high_risk===true;}
 function aiPaused(c){return !!(c.ai_paused||c.paused||c.ai_off);}
 function isMine(c){
   if(!c.assigned_key)return false;
@@ -10924,7 +10927,7 @@ function paintTags(){
       (c.priority||'')+'|'+(c.last_actor_name||'');
     var tag=item.querySelector('.assign-tag');
     if(!tag){tag=document.createElement('div');tag.className='assign-tag';
-      tag.style.cssText='margin-top:4px';item.appendChild(tag);}
+      tag.style.cssText='margin-top:4px';(item.querySelector('.meta')||item).appendChild(tag);}
     if(tag.dataset.sig!==sig){
       tag.dataset.sig=sig;
       tag.innerHTML=(c.assigned_name?
@@ -12303,8 +12306,8 @@ function rowHTML(c){
     (c.last_role==='user'?'':c.last_role==='manual'?'You: ':
      c.last_role==='assistant'?'AI: ':'')+
     esc(String(c.last_text||'').replace(/^\[Template sent: (.+)\]$/,'Template: $1'));
-  var tagSig=(c.assigned_key||'')+(c.chat_status||c.status||'open')+
-    (c.priority||'normal')+(c.last_actor_name||'');
+  var tagSig=(c.assigned_key||'')+'|'+(c.chat_status||c.status||'open')+'|'+
+    (c.priority||'normal')+'|'+(c.last_actor_name||'');
   var tag='<div class="assign-tag" style="margin-top:4px" data-sig="'+esc(tagSig)+'">'+
     (c.assigned_name?'<span class="tagchip">'+
       (c.assigned_avatar
@@ -52090,6 +52093,161 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V135_OVERLAY + "</body>"
 APP_VERSION = "135.0"
 
 
+# ------------------------------------------------------------ v136 inbox first-open
+V136_OVERLAY = r"""<style>
+/* ===== v136 inbox first-open: reserved rows, no layout shift =====
+   Guest rows paint complete (name/last/assign-tag) in first paint;
+   every row reserves the same name/last/tag heights so decoration,
+   selection or a late sync can never move other chats' tags up/down. */
+#convList{scrollbar-gutter:stable}
+#convList .guest{min-height:148px!important;box-sizing:border-box!important;
+  align-content:start!important;border:1px solid transparent!important;
+  padding:11px 10px!important}
+#convList .guest.sel{border:1px solid var(--teal,var(--accent,#14d3a2))!important;
+  padding:11px 10px!important;box-shadow:inset 0 0 0 1px var(--teal,var(--accent,#14d3a2))}
+#convList .guest .meta{display:grid!important;
+  grid-template-rows:minmax(52px,auto) 22px minmax(36px,auto);
+  align-content:start;min-width:0}
+#convList .guest .name{min-height:52px;align-content:flex-start}
+#convList .guest .last{height:22px;line-height:22px;margin-top:0!important}
+#convList .guest .assign-tag{grid-column:2;min-height:36px;
+  align-content:flex-start;margin-top:6px!important;min-width:0}
+#convList .guest>.assign-tag{grid-column:2}
+#convList .guest .tagchip{max-width:100%;overflow:hidden;
+  text-overflow:ellipsis;vertical-align:top}
+#convList .guest .avatar{width:44px;height:44px;flex:none}
+/* filter chips: fixed height + reserved count width, counts changing
+   0 -> 1 (or 9 -> 10) never reflows the chip rows */
+#v16Filters .row1{min-height:48px;align-content:flex-start}
+#v16Filters .chip{min-height:48px;box-sizing:border-box}
+#v16Filters .cnt{display:inline-block;min-width:38px;margin-left:4px;
+  font-variant-numeric:tabular-nums;text-align:left}
+#v16Filters .row2{min-height:48px;align-content:flex-start}
+.chatwrap .card>.row,.chat-layout .card>.row{min-height:54px;
+  box-sizing:border-box;align-items:center}
+#guestCount{display:inline-block;min-width:34px;text-align:center;
+  font-variant-numeric:tabular-nums}
+@media(max-width:820px){
+  #convList .guest{min-height:144px!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v136: inbox first-open stability + true counts =====
+   1) Decoration lands in first paint: any assign-tag a legacy layer
+      appended to the row grid is moved into .meta synchronously, and
+      a reserved tag row exists before/without decoration.
+   2) Selected state is marked on click, before core re-render, with
+      identical box geometry (CSS above) — other rows do not move.
+   3) Chip counts are recomputed from the authoritative conversation
+      rows with strict semantics (needs = last meaningful message is
+      guest, high = any known risk >60, paused = ai_paused) scoped to
+      the admin business filter, so a visible 95% badge can never sit
+      under a High risk (0) chip. Server counts use the same rules. */
+(function(){
+"use strict";
+if(window.__sw136)return;
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var stats={ensures:0,tagsMoved:0,tagsReserved:0,countsFixed:0,opens:0};
+function $(id){return document.getElementById(id);}
+function allConvs(){try{return (typeof convs!=='undefined'&&Array.isArray(convs))?convs:[];}catch(_){return[];}}
+function bizScope(){
+  if(!IS_ADMIN)return null;
+  var sel=$('bizFilter');
+  return sel&&sel.value?String(sel.value):null;
+}
+function pureCounts(){
+  var rows=allConvs(),scope=bizScope();
+  if(scope)rows=rows.filter(function(c){
+    return String(c.business_id)===scope;});
+  var F=window.__swFilters;
+  var out={all:0,needs:0,high:0,paused:0};
+  if(!rows.length||!F||!F.match)return null;
+  ['all','needs','high','paused'].forEach(function(q){
+    var pure={view:'active',quick:q,status:'all',priority:'all',
+      assignee:'all',__pure:true};
+    out[q]=rows.filter(function(c){return F.match(c,pure);}).length;
+  });
+  return out;
+}
+function paintCounts(){
+  var bar=$('v16Filters');if(!bar)return null;
+  var cnt=pureCounts();if(!cnt)return null;
+  bar.querySelectorAll('[data-cnt]').forEach(function(el){
+    var want='('+cnt[el.dataset.cnt]+')';
+    if(el.textContent!==want){el.textContent=want;stats.countsFixed++;}
+  });
+  return cnt;
+}
+function stabilize(){
+  stats.ensures++;
+  var list=$('convList');if(!list)return;
+  list.querySelectorAll(':scope > .guest').forEach(function(item){
+    var meta=item.querySelector('.meta');
+    var tag=item.querySelector('.assign-tag');
+    if(tag&&meta&&tag.parentElement!==meta){
+      meta.appendChild(tag);stats.tagsMoved++;
+    }else if(!tag&&meta){
+      tag=document.createElement('div');
+      tag.className='assign-tag';tag.setAttribute('aria-hidden','true');
+      meta.appendChild(tag);stats.tagsReserved++;
+    }
+    var sel=item.classList.contains('sel');
+    var want=sel?'true':'false';
+    if(item.getAttribute('aria-selected')!==want)
+      item.setAttribute('aria-selected',want);
+  });
+  paintCounts();
+}
+/* mark selection synchronously on click/tap, before any re-render */
+document.addEventListener('click',function(e){
+  var item=e.target.closest&&e.target.closest('#convList > .guest');
+  if(!item)return;
+  stats.opens++;
+  var list=$('convList');
+  if(list)list.querySelectorAll(':scope > .guest.sel').forEach(
+    function(el){if(el!==item)el.classList.remove('sel');});
+  item.classList.add('sel');
+  stabilize();
+},true);
+/* wrap openers: stabilize in the same frame before and after core
+   paint, so first-open decoration never shifts other rows */
+['openGuest','openThread'].forEach(function(name){
+  try{
+    var orig=window[name]||eval(name);
+    if(typeof orig!=='function'||orig.__sw136)return;
+    var wrapped=function(){
+      stabilize();
+      var r=orig.apply(this,arguments);
+      stabilize();
+      if(r&&r.then)r.then(stabilize);
+      return r;
+    };
+    wrapped.__sw136=true;
+    window[name]=wrapped;
+    eval(name+'=wrapped');
+  }catch(_){}
+});
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){
+    queued=false;
+    try{stabilize();}catch(_){}
+  });
+}
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+stabilize();queue();
+window.__sw136={version:'136.0',stats:stats,stabilize:stabilize,
+  pureCounts:pureCounts,paintCounts:paintCounts};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V136_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V136_OVERLAY + "</body>"
+APP_VERSION = "136.0"
+
+
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
         data = data.encode()
@@ -53129,11 +53287,18 @@ def admin_conversations(business_id=None, reader='admin'):
             risk, count = unresolved.get(key, (None, 0))
             d["unresolved_risk"] = risk
             d["unresolved_alerts"] = count
-            # Strict user rule: High risk = unresolved risk above 60 only.
-            # A later 👍 reaction / low-risk message never hides it.
-            d["high_risk"] = bool(risk is not None and risk > 60)
+            # Strict user rule: High risk = risk above 60%. An unresolved
+            # alert above 60 always counts (a later reaction / low-risk
+            # message never hides it), and so does a latest scored risk
+            # above 60 even after the alert was marked solved — the 95%
+            # badge, the High-risk chip count and the filter must agree
+            # (v136: badge showed 95% while the chip count said 0).
+            _latest = _coerce_risk(d.get("latest_risk"))
+            _known = [v for v in (risk, _latest, _coerce_risk(d.get("risk")))
+                      if v is not None]
+            d["high_risk"] = bool(_known and max(_known) > 60)
             if d["high_risk"]:
-                d["risk"] = risk
+                d["risk"] = max(_known)
                 issue, words = issues.get(key, (None, ""))
                 if issue:
                     d["latest_issue"] = issue
@@ -55541,9 +55706,9 @@ def init_db():
     except Exception as exc:
         print("v134 index warm-up skipped:", repr(exc), flush=True)
 
-APP_VERSION = "135.0"
+APP_VERSION = "136.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Portal admin-style topbar) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Inbox first-open stability + true counts) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
