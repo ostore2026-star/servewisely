@@ -45399,8 +45399,9 @@ B.paintIdentity=paintIdentity;
 function hideEl(el,hide){
  if(!el)return;
  if(hide){el.setAttribute('data-sw100-hide','1');el.style.display='none';}
- else if(el.getAttribute('data-sw100-hide')==='1'){
-  el.removeAttribute('data-sw100-hide');el.style.display='';}}
+ else{/* v121: always clear stale hiding from a previous actor/layer */
+  el.removeAttribute('data-sw100-hide');
+  if(el.style.display==='none')el.style.display='';}}
 function applyPerms(){
  if(IS_ADMIN||!B.ready)return;
  B.stats.applies++;
@@ -45488,12 +45489,33 @@ function setActor(me){
  B.sig=computeSig();
  B.ready=!!B.actor;
  window.__swMe=me;
- if(oldSig&&B.sig&&oldSig!==B.sig)clearSnapshots(B.sig);
+ if(oldSig&&B.sig&&oldSig!==B.sig){clearSnapshots(B.sig);
+  document.querySelectorAll('[data-sw100-hide]').forEach(function(el){
+   el.removeAttribute('data-sw100-hide');
+   if(el.style.display==='none')el.style.display='';});
+  var _who=document.getElementById('whoami');
+  if(_who)delete _who.dataset.teamDone;}
  applyPerms();
  return B.sig;}
 B.setActor=setActor;
-function bootstrap(force){
- var t=token();
+function resetActor(){
+ /* v121: actor switch clears previous permission/nav/route state.
+    Shell is gated/hidden at this point, so clearing stale hidden
+    nav cannot flash restricted features to the next user. */
+ B.ready=false;B.actor=null;B.perms=null;B.features={};B.sig='';
+ B.businessId=null;B.bootPromise=null;B.bootToken='';B.redirectedFor='';
+ clearSnapshots('');
+ document.querySelectorAll('[data-sw100-hide]').forEach(function(el){
+  el.removeAttribute('data-sw100-hide');
+  if(el.style.display==='none')el.style.display='';});
+ var who=document.getElementById('whoami');
+ if(who)delete who.dataset.teamDone;
+ window.__sw49Backend=false;
+ if(window.__sw59Page==='posbackend')window.__sw59Page=null;
+ if(window.__sw53Page==='posbackend')window.__sw53Page=null;}
+B.resetActor=resetActor;
+function bootstrap(force,tokOverride){
+ var t=tokOverride||token();
  if(IS_ADMIN){B.ready=true;B.perms=null;gate(false);return Promise.resolve(null);}
  if(!t){B.ready=false;B.actor=null;B.perms=null;B.sig='';
   clearSnapshots('');gate(false);return Promise.resolve(null);}
@@ -45503,7 +45525,7 @@ function bootstrap(force){
   {headers:{'Authorization':'Bearer '+t,'Accept':'application/json'}})
   .then(function(r){return r.ok?r.json():null;})
   .then(function(me){
-   if(token()!==t)return null;
+   if(!tokOverride&&token()!==t)return null;
    if(!me){B.ready=false;gate(false);return null;}
    setActor(me);
    /* reveal only once enter() has shown the shell (filtered first) */
@@ -45550,9 +45572,15 @@ if(rawFetch){
   return rawFetch(input,opts).then(function(res){
    try{
     if(/\/portal\/api\/login/.test(url)&&res.ok){
-     /* new user: gate immediately, bootstrap before shell paints */
-     B.ready=false;B.actor=null;B.perms=null;gate(true);
-     setTimeout(function(){bootstrap(true);},0);
+     /* v121: new user — clear previous actor state, gate, and
+        bootstrap /me with the LOGIN token itself. Core stores the
+        token only after parsing this response, so reading
+        localStorage here raced and could bootstrap as nobody /
+        the previous cashier, leaving cashier nav for the owner. */
+     resetActor();gate(true);
+     res.clone().json().then(function(d){
+      bootstrap(true,(d&&d.token)||token());
+     }).catch(function(){bootstrap(true);});
     }else if(/\/portal\/api\/me/.test(url)&&res.ok){
      res.clone().json().then(function(me){
       var old=B.sig;setActor(me);
@@ -45560,8 +45588,7 @@ if(rawFetch){
        window.__sw100Main.onPermChange();
      }).catch(function(){});
     }else if(/\/portal\/api\/logout/.test(url)){
-     B.ready=false;B.actor=null;B.perms=null;B.sig='';
-     clearSnapshots('');gate(false);
+     resetActor();gate(false);
     }
    }catch(_){}
    return res;});};}
@@ -45570,9 +45597,8 @@ var lastToken=token();
 setInterval(function(){
  var t=token();
  if(t!==lastToken){lastToken=t;
-  if(t)bootstrap(true);
-  else{B.ready=false;B.actor=null;B.perms=null;B.sig='';
-   clearSnapshots('');gate(false);}}
+  if(t){resetActor();gate(true);bootstrap(true,t);}
+  else{resetActor();gate(false);}}
  else if(t&&B.ready)applyPerms();
 },700);
 setInterval(captureSnapshot,6000);
@@ -47504,6 +47530,138 @@ window.__sw120={version:'120.0',loginInputsNormal:true};
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V120_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V120_OVERLAY + "</body>"
 APP_VERSION = "120.0"
+
+# ------------------------------------------------- v121 owner login nav
+# Repeat-adjacent defect: owner logged in after a cashier and the
+# sidebar still showed only cashier options (POS Reception / Backend /
+# Billing / Password) until manual refresh; heading said Overview
+# while POS Backend timings content showed. Root causes: (1) v100
+# login bootstrap raced core token storage, so /me could run as
+# nobody/previous actor and stale data-sw100-hide + inline
+# display:none nav state survived into the owner session (fixed at
+# source above: resetActor + bootstrap with the login token +
+# unconditional unhide). (2) Route flags/heading from the previous
+# actor/page (posbackend) survived login while enter() painted the
+# Overview heading. v121 overlay is the route/nav authority after
+# bootstrap: nav visibility always equals current actor pageOk, and
+# heading/content/route are forced to agree on login, deep link,
+# refresh and hash change. Login inputs are never touched (v120).
+V121_OVERLAY = r"""<script>
+/* ===== ServeWisely v121: actor-switch nav + route agreement ===== */
+(function(){
+"use strict";
+if(document.querySelector('nav button[data-view]'))return; /* portal */
+var B=window.__sw100;if(!B)return;
+var stats={navSyncs:0,routeFixes:0,switches:0};
+var TITLES121={overview:'Overview',inbox:'Inbox',customers:'Customers',
+ alerts:'Radar Alerts',profile:null,password:'Password',team:'Team',
+ billing:'Billing & Plan',pos:'POS Reception',posbackend:'POS Backend'};
+function $(id){return document.getElementById(id);}
+function token(){try{return localStorage.getItem('sw_portal_token')||'';}
+ catch(_){return '';}}
+function shellVisible(){var sh=$('shell');
+ return !!(sh&&!sh.classList.contains('hidden'));}
+function navSync(){
+ if(!B.ready||!shellVisible())return;
+ stats.navSyncs++;
+ document.querySelectorAll('#nav button[data-page]').forEach(function(b){
+  var ok=B.pageOk(b.dataset.page);
+  if(ok){b.removeAttribute('data-sw100-hide');
+   if(b.style.display==='none')b.style.display='';}
+  else{b.setAttribute('data-sw100-hide','1');b.style.display='none';}});
+ document.querySelectorAll('#swBottomNav button[data-mpage]').forEach(function(b){
+  var p=b.dataset.mpage;if(!p||p==='__more')return;
+  var ok=B.pageOk(p);
+  if(ok){b.removeAttribute('data-sw100-hide');
+   if(b.style.display==='none')b.style.display='';}
+  else{b.setAttribute('data-sw100-hide','1');b.style.display='none';}});
+ document.querySelectorAll('#swMoreSheet [data-more]').forEach(function(b){
+  var p=b.dataset.more;if(!p||p==='__more'||p==='__logout')return;
+  var ok=B.pageOk(p);
+  if(ok){b.removeAttribute('data-sw100-hide');
+   if(b.style.display==='none')b.style.display='';}
+  else{b.setAttribute('data-sw100-hide','1');b.style.display='none';}});
+ if(B.apply)B.apply();
+}
+function hashPage(){
+ var h=(location.hash||'').replace(/^#\/?/,'').split('/')[0].toLowerCase();
+ var alias={backend:'posbackend','pos-backend':'posbackend',
+  reception:'pos','pos-reception':'pos',guest:'customers',
+  guests:'customers',chat:'inbox',radar:'alerts',
+  'my-business':'profile',business:'profile'};
+ return alias[h]||h;}
+function desiredPage(){
+ var hp=hashPage();
+ if(hp&&TITLES121.hasOwnProperty(hp)&&B.pageOk(hp))return hp;
+ var active=document.querySelector('#nav button.active');
+ if(active&&active.dataset.page&&B.pageOk(active.dataset.page))
+  return active.dataset.page;
+ return B.firstPage?B.firstPage():'overview';}
+function backendContent(){
+ var page=$('page');if(!page)return false;
+ return !!(page.querySelector('[data-backend-tab]')||
+  page.querySelector('#sw49BackendBody')); }
+function syncRoute(){
+ if(!B.ready||!shellVisible())return;
+ navSync();
+ var want=desiredPage();
+ var titleEl=$('pageTitle');
+ var title=titleEl?titleEl.textContent.trim():'';
+ var wantTitle=TITLES121[want];
+ if(want==='profile')wantTitle=B.isTeam&&B.isTeam()?
+  'Business Profile':'My Business Profile';
+ var mismatch=false;
+ if(want!=='posbackend'&&backendContent())mismatch=true;
+ if(wantTitle&&title&&title!==wantTitle&&
+    Object.keys(TITLES121).some(function(k){
+     return TITLES121[k]===title;}))mismatch=true;
+ if(!mismatch)return;
+ stats.routeFixes++;
+ if(want!=='posbackend'){
+  window.__sw49Backend=false;
+  if(window.__sw59Page==='posbackend')window.__sw59Page=null;
+  if(window.__sw53Page==='posbackend')window.__sw53Page=null;}
+ document.querySelectorAll('#nav button').forEach(function(b){
+  b.classList.toggle('active',b.dataset.page===want);});
+ try{localStorage.setItem('sw_portal_page',want);}catch(_){}
+ if(want==='posbackend'&&window.__sw49&&__sw49.backend){
+  var _seg=(location.hash||'').replace(/^#\/?/,'').split('/')[1];
+  __sw49.backend(_seg==='advanced'||_seg==='reportcenter'?_seg:
+   (window.__sw54BackendTab||'reportcenter'));return;}
+ if(window.show)window.show(want);
+ setTimeout(navSync,80);
+}
+/* actor switch: token change in this tab (login/logout/switch) */
+var lastToken=token();
+setInterval(function(){
+ var t=token();
+ if(t!==lastToken){
+  lastToken=t;stats.switches++;
+  if(B.resetActor)B.resetActor();
+  if(t){if(B.gate)B.gate(true);
+   if(B.bootstrap)B.bootstrap(true,t).then(function(){
+    setTimeout(syncRoute,60);setTimeout(syncRoute,400);});}
+  else if(B.gate)B.gate(false);
+ }else if(t&&B.ready&&shellVisible()){
+  navSync();
+ }
+},400);
+window.addEventListener('hashchange',function(){
+ setTimeout(syncRoute,80);});
+var queued=false;
+function queue(){if(queued)return;queued=true;
+ requestAnimationFrame(function(){queued=false;
+  try{syncRoute();}catch(_){}});}
+try{new MutationObserver(queue).observe(document.documentElement,
+ {childList:true,subtree:true});}catch(_){}
+queue();setInterval(queue,2500);
+window.__sw121={version:'121.0',stats:stats,navSync:navSync,
+ syncRoute:syncRoute,desiredPage:desiredPage};
+})();
+</script>
+"""
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V121_OVERLAY + "</body>"
+APP_VERSION = "121.0"
 
 
 _V46_SCHEDULER = r"""<script>
@@ -50054,9 +50212,9 @@ def pos_state(bid, actor):
             settings.pop(k, None)
     return base
 
-APP_VERSION = "120.0"
+APP_VERSION = "121.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Login Inputs Normal) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Owner Login Nav) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
