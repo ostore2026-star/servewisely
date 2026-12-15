@@ -31856,12 +31856,12 @@ function ensureThemeButtons(){
   if(aside&&!aside.querySelector('[data-sw55-theme]')){
     var b=document.createElement('button');b.type='button';
     b.className='sw55-theme-btn';b.dataset.sw55Theme='1';
-    b.onclick=toggleTheme;aside.appendChild(b);applyTheme(storedTheme()||'dark');
+    aside.appendChild(b); /* v154: theme click owned by __sw154 */applyTheme(storedTheme()||'dark');
   }
   if(!aside&&!document.querySelector('.sw55-theme-fab')){
     var f=document.createElement('button');f.type='button';
     f.className='sw55-theme-btn sw55-theme-fab';f.dataset.sw55Theme='1';
-    f.onclick=toggleTheme;document.body.appendChild(f);
+    document.body.appendChild(f); /* v154 owns theme click */
     applyTheme(storedTheme()||'dark');
   }
 }
@@ -32382,15 +32382,7 @@ function apply56(t){
 }
 function set56(t){try{localStorage.setItem(THEME_KEY,t);}catch(_){}apply56(t);}
 apply56(stored56()||document.documentElement.dataset.themeChoice||'dark');
-document.addEventListener('click',function(e){
-  var b=e.target.closest&&e.target.closest('[data-sw55-theme]');
-  if(!b)return;
-  e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
-  var cur=document.documentElement.dataset.theme==='light'?'light':'dark';
-  set56(cur==='light'?'dark':'light');
-  toast56((IS_ADMIN?'Admin':'Portal')+' '+
-    (document.documentElement.dataset.theme==='light'?'☀️ Light mode on':'🌙 Dark mode on'));
-},true);
+/* v154: theme click handler removed here; __sw154 is sole owner */
 if(window.matchMedia){try{matchMedia('(prefers-color-scheme: light)')
   .addEventListener('change',function(){
     if((stored56()||'')==='system')apply56('system');});}catch(_){}}
@@ -33147,15 +33139,7 @@ function applyUserTheme(){
   return true;
 }
 applyUserTheme();
-try{
-  new MutationObserver(function(){
-    if(themeSetting)return;
-    var c=userChoice();if(!c)return;
-    if(document.documentElement.dataset.theme!==effTheme(c))
-      applyUserTheme(); /* legacy default re-apply loses to user choice */
-  }).observe(document.documentElement,
-    {attributes:true,attributeFilter:['data-theme']});
-}catch(_){}
+/* v154: theme observer removed; __sw154 writes choice+dataset together */
 if(window.matchMedia){try{
   matchMedia('(prefers-color-scheme: light)').addEventListener('change',
     function(){if(userChoice()==='system')applyUserTheme();});
@@ -47878,12 +47862,15 @@ function paint(){
     document.body.classList.toggle('sw102-fullscreen',fs);
   if(!btn)return;
   var show=shellVisible()&&!fs&&window.innerWidth>820;
-  btn.style.display=show?'flex':'none';
+  var disp=show?'flex':'none'; /* v154: write only on change, no repaint loop */
+  if(btn.style.display!==disp)btn.style.display=disp;
   var label=hide?'Show sidebar':'Hide sidebar';
-  btn.textContent=hide?'›':'‹';
-  btn.title=label;
-  btn.setAttribute('aria-label',label);
-  btn.setAttribute('aria-expanded',hide?'false':'true');
+  var glyph=hide?'›':'‹';
+  if(btn.textContent!==glyph)btn.textContent=glyph;
+  if(btn.title!==label)btn.title=label;
+  if(btn.getAttribute('aria-label')!==label)btn.setAttribute('aria-label',label);
+  var exp=hide?'false':'true';
+  if(btn.getAttribute('aria-expanded')!==exp)btn.setAttribute('aria-expanded',exp);
 }
 function toggleSidebar(){
   var hide=!collapsed();
@@ -47919,8 +47906,7 @@ document.addEventListener('keydown',function(e){
 });
 window.addEventListener('resize',paint);
 try{new MutationObserver(function(){ensure();}).observe(document.body,
-  {childList:true,attributes:true,attributeFilter:['class']});}catch(_){}
-setInterval(paint,2000);
+  {childList:true});}catch(_){} /* v154: no class observer, no paint interval */
 })();
 </script>
 """
@@ -51594,7 +51580,7 @@ if(document.addEventListener)if(document.addEventListener)document.addEventListe
 if(document.addEventListener)document.addEventListener('focusin',function(e){railTipShow(e.target);});
 if(document.addEventListener)document.addEventListener('focusout',railTipHide);
 window.__sw129.railEnhance=railEnhance;
-railEnhance();setInterval(railEnhance,1000);
+railEnhance(); /* v154: no rail interval repaint */
 /* re-apply search after re-renders (available toggle etc.) without
    stealing focus: only touches row/panel display when it differs */
 setInterval(function(){
@@ -56292,7 +56278,8 @@ function paintButtons(theme){
   try{
     document.querySelectorAll('[data-sw55-theme],.sw55-theme-btn')
       .forEach(function(b){
-        b.textContent=theme==='light'?'🌙 Dark mode':'☀️ Light mode';
+        var lbl=theme==='light'?'🌙 Dark mode':'☀️ Light mode';
+        if(b.textContent!==lbl)b.textContent=lbl; /* v154: no mutation loop */
         b.setAttribute('aria-label','Switch to '+
           (theme==='light'?'dark':'light')+' mode');
         b.setAttribute('aria-pressed',theme==='light'?'true':'false');
@@ -56372,40 +56359,8 @@ function repair(){
     return true;
   }catch(_){return false;}
 }
-/* WINDOW capture: runs before document-capture (v56) and target
-   handlers (v55 onclick), so the theme toggles exactly once. */
-window.addEventListener('click',function(e){
-  try{
-    var t=e.target;
-    if(!t||!t.closest)return;
-    var th=t.closest('[data-sw55-theme],.sw55-theme-btn');
-    if(th){
-      e.preventDefault();e.stopPropagation();
-      if(e.stopImmediatePropagation)e.stopImmediatePropagation();
-      toggleTheme149();
-      return;
-    }
-    var lo=t.closest('.sw-foot-logout');
-    if(lo&&!lo.getAttribute('onclick')){
-      /* cloned logout lost its inline handler: rescue it */
-      e.preventDefault();e.stopPropagation();
-      if(e.stopImmediatePropagation)e.stopImmediatePropagation();
-      stats.logoutRescues++;
-      if(typeof window.logout==='function')window.logout();
-      return;
-    }
-    if(t.closest('#sw102SideToggle'))stats.expandAudits++;
-  }catch(_){}
-},true);
+/* v154: v149 window handler/observer/interval removed; __sw154 is sole sidebar/theme owner */
 repair();
-try{
-  var queued=false;
-  new MutationObserver(function(){
-    if(queued)return;queued=true;
-    setTimeout(function(){queued=false;repair();},120);
-  }).observe(document.body,{childList:true,subtree:true});
-}catch(_){}
-setInterval(repair,4000);
 window.__sw149={version:'149.0',panel:PANEL,key:KEY,stats:stats,
   toggleTheme:toggleTheme149,applyTheme:applyTheme149,
   current:current,repair:repair};
@@ -57030,6 +56985,227 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V153_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V153_OVERLAY + "</body>"
 APP_VERSION = "153.0"
 
+
+# ---------------------------------------------------------------------------
+# v154: Sidebar scroll ghost + Dark/Light repeat — consolidated source.
+# Repeat acknowledged: v149 claimed fixed, user video on live v153 shows
+# collapsed rail ghosting/duplicating on page scroll and moon click doing
+# nothing. Root causes found in source: (1) v149 repair() rewrote the
+# theme button textContent unconditionally; its own body MutationObserver
+# saw that mutation and re-ran repair every ~120ms forever — constant
+# rail repaint/ghosting while scrolling. v102 paint interval + class
+# observer and v129 1s railEnhance added more repaint churn. (2) Theme
+# click had four competing owners (v55 onclick legacy key, v56 document
+# capture, v60 revert observer, v149 window capture reading localStorage
+# instead of the visible theme). All removed at source above; __sw154
+# below is the ONE sidebar/theme owner: one rail DOM, fixed 100dvh,
+# nav-only internal scroll, footer pinned, direct inline onclick +
+# delegated capture backup (event-marked, toggles exactly once), panel
+# from URL path, toggle flips the VISIBLE theme and persists per panel.
+# Repair writes only on change and observes only the aside subtree, so
+# page scroll causes zero rail writes.
+# ---------------------------------------------------------------------------
+V154_OVERLAY = r"""
+<style>
+@media screen{
+/* ===== v154 one rail: fixed height, opaque, nav-only scroll ===== */
+@media(min-width:821px){
+ #shell>aside{position:sticky!important;top:0!important;
+  height:100dvh!important;max-height:100dvh!important;
+  display:flex!important;flex-direction:column!important;
+  overflow:hidden!important;align-self:flex-start!important;
+  background:var(--panel,#111c30)!important;z-index:60!important;
+  transform:none!important;will-change:auto!important;
+  isolation:isolate;transition:none!important}
+ html[data-theme="light"] #shell>aside{background:#ffffff!important}
+ body.sw102-side-hidden #shell>aside{width:80px!important;
+  flex:0 0 80px!important}
+ #shell>aside>nav{flex:1 1 auto!important;min-height:0!important;
+  overflow-y:auto!important;overflow-x:hidden!important;
+  overscroll-behavior:contain;scrollbar-width:thin;
+  transition:none!important}
+ #shell>aside>.logo,#shell>aside>.bizhead,#shell>aside>.side-foot,
+ #shell>aside>.sw55-theme-btn{flex:0 0 auto!important}
+ #shell>aside>.side-foot{margin-top:0!important}
+ #shell>aside nav button{transition:none!important}
+}
+#shell>aside .sw-foot-logout,#shell>aside .sw55-theme-btn,
+.sw55-theme-fab{pointer-events:auto!important;cursor:pointer!important;
+ position:relative!important;z-index:62!important}
+#sw102SideToggle{pointer-events:auto!important;cursor:pointer!important;
+ z-index:90!important}
+#sw129RailTip{pointer-events:none!important;z-index:400!important}
+#shell>aside .sw-foot-logout:focus-visible,
+#shell>aside .sw55-theme-btn:focus-visible,
+#sw102SideToggle:focus-visible{outline:3px solid var(--accent,#14d3a2);
+ outline-offset:2px}
+}
+</style>
+<script>
+/* ===== ServeWisely v154: ONE sidebar/theme owner ===== */
+(function(){
+"use strict";
+if(window.__sw154)return;
+var PANEL=(location.pathname.indexOf('/admin')===0)?'admin':'portal';
+var KEY='sw_theme_'+PANEL;
+var stats={themeClicks:0,inlineClicks:0,delegatedClicks:0,repairs:0,
+  writes:0,clonesRemoved:0,scrollWrites:0};
+function current(){
+  return document.documentElement.dataset.theme==='light'
+    ?'light':'dark';}
+function setText(el,txt){
+  if(el&&el.textContent!==txt){el.textContent=txt;stats.writes++;}}
+function setAttr(el,k,v){
+  if(el&&el.getAttribute(k)!==v){el.setAttribute(k,v);stats.writes++;}}
+function paintButtons(theme){
+  var lbl=theme==='light'?'🌙 Dark mode':'☀️ Light mode';
+  document.querySelectorAll('[data-sw55-theme],.sw55-theme-btn')
+    .forEach(function(b){
+      setText(b,lbl);
+      setAttr(b,'aria-label','Switch to '+
+        (theme==='light'?'dark':'light')+' mode');
+      setAttr(b,'aria-pressed',theme==='light'?'true':'false');
+      if(!b.dataset.sw129Tip)b.dataset.sw129Tip='Dark / light mode';
+    });
+}
+function applyTheme(theme,persist){
+  var t=(theme==='light')?'light':'dark';
+  var root=document.documentElement;
+  if(root.dataset.theme!==t)root.dataset.theme=t;
+  if(root.dataset.themeChoice!==t)root.dataset.themeChoice=t;
+  if(root.dataset.themePanel!==PANEL)root.dataset.themePanel=PANEL;
+  if(persist){try{
+    localStorage.setItem(KEY,t);
+    localStorage.removeItem('sw_theme');
+  }catch(_){}}
+  paintButtons(t);
+  return t;
+}
+function toggleTheme(){
+  var next=current()==='light'?'dark':'light';
+  applyTheme(next,true);
+  stats.themeClicks++;
+  try{if(window.toast)toast((PANEL==='admin'?'Admin':'Portal')+' '+
+    (next==='light'?'☀️ Light mode on':'🌙 Dark mode on'));}catch(_){}
+  return next;
+}
+function onThemeEvent(e){
+  if(e&&e.__sw154)return; /* inline + delegated: exactly once */
+  if(e){e.__sw154=1;
+    if(e.preventDefault)e.preventDefault();
+    if(e.stopPropagation)e.stopPropagation();}
+  toggleTheme();
+}
+function asideEl(){
+  return document.querySelector('#shell>aside')||
+    document.querySelector('#shell aside')||
+    document.querySelector('aside');
+}
+function repair(){
+  stats.repairs++;
+  try{
+    /* one rail DOM: drop cloned asides inside #shell */
+    var asides=document.querySelectorAll('#shell>aside');
+    for(var i=1;i<asides.length;i++){asides[i].remove();
+      stats.clonesRemoved++;}
+    var aside=asideEl();
+    var tip=document.getElementById('sw129RailTip');
+    if(tip&&tip.style.pointerEvents!=='none')
+      tip.style.pointerEvents='none';
+    if(!aside)return false;
+    var nav=aside.querySelector('nav');
+    var navScroll=nav?nav.scrollTop:0;
+    /* one theme button + one logout in the rail */
+    var themes=aside.querySelectorAll('.sw55-theme-btn');
+    for(var j=1;j<themes.length;j++){themes[j].remove();
+      stats.clonesRemoved++;}
+    var th=aside.querySelector('.sw55-theme-btn');
+    if(!th){th=document.createElement('button');
+      th.className='sw55-theme-btn';aside.appendChild(th);}
+    if(th.type!=='button')th.type='button';
+    if(th.dataset.sw55Theme!=='1')th.dataset.sw55Theme='1';
+    if(th.disabled)th.disabled=false;
+    try{th.removeAttribute('inert');}catch(_){}
+    if(th.style.pointerEvents!=='auto')th.style.pointerEvents='auto';
+    /* direct inline handler (primary) */
+    if(!th.__sw154Bound){th.__sw154Bound=1;
+      th.onclick=function(e){stats.inlineClicks++;onThemeEvent(e);};}
+    var lo=aside.querySelector('.sw-foot-logout');
+    if(lo){
+      if(lo.type!=='button')lo.type='button';
+      if(lo.disabled)lo.disabled=false;
+      try{lo.removeAttribute('inert');}catch(_){}
+      if(lo.style.pointerEvents!=='auto')lo.style.pointerEvents='auto';
+      if(!lo.dataset.sw129Tip)lo.dataset.sw129Tip='Log out';
+      setAttr(lo,'aria-label','Log out');
+      if(!lo.getAttribute('onclick')&&!lo.__sw154Bound){
+        lo.__sw154Bound=1;
+        lo.onclick=function(){
+          if(typeof window.logout==='function')window.logout();};}
+    }
+    var tg=document.getElementById('sw102SideToggle');
+    if(tg){if(tg.type!=='button')tg.type='button';
+      if(tg.disabled)tg.disabled=false;
+      try{tg.removeAttribute('inert');}catch(_){}
+      if(tg.style.pointerEvents!=='auto')tg.style.pointerEvents='auto';}
+    paintButtons(current());
+    /* nav internal scroll position is never reset by repair */
+    if(nav&&nav.scrollTop!==navScroll)nav.scrollTop=navScroll;
+    return true;
+  }catch(_){return false;}
+}
+function verify(){
+  var aside=asideEl();
+  var th=aside?aside.querySelector('.sw55-theme-btn'):null;
+  return {
+    panel:PANEL,key:KEY,theme:current(),
+    asides:document.querySelectorAll('#shell>aside').length,
+    themeButtons:aside?aside.querySelectorAll('.sw55-theme-btn').length:0,
+    inlineBound:!!(th&&th.__sw154Bound&&th.onclick),
+    themeDisabled:!!(th&&th.disabled),
+    navScrollable:!!(aside&&aside.querySelector('nav')),
+    stored:(function(){try{return localStorage.getItem(KEY);}
+      catch(_){return null;}})()
+  };
+}
+/* delegated capture backup: covers fab/cloned buttons; event-marked
+   so inline+delegated can never double-toggle */
+window.addEventListener('click',function(e){
+  try{
+    var t=e.target;
+    if(!t||!t.closest)return;
+    if(t.closest('[data-sw55-theme],.sw55-theme-btn')){
+      stats.delegatedClicks++;onThemeEvent(e);}
+  }catch(_){}
+},true);
+/* initial theme: per-panel stored choice wins, else visible default */
+try{
+  var stored=localStorage.getItem(KEY);
+  if(stored==='light'||stored==='dark')applyTheme(stored,false);
+  else paintButtons(current());
+}catch(_){paintButtons(current());}
+repair();
+/* observe ONLY the aside subtree; writes are change-only, so this
+   cannot self-trigger a repaint loop, and page scroll writes nothing */
+try{
+  var aside0=asideEl();
+  if(aside0&&typeof MutationObserver!=="undefined"){
+    var queued=false;
+    new MutationObserver(function(){
+      if(queued)return;queued=true;
+      setTimeout(function(){queued=false;repair();},80);
+    }).observe(aside0,{childList:true,subtree:true});
+  }
+}catch(_){}
+window.__sw154={version:'154.0',panel:PANEL,key:KEY,stats:stats,
+  toggleTheme:toggleTheme,applyTheme:applyTheme,current:current,
+  repair:repair,verify:verify};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V154_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V154_OVERLAY + "</body>"
+APP_VERSION = "154.0"
 
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
@@ -60747,9 +60923,9 @@ def pos_action(bid, actor, data):
             return 400, {"error": str(exc)}
     return _v146_orig_pos_action(bid, actor, data)
 
-APP_VERSION = "153.0"
+APP_VERSION = "154.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Available toggle fix) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Sidebar scroll + theme consolidated) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
