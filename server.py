@@ -5352,7 +5352,16 @@ function rtNormBid(bid){
 function rtKey(bid,guest){const b=rtNormBid(bid);return (b==null?'portal':b)+':'+guest;}
 function rtBeginThread(bid,guest){
   const k=rtKey(bid,guest);
-  if(RT.thread.key!==k){RT.thread.key=k;RT.thread.msgs.clear();RT.typing=false;RT.analyzing=false;
+  if(RT.thread.key!==k){
+    /* v134: per-guest message cache — switching back paints the known
+       thread instantly instead of empty-then-merge blink. */
+    RT.threadCache=RT.threadCache||new Map();
+    if(RT.thread.key&&RT.thread.msgs.size)
+      RT.threadCache.set(RT.thread.key,new Map(RT.thread.msgs));
+    RT.thread.key=k;RT.thread.msgs.clear();
+    const _cached=RT.threadCache.get(k);
+    if(_cached)_cached.forEach((v,id)=>RT.thread.msgs.set(id,v));
+    RT.typing=false;RT.analyzing=false;
     RT.renderSig='';RT.threadScrollTop=null;RT.threadNearBottom=true;RT.firstPaintScroll=true;}
   return ++RT.thread.seq;
 }
@@ -6798,8 +6807,11 @@ function show(p){
   renderPage();}
 function renderTeamPage(){
   const host=$('page');if(!host)return;
-  if(!document.getElementById('teamPage'))host.innerHTML='<div id="teamPage"><div class="card empty">👥 Loading team…</div></div>'; /* v133 */
-  if(window.__swTeam)window.__swTeam.loadTeam();
+  if(!document.getElementById('teamPage')){
+    const cached=window.__swTeam&&__swTeam.hasCache&&__swTeam.hasCache();
+    host.innerHTML='<div id="teamPage">'+(cached?'':'<div class="card empty">👥 Loading team…</div>')+'</div>';
+  }
+  if(window.__swTeam)window.__swTeam.loadTeam(); /* v134: cache paints same frame */
   else host.innerHTML='<div class="card empty">Loading team…</div>';
 }
 function renderPage(){
@@ -6908,6 +6920,7 @@ async function openGuest(guest){
   RT.manualNote=!!c.paused;
   if(page!=='inbox'){show('inbox');} /* v133: nav authority restores live inbox DOM first */
   drawThread();renderConvList();
+  if(window.__swTeam&&__swTeam.refreshMeta)__swTeam.refreshMeta(false); /* v134 */
   try{
     const d=await api('/portal/api/thread?format=v2&limit=200&guest='+encodeURIComponent(guest));
     if(rtMergeRows(MY_BID,guest,(d&&d.messages)||d||[],seq)){if(d&&d.events)rtMergeEvents(MY_BID,guest,d.events);threadRows=rtSortedMsgs();drawThread();}
@@ -6927,6 +6940,7 @@ function drawThread(){
     const _rb=$('replyText');
     if(_rb&&!_rb.value)_rb.value=localStorage.getItem('sw_portal_draft')||'';
     rtRenderThread();
+    if(window.__swV13Decorate)__swV13Decorate();
     return;
   }
   card.dataset.guest=current.guest;
@@ -6939,6 +6953,7 @@ function drawThread(){
       <button id="pauseBtnP" class="btn ${current.paused?'':'danger'} sm" onclick="togglePause()">
         ${current.paused?'Resume AI':'Pause AI & take over'}</button></span></div>
     <div class="thread" id="thread"></div>
+    <div class="v13-bar" id="v13ComposerBar"><input id="v13ThreadSearch" placeholder="🔎 Search in this chat…" style="flex:1;min-width:140px;padding:7px 10px;border-radius:10px"><span id="v13Count" style="color:var(--muted,#93a4c4);font-size:12px"></span><span id="v13Window" style="font-size:12px"></span><button type="button" class="btn ghost sm" id="v13Pin" title="Pin chat">📌 Pin</button><button type="button" class="btn ghost sm" id="v13Archive" title="Archive chat">🗄️ Archive</button></div>
     <div class="quick">
       <button onclick="quickReply('We are very sorry for the inconvenience. Our manager will make this right for you today.')">🙏 Apology</button>
       <button onclick="quickReply('Your booking is confirmed. We look forward to welcoming you!')">✅ Booking confirmed</button>
@@ -6954,6 +6969,9 @@ function drawThread(){
   const _nb=$('replyText');
   if(_nb&&!_nb.value)_nb.value=localStorage.getItem('sw_portal_draft')||'';
   rtRenderThread();
+  /* v134: bind search/pin/archive in the same frame as first paint —
+     no 1s-later injection blink. */
+  if(window.__swV13Decorate)__swV13Decorate();
 }
 function quickReply(t){$('replyText').value=t;$('replyText').focus();}
 let _sendingReply=false;
@@ -7381,7 +7399,16 @@ function rtNormBid(bid){
 function rtKey(bid,guest){const b=rtNormBid(bid);return (b==null?'portal':b)+':'+guest;}
 function rtBeginThread(bid,guest){
   const k=rtKey(bid,guest);
-  if(RT.thread.key!==k){RT.thread.key=k;RT.thread.msgs.clear();RT.typing=false;RT.analyzing=false;
+  if(RT.thread.key!==k){
+    /* v134: per-guest message cache — switching back paints the known
+       thread instantly instead of empty-then-merge blink. */
+    RT.threadCache=RT.threadCache||new Map();
+    if(RT.thread.key&&RT.thread.msgs.size)
+      RT.threadCache.set(RT.thread.key,new Map(RT.thread.msgs));
+    RT.thread.key=k;RT.thread.msgs.clear();
+    const _cached=RT.threadCache.get(k);
+    if(_cached)_cached.forEach((v,id)=>RT.thread.msgs.set(id,v));
+    RT.typing=false;RT.analyzing=false;
     RT.renderSig='';RT.threadScrollTop=null;RT.threadNearBottom=true;RT.firstPaintScroll=true;}
   return ++RT.thread.seq;
 }
@@ -8547,6 +8574,7 @@ const BASE=IS_ADMIN?'/admin/api':'/portal/api';
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let ME=null, TEAM=null, META=null, META_SIG='', ASSIGN_FILTER=localStorage.getItem('sw_assign_filter')||'all';
+let TEAM_AT=0, TEAM_KEY='', TEAM_PROMISE=null, TEAM_PROMISE_KEY=''; /* v134 cache */
 let INIT_TOKEN=null, BIZ_ID=null;
 function token(){return localStorage.getItem(IS_ADMIN?'sw_admin_token':'sw_portal_token')||'';}
 async function api(path,opts){
@@ -8732,18 +8760,58 @@ function showCreds105(kind,d,name){
   const card=$('sw105Creds');
   if(card)card.scrollIntoView({behavior:'smooth',block:'center'});
 }
-async function loadTeam(){
+function teamHost(){
   let host=$('teamPage');
-  if(!host){var _pg=$('page');if(!_pg)return;
-    _pg.innerHTML='<div id="teamPage"><div class="card empty">👥 Loading team…</div></div>';
-    host=$('teamPage');if(!host)return;} /* v133 self-heal */
-  const _seq=window._navSeq||0;
-  try{
-    TEAM=await api('/team'+bizQS());
-    if((window._navSeq||0)!==_seq)return;
-    if(!document.getElementById('teamPage')){var _pg2=$('page');if(!_pg2)return;_pg2.innerHTML='<div id="teamPage"></div>';host=$('teamPage');} /* v133 */
-  }catch(e){host.innerHTML='<div class="card"><b>Team</b><p>'+esc(e.message)+'</p>'+
-    (IS_ADMIN?'<p>Select a business in the filter first, then open Team.</p>':'')+'</div>';return;}
+  if(host)return host;
+  if(IS_ADMIN)return null;
+  var _pg=$('page');if(!_pg)return null;
+  _pg.innerHTML='<div id="teamPage"></div>';
+  return $('teamPage');
+}
+async function loadTeam(force,prefetchOnly){
+  /* v134: stale-while-revalidate. Cached team paints in the same frame
+     (no skeleton seconds); fresh data refreshes in background and only
+     repaints when it actually changed. In-flight calls dedupe, and a
+     navSeq change during fetch no longer abandons the paint. */
+  const key=bizQS();
+  let host=$('teamPage');
+  if(TEAM&&TEAM_KEY===key){
+    if(host&&!prefetchOnly)paintTeam(host);
+    if(!force&&Date.now()-TEAM_AT<20000)return TEAM;
+  }
+  if(TEAM_PROMISE&&TEAM_PROMISE_KEY===key)return TEAM_PROMISE;
+  if(!host&&!prefetchOnly){
+    host=teamHost();
+    if(host&&!TEAM)host.innerHTML='<div class="card empty">👥 Loading team…</div>';
+  }
+  TEAM_PROMISE_KEY=key;
+  TEAM_PROMISE=(async()=>{
+    try{
+      const d=await api('/team'+key);
+      const changed=JSON.stringify(d)!==JSON.stringify(TEAM);
+      TEAM=d;TEAM_AT=Date.now();TEAM_KEY=key;
+      const h=$('teamPage');
+      const onTeam=IS_ADMIN
+        ? !!(h&&h.closest('section')&&!h.closest('section').classList.contains('hidden'))
+        : (typeof page==='undefined'||page==='team');
+      if(h&&onTeam&&(changed||!h.querySelector('.card')||
+          /Loading team/.test(h.textContent)))paintTeam(h);
+      return TEAM;
+    }catch(e){
+      const h=$('teamPage');
+      if(h&&!TEAM)h.innerHTML='<div class="card"><b>Team</b><p>'+esc(e.message)+'</p>'+
+        (IS_ADMIN?'<p>Select a business in the filter first, then open Team.</p>':'')+'</div>';
+      return null;
+    }finally{TEAM_PROMISE=null;TEAM_PROMISE_KEY='';}
+  })();
+  return TEAM_PROMISE;
+}
+function paintTeam(host){
+  if(!host||!TEAM)return;
+  /* v134: identical content = zero DOM writes (no blink, form/creds kept) */
+  const _sig=JSON.stringify(TEAM);
+  if(host.dataset.teamSig===_sig&&host.querySelector('.card'))return;
+  host.dataset.teamSig=_sig;
   const presets=TEAM.role_presets||{};
   host.innerHTML=
    '<div class="card" style="margin-bottom:14px"><h3 style="margin:0 0 4px">👥 Team Members</h3>'+
@@ -8788,7 +8856,7 @@ async function loadTeam(){
         permissions:readPerms($('tm_perms'))}))});
       showCreds105('create',d);
       toast2('Team member added: '+d.name);
-      loadTeam(); /* refresh list; credentials card repaints and stays */
+      loadTeam(true); /* refresh list; credentials card repaints and stays */
     }catch(e){toast2(e.message,true);}
   };
   host.querySelectorAll('[data-member]').forEach(card=>{
@@ -8815,7 +8883,7 @@ async function loadTeam(){
                 await api('/team/update',{method:'POST',body:JSON.stringify(bizBody({
                   id,name:m.name,role:box.querySelector('.me-role').value,
                   permissions:readPerms(box)}))});
-                toast2('Permissions saved for '+m.name);loadTeam();};
+                toast2('Permissions saved for '+m.name);loadTeam(true);};
             }
           }else if(act==='reset'){
             if(!await __swConfirm('Reset password for '+m.name+'? Their current login stops working.'))return;
@@ -8826,11 +8894,11 @@ async function loadTeam(){
           }else if(act==='toggle'){
             await api('/team/toggle',{method:'POST',body:JSON.stringify(
               bizBody({id,is_active:!m.is_active}))});
-            toast2(m.name+(m.is_active?' disabled':' enabled'));loadTeam();
+            toast2(m.name+(m.is_active?' disabled':' enabled'));loadTeam(true);
           }else if(act==='delete'){
             if(!await __swConfirm('Delete team member '+m.name+'? Their assigned chats become unassigned.'))return;
             await api('/team/delete',{method:'POST',body:JSON.stringify(bizBody({id}))});
-            toast2('Member deleted');loadTeam();
+            toast2('Member deleted');loadTeam(true);
           }
         }catch(e){toast2(e.message,true);}
       };
@@ -8843,9 +8911,13 @@ function ensureTeamNav(){
     const nav=document.querySelector('nav');
     if(nav&&!nav.querySelector('[data-view="team"]')){
       const b=document.createElement('button');b.dataset.view='team';
-      b.textContent='👥 Team';
+      b.innerHTML='<span class="sw129-navicon" aria-hidden="true">👥</span><span class="sw129-navlabel"> Team</span>';
+      b.dataset.sw129Nav='1';b.dataset.sw129Tip='Team';b.setAttribute('aria-label','Team');
       b.onclick=()=>{const sel=$('bizFilter');BIZ_ID=sel&&sel.value?+sel.value:BIZ_ID;
         if(window.show)show('team');};
+      ['mouseenter','focus','touchstart'].forEach(ev=>b.addEventListener(ev,()=>{
+        const sel=$('bizFilter');if(sel&&sel.value)BIZ_ID=+sel.value;
+        loadTeam(false,true);},{passive:true})); /* v134 prefetch */
       const settings=nav.querySelector('[data-view="settings"]');
       nav.insertBefore(b,settings||null);
       const main=document.querySelector('main')||document.body;
@@ -8857,8 +8929,11 @@ function ensureTeamNav(){
     const nav=$('nav');
     if(nav&&!nav.querySelector('[data-page="team"]')){
       const b=document.createElement('button');b.dataset.page='team';
-      b.textContent='👥 Team';
+      b.innerHTML='<span class="sw129-navicon" aria-hidden="true">👥</span><span class="sw129-navlabel"> Team</span>';
+      b.dataset.sw129Nav='1';b.dataset.sw129Tip='Team';b.setAttribute('aria-label','Team');
       b.onclick=()=>{if(window.show)show('team');};
+      ['mouseenter','focus','touchstart'].forEach(ev=>b.addEventListener(ev,()=>{
+        loadTeam(false,true);},{passive:true})); /* v134 prefetch */
       const pw=nav.querySelector('[data-page="password"]');
       nav.insertBefore(b,pw||null);
     }
@@ -9050,8 +9125,14 @@ async function refreshMeta(force){
     }catch(e){toast2(e.message,true);}};
   decorateConvList();
 }
+let _decorAt=0,_decorPromise=null;
 async function decorateConvList(){
   const list=$('convList');if(!list)return;
+  /* v134: throttle — this fetched /conversations on every meta tick */
+  if(_decorPromise)return _decorPromise;
+  if(Date.now()-_decorAt<4000&&list.querySelector('.assign-tag'))return;
+  _decorAt=Date.now();
+  _decorPromise=(async()=>{
   let convs=[];
   try{convs=await api('/conversations'+bizQS());}catch(_){return;}
   if(!Array.isArray(convs))return;
@@ -9084,6 +9165,8 @@ async function decorateConvList(){
         (c.last_actor_name?'<span class="tagchip">↩️ '+esc(c.last_actor_name)+'</span>':'');
     }
   });
+  })();
+  try{await _decorPromise;}finally{_decorPromise=null;}
 }
 
 /* ---------- init ---------- */
@@ -9100,6 +9183,10 @@ async function init(){
     const sel=$('bizFilter');if(sel&&sel.value)BIZ_ID=+sel.value;
   }
   refreshMeta(true);
+  /* v134: prefetch Team during idle so first click paints instantly */
+  const _pf=()=>{try{if(IS_ADMIN?!!BIZ_ID:can('team.view'))loadTeam(false,true);}catch(_){}};
+  if(window.requestIdleCallback)requestIdleCallback(_pf,{timeout:2500});
+  else setTimeout(_pf,900);
 }
 setInterval(()=>{init();
   if(token()&&token()===INIT_TOKEN){refreshMeta(false);
@@ -9108,7 +9195,8 @@ setInterval(()=>{init();
     if($('convList'))decorateConvList();}
 },2500);
 document.addEventListener('click',()=>setTimeout(()=>refreshMeta(false),350));
-window.__swTeam={loadTeam,refreshMeta,decorateConvList};
+window.__swTeam={loadTeam,refreshMeta,decorateConvList,paintTeam,
+  hasCache:()=>!!TEAM,prefetch:()=>loadTeam(false,true)};
 })();
 </script>
 """
@@ -9153,10 +9241,17 @@ function openGuestNum(){
   return null;}
 function convOf(guest){try{return (typeof convs!=='undefined'?convs:[]).find(function(c){return c.guest_number===guest;})||{};}catch(_){return{};}}
 function decorateComposer(){
-  var box=$(IS_ADMIN?'manualText':'replyText'); if(!box||box.dataset.v13)return;
+  var box=$(IS_ADMIN?'manualText':'replyText'); if(!box)return;
+  var existing=$('v13ComposerBar');
+  if(box.dataset.v13&&existing&&existing.dataset.v13Bound)return;
   box.dataset.v13='1';
   var wrap=box.parentElement; if(wrap)wrap.style.position='relative';
-  var bar=document.createElement('div');bar.className='v13-bar';bar.id='v13ComposerBar';
+  /* v134: reuse the bar painted by drawThread (first paint) instead of
+     removing/re-adding it a second later. */
+  var bar=existing||document.createElement('div');
+  if(bar.dataset.v13Bound)return;
+  bar.dataset.v13Bound='1';
+  bar.className='v13-bar';bar.id='v13ComposerBar';
   /* v21: emoji lives beside the real 📎 attachment button by the
      composer; no duplicate "coming soon" media icon up here. */
   bar.innerHTML='<input id="v13ThreadSearch" placeholder="🔎 Search in this chat…" style="flex:1;min-width:140px;padding:7px 10px;border-radius:10px">'+
@@ -9164,7 +9259,7 @@ function decorateComposer(){
     '<span id="v13Window" style="font-size:12px"></span>'+
     '<button type="button" class="btn ghost sm" id="v13Pin" title="Pin chat">📌 Pin</button>'+
     '<button type="button" class="btn ghost sm" id="v13Archive" title="Archive chat">🗄️ Archive</button>';
-  if(wrap&&wrap.parentElement)wrap.parentElement.insertBefore(bar,wrap);
+  if(!existing&&wrap&&wrap.parentElement)wrap.parentElement.insertBefore(bar,wrap);
   var count=$('v13Count');
   function upd(){var t=''+box.value.length+' / 4096';if(count&&count.textContent!==t)count.textContent=t;}
   box.addEventListener('input',upd);upd();
@@ -9179,20 +9274,30 @@ function decorateComposer(){
       box.value+=b.textContent;box.focus();upd();d.remove();};});
   };
   var search=$('v13ThreadSearch');
-  if(search)search.addEventListener('input',function(){
+  function applyThreadSearch(){
+    if(!search)return;
     var q=search.value.trim().toLowerCase();
     document.querySelectorAll('#thread .bubble[data-mid]').forEach(function(el){
-      el.querySelectorAll('mark.rt-hit').forEach(function(m){m.replaceWith(m.textContent);});
-      if(!q){el.style.opacity='';return;}
+      var marks=el.querySelectorAll('mark.rt-hit');
+      if(!q){
+        marks.forEach(function(m){m.replaceWith(m.textContent);});
+        if(el.style.opacity)el.style.opacity='';
+        return;
+      }
       var hit=el.textContent.toLowerCase().includes(q);
-      el.style.opacity=hit?'':'0.35';
-      if(hit){var node=el.childNodes[0];
+      var want=hit?'':'0.35';
+      if(el.style.opacity!==want)el.style.opacity=want;
+      if(hit&&!marks.length){var node=el.childNodes[0];
         if(node&&node.nodeType===3){var i=node.textContent.toLowerCase().indexOf(q);
           if(i>=0){var r=document.createRange();r.setStart(node,i);r.setEnd(node,i+q.length);
             var mk=document.createElement('mark');mk.className='rt-hit';
             try{r.surroundContents(mk);}catch(_){}}}}
+      if(!hit&&marks.length)
+        marks.forEach(function(m){m.replaceWith(m.textContent);});
     });
-  });
+  }
+  window.__sw134ApplyThreadSearch=applyThreadSearch;
+  if(search)search.addEventListener('input',applyThreadSearch);
   function chatToggle(kind){
     var g=openGuestNum(); if(!g||!g.guest)return;
     var c=convOf(g.guest); var cur=kind==='pin'?!!c.pinned:!!c.archived;
@@ -9245,6 +9350,7 @@ function decorateList(force){
     else if(!c.pinned&&_chip){_chip.remove();} /* unpin must remove the icon */
   });
 }
+window.__swV13Decorate=decorateComposer;
 setInterval(function(){decorateComposer();decorateList(false);tickWindow();},1000);
 document.addEventListener('keydown',function(e){
   if(e.key==='?'&&e.shiftKey&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName)){
@@ -51336,6 +51442,148 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V133_OVERLAY + "</body>"
 APP_VERSION = "133.0"
 
 
+# ---------------------------------------------------------------------------
+# v134: Team instant paint (SWR+prefetch at source above), collapsed-rail
+# Team text leak + footer dot/logout alignment, inbox chat/search blink.
+V134_OVERLAY = r"""<style>
+@media screen{
+/* ===== v134 rail: no label text can leak, footer aligned ===== */
+@media(min-width:821px){
+ body.sw102-side-hidden #shell aside nav button{
+  font-size:0!important;line-height:1!important;
+  display:flex!important;align-items:center!important;
+  justify-content:center!important;gap:0!important}
+ body.sw102-side-hidden #shell aside nav button .sw129-navicon{
+  font-size:23px!important;line-height:1!important}
+ body.sw102-side-hidden #shell aside nav button .sw129-navlabel{
+  display:none!important}
+ body.sw102-side-hidden #shell aside nav button .count{
+  font-size:11px!important;line-height:1.4!important}
+ /* footer: status dot, logout, theme share one centered column */
+ body.sw102-side-hidden #shell .side-foot{
+  display:flex!important;flex-direction:column!important;
+  align-items:center!important;justify-content:flex-end!important;
+  gap:8px!important;width:100%!important;padding:10px 0 4px!important;
+  margin-top:auto!important;text-align:center!important}
+ body.sw102-side-hidden #shell .sw-foot-status{
+  display:flex!important;align-items:center!important;
+  justify-content:center!important;width:50px!important;height:18px!important;
+  margin:0 auto!important;padding:0!important;line-height:1!important}
+ body.sw102-side-hidden #shell .sw-foot-status .dot{
+  margin:0!important;flex:none!important}
+ body.sw102-side-hidden #shell .sw-foot-status span:not(.dot),
+ body.sw102-side-hidden #shell .sw-foot-role{display:none!important}
+ body.sw102-side-hidden #shell .sw-foot-logout,
+ body.sw102-side-hidden #shell .sw55-theme-btn{
+  width:50px!important;min-height:48px!important;margin:0 auto!important;
+  display:flex!important;align-items:center!important;
+  justify-content:center!important;padding:0!important}
+}
+/* ===== v134 inbox stability: reserved rows, no entrance blink ===== */
+#threadCard .v13-bar{flex:0 0 auto;min-height:42px}
+#threadCard .quick{flex:0 0 auto}
+#thread .bubble.rt-new{animation:none!important}
+#threadCard{contain:layout style}
+}
+</style>
+<script>
+/* ===== ServeWisely v134: stable inbox paint ===== */
+(function(){
+"use strict";
+if(window.__sw134)return;
+var stats={renders:0,searchReapplied:0,railFixed:0,teamPrefetched:0};
+
+/* Reapply in-chat search synchronously after every thread render, in the
+   same frame, so highlights/opacity never blink off on sync merge. */
+function wrapRender(){
+  if(typeof window.rtRenderThread!=='function')return false;
+  if(window.rtRenderThread.__sw134)return true;
+  var orig=window.rtRenderThread;
+  var wrapped=function(){
+    var out=orig.apply(this,arguments);
+    stats.renders++;
+    try{
+      var inp=document.getElementById('v13ThreadSearch');
+      if(inp&&inp.value.trim()&&window.__sw134ApplyThreadSearch){
+        __sw134ApplyThreadSearch();stats.searchReapplied++;
+      }
+    }catch(_){}
+    return out;
+  };
+  wrapped.__sw134=true;
+  window.rtRenderThread=wrapped;
+  try{rtRenderThread=wrapped;}catch(_){}
+  return true;
+}
+
+/* Rail: any late-injected nav button (Team etc.) gets icon/label spans
+   immediately via observer, not on a 1s interval. */
+function fixRailButtons(root){
+  var aside=document.querySelector('#shell aside')||document.querySelector('aside');
+  if(!aside)return;
+  aside.querySelectorAll('nav button').forEach(function(b){
+    if(b.dataset.sw129Nav)return;
+    var node=null;
+    for(var i=0;i<b.childNodes.length;i++){
+      if(b.childNodes[i].nodeType===3&&b.childNodes[i].textContent.trim()){
+        node=b.childNodes[i];break;}
+    }
+    if(!node)return;
+    var text=node.textContent.trim();
+    var m=text.match(/^(\S+)\s+(.*)$/);
+    var icon=m?m[1]:'•',label=m?m[2]:text;
+    var ic=document.createElement('span');ic.className='sw129-navicon';
+    ic.textContent=icon;ic.setAttribute('aria-hidden','true');
+    var lb=document.createElement('span');lb.className='sw129-navlabel';
+    lb.textContent=' '+label;
+    b.replaceChild(lb,node);b.insertBefore(ic,lb);
+    b.dataset.sw129Nav='1';b.dataset.sw129Tip=label;
+    if(!b.getAttribute('aria-label'))b.setAttribute('aria-label',label);
+    stats.railFixed++;
+  });
+}
+
+/* Team prefetch on nav hover/focus/touch even if button was injected
+   before the source handler existed; idle prefetch after login. */
+function teamPrefetch(){
+  try{
+    if(window.__swTeam&&__swTeam.prefetch){
+      __swTeam.prefetch();stats.teamPrefetched++;
+    }
+  }catch(_){}
+}
+document.addEventListener('pointerover',function(e){
+  var b=e.target.closest&&e.target.closest(
+    'nav button[data-page="team"],nav button[data-view="team"]');
+  if(b)teamPrefetch();
+},true);
+document.addEventListener('focusin',function(e){
+  var b=e.target.closest&&e.target.closest(
+    'nav button[data-page="team"],nav button[data-view="team"]');
+  if(b)teamPrefetch();
+},true);
+
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){
+    queued=false;
+    try{wrapRender();fixRailButtons();}catch(_){}
+  });
+}
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+wrapRender();fixRailButtons();queue();
+window.__sw134={version:'134.0',stats:stats,fixRailButtons:fixRailButtons,
+  teamPrefetch:teamPrefetch};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V134_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V134_OVERLAY + "</body>"
+APP_VERSION = "134.0"
+
+
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
         data = data.encode()
@@ -54762,9 +55010,34 @@ def init_db():
     except Exception as exc:
         print("v132 retention skipped:", repr(exc), flush=True)
 
-APP_VERSION = "133.0"
+
+# v134: team endpoint indexes (cheap list_team on large histories)
+_v134_orig_init_db = init_db
+def init_db():
+    _v134_orig_init_db()
+    try:
+        with _db_lock, db() as conn:
+            for tbl, sql in (
+                ("team_members",
+                 "CREATE INDEX IF NOT EXISTS idx_v134_team_biz "
+                 "ON team_members(business_id,id)"),
+                ("chat_events",
+                 "CREATE INDEX IF NOT EXISTS idx_v134_events_biz "
+                 "ON chat_events(business_id,id DESC)"),
+                ("chat_assignments",
+                 "CREATE INDEX IF NOT EXISTS idx_v134_assign_biz "
+                 "ON chat_assignments(business_id,assigned_key,status)")):
+                try:
+                    conn.execute(sql)
+                except Exception:
+                    pass
+            conn.commit()
+    except Exception as exc:
+        print("v134 index warm-up skipped:", repr(exc), flush=True)
+
+APP_VERSION = "134.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Screenshot errors + contrast) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Team instant + rail + chat blink) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
