@@ -33236,8 +33236,10 @@ function wrapPreview(){
   __sw63.preview=function(){
     var ed=$('sw60BrandEditor'),sig=inputSig();
     if(ed&&ed===lastEd&&sig===lastSig&&$('sw63BrandPreview')&&
-       $('sw63BrandPreview').innerHTML){
+       $('sw63BrandPreview').innerHTML&&
+       $('sw63BrandPreview').dataset.sw65Sig===sig){
       stats.previewSkipped++;return;}
+    if($('sw63BrandPreview'))$('sw63BrandPreview').dataset.sw65Sig=sig;
     lastSig=sig;lastEd=ed;
     return orig.apply(this,arguments);
   };
@@ -33811,7 +33813,9 @@ window.fetch=async function(input,opts){
       var pal=(j&&j.result&&j.result.brand_palette)||
         (j&&j.brand_palette)||(j&&j.state&&j.state.brand_palette);
       if(pal&&rgb(pal.primary)){
-        if(appliedPrimary()!==pal.primary.toLowerCase()){
+        var _v67cur=(window.__sw64&&__sw64.current)?__sw64.current():null;
+        if(appliedPrimary()!==pal.primary.toLowerCase()&&
+           !(_v67cur&&(pal.version||0)<(_v67cur.version||0))){
           /* server palette is truth: DB reset restarted the version, or a
              stale cache/guard ignored it. Force-apply the same palette. */
           forceApply(pal);
@@ -47664,6 +47668,308 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V121_OVERLAY + "</body>"
 APP_VERSION = "121.0"
 
 
+
+# ------------------------------------------------- v122 brand repeated attempts
+# Video: first preset worked; later attempts (Reset, then Royal Purple
+# again) changed Primary/Accent pickers and the Prices note, but preview
+# Primary button / Active / Save stayed old teal. Root causes: (1) v65
+# preview signature guard skipped repainting when the same preset was
+# chosen again after Reset/background sync had repainted the preview
+# with old colors (inputs sig unchanged, preview DOM stale); (2) v64
+# previewPrice patched only the price line, masking the stale preview;
+# (3) background state/broadcast layers (v64/v65/v67/v113) could each
+# partially revert inputs, preview or applied CSS, with no single
+# editor state. Fix: v65 guard now checks the preview DOM signature,
+# v67 no longer force-applies stale-version palettes, and v122 below
+# is the one editor state object: preset/picker/auto-fix/save/reset
+# atomically write all 7 inputs + preview + applied CSS (portal;
+# admin preview only) from that state, and background sync can never
+# partially revert it (dirty edits win; stale versions lose).
+V122_OVERLAY = r"""
+<style>
+#sw60BrandEditor button[data-sw122-preset].sw122-on{
+  outline:2px solid var(--brand-primary,#14d3a2);outline-offset:1px;
+  font-weight:800}
+#sw63BrandPreview .sw122-pv{border-radius:14px;padding:14px}
+</style>
+<script>
+/* ===== ServeWisely v122: one brand editor state, atomic render ===== */
+(function(){
+"use strict";
+var IS_ADMIN=/\/admin/.test(location.pathname);
+function $(id){return document.getElementById(id);}
+var KEYS=['primary','accent','sidebar','background','button','text','price'];
+var DEFAULT={primary:'#14d3a2',accent:'#38bdf8',sidebar:'#0b1424',
+  background:'#0a1120',button:'#14d3a2',text:'#e8eefc',price:'#14d3a2'};
+var PRESETS=[
+  ['ServeWisely Teal',DEFAULT],
+  ['Royal Purple',{primary:'#a78bfa',accent:'#f472b6',sidebar:'#1e1433',
+    background:'#140f24',button:'#8b5cf6',text:'#f3efff',price:'#c084fc'}],
+  ['Sunset Orange',{primary:'#fb923c',accent:'#facc15',sidebar:'#2a1608',
+    background:'#1c1007',button:'#ea580c',text:'#fff4e5',price:'#fb923c'}],
+  ['Ocean Blue',{primary:'#38bdf8',accent:'#2dd4bf',sidebar:'#082338',
+    background:'#061826',button:'#0284c7',text:'#e6f5ff',price:'#38bdf8'}],
+  ['Rose',{primary:'#fb7185',accent:'#fbbf24',sidebar:'#2b1018',
+    background:'#1d0a10',button:'#e11d48',text:'#fff0f3',price:'#fb7185'}],
+  ['Forest',{primary:'#4ade80',accent:'#a3e635',sidebar:'#0c2417',
+    background:'#081a10',button:'#16a34a',text:'#ecfdf0',price:'#4ade80'}]];
+var stats={renders:0,presets:0,pickers:0,saves:0,resets:0,repairs:0,
+  backgroundIgnored:0,serverAdopted:0};
+var state=null; /* {palette,dirty,version,seq,source} = single truth */
+var applying=false,queued=false;
+function norm(pal,base){
+  pal=pal||{};base=base||DEFAULT;var out={};
+  KEYS.forEach(function(k){
+    var v=String(pal[k]||base[k]||DEFAULT[k]).toLowerCase();
+    out[k]=/^#[0-9a-f]{6}$/.test(v)?v:DEFAULT[k];});
+  return out;}
+function sig(pal){return KEYS.map(function(k){return pal[k];}).join('|');}
+function rgb(h){var n=parseInt(h.slice(1),16);
+  return[(n>>16)&255,(n>>8)&255,n&255];}
+function lum(h){var c=rgb(h).map(function(v){v/=255;
+  return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4);});
+  return .2126*c[0]+.7152*c[1]+.0722*c[2];}
+function contrast(a,b){var x=lum(a),y=lum(b);
+  return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);}
+function onColor(bg){return contrast(bg,'#ffffff')>=contrast(bg,'#0b1424')
+  ?'#ffffff':'#0b1424';}
+function fit(color,bg){
+  if(contrast(color,bg)>=4.5)return color;
+  var c=rgb(color),darken=lum(bg)>.18;
+  for(var i=1;i<=24;i++){var f=darken?1-i*.04:1+i*.10;
+    var cand='#'+c.map(function(v){return Math.max(0,Math.min(255,
+      Math.round(darken?v*f:v+(255-v)*(1-1/f)))).toString(16)
+      .padStart(2,'0');}).join('');
+    if(contrast(cand,bg)>=4.5)return cand;}
+  return darken?'#0b3d2e':'#d9fff2';}
+function editor(){return $('sw60BrandEditor');}
+function readInputs(){
+  var pal={},found=false;
+  KEYS.forEach(function(k){var el=$('sw63Pal_'+k);
+    if(el){pal[k]=el.value;found=true;}});
+  return found?norm(pal,state?state.palette:DEFAULT):null;}
+function pvHtml(mode,pal){
+  var dark=mode==='dark';
+  var bg=dark?'#0b1220':'#f4f7fb',card=dark?'#111c30':'#ffffff',
+  text=dark?'#f2f6ff':'#12233d',muted=dark?'#a9bcd8':'#46597a',
+  side=dark?pal.sidebar:'#ffffff',sideText=dark?'#eef4ff':'#12233d';
+  return '<div class="sw62-pv sw122-pv" data-sw122-mode="'+mode+'" '+
+  'style="background:'+bg+';color:'+text+'">'+
+  '<b>'+(dark?'🌙 Dark portal':'☀️ Light portal')+'</b>'+
+  '<div style="display:flex;gap:8px;margin-top:8px">'+
+  '<div data-sw122-sidebar style="background:'+side+';color:'+sideText+
+  ';border-radius:10px;padding:8px 10px;font-size:12px">Sidebar<br>'+
+  '<span data-sw122-active style="background:'+pal.button+';color:'+
+  onColor(pal.button)+';border-radius:8px;padding:2px 8px;'+
+  'font-weight:800">Active</span></div>'+
+  '<div style="flex:1"><div class="kpi2" style="background:'+card+
+  ';color:'+text+';border-top:3px solid '+pal.accent+'">'+
+  '<small style="color:'+muted+';font-weight:800">TODAY SALES</small>'+
+  '<div style="font-size:22px;font-weight:850">AED 1,250.00</div>'+
+  '<small style="color:'+muted+'">42 completed orders</small></div>'+
+  '<b data-sw122-price style="color:'+pal.price+'">'+
+  'Chicken Shawarma · AED 8.00</b><br>'+
+  '<button type="button" data-sw122-button style="margin-top:8px;'+
+  'background:'+pal.button+';color:'+onColor(pal.button)+
+  ';border:0;border-radius:999px;padding:8px 16px;font-weight:800">'+
+  'Primary button</button></div></div>'+
+  '<small>Primary '+pal.primary+' · Accent '+pal.accent+
+  ' · Button '+pal.button+' · Prices '+pal.price+'</small></div>';}
+function applyCss(pal){
+  if(IS_ADMIN)return; /* admin keeps own look; preview only */
+  var theme=document.documentElement.dataset.theme==='light'
+    ?'light':'dark';
+  var surface=theme==='light'?'#ffffff':'#111c30';
+  var el=$('sw122BrandStyle');
+  if(!el){el=document.createElement('style');el.id='sw122BrandStyle';
+    document.head.appendChild(el);}
+  var css='html[data-brand="1"]{--brand-primary:'+pal.primary+'!important;'+
+   '--brand-accent:'+pal.accent+'!important;--brand-button:'+pal.button+
+   '!important;--brand-on-button:'+onColor(pal.button)+'!important;'+
+   '--brand-sidebar:'+pal.sidebar+'!important;--brand-price:'+pal.price+
+   '!important;--brand-primary-safe:'+fit(pal.primary,surface)+
+   '!important;--brand-accent-safe:'+fit(pal.accent,surface)+
+   '!important;--brand-button-safe:'+pal.button+'!important;'+
+   '--brand-on-button-safe:'+onColor(pal.button)+'!important;'+
+   '--brand-sidebar-safe:'+pal.sidebar+'!important;'+
+   '--brand-price-safe:'+fit(pal.price,surface)+'!important;'+
+   '--teal:'+fit(pal.primary,surface)+'!important;'+
+   '--accent:'+fit(pal.accent,surface)+'!important;'+
+   '--price:'+fit(pal.price,surface)+'!important}';
+  if(el.textContent!==css)el.textContent=css;
+  var root=document.documentElement;
+  root.dataset.brand='1';
+  root.style.setProperty('--brand-primary',pal.primary);
+  root.style.setProperty('--brand-accent',pal.accent);
+  root.style.setProperty('--brand-button',pal.button);
+  root.style.setProperty('--brand-sidebar',pal.sidebar);
+  root.style.setProperty('--brand-price',pal.price);}
+function renderAtomic(pal,opts){
+  opts=opts||{};
+  var next=norm(pal,state?state.palette:DEFAULT);
+  state={palette:next,
+    dirty:opts.dirty!=null?!!opts.dirty:(state?state.dirty:false),
+    version:opts.version!=null?opts.version:(state?state.version:0),
+    seq:(state?state.seq:0)+1,source:opts.source||'render'};
+  applying=true;
+  try{
+    KEYS.forEach(function(k){var el=$('sw63Pal_'+k);
+      if(el&&el.value!==next[k])el.value=next[k];});
+    var bc=$('f_brand_color');
+    if(bc&&bc.value!==next.primary)bc.value=next.primary;
+    var pv=$('sw63BrandPreview');
+    if(pv){
+      var html='<div class="sw62-preview">'+pvHtml('dark',next)+
+        pvHtml('light',next)+'</div>'+
+        '<p class="sw63-note" id="sw64PriceNote">Prices color '+
+        next.price+' · Primary '+next.primary+' · Button '+next.button+
+        '</p>';
+      if(pv.dataset.sw122Sig!==sig(next)||pv.innerHTML!==html){
+        pv.innerHTML=html;pv.dataset.sw122Sig=sig(next);
+        pv.dataset.sw65Sig=sig(next);}}
+    var ed=editor();
+    if(ed){
+      ed.dataset.sw122Dirty=state.dirty?'1':'';
+      ed.querySelectorAll('button').forEach(function(b){
+        var label=(b.textContent||'').trim(),on=false;
+        PRESETS.forEach(function(p){
+          if(label===p[0]&&sig(norm(p[1]))===sig(next))on=true;});
+        b.classList.toggle('sw122-on',on);
+        b.classList.toggle('sw113-on',on);});}
+    applyCss(next);
+    if(!state.dirty){
+      var cache=Object.assign({},next,{version:state.version});
+      try{localStorage.setItem('sw65BrandPalette',JSON.stringify(cache));
+        localStorage.setItem('sw_brand_palette_cache',
+          JSON.stringify(cache));}catch(_){}}
+    stats.renders++;
+  }catch(_){}
+  applying=false;
+  return state;}
+function mismatch(){
+  if(!state)return false;
+  var now=readInputs();
+  if(now&&sig(now)!==sig(state.palette))return true;
+  var pv=$('sw63BrandPreview');
+  if(pv&&pv.dataset.sw122Sig!==sig(state.palette))return true;
+  if(!IS_ADMIN){
+    var cur=(getComputedStyle(document.documentElement)
+      .getPropertyValue('--brand-primary')||'').trim().toLowerCase();
+    if(cur&&cur!==state.palette.primary)return true;}
+  return false;}
+function repair(why){
+  if(!state||applying)return false;
+  if(!mismatch())return false;
+  stats.repairs++;
+  renderAtomic(state.palette,{dirty:state.dirty,
+    version:state.version,source:'repair:'+(why||'')});
+  return true;}
+function queueRepair(why){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{repair(why);}catch(_){}});}
+/* preset / auto-fix: capture phase, one state write, no legacy race */
+document.addEventListener('click',function(e){
+  var ed=editor();if(!ed||!e.target.closest)return;
+  var btn=e.target.closest('#sw60BrandEditor button');
+  if(!btn||btn.disabled)return;
+  var label=(btn.textContent||'').trim();
+  for(var i=0;i<PRESETS.length;i++){
+    if(label===PRESETS[i][0]){
+      e.preventDefault();e.stopPropagation();
+      stats.presets++;
+      renderAtomic(PRESETS[i][1],{dirty:true,source:'preset'});
+      return;}}
+  if(/Auto-fix colors/.test(label)){
+    e.preventDefault();e.stopPropagation();
+    var base=state?state.palette:(readInputs()||DEFAULT),fixed=base;
+    try{if(window.__sw63&&__sw63.sanitize){
+      var s=__sw63.sanitize(base);
+      fixed=norm(Object.assign({},base,s,{price:base.price,
+        sidebar:base.sidebar,background:base.background,
+        text:base.text}),base);}}catch(_){}
+    renderAtomic(fixed,{dirty:true,source:'autofix'});
+    return;}
+  if(/Save brand colors/.test(label))stats.saves++;
+  if(/Reset to ServeWisely/.test(label))stats.resets++;
+},true);
+/* picker edits update the same state object (all fields preserved) */
+document.addEventListener('input',function(e){
+  var t=e.target;
+  if(!t||!t.id||t.id.indexOf('sw63Pal_')!==0)return;
+  if(!editor()||!editor().contains(t))return;
+  var pal=Object.assign({},state?state.palette:DEFAULT);
+  KEYS.forEach(function(k){var el=$('sw63Pal_'+k);
+    if(el)pal[k]=el.value;});
+  stats.pickers++;
+  renderAtomic(pal,{dirty:true,source:'picker'});
+},true);
+/* fetch authority: save sends the state palette; save/reset/get/state
+   responses adopt only when not dirty and not stale, else repair. */
+var origFetch=window.fetch.bind(window);
+window.fetch=async function(input,opts){
+  opts=opts||{};
+  var url=typeof input==='string'?input:(input&&input.url)||'';
+  var body=null;
+  if(opts.body&&typeof opts.body==='string'){
+    try{body=JSON.parse(opts.body);}catch(_){}}
+  if(body&&body.action==='brand_palette_save'&&state){
+    body.palette=Object.assign({},state.palette);
+    opts=Object.assign({},opts,{body:JSON.stringify(body)});}
+  var res=await origFetch(input,opts);
+  try{
+    var isBrand=body&&/^brand_palette_/.test(body.action||'');
+    var isState=/\/pos\/state/.test(url);
+    if(res.ok&&(isBrand||isState)){
+      res.clone().json().then(function(j){
+        var pal=(j&&j.result&&j.result.brand_palette)||
+          (j&&j.brand_palette)||(j&&j.state&&j.state.brand_palette);
+        if(!pal){queueRepair('no-palette');return;}
+        var ver=parseInt(pal.version||0,10)||0;
+        if(isBrand&&(body.action==='brand_palette_save'||
+            body.action==='brand_palette_reset')){
+          renderAtomic(pal,{dirty:false,version:ver,
+            source:body.action});
+        }else if(state&&state.dirty){
+          stats.backgroundIgnored++;queueRepair('dirty-background');
+        }else if(state&&ver<state.version){
+          stats.backgroundIgnored++;queueRepair('stale-background');
+        }else{
+          stats.serverAdopted++;
+          renderAtomic(pal,{dirty:false,version:ver,source:'server'});
+        }
+        setTimeout(function(){repair('post-fetch');},80);
+        setTimeout(function(){repair('post-fetch-late');},350);
+      }).catch(function(){queueRepair('fetch-parse');});}
+  }catch(_){}
+  return res;};
+/* broadcast from another tab: same dirty/stale rules */
+try{var bc122=new BroadcastChannel('sw-brand');
+  bc122.onmessage=function(ev){
+    if(!ev.data||ev.data.type!=='brand_palette'||!ev.data.palette)return;
+    var pal=ev.data.palette,ver=parseInt(pal.version||0,10)||0;
+    if(state&&(state.dirty||ver<state.version)){
+      stats.backgroundIgnored++;queueRepair('broadcast');return;}
+    stats.serverAdopted++;
+    renderAtomic(pal,{dirty:false,version:ver,source:'broadcast'});};
+}catch(_){}
+/* editor recreation / legacy partial revert: repair from state */
+try{new MutationObserver(function(){queueRepair('mutation');})
+  .observe(document.documentElement,
+    {childList:true,subtree:true,attributes:true,
+     attributeFilter:['style','class']});}catch(_){}
+setInterval(function(){repair('interval');},900);
+window.__sw122={version:'122.0',stats:stats,presets:PRESETS,
+  state:function(){return state;},renderAtomic:renderAtomic,
+  repair:repair,mismatch:mismatch};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V122_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V122_OVERLAY + "</body>"
+APP_VERSION = "122.0"
+
+
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
    Root causes of Page Unresponsive: ~60 setInterval injectors (several
@@ -50212,9 +50518,9 @@ def pos_state(bid, actor):
             settings.pop(k, None)
     return base
 
-APP_VERSION = "121.0"
+APP_VERSION = "122.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Owner Login Nav) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Brand Repeated Attempts) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
