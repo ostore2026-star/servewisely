@@ -16176,6 +16176,100 @@ POS_ORDER_STATUSES = ("open", "held", "preparing", "ready", "served", "out_for_d
 POS_TABLE_STATUSES = ("available", "occupied", "reserved", "billing", "cleaning")
 POS_PAY_METHODS = ("cash", "card", "online", "other", "credit")
 
+# ===== v109: continuous per-business bill numbering =====
+# Bill numbers never reset at day close: day 1 bills 1,2 -> next
+# business day continues 3,4... Assigned once when a saved order is
+# created (split bills get a fresh number; cancelled bills keep
+# theirs, so gaps in completed bills are explained by cancellations).
+def _v109_init(conn):
+    """Add bill_no + sequence table; backfill existing orders
+    chronologically per business (created_at, then id). Idempotent."""
+    tables = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    if "pos_orders" not in tables:
+        return
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(pos_orders)")}
+    if "bill_no" not in cols:
+        conn.execute("ALTER TABLE pos_orders ADD COLUMN bill_no INTEGER")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS pos_bill_sequences ("
+        "business_id INTEGER PRIMARY KEY, next_bill_no INTEGER NOT NULL)")
+    # Fast path: everything already numbered uniquely -> no scan.
+    _needs = conn.execute(
+        "SELECT 1 FROM pos_orders WHERE bill_no IS NULL OR bill_no<=0 "
+        "LIMIT 1").fetchone() or conn.execute(
+        "SELECT 1 FROM pos_orders WHERE bill_no>0 "
+        "GROUP BY business_id,bill_no HAVING COUNT(*)>1 LIMIT 1").fetchone()
+    if not _needs:
+        try:
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_pos_orders_bill_no "
+                "ON pos_orders(business_id,bill_no) "
+                "WHERE bill_no IS NOT NULL AND bill_no>0")
+        except Exception:
+            pass
+        return
+    rows = conn.execute(
+        "SELECT id,business_id,bill_no FROM pos_orders "
+        "ORDER BY business_id,COALESCE(created_at,''),id").fetchall()
+    max_seen, seen = {}, {}
+    for r in rows:
+        bid = r["business_id"]
+        v = int(r["bill_no"] or 0)
+        if v > 0:
+            max_seen[bid] = max(max_seen.get(bid, 0), v)
+    for r in rows:
+        bid = r["business_id"]
+        v = int(r["bill_no"] or 0)
+        seen.setdefault(bid, set())
+        if v <= 0 or v in seen[bid]:
+            max_seen[bid] = max_seen.get(bid, 0) + 1
+            v = max_seen[bid]
+            conn.execute("UPDATE pos_orders SET bill_no=? WHERE id=?",
+                         (v, r["id"]))
+        seen[bid].add(v)
+    for bid, mx in max_seen.items():
+        conn.execute(
+            "INSERT INTO pos_bill_sequences (business_id,next_bill_no) "
+            "VALUES (?,?) ON CONFLICT(business_id) DO UPDATE SET "
+            "next_bill_no=MAX(next_bill_no,excluded.next_bill_no)",
+            (bid, mx + 1))
+    try:
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_pos_orders_bill_no "
+            "ON pos_orders(business_id,bill_no) "
+            "WHERE bill_no IS NOT NULL AND bill_no>0")
+    except Exception:
+        pass
+
+def _v109_next_bill_no(conn, bid):
+    """Atomically allocate the next bill number for a business.
+    Single UPDATE...RETURNING statement: concurrent creators are
+    serialized by SQLite's write lock (+ busy_timeout), and the
+    unique index is the final guard against duplicates."""
+    _v109_init(conn)
+    mx = conn.execute(
+        "SELECT COALESCE(MAX(bill_no),0) m FROM pos_orders "
+        "WHERE business_id=?", (bid,)).fetchone()["m"]
+    conn.execute(
+        "INSERT INTO pos_bill_sequences (business_id,next_bill_no) "
+        "VALUES (?,?) ON CONFLICT(business_id) DO UPDATE SET "
+        "next_bill_no=MAX(next_bill_no,excluded.next_bill_no)",
+        (bid, int(mx) + 1))
+    row = conn.execute(
+        "UPDATE pos_bill_sequences SET next_bill_no=next_bill_no+1 "
+        "WHERE business_id=? RETURNING next_bill_no-1 AS bill_no",
+        (bid,)).fetchone()
+    return int(row["bill_no"])
+
+def _v109_bill_label(o):
+    try:
+        n = int((o or {}).get("bill_no") or 0)
+    except Exception:
+        n = 0
+    return f"Bill {n}" if n > 0 else ""
+
+
 def pos_init(conn):
     bcols = {r[1] for r in conn.execute("PRAGMA table_info(businesses)").fetchall()}
     for c, t in (("pos_enabled", "INTEGER DEFAULT 0"),
@@ -16292,6 +16386,7 @@ def pos_init(conn):
             ("pos_items", "name_ar", "TEXT DEFAULT ''"),
             ("pos_modifiers", "name_ar", "TEXT DEFAULT ''"),
             ("pos_orders", "kot_no", "INTEGER DEFAULT 0"),
+            ("pos_orders", "bill_no", "INTEGER"),
             ("pos_orders", "token_code", "TEXT DEFAULT ''"),
             ("pos_orders", "kot_prints", "INTEGER DEFAULT 0"),
             ("pos_orders", "kot_snapshot", "TEXT DEFAULT ''"),
@@ -16323,6 +16418,7 @@ def pos_init(conn):
         order_id INTEGER NOT NULL, old_payments TEXT DEFAULT '[]',
         new_payments TEXT DEFAULT '[]', reason TEXT DEFAULT '',
         amended_by TEXT DEFAULT '', created_at TEXT)""")
+    _v109_init(conn)  # v109: continuous bill numbers + backfill
     # v41: channel mirrors order_type for existing rows
     try:
         conn.execute("UPDATE pos_orders SET channel=CASE order_type "
@@ -16790,7 +16886,19 @@ def pos_order_view(conn, row, with_items=True):
     for k in ("subtotal_fils", "discount_fils", "service_fils", "tax_fils",
               "total_fils", "paid_fils", "balance_fils", "refunded_fils"):
         d[k.replace("_fils", "_fmt")] = _pos_fmt(d.get(k))
-    d["order_label"] = f"#{d.get('order_no') or d['id']}"
+    if not d.get("bill_no"):
+        try:
+            _v109_init(conn)
+            _br = conn.execute("SELECT bill_no FROM pos_orders WHERE id=?",
+                               (d["id"],)).fetchone()
+            if _br:
+                d["bill_no"] = _br["bill_no"]
+        except Exception:
+            pass
+    d["bill_no"] = int(d.get("bill_no") or 0) or None
+    d["bill_label"] = _v109_bill_label(d)
+    d["order_label"] = (d["bill_label"]
+                        or f"#{d.get('order_no') or d['id']}")
     d["kot_no"] = int(d.get("kot_no") or d.get("order_no") or d["id"])
     if not d.get("token_code"):
         _pfx = "P"
@@ -17038,15 +17146,15 @@ def pos_state(bid, actor):
         orders = [pos_order_view(conn, r) for r in conn.execute(
             "SELECT * FROM pos_orders WHERE business_id=? AND status IN "
             "('open','held','preparing','ready','served','billing','out_for_delivery','delivered') "
-            "ORDER BY id DESC LIMIT 100", (bid,)).fetchall()]
+            "ORDER BY COALESCE(bill_no,0) DESC,id DESC LIMIT 100", (bid,)).fetchall()]
         if day:
             history = [pos_order_view(conn, r, with_items=False) for r in conn.execute(
                 "SELECT * FROM pos_orders WHERE business_id=? AND day_id=? "
-                "ORDER BY id DESC LIMIT 300", (bid, day["id"])).fetchall()]
+                "ORDER BY COALESCE(bill_no,0) DESC,id DESC LIMIT 300", (bid, day["id"])).fetchall()]
         else:
             history = [pos_order_view(conn, r, with_items=False) for r in conn.execute(
                 "SELECT * FROM pos_orders WHERE business_id=? AND substr(created_at,1,10)=? "
-                "ORDER BY id DESC LIMIT 300",
+                "ORDER BY COALESCE(bill_no,0) DESC,id DESC LIMIT 300",
                 (bid, billing_today().isoformat())).fetchall()]
         _open = [o for o in orders]
         boards = {}
@@ -17387,7 +17495,7 @@ def pos_action(bid, actor, data):
             if open_orders and not data.get("force"):
                 _unpaid = _pos_unpaid_summary(conn, bid)
                 _lst = ", ".join(
-                    f"{r['token_code'] or r['order_no']} {_pos_fmt(max(0,int(r['total_fils'] or 0)-int(r['paid_fils'] or 0)))}"
+                    f"Bill {r['bill_no'] or r['order_no']}{' · '+r['token_code'] if r['token_code'] else ''} {_pos_fmt(max(0,int(r['total_fils'] or 0)-int(r['paid_fils'] or 0)))}"
                     for r in conn.execute(
                         "SELECT * FROM pos_orders WHERE business_id=? AND day_id=? AND status IN "
                         "('open','held','preparing','ready','served','billing','out_for_delivery','delivered') ORDER BY id LIMIT 12",
@@ -17744,13 +17852,14 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
                 return _pos_err("Delivery needs the customer address.", 409)
         if table and not data.get("allow_occupied"):
             _occ = conn.execute(
-                "SELECT id,order_no,token_code,total_fils,paid_fils FROM pos_orders "
+                "SELECT id,order_no,bill_no,token_code,total_fils,paid_fils FROM pos_orders "
                 "WHERE business_id=? AND table_id=? AND status IN "
                 "('open','held','preparing','ready','served','billing') "
                 "ORDER BY id LIMIT 1", (bid, table["id"])).fetchone()
             if _occ:
                 return 409, {"error": f"{table['name']} already has an open order "
-                             f"({_occ['token_code'] or '#' + str(_occ['order_no'])}). "
+                             f"(Bill {_occ['bill_no'] or _occ['order_no']}"
+                             f"{' · ' + _occ['token_code'] if _occ['token_code'] else ''}). "
                              "Open that order, or create a separate bill.",
                              "code": "occupied_table", "order_id": _occ["id"],
                              "token_code": _occ["token_code"]}
@@ -17775,13 +17884,14 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
             _fee = (_pos_money(data.get("delivery_fee"))
                     if data.get("delivery_fee") is not None
                     else int(st.get("delivery_fee_fils") or 0))
+        bill_no = _v109_next_bill_no(conn, bid)
         cur = conn.execute(
-            "INSERT INTO pos_orders (business_id,day_id,order_no,kot_no,token_code,order_type,table_id,"
+            "INSERT INTO pos_orders (business_id,day_id,order_no,bill_no,kot_no,token_code,order_type,table_id,"
             "table_name,guest_name,guest_phone,guest_count,waiter,status,notes,"
             "discount_pct,discount_fils,created_by,created_at,updated_at,channel,"
             "customer_address,area,delivery_fee_fils,rider,promised_at,pickup_at,saved_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (bid, day["id"], nxt, kot, token, otype, table["id"] if table else None,
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (bid, day["id"], nxt, bill_no, kot, token, otype, table["id"] if table else None,
              table["name"] if table else str(data.get("table_name") or "")[:40],
              str(data.get("guest_name") or "")[:80],
              _digits(data.get("guest_phone") or "")[:20],
@@ -18011,7 +18121,7 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
         conn.execute("UPDATE pos_payments SET order_id=? WHERE order_id=?",
                      (target["id"], oid))
         conn.execute("UPDATE pos_orders SET status='cancelled',notes=?,updated_at=? WHERE id=?",
-                     ((order["notes"] + f" [merged into #{target['order_no']}]").strip(),
+                     ((order["notes"] + f" [merged into Bill {target['bill_no'] or target['order_no']}]").strip(),
                       now_iso(), oid))
         row = pos_recalc_order(conn, bid, target["id"])
         pos_sync_table(conn, bid, order["table_id"])
@@ -18039,14 +18149,16 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
         token = (order["table_name"] if order["order_type"] == "dine_in"
                  and order["table_name"] else
                  f"{'D' if order['order_type'] == 'delivery' else _pfx} {kot}")
+        bill_no = _v109_next_bill_no(conn, bid)
         cur = conn.execute(
-            "INSERT INTO pos_orders (business_id,day_id,order_no,kot_no,token_code,order_type,table_id,"
+            "INSERT INTO pos_orders (business_id,day_id,order_no,bill_no,kot_no,token_code,order_type,table_id,"
             "table_name,guest_name,guest_phone,guest_count,waiter,status,notes,"
-            "created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'billing',?,?,?,?)",
-            (bid, order["day_id"], nxt, kot, token, order["order_type"], order["table_id"],
+            "created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'billing',?,?,?,?)",
+            (bid, order["day_id"], nxt, bill_no, kot, token, order["order_type"], order["table_id"],
              order["table_name"], order["guest_name"], order["guest_phone"],
              order["guest_count"], order["waiter"],
-             f"Split from #{order['order_no']}", actor_name, now_iso(), now_iso()))
+             f"Split from Bill {order['bill_no'] or order['order_no']}",
+             actor_name, now_iso(), now_iso()))
         new_id = cur.lastrowid
         _od = dict(order)
         conn.execute("UPDATE pos_orders SET channel=?,customer_address=?,area=?,"
@@ -18090,7 +18202,7 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
                 conn.commit()
                 notify_admin(bid, "pos_large_refund",
                              f"🧾 Large POS refund — {_biz_name(conn, bid)}",
-                             f"Order #{order['order_no']} refunded {_pos_fmt(amt)}. Reason: {reason}",
+                             f"Bill {order['bill_no'] or order['order_no']} refunded {_pos_fmt(amt)}. Reason: {reason}",
                              icon="🧾", link_page="pos",
                              dedupe_key=f"posrefund:{oid}:{amt}:{now_iso()[:16]}")
         row = pos_recalc_order(conn, bid, oid)
@@ -18416,7 +18528,9 @@ def _pos_do_get(self):
                 for r in rows:
                     if status and r["status"] != status:
                         continue
-                    hay = f"{r['order_no']} {r['guest_name']} {r['guest_phone']} {r['table_name']}".lower()
+                    hay = (f"bill {r['bill_no'] or ''} #{r['bill_no'] or ''} "
+                   f"{r['order_no']} {r['guest_name']} {r['guest_phone']} "
+                   f"{r['table_name']}").lower()
                     if search and search not in hay:
                         continue
                     out.append(pos_order_view(conn, r, with_items=False))
@@ -18896,7 +19010,8 @@ function boardOrders(board){
     return (o.board||o.channel)===board;}); /* v44 single source: orders */
   if(BOARD_Q)list=list.filter(function(o){
     return ((o.token_code||'')+' '+(o.guest_name||'')+' '+(o.guest_phone||'')+
-      ' '+(o.table_name||'')+' #'+o.order_no).toLowerCase().indexOf(BOARD_Q)>=0;});
+      ' '+(o.table_name||'')+' bill '+(o.bill_no||'')+' #'+(o.bill_no||'')+
+      ' '+(o.bill_no||'')).toLowerCase().indexOf(BOARD_Q)>=0;});
   return list;
 }
 function orderBox(o){
@@ -18917,7 +19032,8 @@ function orderBox(o){
     '" data-order-id="'+o.id+
     '" style="text-align:left;cursor:pointer" '+
     'onclick="__swPos.openOrderById('+o.id+')">'+
-    '<b style="font-size:18px">'+E(o.token_code||('#'+o.order_no))+'</b> '+
+    '<b style="font-size:18px">'+E(o.token_code||o.order_label||'')+'</b> '+
+    (o.bill_no?'<span class="sw-pos-pill billing" data-bill-no="'+o.bill_no+'">🧾 Bill '+o.bill_no+'</span> ':'')+
     kitchenTag(o)+' '+
     '<small>'+(o.guest_name?'👤 '+E(o.guest_name)+' · ':'')+
     (o.guest_phone?'📱 '+E(o.guest_phone)+' · ':'')+
@@ -18941,7 +19057,7 @@ function viewTables(){
     return '<button class="'+(BOARD===b[0]?'active':'')+'" onclick="__swPos.board(\''+b[0]+'\')">'+
       b[1]+' ('+(info.count||0)+' · '+E(info.due_fmt||money(0))+' due)</button>';
   }).join('')+'</div><div class="sw-pos-bar">'+
-    '<input placeholder="🔍 Search token / name / phone…" value="'+E(BOARD_Q)+
+    '<input placeholder="🔍 Search Bill # / token / name / phone…" value="'+E(BOARD_Q)+
     '" oninput="__swPos.boardSearch(this.value)" style="flex:1;min-width:180px">';
   if(BOARD==='table'){
     var cards=(S.tables||[]).map(function(t){
@@ -18955,7 +19071,7 @@ function viewTables(){
         '<small>'+E(t.area)+' · '+t.seats+' seats'+
         (t.guest_count?' · '+t.guest_count+' guests':'')+
         (t.waiter?' · 👤 '+E(t.waiter):'')+
-        (o?'<br>'+E(o.token_code||o.order_label)+' · Total '+E(o.total_fmt)+
+        (o?'<br>'+(o.bill_no?'🧾 Bill '+o.bill_no+' · ':'')+E(o.token_code||o.order_label)+' · Total '+E(o.total_fmt)+
           ' · <b>Due '+money(due)+'</b> · ⏱ '+ageLabel(o):'')+
         (t.reservation_time?'<br>🕐 '+E(t.reservation_time)+' '+E(t.reservation_note):'')+
         '</small></button>';
@@ -19021,7 +19137,7 @@ function viewOrders(){
       '" data-open-order="'+o.id+'" aria-pressed="'+(sel?'true':'false')+'" '+
       'title="Tap to load this order in the cart" '+
       'onclick="__swPos.openOrderById('+o.id+')">'+
-      '<span class="sw47-open-top"><b>'+typeIcon+' '+E(o.token_code||o.order_label)+'</b>'+
+      '<span class="sw47-open-top"><b>'+typeIcon+' '+(o.bill_no?'Bill '+o.bill_no+' · ':'')+E(o.token_code||o.order_label)+'</b>'+
       kitchenTag(o)+'</span>'+
       '<span class="sw47-open-sub">'+E(o.table_name||o.guest_name||
         o.order_type.replace('_',' '))+' · '+(o.items_count||0)+' item(s) · ⏱ '+ageLabel(o)+'</span>'+
@@ -19067,10 +19183,14 @@ function viewOrders(){
     '<div class="sw-pos-menu sw47-menu">'+(items||'<div class="card empty">No menu items match.</div>')+'</div>'+
     (_allItems.length>MENU_LIMIT?'<button class="btn ghost" style="margin-top:10px" onclick="__swPos.moreMenu()">Show more items ('+(_allItems.length-MENU_LIMIT)+' more)</button>':'')+'</div>'+
     '<div class="card sw-pos-cart sw47-cart" id="swPosCart">'+cartHtml()+'</div></div>'+
-    '<div class="card" style="margin-top:14px"><h3>🧾 Today order history</h3>'+historyHtml()+'</div>';
+    '<div class="card" style="margin-top:14px"><h3>🧾 Today order history</h3>'+
+    '<p style="color:var(--muted);margin:0 0 8px">Newest Bill first. Bill numbers '+
+    'continue from the last bill next day — they do not reset.</p>'+historyHtml()+'</div>';
 }
 function historyRows(){
-  return (S.history||[]).filter(function(o){
+  return (S.history||[]).slice().sort(function(a,b){
+    return ((b.bill_no||0)-(a.bill_no||0))||((b.id||0)-(a.id||0));
+  }).filter(function(o){
     if(HIST_TYPE!=='all'&&(o.board||o.channel)!==HIST_TYPE)return false;
     if(HIST_METHOD!=='all'&&(o.methods||[]).indexOf(HIST_METHOD)<0&&
        (o.refund_methods||[]).indexOf(HIST_METHOD)<0)return false;
@@ -19078,7 +19198,8 @@ function historyRows(){
       (['cancelled','void','refunded'].indexOf(o.status)>=0?'cancelled':'open'));
     if(HIST_STATUS!=='all'&&_grp!==HIST_STATUS&&o.status!==HIST_STATUS)return false;
     if(HIST_Q&&(((o.token_code||'')+' '+(o.guest_name||'')+' '+(o.guest_phone||'')+
-      ' '+(o.table_name||'')+' #'+o.order_no+' '+(o.status||'')+' '+
+      ' '+(o.table_name||'')+' bill '+(o.bill_no||'')+' #'+(o.bill_no||'')+
+      ' '+(o.bill_no||'')+' '+(o.status||'')+' '+
       (o.status_label||'')+' '+(o.cancel_reason||'')+' '+(o.void_reason||'')+
       ' '+(o.cancelled_by||'')+' '+(o.refund_method_label||'')
       ).toLowerCase().indexOf(HIST_Q)<0))return false;
@@ -19129,8 +19250,10 @@ function historyHtml(){
         ' · '+E(o.method_label||'unpaid')+'</span>';
     }
     return '<div class="sw-pos-total sw86-history-row'+(_cancelled?' sw86-cancelled-row':'')+
-      '" data-order-status="'+E(_grp)+'" style="flex-wrap:wrap;gap:8px"><span><b>'+
-      E(o.token_code||o.order_label)+'</b> · '+E(__sw97time(o.created_at))+
+      '" data-order-status="'+E(_grp)+'" data-bill-no="'+(o.bill_no||'')+
+      '" style="flex-wrap:wrap;gap:8px"><span>'+
+      (o.bill_no?'<span class="sw-pos-pill billing" style="font-size:13px">🧾 Bill '+o.bill_no+'</span> ':'')+
+      '<b>'+E(o.token_code||o.order_label)+'</b> · '+E(__sw97time(o.created_at))+
       ' · '+E(o.order_type.replace('_',' '))+(o.table_name?' · '+E(o.table_name):'')+
       (o.guest_name?' · '+E(o.guest_name):'')+(o.guest_phone?' · '+E(o.guest_phone):'')+
       ' · '+(o.items_count||0)+' item(s)</span>'+
@@ -19154,7 +19277,7 @@ function historyHtml(){
         '<button class="btn ghost sm" onclick="__swPos.cancelBill('+o.id+')">✕ Cancel bill</button>':'')+
       '</span></div>';
   }).join('');
-  return '<div class="sw-pos-bar"><input placeholder="🔍 Token / phone / name / cancel reason…" value="'+E(HIST_Q)+
+  return '<div class="sw-pos-bar"><input placeholder="🔍 Bill # / token / phone / name / cancel reason…" value="'+E(HIST_Q)+
     '" oninput="__swPos.histSearch(this.value)" style="flex:1;min-width:170px">'+
     '<select onchange="__swPos.histFilter(\'type\',this.value)">'+
     [['all','All T/D/T'],['table','🍽 Table'],['delivery','🛵 Delivery'],['takeaway','🛍 Takeaway']]
@@ -19284,7 +19407,7 @@ function cartHtml(){
       '<div><label>Promised time</label><input value="'+E(CART.promised_at||'')+'" onchange="__swPos.cartField(\'promised_at\',this.value)" placeholder="19:45"></div></div></div>'):'');
   var _linesN=(CART.items||[]).length;
   var _pct=!_linesN?8:(CART.id?72:42);
-  return '<div class="sw50-cart-head"><h3 class="sw47-cart-title">'+(CART.id?('Order #'+CART.order_no+(CART.token_code?' · '+E(CART.token_code):'')):'🆕 New order')+
+  return '<div class="sw50-cart-head"><h3 class="sw47-cart-title">'+(CART.id?((CART.bill_no?'🧾 Bill '+CART.bill_no:'Order #'+CART.order_no)+(CART.token_code?' · '+E(CART.token_code):'')):'🆕 New order')+
     (CART.id?kitchenTag({id:CART.id,kitchen_status:CART.kitchen_status||CART.status}):'')+'</h3>'+
     '<div class="sw45-chips" id="sw45Chips">'+chips+'</div>'+toolbar+'</div>'+
     '<div class="sw50-cart-body">'+panels+
@@ -19329,8 +19452,7 @@ function cartHtml(){
       '<button class="btn ghost sm" onclick="__swPos.merge()">Merge bill</button>'+
       '<button class="btn ghost sm" onclick="__swPos.splitItems()">Split items</button>'+
       '<button class="btn ghost sm" onclick="__swPos.waReceipt()">WhatsApp receipt</button>'+
-      '<button class="btn ghost sm" style="color:#f87171" onclick="__swPos.cancelOrder84()">\u2715 Cancel order</button>'+
-      (can('pos.refund')?'<button class="btn ghost sm" onclick="__swPos.voidRefund()">Void / Refund</button>':'')+
+      '<button class="btn ghost sm" style="color:#f87171" onclick="__swPos.cancelOrder84()">\u2715 Cancel order with reason</button>'+
       '</div></details>':'')+
     (_linesN?'<button type="button" class="btn ghost sm sw50-clear" onclick="__swPos.clearCart()">🗑 Clear cart ('+_linesN+' item'+(_linesN>1?'s':'')+')</button>':'')+
     '</div></div>';
@@ -19489,7 +19611,7 @@ function openOrder(o){
     return api('/portal/api/pos/order?id='+o.id).then(function(r){
       openOrder(r.order);}).catch(function(e){toast(e.message,true);});
   }
-  CART={id:o.id,order_no:o.order_no,order_type:o.order_type,table_id:o.table_id,
+  CART={id:o.id,order_no:o.order_no,bill_no:o.bill_no||null,order_type:o.order_type,table_id:o.table_id,
     table_name:o.table_name,guest_name:o.guest_name,guest_phone:o.guest_phone,
     guest_count:o.guest_count,waiter:o.waiter,status:o.status,
     kitchen_status:o.kitchen_status||'new',notes:o.notes,
@@ -19577,7 +19699,9 @@ function kotHtml(o,st,duplicate){
       ((o.cancel_reason||o.void_reason)?'<div>Reason: '+
         E(o.cancel_reason||o.void_reason)+'</div>':'')+'</div>':'')+
     '<div class="c"><div>'+E(_cancelled86?'Cancelled Order':title)+'</div><div class="big">KOT No :'+
-    E(o.kot_no||o.order_no||'—')+'</div><div class="b">'+E(o.token_code||o.table_name||'')+
+    E(o.kot_no||o.order_no||'—')+'</div>'+
+    (o.bill_no?'<div class="b">Bill No: '+E(o.bill_no)+'</div>':'')+
+    '<div class="b">'+E(o.token_code||o.table_name||'')+
     '</div><div class="b">'+E(typeLabel(o.order_type))+' |</div><div>'+
     E(pDate(o.created_at))+'</div><div>Guests:'+E(o.guest_count||1)+'&nbsp;&nbsp;&nbsp;'+
     E(o.cashier||o.created_by||'')+'</div><div class="b">'+
@@ -19640,7 +19764,8 @@ function billHtml(o,st,duplicate){
     (st.receipt_header?'<div>'+E(st.receipt_header)+'</div>':'')+
     '<div>'+E(pDate(o.created_at))+'</div><div class="b">Customer Copy</div>'+
     '<div class="b">'+E(typeLabel(o.order_type))+'</div>'+
-    '<div class="b">KOT No: '+E(o.kot_no||o.order_no||'—')+'</div></div>'+
+    '<div class="b">KOT No: '+E(o.kot_no||o.order_no||'—')+'</div>'+
+    (o.bill_no?'<div class="b">Bill No: '+E(o.bill_no)+'</div>':'')+'</div>'+
     ((o.guest_name||o.guest_phone||o.customer_address)?
       '<div>'+E(o.guest_name||'')+(o.guest_phone?' · '+E(o.guest_phone):'')+'</div>'+
       (o.customer_address?'<div>'+E(o.customer_address)+(o.area?' ('+E(o.area)+')':'')+'</div>':''):'')+
@@ -19966,8 +20091,8 @@ window.__swPos={
     if(k==='type')HIST_TYPE=v;else if(k==='method')HIST_METHOD=v;else HIST_STATUS=v;
     render();},
   exportHistory:function(){
-    var rows=[['Token','Time','Type','Table/Customer','Phone','Items','Total','Paid','Due','Method','Status']];
-    historyRows().forEach(function(o){rows.push([o.token_code||o.order_label,
+    var rows=[['Bill No','Token','Time','Type','Table/Customer','Phone','Items','Total','Paid','Due','Method','Status']];
+    historyRows().forEach(function(o){rows.push([o.bill_no||'',o.token_code||o.order_label,
       __sw97dt(o.created_at),o.order_type,
       o.table_name||o.guest_name||'',o.guest_phone||'',o.items_count||0,
       (o.total_fils/100).toFixed(2),(o.paid_fils/100).toFixed(2),
@@ -20197,7 +20322,7 @@ window.__swPos={
          Adding/removing an item re-enables Save only and turns the
          print button into Save & Print New KOT (delta only, removed
          lines strikethrough). No T/D/T redirect. */
-      if(o.id){CART.id=o.id;CART.order_no=o.order_no;
+      if(o.id){CART.id=o.id;CART.order_no=o.order_no;CART.bill_no=o.bill_no||CART.bill_no;
         CART.token_code=o.token_code;CART.status=o.status;
         CART.kitchen_status=o.kitchen_status||CART.kitchen_status;
         CART.table_id=o.table_id!=null?o.table_id:CART.table_id;
@@ -20210,7 +20335,7 @@ window.__swPos={
       TAB='orders';BODY_SIG='';BODY_CACHE={};BODY_NODES={};
       if(opts.stay){
         render();
-        toast('✅ Order saved · '+(o.token_code||('#'+(o.order_no||'')))+
+        toast('✅ Order saved · '+(o.bill_no?'Bill '+o.bill_no+' · ':'')+(o.token_code||'')+
           ' · '+(o.total_fmt||money(cartTotals().total))+' due');
         return r;
       }
@@ -20233,7 +20358,7 @@ window.__swPos={
             ?'NEW KOT printed (removed items strikethrough)':'KOT printed';
           BODY_SIG='';render();
           toast('✅ Order saved · '+kotLbl+' · '+
-            (o.token_code||('#'+(o.order_no||''))));
+            (o.bill_no?'Bill '+o.bill_no+' · ':'')+(o.token_code||''));
         }catch(printErr){
           /* order saved clean; print button stays enabled as
              Save & Print New KOT so the same delta can retry */
@@ -20248,7 +20373,7 @@ window.__swPos={
             ' — tap Save & Print New KOT to retry',true);
         }
       }else{
-        toast('✅ Order saved · '+(o.token_code||('#'+(o.order_no||'')))+
+        toast('✅ Order saved · '+(o.bill_no?'Bill '+o.bill_no+' · ':'')+(o.token_code||'')+
           ' · '+(o.total_fmt||'')+' due');
         if(S.settings.print_on_save&&oid)this.receipt(oid);
       }
@@ -20270,7 +20395,7 @@ window.__swPos={
     if(!CART.id||cartDirty82()){await this.saveOrder({stay:true});if(!CART.id)return;}
     var t=cartTotals(),bal=Math.max(0,t.total-(CART.paid_fils||0));
     this._payBal=bal;
-    modal('<h3>💳 Settle bill'+(CART.token_code?' — '+E(CART.token_code):'')+'</h3>'+
+    modal('<h3>💳 Settle bill'+(CART.bill_no?' — Bill '+CART.bill_no:'')+(CART.token_code?' · '+E(CART.token_code):'')+'</h3>'+
       '<div style="text-align:center;padding:6px 0 2px"><small style="color:var(--muted)">Total due</small>'+
       '<div style="font-size:34px;font-weight:900">'+money(bal)+'</div></div>'+
       '<div class="sw45-paygrid">'+
@@ -20403,7 +20528,7 @@ window.__swPos={
     var others=(S.orders||[]).filter(function(o){return o.id!==CART.id;});
     if(!others.length){toast('No other open order to merge into',true);return;}
     modal('<h3>Merge bill into</h3><div class="sw-pos-form"><label>Target order</label><select id="mgTarget">'+
-      others.map(function(o){return '<option value="'+o.id+'">#'+o.order_no+' '+
+      others.map(function(o){return '<option value="'+o.id+'">'+(o.bill_no?'Bill '+o.bill_no:'#'+o.order_no)+' '+
         E(o.table_name||o.order_type)+' · '+E(o.total_fmt)+'</option>';}).join('')+
       '</select></div><div class="row" style="gap:8px;margin-top:14px">'+
       '<button class="btn" onclick="__swPos.doMerge()">Merge</button>'+
@@ -22531,7 +22656,7 @@ def _p43_customer_view(conn, bid, row):
     variants = list(_p43_phone_variants(phone)) or [phone]
     ph = ",".join("?" * len(variants))
     last = conn.execute(
-        f"SELECT id,order_no,token_code,total_fils,status,created_at "
+        f"SELECT id,order_no,bill_no,token_code,total_fils,status,created_at "
         f"FROM pos_orders WHERE business_id=? AND (customer_id=? OR "
         f"guest_phone IN ({ph})) ORDER BY id DESC LIMIT 1",
         (bid, d["id"], *variants)).fetchone()
@@ -22553,6 +22678,8 @@ def _p43_customer_view(conn, bid, row):
     d["total_spent_fils"] = int(agg["s"] or 0)
     d["total_spent_fmt"] = _pos_fmt(d["total_spent_fils"])
     d["last_order"] = ({"id": last["id"], "order_no": last["order_no"],
+                        "bill_no": last["bill_no"],
+                        "bill_label": _v109_bill_label(dict(last)),
                         "token_code": last["token_code"],
                         "total_fils": int(last["total_fils"] or 0),
                         "total_fmt": _pos_fmt(last["total_fils"]),
@@ -22832,6 +22959,7 @@ def pos43_cancel_slip(conn, bid, order_id, duplicate=False, mark_print=False):
                    if p.get("kind") == "refund")
     slip = {
         "order_id": o["id"], "order_no": o.get("order_no"),
+        "bill_no": o.get("bill_no"), "bill_label": o.get("bill_label"),
         "kot_no": o.get("kot_no"), "token_code": o.get("token_code"),
         "status": o.get("status"), "duplicate": bool(duplicate),
         "auto_print": cfg["cancel_auto_print"],
@@ -22861,7 +22989,7 @@ def pos43_cancel_slip(conn, bid, order_id, duplicate=False, mark_print=False):
               'border:2px solid #111;padding:1.5mm;margin:2mm 0">'
               '✕ CANCELLED</div>'
             + _p43_kv([
-                ("Bill No", o.get("order_no") or o["id"]),
+                ("Bill No", o.get("bill_no") or o.get("order_no") or o["id"]),
                 ("KOT No", o.get("kot_no") or ""),
                 ("Token", o.get("token_code") or ""),
                 ("Order Type", _p43_channel_label(
@@ -22936,7 +23064,7 @@ def pos43_day_report(conn, bid, day=None, printed_by=""):
     if day:
         orders = [dict(r) for r in conn.execute(
             "SELECT * FROM pos_orders WHERE business_id=? AND day_id=? "
-            "ORDER BY order_no,id", (bid, day["id"])).fetchall()]
+            "ORDER BY COALESCE(bill_no,0),id", (bid, day["id"])).fetchall()]
         pays = [dict(r) for r in conn.execute(
             "SELECT * FROM pos_payments WHERE business_id=? AND day_id=? "
             "ORDER BY id", (bid, day["id"])).fetchall()]
@@ -22953,7 +23081,7 @@ def pos43_day_report(conn, bid, day=None, printed_by=""):
     else:
         orders = [dict(r) for r in conn.execute(
             "SELECT * FROM pos_orders WHERE business_id=? AND "
-            "substr(created_at,1,10)=? ORDER BY order_no,id",
+            "substr(created_at,1,10)=? ORDER BY COALESCE(bill_no,0),id",
             (bid, today)).fetchall()]
         oids = [o["id"] for o in orders] or [-1]
         ph = ",".join("?" * len(oids))
@@ -23157,7 +23285,9 @@ def pos43_day_report(conn, bid, day=None, printed_by=""):
                   for i in items_by_order.get(o["id"], []))
         _tkey, _tlabel, _tdetail, _tdisplay, _tchannel = _v87_bill_type(o)
         bill_summary.append({
-            "bill": o.get("order_no") or o["id"], "order_id": o["id"],
+            "bill": o.get("bill_no") or o.get("order_no") or o["id"],
+            "bill_no": o.get("bill_no") or o.get("order_no") or o["id"],
+            "order_id": o["id"],
             "order_type": _tkey, "order_type_label": _tlabel,
             "type": _tlabel, "type_detail": _tdetail,
             "type_display": _tdisplay,
@@ -23207,7 +23337,8 @@ def pos43_day_report(conn, bid, day=None, printed_by=""):
     revenue_id = day.get("revenue_id") or hashlib.sha256(
         f"{bid}:{day.get('id')}:{day.get('business_date')}".encode()
     ).hexdigest()[:4]
-    bill_nos = [int(o.get("order_no") or o["id"]) for o in orders]
+    bill_nos = [int(o.get("bill_no") or o.get("order_no") or o["id"])
+                for o in orders]
     username = (day.get("username") or day.get("closed_by")
                 or day.get("opened_by") or "")
     report = {
@@ -24656,7 +24787,7 @@ function renderKds(){
             '<span class="sw67-kds-station">'+E(i.station||'')+'</span></div>'+
             mods+(i.notes?'<div class="sw67-note">📝 NOTE: '+E(i.notes)+'</div>':'')+
             '</div>';}).join('');
-      return '<div class="card '+(o.kitchen_status==='ready'?'ready':'')+'"><h3>'+E(o.token_code||o.order_label)+
+      return '<div class="card '+(o.kitchen_status==='ready'?'ready':'')+'"><h3>'+(o.bill_no?'🧾 Bill '+o.bill_no+' · ':'')+E(o.token_code||o.order_label)+
         ' · '+E(o.order_type.replace('_',' '))+'</h3><p style="color:var(--muted)">⏱ '+(o.age_minutes||0)+' min · '+
         '<span class="sw47-tag sw47-'+E(o.kitchen_status||'new')+'" data-kitchen-pill="'+o.id+'" '+
         'data-kitchen-status="'+E(o.kitchen_status||'new')+'">'+
@@ -25025,7 +25156,7 @@ function showSlip(slip,auto){
   if(!slip)return;
   window.__sw43Slip=slip;
   modal43('<h3>✕ Cancelled bill slip</h3>'+
-   '<p style="color:#94a3b8">Bill '+(slip.order_no||'')+' · Token '+E(slip.token_code||'')+
+   '<p style="color:#94a3b8">Bill '+(slip.bill_no||slip.order_no||'')+' · Token '+E(slip.token_code||'')+
    ' · Refund <b>'+E(slip.refund_fmt||'')+'</b>'+(auto?' · auto-print '+(slip.auto_print?'ON':'OFF'):'')+'</p>'+
    '<div class="sw43-thermal-wrap">'+slip.html+'</div>'+
    '<div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">'+
@@ -29111,6 +29242,7 @@ def _v55_completed(conn, bid, bdate=None):
         o = pos_order_view(conn, r)
         out.append({
             "id": o["id"], "token_code": o.get("token_code"),
+            "bill_no": o.get("bill_no"), "bill_label": o.get("bill_label"),
             "order_label": o.get("order_label"),
             "order_type": o.get("order_type"),
             "kitchen_status": o.get("kitchen_status"),
@@ -29692,7 +29824,7 @@ function completedHtml(){
         (i.notes?'<div class="sw67-note">📝 NOTE: '+E(i.notes)+'</div>':'')+
         '</div>';}).join('');
     var when=o.kds_completed_at?__sw97time(o.kds_completed_at):'';
-    return '<div class="card sw55-done-card"><h3>✅ '+E(o.token_code||o.order_label)+
+    return '<div class="card sw55-done-card"><h3>✅ '+(o.bill_no?'Bill '+o.bill_no+' · ':'')+E(o.token_code||o.order_label)+
       ' · '+E(String(o.order_type||'').replace('_',' '))+'</h3>'+
       '<p style="color:var(--muted)">Completed '+E(when)+
       (o.kds_completed_by?' by '+E(o.kds_completed_by):'')+
@@ -34449,6 +34581,8 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
             else str(o.get("status")).title() + " Order")
         esc.line(title, align=1)
         esc.line(f"KOT No: {o.get('kot_no') or o.get('order_no')}", align=1, bold=True, big=True)
+        if o.get("bill_no"):
+            esc.line(f"Bill No: {o['bill_no']}", align=1, bold=True)
         esc.line(str(o.get("token_code") or o.get("table_name") or ""), align=1, bold=True)
         esc.line({"takeaway": "Pickup", "delivery": "Delivery"}.get(
             o.get("order_type"), "Dine-in") + " |", align=1, bold=True)
@@ -34476,6 +34610,8 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
         esc.line({"takeaway": "Pickup", "delivery": "Delivery"}.get(
             o.get("order_type"), "Dine-in"), align=1, bold=True)
         esc.line(f"KOT No: {o.get('kot_no') or o.get('order_no')}", align=1, bold=True)
+        if o.get("bill_no"):
+            esc.line(f"Bill No: {o['bill_no']}", align=1, bold=True)
         if o.get("guest_name") or o.get("guest_phone"):
             esc.line(" · ".join(x for x in [o.get("guest_name"),
                                             o.get("guest_phone")] if x))
@@ -34750,7 +34886,8 @@ def _v72_bill_pdf(conn, bid, order_row, duplicate=False):
         ("Customer Copy", 11, True, "c"),
         ({"takeaway": "Pickup", "delivery": "Delivery"}.get(
             o.get("order_type"), "Dine-in"), 11, True, "c"),
-        (f"KOT No: {o.get('kot_no') or o.get('order_no')}    "
+        (f"Bill No: {o.get('bill_no') or o.get('order_no') or '-'}    "
+         f"KOT No: {o.get('kot_no') or o.get('order_no')}    "
          f"Token: {o.get('token_code') or o.get('table_name') or '-'}    "
          f"User: {o.get('cashier') or '-'}", 10, True, "c"),
     ]
@@ -34822,7 +34959,7 @@ def _v72_bill_pdf(conn, bid, order_row, duplicate=False):
     if st.get("receipt_footer"):
         lines.append((st["receipt_footer"], 10, False, "c"))
     title = st.get("legal_name") or st.get("business_name") or "Bill"
-    fname = f"ServeWisely-Bill-{o.get('kot_no') or o.get('order_no') or o.get('id')}.pdf"
+    fname = f"ServeWisely-Bill-{o.get('bill_no') or o.get('order_no') or o.get('id')}.pdf"
     return _v72_pdf(title, "Tax Invoice / Bill", lines), fname, o
 
 def _v82_kot_pdf(conn, bid, order_row, items=None, title=None):
@@ -34836,6 +34973,7 @@ def _v82_kot_pdf(conn, bid, order_row, items=None, title=None):
         if o.get("cancel_reason"):
             lines.append(("Reason: " + str(o["cancel_reason"]), 11, True, "c"))
     lines += [(f"KOT No: {o.get('kot_no') or o.get('order_no') or ''}   "
+              f"Bill No: {o.get('bill_no') or o.get('order_no') or ''}   "
               f"{o.get('token_code') or o.get('table_name') or ''}",
               12, True, "c"),
              (st.get("kitchen_name") or "Food kitchen", 11, True, "c"),
@@ -34868,7 +35006,7 @@ def _v82_kot_pdf(conn, bid, order_row, items=None, title=None):
             lines.append((f"    NOTE: {i['notes']}", 10, True, "l", removed))
         lines.append(("-" * 72, 9, False, "c"))
     lines.append((f"Total Qty: {total_qty:.2f}", 12, True, "l"))
-    fname = f"ServeWisely-KOT-{o.get('kot_no') or o.get('order_no') or o.get('id')}.pdf"
+    fname = f"ServeWisely-KOT-{o.get('kot_no') or o.get('order_no') or o.get('id')}-Bill-{o.get('bill_no') or o.get('order_no') or o.get('id')}.pdf"
     return _v72_pdf(title or ("Cancelled Order" if o.get("is_cancelled") else "New Order"), "Kitchen Order Ticket (KOT)",
                     lines), fname, o
 
@@ -35256,7 +35394,7 @@ def pos_action(bid, actor, data):
                     _ov = slip.get("order") or {}
                     _lines = [
                         "X CANCELLED",
-                        f"Bill No: {slip.get('order_no') or row['id']}",
+                        f"Bill No: {slip.get('bill_no') or slip.get('order_no') or row['id']}",
                         f"KOT No: {slip.get('kot_no') or ''}",
                         f"Token: {slip.get('token_code') or ''}",
                         f"Customer: {(_ov.get('guest_name') or '-')}",
@@ -35795,8 +35933,9 @@ function buildSlipHtml72(kind,res){
     head='<div class="c"><div>'+E(res.kot_title||'New Order')+'</div>'+
       (res.kot_note?'<div class="b">'+E(res.kot_note)+'</div>':'')+
       '<div class="big">KOT No: '+
-      E(o.kot_no||o.order_no||'')+'</div><div class="b">'+
-      E(o.token_code||o.table_name||'')+'</div><div class="b">'+
+      E(o.kot_no||o.order_no||'')+'</div>'+
+      (o.bill_no?'<div class="b">Bill No: '+E(o.bill_no)+'</div>':'')+
+      '<div class="b">'+E(o.token_code||o.table_name||'')+'</div><div class="b">'+
       E(o.order_type||'')+'</div><div class="b">'+
       E(st.kitchen_name||'Food kitchen')+'</div></div>';
   }else{
@@ -35807,8 +35946,9 @@ function buildSlipHtml72(kind,res){
       (st.contact_phone?'<div>Contact No: '+E(st.contact_phone)+'</div>':'')+
       (st.show_trn&&st.trn?'<div>TRN No: '+E(st.trn)+'</div>':'')+
       '<div class="b">Customer Copy</div><div class="b">KOT No: '+
-      E(o.kot_no||o.order_no||'')+'</div><div class="b">'+
-      E(o.token_code||o.table_name||'')+'</div></div>';
+      E(o.kot_no||o.order_no||'')+'</div>'+
+      (o.bill_no?'<div class="b">Bill No: '+E(o.bill_no)+'</div>':'')+
+      '<div class="b">'+E(o.token_code||o.table_name||'')+'</div></div>';
   }
   var totals='';
   if(kind==='bill'){
@@ -37660,11 +37800,16 @@ function inject(){
     var sum=det.querySelector('summary');
     if(!sum||/More actions/.test(sum.textContent)===false)return;
     if(det.querySelector('[data-sw84-cancel]'))return;
+    var hasCancel=false;
+    det.querySelectorAll('button').forEach(function(x){
+      if(/cancelOrder84/.test(x.getAttribute('onclick')||'')||
+         /Cancel order/.test(x.textContent||''))hasCancel=true;});
+    if(hasCancel)return; /* v107: exactly one Cancel order */
     var row=det.querySelector('.row')||det;
     var b=document.createElement('button');
     b.type='button';b.className='btn ghost sm';
     b.dataset.sw84Cancel='1';b.style.color='#f87171';
-    b.textContent='\u2715 Cancel order';
+    b.textContent='\u2715 Cancel order with reason';
     b.onclick=function(){if(window.__swPos&&__swPos.cancelOrder84)
       __swPos.cancelOrder84();};
     row.insertBefore(b,row.firstChild);stats.injected++;
@@ -38435,6 +38580,8 @@ def v88_day_info(conn, bid):
                       + int(o.get("refunded_fils") or 0))
             dash["open_orders"].append({
                 "id": o["id"], "order_no": o.get("order_no"),
+                "bill_no": o.get("bill_no"),
+                "bill_label": _v109_bill_label(o),
                 "token_code": o.get("token_code") or "",
                 "type_display": _v88_type_display(o),
                 "guest_name": o.get("guest_name") or "",
@@ -38473,14 +38620,16 @@ def v88_day_info(conn, bid):
                 "SELECT o.*, COALESCE((SELECT SUM(qty) FROM "
                 "pos_order_items i WHERE i.order_id=o.id),0) qty FROM "
                 "pos_orders o WHERE o.business_id=? AND o.day_id=? "
-                "ORDER BY o.order_no,o.id", (bid, did)).fetchall():
+                "ORDER BY COALESCE(o.bill_no,0),o.id", (bid, did)).fetchall():
             o = dict(o)
             methods = pay_modes.get(o["id"]) or set()
             status = ("Cancelled" if o["status"] in ("cancelled", "void")
                       else "Completed" if o["status"] == "completed"
                       else "Open")
             dash["bills"].append({
-                "bill": o.get("order_no") or o["id"], "order_id": o["id"],
+                "bill": o.get("bill_no") or o.get("order_no") or o["id"],
+                "bill_no": o.get("bill_no") or o.get("order_no") or o["id"],
+                "order_id": o["id"],
                 "type_display": _v88_type_display(o),
                 "qty": o.get("qty") or 0,
                 "tax_fils": int(o.get("tax_fils") or 0),
@@ -38990,7 +39139,7 @@ function openHtml(v){
   var step1=openOrders.length
     ?openOrders.map(function(o){
       return '<div class="sw88-row"><span><b>'+
-        E(o.token_code||('#'+o.order_no))+'</b> · '+E(o.type_display)+
+        (o.bill_no?'Bill '+o.bill_no+' · ':'')+E(o.token_code||o.order_label||'')+'</b> · '+E(o.type_display)+
         (o.guest_name?' · '+E(o.guest_name):'')+' · '+E(o.status)+
         '<br>Total '+money(o.total_fils)+' · Paid '+money(o.paid_fils)+
         ' · <b>Due '+money(o.due_fils)+'</b></span>'+
@@ -39072,8 +39221,38 @@ function openHtml(v){
   '</b></div><div class="sw88-row"><span>Cash / Card / Online '+
   'collected</span><b>'+money((d.collection||{}).cash)+' / '+
   money((d.collection||{}).card)+' / '+money((d.collection||{}).online)+
-  '</b></div><div class="sw88-row"><span>Expenses</span><b>−'+
-  money(d.expenses_total_fils)+'</b></div>'+
+  '</b></div>'+
+  /* v108: drawer formula rows, same numbers as Z report Cash Audit.
+     cash_in/out here are active drawer-cash only (v98 totals);
+     bank entries never move expected cash, noted separately. */
+  '<div class="sw88-row" data-sw108-row="opening"><span>'+
+  'Opening balance</span><b>'+money(cash.opening_float_fils)+
+  '</b></div>'+
+  '<div class="sw88-row" data-sw108-row="cash-in"><span>'+
+  '💵 Cash in (drawer)</span><b>+'+money(cash.cash_in_fils)+
+  '</b></div>'+
+  '<div class="sw88-row" data-sw108-row="cash-out"><span>'+
+  '💸 Cash out (drawer)</span><b>−'+money(cash.cash_out_fils)+
+  '</b></div>'+
+  (cash.due_received_cash_fils?
+    '<div class="sw88-row" data-sw108-row="due"><span>'+
+    'Due received (cash)</span><b>+'+
+    money(cash.due_received_cash_fils)+'</b></div>':'')+
+  (cash.wallet_credit_cash_fils?
+    '<div class="sw88-row" data-sw108-row="wallet"><span>'+
+    'Wallet top-up (cash)</span><b>+'+
+    money(cash.wallet_credit_cash_fils)+'</b></div>':'')+
+  '<div class="sw88-row"><span>Expenses'+
+  ((cash.cash_expenses_fils||0)!==(d.expenses_total_fils||0)?
+    ' <small style="color:var(--muted)">(cash '+
+    money(cash.cash_expenses_fils)+' counts in drawer)</small>':'')+
+  '</span><b>−'+money(d.expenses_total_fils)+'</b></div>'+
+  ((cash.bank_in_fils||cash.bank_out_fils)?
+    '<div class="sw88-row" data-sw108-row="bank"><span>'+
+    '🏦 Bank in / out <small style="color:var(--muted)">'+
+    '(not in drawer)</small></span><b>'+
+    money(cash.bank_in_fils)+' / '+money(cash.bank_out_fils)+
+    '</b></div>':'')+
   '<div class="sw88-row"><span>Expected cash</span><b>'+
   money(cash.expected_cash_fils)+'</b></div>'+
   '<div class="sw88-row"><span>Counted cash</span>'+
@@ -39137,6 +39316,8 @@ function render88(force){
     _d.sales_fils,_d.expenses_total_fils,_d.open_due_fils,
     (_d.open_orders||[]).length,(_d.bills||[]).length,
     (_d.expenses||[]).length,_c.expected_cash_fils,
+    _c.opening_float_fils,_c.cash_in_fils,_c.cash_out_fils,
+    _c.bank_in_fils,_c.bank_out_fils,_c.cash_expenses_fils,
     (v.history||[]).length,
     ((v.history||[])[0]||{}).id,((v.history||[])[0]||{}).status,
     v.minutes_to_close,v.extension_minutes].join('|');
@@ -40139,9 +40320,7 @@ function filtersHtml(d){
 }
 function rowHtml(e,d){
   var cancelled=e.status==='cancelled';
-  var tags='<span class="sw89-tag '+(m.kind==='in'?'edit':'cancel')+'">'+
-    (m.kind==='in'?'💵 Cash In':'💸 Cash Out')+'</span>'+
-    (cancelled?'<span class="sw89-tag cancel">✕ Cancelled</span>':'')+
+  var tags=(cancelled?'<span class="sw89-tag cancel">✕ Cancelled</span>':'')+
     (e.edited?'<span class="sw89-tag edit">✏️ Edited</span>':'')+
     (e.is_adjustment?'<span class="sw89-tag adj">Adjustment</span>':'')+
     (e.day_locked?'<span class="sw89-tag lock">🔒 Closed day</span>':'');
@@ -43894,7 +44073,9 @@ function summaryHtml(){
 }
 function rowHtml(m){
   var cancelled=m.status==='cancelled';
-  var tags=(cancelled?'<span class="sw89-tag cancel">✕ Cancelled</span>':'')+
+  var tags='<span class="sw89-tag '+(m.kind==='in'?'edit':'cancel')+'">'+
+    (m.kind==='in'?'💵 Cash In':'💸 Cash Out')+'</span>'+
+    (cancelled?'<span class="sw89-tag cancel">✕ Cancelled</span>':'')+
     (m.edited?'<span class="sw89-tag edit">✏️ Edited</span>':'')+
     (m.is_adjustment?'<span class="sw89-tag adj">Adjustment</span>':'')+
     (m.day_locked?'<span class="sw89-tag lock">🔒 Closed day</span>':'')+
@@ -45692,6 +45873,520 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V106_OVERLAY + "</body>"
 APP_VERSION = "106.0"
 
 
+
+# ------------------------------------------------------------ v107 expense/password
+# Screenshot: expense added, then "Could not load expenses: m is not
+# defined" and Chrome "Update password?" prompt. Root causes:
+# (1) v101 cash-row kind tag was applied to the first identical tags
+# line, which was the v89 EXPENSE rowHtml(e,d) - it referenced the
+# cash row's `m`, so any expense list with a row threw. Fixed at
+# source above: expense tags no longer reference m; the Cash In/Out
+# tag now lives on the v98 cash rowHtml(m).
+# (2) Chrome password manager heuristically pairs the hidden login
+# username+password inputs (still in DOM after auth) and offers to
+# update the saved password after unrelated SPA actions. v49 cleared
+# the password value, but the pair stayed enabled/typed/autocomplete
+# -tagged. v107 neutralizes the login pair while inside the app
+# (cleared, disabled, type=text, autocomplete=off, inert container)
+# and restores it only when the login screen is shown again; every
+# non-login input gets autocomplete=off and no username/password
+# name, buttons are type=button, and form submits / implicit Enter
+# submits are prevented (all forms here are SPA-driven).
+V107_OVERLAY = r"""<script>
+/* ===== ServeWisely v107: expense list fix + Chrome password prompt ===== */
+(function(){
+"use strict";
+var stats={neutralized:0,restored:0,hardened:0,submitsBlocked:0};
+function $(id){return document.getElementById(id);}
+var LOGIN_IDS=['li_user','li_pass','pw'];
+var PASS_IDS={li_pass:1,pw:1};
+var CHANGE_IDS={cp_cur:1,cp_new:1,cp_new2:1};
+function insideApp(){
+  var shell=$('shell');
+  return !!(shell&&!shell.classList.contains('hidden'));
+}
+function loginBox(){return $('login')||$('loginWrap');}
+function neutralizeLogin(){
+  LOGIN_IDS.forEach(function(id){
+    var el=$(id);if(!el)return;
+    if(el.value)el.value='';
+    el.disabled=true;
+    el.setAttribute('autocomplete','off');
+    el.removeAttribute('name');
+    if(PASS_IDS[id]&&el.type==='password')el.type='text';
+    el.dataset.sw107off='1';
+  });
+  var box=loginBox();
+  if(box){box.setAttribute('aria-hidden','true');
+    try{box.inert=true;}catch(_){}}
+  stats.neutralized++;
+}
+function restoreLogin(){
+  LOGIN_IDS.forEach(function(id){
+    var el=$(id);if(!el||!el.dataset.sw107off)return;
+    el.disabled=false;
+    if(PASS_IDS[id]){el.type='password';
+      el.setAttribute('autocomplete','current-password');}
+    else el.setAttribute('autocomplete','username');
+    delete el.dataset.sw107off;
+    stats.restored++;
+  });
+  var box=loginBox();
+  if(box){box.removeAttribute('aria-hidden');
+    try{box.inert=false;}catch(_){}}
+}
+function hardenNode(root){
+  if(!root||root.nodeType!==1)return;
+  var nodes=[];
+  if(root.matches&&root.matches('input,select,textarea,button,form'))
+    nodes.push(root);
+  if(root.querySelectorAll)
+    root.querySelectorAll('input,select,textarea,button,form')
+      .forEach(function(n){nodes.push(n);});
+  nodes.forEach(function(el){
+    var tag=el.tagName,id=el.id||'';
+    if(tag==='FORM'){el.setAttribute('autocomplete','off');return;}
+    if(tag==='BUTTON'){if(!el.getAttribute('type'))el.type='button';
+      return;}
+    if(LOGIN_IDS.indexOf(id)>=0)return; /* login pair handled above */
+    if(CHANGE_IDS[id]){
+      el.setAttribute('autocomplete',
+        id==='cp_cur'?'current-password':'new-password');
+      return;
+    }
+    /* non-login fields (expense/cash/customer/discount/day/team):
+       never look like a credential pair to the password manager */
+    if(el.type==='password'){el.type='text';}
+    el.setAttribute('autocomplete','off');
+    var nm=(el.getAttribute('name')||'').toLowerCase();
+    if(nm==='username'||nm==='password'||nm==='user'||nm==='pass')
+      el.removeAttribute('name');
+    el.setAttribute('data-lpignore','true');
+    stats.hardened++;
+  });
+}
+function dedupeMoreActions(){
+  /* v107: cart More actions = exactly one Cancel order with reason;
+     no duplicate Cancel, no Void/Refund there (paid-refund history
+     handling elsewhere is untouched) */
+  document.querySelectorAll('details').forEach(function(det){
+    var sum=det.querySelector('summary');
+    if(!sum||!/More actions/.test(sum.textContent||''))return;
+    var seenCancel=false;
+    det.querySelectorAll('button').forEach(function(b){
+      var oc=b.getAttribute('onclick')||'';
+      var tx=(b.textContent||'').trim();
+      if(/voidRefund/.test(oc)||/^Void \/ Refund$/.test(tx)){
+        b.remove();stats.moreDeduped=(stats.moreDeduped||0)+1;return;}
+      if(/cancelOrder84/.test(oc)||/Cancel order/.test(tx)){
+        if(seenCancel){b.remove();
+          stats.moreDeduped=(stats.moreDeduped||0)+1;return;}
+        seenCancel=true;
+        if(tx!=='\u2715 Cancel order with reason')
+          b.textContent='\u2715 Cancel order with reason';
+      }
+    });
+  });
+}
+function sync(){
+  try{
+    if(insideApp())neutralizeLogin();
+    else restoreLogin();
+    dedupeMoreActions();
+  }catch(_){}
+}
+var queued=false,pendingRoots=[];
+function queue(root){
+  if(root)pendingRoots.push(root);
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){
+    queued=false;
+    var roots=pendingRoots;pendingRoots=[];
+    roots.forEach(hardenNode);
+    sync();
+  });
+}
+try{
+  new MutationObserver(function(records){
+    records.forEach(function(r){
+      r.addedNodes.forEach(function(n){queue(n);});
+      if(r.type==='attributes')queue(null);
+    });
+  }).observe(document.documentElement,
+    {childList:true,subtree:true,attributes:true,
+     attributeFilter:['class']});
+}catch(_){}
+/* no real form posts exist in this SPA: block submit semantics so
+   Chrome never treats an action as a credential form submission */
+document.addEventListener('submit',function(e){
+  e.preventDefault();stats.submitsBlocked++;
+},true);
+document.addEventListener('keydown',function(e){
+  if(e.key!=='Enter')return;
+  var t=e.target;
+  if(t&&t.tagName!=='TEXTAREA'&&t.closest&&t.closest('form'))
+    e.preventDefault(); /* implicit submit; inline handlers still run */
+},true);
+document.addEventListener('mousedown',function(e){
+  var b=e.target&&e.target.closest&&e.target.closest('button');
+  if(b&&!b.getAttribute('type'))b.type='button';
+},true);
+document.addEventListener('click',function(e){
+  var b=e.target&&e.target.closest&&e.target.closest('button');
+  if(b&&/change password/i.test(b.textContent||'')){
+    setTimeout(function(){
+      Object.keys(CHANGE_IDS).forEach(function(id){
+        var el=$(id);if(el)el.value='';});
+    },1500);
+  }
+  queue(null);
+},true);
+hardenNode(document.body);
+sync();
+setInterval(sync,2000);
+window.__sw107={version:'107.0',stats:stats,sync:sync,
+  harden:hardenNode};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V107_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V107_OVERLAY + "</body>"
+APP_VERSION = "107.0"
+
+# ===== v108: Close Day final report drawer rows =====
+# Opening balance / Cash in / Cash out rows added at source in the
+# v88 openHtml final report (data-sw108-row), fed by the same
+# drawer-only _v88_cash/_v98_totals numbers as the Z report Cash
+# Audit + Cash In/Out Summary sections and the PDF, so screen,
+# print, PDF and WhatsApp PDF always agree. Bank in/out shown as a
+# note row only when present; it never moves expected cash.
+V108_OVERLAY = """<script>
+window.__sw108={version:'108.0',
+  rows:['opening','cash-in','cash-out','bank']};
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V108_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V108_OVERLAY + "</body>"
+APP_VERSION = "108.0"
+
+# ===== v109: continuous bill numbering (never resets next day) =====
+# bill_no is assigned atomically at saved-order creation (split gets
+# a fresh number, cancelled keeps its number), backfilled
+# chronologically for existing orders, and shown in Today history
+# (newest Bill first, search "Bill 3"/"#3"/"3"), T/D/T boards, open
+# pills, cart, KDS, receipt/KOT (browser, ESC/POS, PDF), cancel
+# slip, Z Bill Summary/range and history CSV.
+_v109_orig_init_db = init_db
+def init_db():
+    _v109_orig_init_db()
+    try:
+        with _db_lock, db() as conn:
+            pos_init(conn)
+            _v109_init(conn)
+            conn.commit()
+    except Exception as exc:
+        print("v109 bill-number init skipped:", repr(exc), flush=True)
+
+_v109_orig_state = pos_state
+def pos_state(bid, actor):
+    try:
+        with _db_lock, db() as conn:
+            pos_init(conn)
+            _v109_init(conn)
+            conn.commit()
+    except Exception:
+        pass
+    base = _v109_orig_state(bid, actor)
+    if isinstance(base, dict) and base.get("allowed"):
+        try:
+            with _db_lock, db() as conn:
+                _mx = conn.execute(
+                    "SELECT COALESCE(MAX(bill_no),0) m FROM pos_orders "
+                    "WHERE business_id=?", (bid,)).fetchone()["m"]
+            base["bill_numbering"] = {
+                "continuous": True, "last_bill_no": int(_mx),
+                "next_bill_no": int(_mx) + 1}
+        except Exception:
+            pass
+        base["version"] = APP_VERSION
+    return base
+
+_v109_orig_day_report = pos43_day_report
+def pos43_day_report(conn, bid, day=None, printed_by=""):
+    try:
+        _v109_init(conn)
+    except Exception:
+        pass
+    return _v109_orig_day_report(conn, bid, day=day,
+                                 printed_by=printed_by)
+
+V109_OVERLAY = """<script>
+window.__sw109={version:'109.0',billNumbering:'continuous',
+  historySort:'bill-desc'};
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V109_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V109_OVERLAY + "</body>"
+APP_VERSION = "109.0"
+
+# ===== v110: scroll trap fix (Orders/Billing + portal/admin audit) =====
+# Screenshot: mouse over Open orders / menu search / category chips /
+# cart top, wheel+trackpad would not scroll the page down.
+# Root causes:
+#  (1) v48 put overscroll-behavior:contain on the horizontal strips
+#      (.sw-pos-tabs/.sw-pos-cats/.sw47-open-row/.quick). A horizontal
+#      scroller (overflow-x:auto) is also a vertical scroll container
+#      (overflow-y:visible computes to auto), so contain swallowed
+#      vertical wheel/trackpad instead of chaining to the page.
+#  (2) Legacy nested containers (cart body, panels, lists) used
+#      overscroll contain, trapping scroll at their edges.
+#  (3) body overflow-x:hidden creates a scroll container; stale
+#      scroll-lock classes could survive a closed modal/panel.
+# Fix: horizontal strips contain X only and chain Y to the page;
+# Orders/Billing layout/menu/cart are natural page flow (no nested
+# vertical scroller); legitimate inner lists chain at their edges;
+# stale locks are released when no modal is actually open. The only
+# wheel preventDefault left in the app is the inbox quick-reply /
+# chat-tools toolbar (v21, deliberate). Modal backdrops keep contain
+# so the frozen background never scrolls behind an open modal.
+V110_OVERLAY = r"""<style>
+/* ===== v110: page scroll always chains, chips never trap ===== */
+html,body{overscroll-behavior:auto}
+body{overflow-x:clip}
+@supports not (overflow:clip){body{overflow-x:hidden}}
+#shell,main,#page{overscroll-behavior:auto}
+body:not(.sw-inbox):not(.sw94-modal-open):not(.sw48-lock):not(.sw51-lock)
+  main{overflow:visible}
+/* Orders/Billing: natural page flow, no nested vertical scroller */
+.sw47-open-strip,.sw47-layout,.sw-pos-layout,.sw47-menucol,
+.sw47-menu,.sw-pos-menu,.sw47-searchbar,.sw-pos-bar,
+#swPosCart,.sw47-cart,.sw-pos-cart,
+#swPosCart .sw50-cart-head,#swPosCart .sw50-cart-body,
+#swPosCart .sw50-cart-foot,#swPosCart #swCartLines,
+#swPosCart #swCartTotals{
+  overflow:visible!important;max-height:none!important;
+  overscroll-behavior:auto!important;touch-action:auto}
+.sw47-searchbar{position:static!important}
+/* horizontal strips: scroll sideways, chain vertical to the page */
+.sw-pos-tabs,.sw49-tabs,.sw92-tabs,.sw47-open-row,
+.sw-pos-cats,.sw47-cats,.sw88-scroll,.sw42-heat,
+.sw49-secnav,.v13-bar,.quick{
+  overflow-x:auto!important;overflow-y:hidden!important;
+  overscroll-behavior-x:contain!important;
+  overscroll-behavior-y:auto!important;
+  touch-action:pan-x pan-y;-webkit-overflow-scrolling:touch}
+/* inbox toolbar exception stays contained (v21 wheel handler) */
+#threadCard .quick,#threadCard .v13-bar{
+  overscroll-behavior:contain!important}
+/* legitimate inner lists: scroll when needed, chain at the edges */
+#convList,#thread,.thread,#guestDetailsCard,.sw-notif-list,
+.sw45-panel,[data-sw45-panel],.sw60-mod-groups,.crm-table-card,
+.sw50-cart-body,.drawer,.modal,.sw-pos-sheet,#swMoreSheet,
+aside{overscroll-behavior-y:auto!important;
+  -webkit-overflow-scrolling:touch}
+aside{overflow-y:auto;overflow-x:hidden}
+/* wide tables scroll sideways without trapping vertical wheel */
+table{overscroll-behavior-x:contain;overscroll-behavior-y:auto;
+  touch-action:pan-x pan-y}
+/* modal backdrops: background stays frozen while a modal is open */
+.sw89-modal,.sw-pos-modal,.sw43-modal,.sw56-modal-back,
+.sw60-dlg-back,.sw51-modal,.overlay{
+  overscroll-behavior:contain!important}
+</style>
+<script>
+/* ===== ServeWisely v110: release stale scroll locks, no wheel trap ===
+   No wheel/touchmove preventDefault here (passive only). If a legacy
+   lock class survived its modal/panel, remove it before the browser
+   applies the wheel so the same gesture scrolls the page. */
+(function(){
+"use strict";
+var MODAL_SEL='.sw89-modal,.sw-pos-modal,.sw43-modal,.sw56-modal-back,'+
+  '.sw60-dlg-back,.sw51-modal,.sw50-confirm,.overlay.show,'+
+  '.modal.show,dialog[open]';
+var stats={locksReleased:0,normalized:0,audits:0};
+function visible(el){
+  try{
+    var cs=getComputedStyle(el);
+    return cs.display!=='none'&&cs.visibility!=='hidden'&&
+      el.getClientRects().length>0;
+  }catch(_){return false;}
+}
+function modalOpen(){
+  var els=document.querySelectorAll(MODAL_SEL);
+  for(var i=0;i<els.length;i++)if(visible(els[i]))return true;
+  return false;
+}
+function releaseStaleLocks(){
+  stats.audits++;
+  if(!document.body||modalOpen())return false;
+  var released=false;
+  ['sw94-modal-open','sw48-lock','sw51-lock'].forEach(function(c){
+    if(document.body.classList.contains(c)){
+      document.body.classList.remove(c);released=true;}
+  });
+  if(document.body.style.overflow==='hidden'&&
+     !document.body.classList.contains('sw-inbox')){
+    document.body.style.overflow='';released=true;}
+  var shell=document.getElementById('shell')||
+    document.querySelector('main');
+  if(shell&&shell.inert&&!modalOpen()){
+    try{shell.inert=false;}catch(_){}
+    shell.removeAttribute('aria-hidden');released=true;}
+  if(released)stats.locksReleased++;
+  return released;
+}
+/* clear any inline nested-scroll trap legacy enhancers left on the
+   Orders/Billing containers (CSS above already wins; this removes
+   inline max-height/overflow so nothing can re-trap later) */
+function normalize(){
+  var sels='.sw47-open-strip,.sw47-layout,.sw-pos-layout,'+
+    '.sw47-menucol,.sw47-menu,.sw-pos-menu,#swPosCart,'+
+    '.sw47-cart,.sw-pos-cart';
+  document.querySelectorAll(sels).forEach(function(el){
+    ['overflow','overflow-y','max-height','overscroll-behavior']
+    .forEach(function(prop){
+      if(el.style.getPropertyValue(prop)){
+        el.style.removeProperty(prop);stats.normalized++;}
+    });
+  });
+}
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){
+    queued=false;releaseStaleLocks();normalize();});
+}
+/* passive capture: never blocks the gesture, only unlocks first */
+document.addEventListener('wheel',function(){releaseStaleLocks();},
+  {passive:true,capture:true});
+document.addEventListener('touchmove',function(){releaseStaleLocks();},
+  {passive:true,capture:true});
+document.addEventListener('click',queue,true);
+try{
+  new MutationObserver(queue).observe(document.body,
+    {childList:true,subtree:true});
+}catch(_){}
+queue();
+window.__sw110={version:'110.0',stats:stats,
+  releaseStaleLocks:releaseStaleLocks,modalOpen:modalOpen,
+  scrollChain:'page',horizontalChips:'chain-y'};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V110_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V110_OVERLAY + "</body>"
+APP_VERSION = "110.0"
+
+# ---------------------------------------------------------------------------
+# v111: sidebar zoom scroll. Root cause: aside is height:100vh flex column
+# and its children flex-shrink to fit, so at larger Chrome text/zoom the
+# nav/footer content is squeezed and clipped below the fold with no scroll
+# region (v110 overflow-y:auto on aside never engages because flex items
+# shrink instead of overflowing). Fix: aside pinned to 100dvh, logo /
+# business identity / side-foot (logout) / theme button never shrink, the
+# nav is the scroll region (min-height:0, thin scrollbar), and the aside
+# itself also scrolls as a fallback at extreme zoom/short height.
+V111_OVERLAY = r"""<style>
+/* ===== v111: sidebar scrolls at any Chrome zoom (80-200%) ===== */
+@media(min-width:821px){
+ #shell{min-height:100dvh}
+ aside{height:100dvh!important;max-height:100dvh!important;
+  overflow-y:auto!important;overflow-x:hidden!important;
+  overscroll-behavior-y:auto!important;
+  scrollbar-width:thin;scrollbar-color:rgba(120,140,180,.45) transparent}
+ aside::-webkit-scrollbar,aside nav::-webkit-scrollbar{width:6px}
+ aside::-webkit-scrollbar-thumb,aside nav::-webkit-scrollbar-thumb{
+  background:rgba(120,140,180,.45);border-radius:99px}
+ aside::-webkit-scrollbar-track,aside nav::-webkit-scrollbar-track{
+  background:transparent}
+ /* identity + footer never shrink or clip: always reachable */
+ aside>.logo,aside>.bizhead,aside>.side-foot,
+ aside>.sw55-theme-btn{flex:0 0 auto!important}
+ /* nav is the scroll region between identity and footer */
+ aside nav{flex:1 1 auto!important;min-height:64px!important;
+  overflow-y:auto!important;overflow-x:hidden!important;
+  overscroll-behavior-y:auto!important;-webkit-overflow-scrolling:touch;
+  scrollbar-width:thin;scrollbar-color:rgba(120,140,180,.45) transparent;
+  padding-right:2px}
+ aside .side-foot{margin-top:auto}
+ /* collapse arrow stays lower-left, above the sidebar edge */
+ #sw102SideToggle{bottom:96px!important;z-index:90!important}
+}
+/* short viewport / large zoom: compact spacing so more nav fits */
+@media(min-width:821px) and (max-height:760px){
+ aside{padding:12px 10px!important;gap:4px!important}
+ aside .logo{font-size:18px;padding:0 8px 2px}
+ aside nav button{padding:8px 10px!important}
+ aside .side-foot{padding:8px!important}
+}
+@media(min-width:821px) and (max-height:560px){
+ aside .logo small{display:none}
+ aside nav button{padding:6px 10px!important}
+}
+/* mobile bottom bar unchanged: never a tall scroll column */
+@media(max-width:820px){
+ aside{height:auto!important;max-height:none!important;
+  overflow:visible!important}
+ aside nav{overflow:visible!important;min-height:0!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v111: sidebar zoom-scroll guard =====
+   CSS above does the work; this only clears inline height/overflow a
+   legacy enhancer may have left on aside/nav and labels the nav scroll
+   region for keyboard users. No wheel handlers, no page scroll trap. */
+(function(){
+"use strict";
+var stats={normalized:0,audits:0};
+function normalize(){
+  stats.audits++;
+  var aside=document.querySelector('aside');
+  if(!aside)return false;
+  [aside,aside.querySelector('nav')].forEach(function(el){
+    if(!el)return;
+    ['height','max-height','overflow','overflow-y']
+    .forEach(function(prop){
+      if(el.style.getPropertyValue(prop)){
+        el.style.removeProperty(prop);stats.normalized++;}
+    });
+  });
+  var nav=aside.querySelector('nav');
+  if(nav&&!nav.getAttribute('aria-label')){
+    nav.setAttribute('aria-label','Main navigation');}
+  return true;
+}
+function metrics(){
+  var aside=document.querySelector('aside');
+  if(!aside)return null;
+  var nav=aside.querySelector('nav');
+  return {asideClientH:aside.clientHeight,
+    asideScrollH:aside.scrollHeight,
+    navClientH:nav?nav.clientHeight:0,
+    navScrollH:nav?nav.scrollHeight:0,
+    navScrollable:!!nav&&nav.scrollHeight>nav.clientHeight,
+    viewportH:window.innerHeight};
+}
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;normalize();});
+}
+document.addEventListener('click',queue,true);
+window.addEventListener('resize',queue,{passive:true});
+try{
+  new MutationObserver(queue).observe(document.body,
+    {childList:true,subtree:false});
+}catch(_){}
+queue();
+window.__sw111={version:'111.0',stats:stats,normalize:normalize,
+  metrics:metrics,sidebar:'100dvh-nav-scroll'};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V111_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V111_OVERLAY + "</body>"
+APP_VERSION = "111.0"
+
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
    Root causes of Page Unresponsive: ~60 setInterval injectors (several
@@ -46202,6 +46897,7 @@ def pos_state(bid, actor):
     if isinstance(adv.get("kds"), list):
         adv["kds"] = [{
             "id": o.get("id"), "token_code": o.get("token_code"),
+            "bill_no": o.get("bill_no"), "bill_label": o.get("bill_label"),
             "order_label": o.get("order_label"),
             "order_type": o.get("order_type"),
             "kitchen_status": o.get("kitchen_status"),
