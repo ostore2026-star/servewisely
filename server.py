@@ -46278,7 +46278,9 @@ var LOGIN_IDS=['li_user','li_pass','pw'];
 var PASS_IDS={li_pass:1,pw:1};
 var CHANGE_IDS={cp_cur:1,cp_new:1,cp_new2:1};
 function insideApp(){
-  var shell=$('shell');
+  var shell=$('shell'),box=loginBox();
+  /* v119: a visible login screen always wins over a stale shell */
+  if(box&&!box.classList.contains('hidden'))return false;
   return !!(shell&&!shell.classList.contains('hidden'));
 }
 function loginBox(){return $('login')||$('loginWrap');}
@@ -46298,9 +46300,13 @@ function neutralizeLogin(){
   stats.neutralized++;
 }
 function restoreLogin(){
+  /* v119: unconditional — a field disabled/inert by any layer (or a
+     lost sw107off marker) must never leave login untypable */
   LOGIN_IDS.forEach(function(id){
-    var el=$(id);if(!el||!el.dataset.sw107off)return;
-    el.disabled=false;
+    var el=$(id);if(!el)return;
+    el.disabled=false;el.readOnly=false;
+    el.removeAttribute('disabled');el.removeAttribute('readonly');
+    el.style.pointerEvents='auto';
     if(PASS_IDS[id]){el.type='password';
       el.setAttribute('autocomplete','current-password');}
     else el.setAttribute('autocomplete','username');
@@ -46309,6 +46315,7 @@ function restoreLogin(){
   });
   var box=loginBox();
   if(box){box.removeAttribute('aria-hidden');
+    box.style.pointerEvents='auto';
     try{box.inert=false;}catch(_){}}
 }
 function hardenNode(root){
@@ -47528,6 +47535,142 @@ window.__sw118={version:'118.0',
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V118_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V118_OVERLAY + "</body>"
 APP_VERSION = "118.0"
+
+# ------------------------------------------------- v119 login typing
+# Screenshot: admin "Session expired" login visible but password field
+# would not accept typing. Causes: v107 neutralization (disabled +
+# inert login container while inside the app) could survive the
+# session-expired/logout transition — restore was gated on the
+# sw107off marker, sync depended on clamped intervals/observers, and
+# splash/gate layers could sit over the card intercepting pointer
+# events. v119: a visible login screen always wins — inputs/buttons
+# force-enabled (disabled/readOnly/inert/aria-hidden/pointer-events
+# cleared) on sync, on mutation, and synchronously on pointer/key
+# capture inside the login box; neutralization applies only while
+# the shell is visible AND login is hidden, so Chrome password
+# manager protection inside the app is preserved.
+V119_OVERLAY = r"""<style>
+/* v119: visible login is always interactive */
+#loginWrap:not(.hidden),#login:not(.hidden),
+#loginWrap:not(.hidden) input,#login:not(.hidden) input,
+#loginWrap:not(.hidden) button,#login:not(.hidden) button{
+ pointer-events:auto!important}
+#loginWrap:not(.hidden) input,#login:not(.hidden) input{cursor:text}
+</style>
+<script>
+/* ===== ServeWisely v119: login typing guard ===== */
+(function(){
+"use strict";
+var stats={restored:0,neutralized:0,eventRestores:0,splashCleared:0};
+var IS_ADMIN=/\/admin(\/|$|\?)/.test(location.pathname);
+var LOGIN_IDS=['li_user','li_pass','pw'];
+var PASS_IDS={li_pass:1,pw:1};
+function $(id){return document.getElementById(id);}
+function loginBox(){return $('loginWrap')||$('login');}
+function shellEl(){return $('shell');}
+function visible(el){
+ if(!el||el.classList.contains('hidden'))return false;
+ try{var cs=getComputedStyle(el);
+  return cs.display!=='none'&&cs.visibility!=='hidden';}
+ catch(_){return true;}}
+function loginVisible(){return visible(loginBox());}
+function shellVisible(){return visible(shellEl());}
+function loginErrorText(){
+ var e=$('loginErr')||$('li_err');
+ return e?(e.textContent||''):'';}
+function clearCoveringLayers(){
+ /* splash/gate may cover the card after session expiry; never clear
+    the portal permission gate while a fresh login is bootstrapping */
+ var expired=/session expired/i.test(loginErrorText());
+ var hasToken=false;
+ try{hasToken=!!localStorage.getItem(
+  IS_ADMIN?'sw_admin_token':'sw_portal_token');}catch(_){}
+ if(!IS_ADMIN&&hasToken&&!expired)return;
+ ['swSplash','sw100Splash'].forEach(function(id){
+  var sp=$(id);if(sp){sp.remove();stats.splashCleared++;}});
+ document.body.classList.remove('sw-booting');
+ document.body.classList.remove('sw100-pending');}
+function restore(focusEl){
+ var box=loginBox();if(!box)return false;
+ box.removeAttribute('aria-hidden');
+ box.style.pointerEvents='auto';
+ try{box.inert=false;}catch(_){}
+ LOGIN_IDS.forEach(function(id){
+  var el=$(id);if(!el)return;
+  el.disabled=false;el.readOnly=false;
+  el.removeAttribute('disabled');el.removeAttribute('readonly');
+  el.style.pointerEvents='auto';
+  if(PASS_IDS[id]){if(el.type!=='password')el.type='password';
+   el.setAttribute('autocomplete','current-password');}
+  else el.setAttribute('autocomplete','username');
+  if(el.dataset)delete el.dataset.sw107off;});
+ box.querySelectorAll('button').forEach(function(b){
+  b.disabled=false;b.removeAttribute('disabled');
+  b.style.pointerEvents='auto';});
+ clearCoveringLayers();
+ stats.restored++;
+ if(focusEl){try{focusEl.focus({preventScroll:true});}catch(_){
+  try{focusEl.focus();}catch(__){}}}
+ return true;}
+function neutralize(){
+ /* password-manager protection only inside the app */
+ if(!shellVisible()||loginVisible())return false;
+ LOGIN_IDS.forEach(function(id){
+  var el=$(id);if(!el)return;
+  if(el.value)el.value='';
+  el.disabled=true;
+  el.setAttribute('autocomplete','off');
+  el.removeAttribute('name');
+  if(PASS_IDS[id]&&el.type==='password')el.type='text';
+  if(el.dataset)el.dataset.sw107off='1';});
+ var box=loginBox();
+ if(box){box.setAttribute('aria-hidden','true');
+  try{box.inert=true;}catch(_){}}
+ stats.neutralized++;
+ return true;}
+function sync(){
+ try{
+  if(loginVisible())return restore(null);
+  if(shellVisible())return neutralize();
+ }catch(_){}
+ return false;}
+/* synchronous rescue before the browser applies pointer/key input */
+function onCapture(e){
+ try{
+  var box=loginBox();if(!box||!loginVisible())return;
+  var t=e.target;
+  if(t&&box.contains(t)){
+   var input=t.closest?t.closest('input'):null;
+   stats.eventRestores++;
+   restore(input);
+  }
+ }catch(_){}}
+['pointerdown','mousedown','touchstart','focusin','keydown']
+ .forEach(function(ev){
+  document.addEventListener(ev,onCapture,true);});
+var queued=false;
+function queue(){
+ if(queued)return;queued=true;
+ var run=function(){queued=false;sync();};
+ if(window.requestAnimationFrame)requestAnimationFrame(run);
+ else setTimeout(run,0);}
+try{
+ new MutationObserver(queue).observe(document.documentElement,{
+  childList:true,subtree:true,attributes:true,
+  attributeFilter:['class','style','disabled','readonly','inert',
+   'aria-hidden']});
+}catch(_){}
+sync();
+setInterval(sync,700);
+window.__sw119={version:'119.0',stats:stats,sync:sync,
+ restore:restore,neutralize:neutralize,
+ loginVisible:loginVisible,shellVisible:shellVisible};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V119_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V119_OVERLAY + "</body>"
+APP_VERSION = "119.0"
 
 
 _V46_SCHEDULER = r"""<script>
@@ -50078,9 +50221,9 @@ def pos_state(bid, actor):
             settings.pop(k, None)
     return base
 
-APP_VERSION = "118.0"
+APP_VERSION = "119.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Accuracy) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Login Typing) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
