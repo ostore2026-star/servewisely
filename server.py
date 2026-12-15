@@ -35255,7 +35255,9 @@ def pos_action(bid, actor, data):
             entry = {"role": role, "phone": phone, "sent": sent,
                      "api_sent": sent, "error": error,
                      "pdf_filename": filename, "pdf_bytes": len(pdf),
-                     "pdf_url": f"/portal/api/pos/pdf/report?kind={rkind}",
+                     "pdf_url": (f"/portal/api/pos/pdf/report?kind={rkind}"
+                                 + (f"&day_id={data['day_id']}"
+                                    if data.get("day_id") else "")),
                      "caption": caption}
             if phone:
                 entry["wa_link"] = f"https://wa.me/{phone}?text={_q(short)}"
@@ -35276,7 +35278,9 @@ def pos_action(bid, actor, data):
         return 200, {"ok": True, "result": {
             "kind": rkind, "recipients": recipients,
             "pdf_filename": filename, "pdf_bytes": len(pdf),
-            "pdf_url": f"/portal/api/pos/pdf/report?kind={rkind}",
+            "pdf_url": (f"/portal/api/pos/pdf/report?kind={rkind}"
+                        + (f"&day_id={data['day_id']}"
+                           if data.get("day_id") else "")),
             "sender": cfg.get("whatsapp_sender_number") or "",
             "settings": cfg,
             "note": "Report is PDF. API sends the document when the "
@@ -38601,6 +38605,8 @@ function E(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
 function money(f){return 'AED '+(Number(f||0)/100).toLocaleString('en-US',
   {minimumFractionDigits:2,maximumFractionDigits:2});}
 function toast88(m,err){if(window.toast)toast(m,err);else alert(m);}
+function dmy(v){var m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(v||''));
+  return m?(m[3]+'-'+m[2]+'-'+m[1]):String(v||'');}
 function state(){return (window.__swPos&&__swPos._state&&__swPos._state())||null;}
 function info(){var s=state();return (s&&s.v88)||null;}
 var DENOMS=[1000,500,200,100,50,20,10,5,1,0.5,0.25];
@@ -38631,42 +38637,118 @@ function banner(v){
       ?(v.minutes_to_close<0?' · <b>'+Math.abs(v.minutes_to_close)+
         ' min past closing</b>':' · '+v.minutes_to_close+' min left'):'');
   }
+  var closedToday=!open&&v.day_state==='closed_today';
   return '<div class="sw88-banner '+(open?'open':'closed')+'">'+
-    '<h3>'+(open?'☀ Day is OPEN':'🌙 Day is CLOSED')+' · '+
-    E(v.business_date)+'</h3>'+
-    '<p>Business period: '+E(v.period_label||v.business_date)+'</p>'+
+    '<h3>'+(open?'☀ Day is OPEN'
+      :closedToday?'🌙 Day is CLOSED for':'🌙 Day is CLOSED')+' · '+
+    E(dmy(v.business_date))+'</h3>'+
+    '<p>Business period: '+E(v.period_label||dmy(v.business_date))+'</p>'+
     (open?'<p>Opened by <b>'+E(d.opened_by||'staff')+'</b>'+
       (d.opened_at?' at '+E(String(d.opened_at).slice(11,16)):'')+
       ' · Opening cash float <b>'+money(d.opening_float_fils)+'</b></p>'+
       (closeLine?'<p>'+closeLine+'</p>':'')
-    :'<p>Orders cannot be taken while the day is closed. '+
-      'Count the cash in the drawer, then open the day below.</p>')+
+    :closedToday?'<p>This business date is already closed. Orders '+
+      'cannot be taken for this date.</p>'
+    :'<p>This business date has not been opened yet. Orders cannot '+
+      'be taken until you open it below.</p>')+
     '</div>';
 }
 function historyHtml(v){
   var rows=(v.history||[]).map(function(x){
-    return '<div class="sw88-row"><span><b>'+E(x.business_date)+'</b> · '+
-      E(x.status)+(x.opened_by?' · opened by '+E(x.opened_by):'')+
+    return '<div class="sw88-row"><span><b>'+E(dmy(x.business_date))+
+      '</b> · '+(x.status==='closed'?'Closed':x.status==='open'?'Open'
+      :E(x.status))+(x.opened_by?' · opened by '+E(x.opened_by):'')+
       (x.closed_by?' · closed by '+E(x.closed_by):'')+
       (x.variance_fils!=null?' · cash difference '+
         money(x.variance_fils):'')+
       (x.variance_reason?' · reason: '+E(x.variance_reason):'')+
       (x.reopen_reason?' · reopened: '+E(x.reopen_reason):'')+
       '</span>'+(x.status==='closed'
-      ?'<button type="button" class="btn ghost sm" '+
+      ?'<span class="sw95-hist-btns">'+
+       '<button type="button" class="btn ghost sm" '+
+       'onclick="__sw95z.view('+x.id+',\''+E(dmy(x.business_date))+
+       '\')">👁 View Z report</button>'+
+       '<button type="button" class="btn ghost sm" '+
+       'onclick="__sw95z.pdf('+x.id+',\''+E(dmy(x.business_date))+
+       '\')">📄 PDF</button>'+
+       '<button type="button" class="btn ghost sm" '+
+       'onclick="__sw95z.print('+x.id+',\''+E(dmy(x.business_date))+
+       '\')">🖨 Print</button>'+
+       '<button type="button" class="btn ghost sm" '+
+       'onclick="__sw95z.whatsapp('+x.id+',\''+
+       E(dmy(x.business_date))+'\')">📲 WhatsApp</button>'+
+       '<button type="button" class="btn ghost sm" '+
        'onclick="__sw88.reopen('+x.id+',\''+E(x.business_date)+
-       '\')">Reopen with reason</button>':'')+'</div>';}).join('');
-  return '<div class="sw88-step"><h3>🗂 Day history</h3>'+
-    '<p class="sw88-help">Past days stay locked. Reopening needs a '+
+       '\')">↩ Reopen with reason</button></span>':'')+
+      '</div>';}).join('');
+  return '<div class="sw88-step" data-sw92-panel="history">'+
+    '<h3>🗂 Day history</h3>'+
+    '<p class="sw88-help">Past days stay locked. View, print or '+
+    'send each closed day\'s Z report first. Reopening needs a '+
     'manager and a reason, and is recorded.</p>'+
     (rows||'<div class="empty">No days yet.</div>')+'</div>';
+}
+function closedKpis(v){
+  var k=v.closed_kpis||{},closedToday=v.day_state==='closed_today';
+  function card(label,val,sub){return '<div class="sw88-card"><small>'+
+    label+'</small><b>'+val+'</b><span>'+sub+'</span></div>';}
+  return '<div class="sw88-cards sw95-kpis">'+
+    card('💰 Sales',money(k.sales_fils),
+      closedToday?(k.completed_orders||0)+' completed bill(s)'
+                  :'day not opened yet')+
+    card('🧾 Bills still open',k.open_bills||0,
+      closedToday?'closed day — nothing to settle'
+                  :'open the day to take orders')+
+    card('📤 Money paid out',money(k.expenses_total_fils),
+      closedToday?'expenses recorded that day':'no expenses yet')+
+    card(closedToday?'🏦 Cash counted at close':'🏦 Starting cash',
+      closedToday?money(k.counted_cash_fils):'Not counted yet',
+      closedToday?(k.variance_fils
+        ?('difference '+money(k.variance_fils))
+        :'cash matched at close')
+        :'count it in Step 1 below')+'</div>';
 }
 function closedHtml(v){
   var same=v.closed_same_date;
   var floatVal=F.useOpenDenoms?denomTotal(F.openDenoms)
     :(parseFloat(F.float)||0);
-  return banner(v)+
-  '<div class="sw88-step"><h3><span class="sw88-num">1</span>'+
+  if(v.day_state==='closed_today'&&same){
+    var k=v.closed_kpis||{};
+    return banner(v)+closedKpis(v)+
+    '<div class="sw88-step" data-sw92-panel="open">'+
+    '<h3><span class="sw88-num done">✓</span>'+
+    E(dmy(v.business_date))+' is already closed</h3>'+
+    '<p class="sw88-help">This date is finished and locked, so '+
+    'reports stay correct. There is nothing to open for '+
+    E(dmy(v.business_date))+' again unless it was closed by '+
+    'mistake.</p>'+
+    '<div class="sw88-formula">'+
+    'Closed by: <b>'+E(k.closed_by||'staff')+'</b>'+
+    (k.closed_at?' · '+E(dmy(k.closed_at))+' '+
+      E(String(k.closed_at).slice(11,16)):'')+
+    '<br>Sales: <b>'+money(k.sales_fils)+'</b> · Expenses: <b>'+
+    money(k.expenses_total_fils)+'</b>'+
+    '<br>Cash counted at close: <b>'+money(k.counted_cash_fils)+
+    '</b>'+(k.variance_fils?' · Difference: <b>'+
+      money(k.variance_fils)+'</b>':' · Cash matched ✅')+
+    '<br>Next business date <b>'+E(dmy(same.next_business_date))+
+    '</b> can open early after <b>'+
+    E(same.next_early_from_display||'')+'</b>'+
+    (v.scheduled_open_time?' (scheduled opening '+
+      E(v.scheduled_open_time)+')':'')+'.</div>'+
+    '<div class="sw88-actions">'+
+    '<button type="button" class="btn ghost" '+(F.busy?'disabled':'')+
+    ' onclick="__sw88.reopen('+same.day_id+',\''+
+    E(v.business_date)+'\')">↩ Reopen '+E(dmy(v.business_date))+
+    ' with reason (manager)</button>'+
+    '<button type="button" class="btn ghost" '+
+    'onclick="if(window.__sw92day)__sw92day.setTab(\'history\')">'+
+    '🗂 View in History</button>'+
+    '</div></div>'+historyHtml(v);
+  }
+  return banner(v)+closedKpis(v)+
+  '<div class="sw88-step" data-sw92-panel="open">'+
+  '<h3><span class="sw88-num">1</span>'+
   'Count the cash in the drawer</h3>'+
   '<p class="sw88-help">This starting cash is called the '+
   '<b>opening float</b>. It is used for giving change, and at night '+
@@ -38678,24 +38760,19 @@ function closedHtml(v){
   'onclick="__sw88.toggleDenoms(\'open\')">'+
   (F.useOpenDenoms?'Hide denomination counter':'🧮 Count by denomination (optional)')+
   '</button></div>'+(F.useOpenDenoms?denomGrid('open'):'')+'</div>'+
-  '<div class="sw88-step"><h3><span class="sw88-num">2</span>'+
+  '<div class="sw88-step" data-sw92-panel="open">'+
+  '<h3><span class="sw88-num">2</span>'+
   'Check and open the day</h3>'+
-  '<div class="sw88-formula">Business date: <b>'+E(v.business_date)+
+  '<div class="sw88-formula">Business date: <b>'+E(dmy(v.business_date))+
   '</b><br>Period: '+E(v.period_label||'')+
   '<br>Opening cash float: <b>'+money(floatVal*100)+'</b></div>'+
-  (same?'<p class="sw88-help" style="color:#f59e0b">⚠️ This business '+
-    'date was already closed. If it was closed by mistake, reopen it '+
-    'from Day history below. Otherwise open the next business date: '+
-    '<b>'+E(same.next_business_date)+'</b>.</p>':'')+
   '<label>Opening note (optional)</label>'+
   '<input id="sw88Note" value="'+E(F.note)+
   '" placeholder="Example: Float checked, all good">'+
   '<div class="sw88-actions">'+
-  (same?'<button type="button" class="btn" '+(F.busy?'disabled':'')+
-    ' onclick="__sw88.openDay(\''+E(same.next_business_date)+
-    '\')">☀ Open next day '+E(same.next_business_date)+'</button>'
-  :'<button type="button" class="btn" '+(F.busy?'disabled':'')+
-    ' onclick="__sw88.openDay()">☀ Open day</button>')+
+  '<button type="button" class="btn" '+(F.busy?'disabled':'')+
+  ' onclick="__sw88.openDay()">☀ Open day '+
+  E(dmy(v.business_date))+'</button>'+
   '</div></div>'+historyHtml(v);
 }
 function dashboardHtml(v){
@@ -38761,10 +38838,12 @@ function openHtml(v){
       E(b.status)+'</td><td>'+E(b.pay_mode)+'</td></tr>';}).join('');
   var wa=v.whatsapp||{};
   return banner(v)+dashboardHtml(v)+
-  '<div class="sw88-step"><h3><span class="sw88-num '+
+  '<div class="sw88-step" data-sw92-panel="close">'+
+  '<h3><span class="sw88-num '+
   (openOrders.length?'warn':'done')+'">1</span>'+
   'Finish open bills ('+openOrders.length+')</h3>'+step1+'</div>'+
-  '<div class="sw88-step"><h3><span class="sw88-num done">2</span>'+
+  '<div class="sw88-step" data-sw92-panel="expenses">'+
+  '<h3><span class="sw88-num done">2</span>'+
   'Expenses / payouts</h3>'+
   '<p class="sw88-help">Money taken from the drawer for vegetables, '+
   'delivery payout, small purchases. Cash expenses reduce expected '+
@@ -38786,7 +38865,8 @@ function openHtml(v){
   '<div class="sw88-actions"><button type="button" class="btn ghost" '+
   (F.busy?'disabled':'')+' onclick="__sw88.addExpense()">'+
   '+ Add expense</button></div></div>'+
-  '<div class="sw88-step"><h3><span class="sw88-num">3</span>'+
+  '<div class="sw88-step" data-sw92-panel="close">'+
+  '<h3><span class="sw88-num">3</span>'+
   'Count the cash in the drawer</h3>'+
   '<p class="sw88-help">Count all cash now. Expected cash is '+
   '<b>'+money(cash.expected_cash_fils)+'</b> (formula above).</p>'+
@@ -38806,7 +38886,8 @@ function openHtml(v){
   '<input id="sw88VarianceReason" value="'+E(F.varianceReason)+
   '" placeholder="Example: AED 5 change given extra, checked twice"></div>'+
   '</div>'+
-  '<div class="sw88-step"><h3><span class="sw88-num">4</span>'+
+  '<div class="sw88-step" data-sw92-panel="close">'+
+  '<h3><span class="sw88-num">4</span>'+
   'Check the Z report, then close</h3>'+
   '<p class="sw88-help">This is today\'s final report. After closing, '+
   'bills of this day are locked. Send the PDF to manager/owner on '+
@@ -38932,7 +39013,7 @@ window.__sw88={version:'88.0',render:function(){render88(true);},
     var floatVal=F.useOpenDenoms?denomTotal(F.openDenoms)
       :(parseFloat(F.float)||0);
     var msg='Open the day?\n\nBusiness date: '+
-      (nextDate||(info()||{}).business_date)+
+      dmy(nextDate||(info()||{}).business_date)+
       '\nOpening cash float: '+money(floatVal*100)+
       '\n\nOrders can be taken after opening.';
     if(window.__swConfirm&&!await __swConfirm(msg))return;
@@ -39014,16 +39095,16 @@ window.__sw88={version:'88.0',render:function(){render88(true);},
   },
   reopen:async function(id,bdate){
     var reason=window.__swPrompt
-      ?await __swPrompt('Reopen day '+bdate+'?\n\nWrite the reason '+
+      ?await __swPrompt('Reopen day '+dmy(bdate)+'?\n\nWrite the reason '+
         '(manager only, recorded):','')
-      :prompt('Reason for reopening day '+bdate+':','');
+      :prompt('Reason for reopening day '+dmy(bdate)+':','');
     if(reason==null)return;
     if(!String(reason).trim()){
       toast88('Reason is required to reopen a closed day.',true);return;}
     F.busy=true;
     try{
       await act88({action:'day_reopen',id:id,reason:String(reason).trim()});
-      toast88('Day '+bdate+' reopened ✅');
+      toast88('Day '+dmy(bdate)+' reopened ✅');
     }catch(e){toast88(e.message,true);}
     F.busy=false;await refresh();
   }};
@@ -40558,8 +40639,11 @@ try:
     _v90_orig_pdf = _v72_pdf
     def _v72_pdf(title, subtitle, lines, page_w=595, page_h=842,
                  margin=42):
-        lines = [v90_rewrite_dates(str(x)) if isinstance(x, str)
-                 else [v90_rewrite_dates(str(c)) for c in x]
+        # v95: preserve tuple element types (size/bold/align/strike);
+        # only the text element gets date rewriting.
+        lines = [v90_rewrite_dates(x) if isinstance(x, str)
+                 else ([v90_rewrite_dates(x[0])] + list(x[1:])
+                       if x and isinstance(x[0], str) else x)
                  if isinstance(x, (list, tuple)) else x
                  for x in (lines or [])]
         return _v90_orig_pdf(v90_rewrite_dates(str(title or "")),
@@ -41150,11 +41234,16 @@ function setTab(t,save){
   paint();
 }
 function classify(step,dayOpen){
+  /* v95 exact: explicit panel tag wins; otherwise the HEADING only.
+     Never match body text — the Open step's warning mentions
+     "Day history", which used to dump it into the History tab. */
+  var tagged=step.dataset&&step.dataset.sw92Panel;
+  if(tagged)return tagged;
   var h=step.querySelector('h3'),t=h?h.textContent:'';
-  if(/Day history/.test(t)||step.querySelector('.sw91-historybox')||
-     /Day history/.test(step.textContent||''))return 'history';
+  if(/Day history/.test(t)||step.querySelector('.sw91-historybox'))
+    return 'history';
   if(/Expenses/.test(t))return 'expenses';
-  if(!dayOpen&&/Count the cash in the drawer|Check and open/.test(t))
+  if(!dayOpen&&/Count the cash in the drawer|Check and open|is already closed/.test(t))
     return 'open';
   return 'close'; /* finish bills / count cash / Z report */
 }
@@ -41735,6 +41824,365 @@ APP_VERSION = "94.0"
 
 
 
+
+
+# ------------------------------------------------- v95 Day state truth
+# Screenshots: hero/business date still ISO (2026-12-15), History tab
+# showed the "Open the day" step, and the banner said both "Early
+# opening before 10:00 — orders count in 15-12-2026" AND "already
+# closed, open next day 2026-12-16", with no KPI cards while closed.
+# Root causes: (1) v88 banner/steps rendered raw ISO business_date and
+# relied on the v90 text walker; (2) v92 classify() matched the words
+# "Day history" in the Open step's BODY warning text, dumping that step
+# into History; (3) period guidance said "early opening" whenever the
+# day was closed before opening hour, even when that same business
+# date had already been opened and closed; (4) closed state rendered
+# no dashboard KPIs. Source fixes above (dd-mm-yyyy at render, exact
+# panel tags + heading-only classify, closed_today branch with KPIs);
+# this block is the server state machine + future-date guard + a
+# scoped Day-text date safety net.
+APP_VERSION = "95.0"
+
+def _v95_dmy(v):
+    try:
+        return v90_fmt_date(v)
+    except Exception:
+        s = str(v or "")[:10]
+        parts = s.split("-")
+        return "%s-%s-%s" % (parts[2], parts[1], parts[0]) \
+            if len(parts) == 3 else s
+
+def _v95_dt_display(iso):
+    s = str(iso or "")
+    return (_v95_dmy(s[:10]) + " " + s[11:16]) if len(s) >= 16 \
+        else _v95_dmy(s)
+
+try:
+    _v95_orig_day_info = v88_day_info
+    def v88_day_info(conn, bid):
+        out = _v95_orig_day_info(conn, bid)
+        if not isinstance(out, dict) or out.get("error"):
+            return out
+        try:
+            info = v55_period_info(conn, bid)
+            bdate = out.get("business_date") or info.get("business_date")
+            disp = _v95_dmy(bdate)
+            out["business_date_display"] = disp
+            closed_same = out.get("closed_same_date")
+            if out.get("status") == "open":
+                overdue = (out.get("minutes_to_close") is not None
+                           and out["minutes_to_close"] < 0)
+                out["day_state"] = "open_overdue" if overdue else "open"
+                out["early_opening"] = False
+                if overdue:
+                    out["guidance"] = (
+                        "Closing time has passed for business date %s. "
+                        "Close the day or extend closing — the system "
+                        "will not switch to the next date automatically."
+                        % disp)
+            elif closed_same:
+                # This business date was opened and already closed.
+                # No early-opening line: the only choices are manager
+                # reopen of THIS date, or wait for the next date's
+                # early-opening window (after this period ends).
+                out["day_state"] = "closed_today"
+                out["early_opening"] = False
+                nxt = closed_same.get("next_business_date")
+                early_from = info.get("period_end") or ""
+                closed_same["next_early_from"] = early_from
+                closed_same["next_early_from_display"] = \
+                    _v95_dt_display(early_from)
+                closed_same["next_business_date_display"] = _v95_dmy(nxt)
+                out["next_open_allowed"] = False
+                out["guidance"] = (
+                    "%s is already closed. If it was closed by mistake, "
+                    "a manager can reopen %s with a reason in History. "
+                    "The next business date %s can open early after %s"
+                    "%s." % (
+                        disp, disp, _v95_dmy(nxt),
+                        _v95_dt_display(early_from),
+                        (" (scheduled opening %s)"
+                         % info["scheduled_open_time"])
+                        if info.get("scheduled_open_time") else ""))
+                # closed-day summary for hero/KPIs
+                did = closed_same.get("day_id")
+                row = conn.execute(
+                    "SELECT * FROM pos_days WHERE id=? AND business_id=?",
+                    (did, bid)).fetchone()
+                comp = conn.execute(
+                    "SELECT COALESCE(SUM(total_fils),0) s, COUNT(*) c "
+                    "FROM pos_orders WHERE business_id=? AND day_id=? "
+                    "AND status='completed'", (bid, did)).fetchone()
+                exp = conn.execute(
+                    "SELECT COALESCE(SUM(amount_fils),0) s FROM "
+                    "pos_expenses WHERE business_id=? AND day_id=? AND "
+                    "COALESCE(status,'active')!='cancelled'",
+                    (bid, did)).fetchone()
+                rd = dict(row) if row else {}
+                out["closed_kpis"] = {
+                    "sales_fils": int(comp["s"] or 0),
+                    "completed_orders": int(comp["c"] or 0),
+                    "open_bills": 0,
+                    "expenses_total_fils": int(exp["s"] or 0),
+                    "counted_cash_fils": rd.get("counted_cash_fils"),
+                    "expected_cash_fils": rd.get("expected_cash_fils"),
+                    "variance_fils": rd.get("variance_fils"),
+                    "closed_by": rd.get("closed_by") or "",
+                    "closed_at": rd.get("closed_at") or ""}
+            else:
+                out["day_state"] = (
+                    "closed_weekday"
+                    if info.get("closing_state") == "closed_day"
+                    else "not_opened")
+                out["early_opening"] = bool(info.get("early_opening"))
+                out["next_open_allowed"] = True
+                out["closed_kpis"] = {
+                    "sales_fils": 0, "completed_orders": 0,
+                    "open_bills": 0, "expenses_total_fils": 0,
+                    "counted_cash_fils": None,
+                    "expected_cash_fils": None, "variance_fils": None,
+                    "closed_by": "", "closed_at": ""}
+                if not out.get("guidance"):
+                    out["guidance"] = (
+                        "%s has not been opened yet. Count the "
+                        "starting cash, then open the day." % disp)
+        except Exception:
+            pass
+        return out
+except Exception:
+    pass
+
+# Future business dates cannot open early: the next date's early
+# window starts only after the current period ends (when it becomes
+# the current business date). Plain message, dd-mm-yyyy.
+try:
+    _v95_orig_pos_action = pos_action
+    def pos_action(bid, actor, data):
+        try:
+            if str((data or {}).get("action") or "") == "day_open" \
+                    and (data or {}).get("business_date"):
+                want = str(data["business_date"])[:10]
+                with _db_lock, db() as conn:
+                    info = v55_period_info(conn, bid)
+                cur = info.get("business_date") or ""
+                if want > cur:
+                    return 409, {
+                        "error": (
+                            "%s cannot open yet. It can open early "
+                            "after %s%s. If today (%s) was closed by "
+                            "mistake, a manager can reopen %s with a "
+                            "reason in History." % (
+                                _v95_dmy(want),
+                                _v95_dt_display(info.get("period_end")),
+                                (" (scheduled opening %s)"
+                                 % info["scheduled_open_time"])
+                                if info.get("scheduled_open_time") else "",
+                                _v95_dmy(cur), _v95_dmy(cur))),
+                        "code": "day_not_yet_openable",
+                        "next_business_date": want,
+                        "next_early_from": info.get("period_end")}
+        except Exception:
+            pass
+        return _v95_orig_pos_action(bid, actor, data)
+except Exception:
+    pass
+
+V95_OVERLAY = r"""<style>
+/* v95 closed-state KPI strip: 4 cards, same rhythm as open state */
+#sw88Day .sw95-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:8px;margin:0 0 10px}
+#sw88Day .sw95-kpis .sw88-card{border-radius:14px;padding:10px 12px}
+#sw88Day .sw95-kpis .sw88-card small{font-size:11.5px}
+#sw88Day .sw95-kpis .sw88-card b{font-size:17px}
+#sw88Day .sw95-kpis .sw88-card span{font-size:11.5px}
+@media(max-width:700px){
+  #sw88Day .sw95-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.sw95-hist-btns{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.sw95-hist-btns .btn{min-height:36px;border-radius:999px;padding:0 12px;
+  font-size:12.5px;font-weight:700}
+.sw95-zwrap{background:#fff;color:#111;border-radius:12px;padding:14px;
+  overflow:auto;max-height:62vh}
+</style>
+<script>
+/* ===== ServeWisely v95: Day dates + tab truth safety net =====
+   Source renders dd-mm-yyyy and exact panel tags; this scoped net
+   rewrites any legacy ISO date inside the Day section only, fixes
+   the Open-tab intro for the already-closed state, and moves any
+   misclassified step back to its tagged panel. */
+(function(){
+"use strict";
+if(document.querySelector('nav button[data-view]'))return; /* portal only */
+function $(id){return document.getElementById(id);}
+var stats={datesFixed:0,stepsMoved:0,introsFixed:0};
+function fmt(s){
+  return String(s||'').replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g,
+    function(m,y,mo,d){
+      if(+mo<1||+mo>12||+d<1||+d>31)return m;
+      stats.datesFixed++;return d+'-'+mo+'-'+y;});
+}
+function dayState(){
+  try{
+    var s=(window.__swPos&&__swPos._state&&__swPos._state())||null;
+    return (s&&s.v88&&s.v88.day_state)||'';
+  }catch(_){return '';}
+}
+function apply(){
+  var day=$('sw88Day');if(!day)return;
+  /* dates: text nodes inside Day only, never inputs */
+  var tw=document.createTreeWalker(day,NodeFilter.SHOW_TEXT),n,batch=[];
+  while((n=tw.nextNode()))batch.push(n);
+  batch.forEach(function(t){
+    if(!/\d{4}-\d{2}-\d{2}/.test(t.nodeValue))return;
+    var el=t.parentElement;
+    if(el&&/INPUT|TEXTAREA|SELECT|SCRIPT|STYLE/.test(el.tagName))return;
+    var v=fmt(t.nodeValue);if(v!==t.nodeValue)t.nodeValue=v;
+  });
+  /* exact panels: tagged step belongs in its tagged panel */
+  day.querySelectorAll('.sw88-step[data-sw92-panel]').forEach(
+    function(step){
+      var want=step.dataset.sw92Panel;
+      var panel=day.querySelector(
+        '.sw92-panel[data-sw92-panel="'+want+'"]');
+      if(panel&&step.parentNode!==panel){
+        panel.appendChild(step);stats.stepsMoved++;}
+    });
+  /* Open-tab intro must match the real state */
+  var intro=day.querySelector(
+    '.sw92-panel[data-sw92-panel="open"] > .sw92-intro');
+  if(intro&&dayState()==='closed_today'){
+    var want='<b>This date is already closed.</b> Reopen it with a '+
+      'manager reason only if it was closed by mistake, or wait '+
+      'for the next business date.';
+    if(intro.innerHTML!==want){
+      intro.innerHTML=want;stats.introsFixed++;}
+  }
+}
+var queued=false;
+function queue(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{apply();}catch(_){}});}
+try{new MutationObserver(queue).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+queue();setInterval(queue,2000);
+/* ---- closed-day Z report: view / PDF / print / WhatsApp ---- */
+function toast95(m,err){if(window.toast)toast(m,err);else alert(m);}
+async function act95(data){
+  if(window.api)return api('/portal/api/pos/action',
+    {method:'POST',body:JSON.stringify(data)});
+  var r=await fetch('/portal/api/pos/action',{method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(data)});
+  var j=await r.json();
+  if(!r.ok)throw new Error(j.error||'Request failed');
+  return j;
+}
+async function fetchZ(dayId){
+  var r=await act95({action:'z_report',day_id:dayId,duplicate:true});
+  return r.result||r;
+}
+function closeZ(){
+  var m=document.getElementById('sw95ZModal');
+  if(m)m.remove();
+}
+async function viewZ(dayId,label){
+  try{
+    var z=await fetchZ(dayId);
+    closeZ();
+    var m=document.createElement('div');
+    m.id='sw95ZModal';m.className='sw89-modal';
+    m.innerHTML='<div class="sw89-box"><h3>🌙 Z report · '+label+
+      '</h3><p class="sw88-help">Closed-day final report. '+
+      'Check it before reopening this day.</p>'+
+      '<div class="sw95-zwrap">'+(z.html||'')+'</div>'+
+      '<div class="sw88-actions">'+
+      '<button type="button" class="btn" '+
+      'onclick="__sw95z.print('+dayId+',\''+label+'\')">🖨 Print</button>'+
+      '<button type="button" class="btn ghost" '+
+      'onclick="__sw95z.pdf('+dayId+',\''+label+'\')">📄 PDF</button>'+
+      '<button type="button" class="btn ghost" '+
+      'onclick="__sw95z.whatsapp('+dayId+',\''+label+
+      '\')">📲 WhatsApp PDF</button>'+
+      '<button type="button" class="btn ghost" '+
+      'onclick="__sw95z.close()">Close</button></div></div>';
+    m.addEventListener('click',function(e){
+      if(e.target===m)closeZ();});
+    document.body.appendChild(m);
+  }catch(e){toast95(e.message,true);}
+}
+async function printZ(dayId,label){
+  try{
+    var z=await fetchZ(dayId);
+    var f=document.createElement('iframe');
+    f.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+    document.body.appendChild(f);
+    f.srcdoc='<!DOCTYPE html><html><head><meta charset="utf-8">'+
+      '<style>@page{size:80mm auto;margin:0}body{margin:0}'+
+      '</style></head><body>'+(z.html||'')+'</body></html>';
+    f.onload=function(){
+      try{f.contentWindow.focus();f.contentWindow.print();}
+      catch(_){}
+      setTimeout(function(){f.remove();},1500);
+    };
+    toast95('🖨 Z report '+label+' sent to print');
+  }catch(e){toast95(e.message,true);}
+}
+async function pdfBlob(dayId){
+  var r=await fetch('/portal/api/pos/pdf/report?kind=closing&day_id='+
+    dayId);
+  if(!r.ok){
+    var j={};try{j=await r.json();}catch(_){}
+    throw new Error(j.error||'PDF could not be generated');
+  }
+  return r.blob();
+}
+async function pdfZ(dayId,label){
+  try{
+    var blob=await pdfBlob(dayId);
+    var a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);
+    a.download='ServeWisely-Z-Report-'+label+'.pdf';
+    document.body.appendChild(a);a.click();a.remove();
+    setTimeout(function(){URL.revokeObjectURL(a.href);},4000);
+    toast95('📄 Z report PDF downloaded');
+  }catch(e){toast95(e.message,true);}
+}
+async function whatsappZ(dayId,label){
+  try{
+    var r=await act95({action:'pdf_whatsapp_send',kind:'report',
+      report_kind:'closing',day_id:dayId,role:'manager'});
+    var res=r.result||r,recips=res.recipients||[];
+    var sent=recips.filter(function(x){return x.api_sent;});
+    if(sent.length){toast95('📲 Z report PDF sent on WhatsApp ✅');return;}
+    var target=recips.filter(function(x){return x.phone;})[0]||{};
+    var blob=await pdfBlob(dayId);
+    var file=new File([blob],'ServeWisely-Z-Report-'+label+'.pdf',
+      {type:'application/pdf'});
+    if(navigator.canShare&&navigator.canShare({files:[file]})){
+      await navigator.share({files:[file],
+        title:'Z report '+label,
+        text:'Closing report (Z) '+label+' — PDF attached'});
+      return;
+    }
+    await pdfZ(dayId,label);
+    if(target.wa_link)window.open(target.wa_link,'_blank');
+    else toast95('Add the manager WhatsApp number in Advanced POS. '+
+      'PDF downloaded instead.',true);
+  }catch(e){
+    if(e&&e.name==='AbortError')return;
+    toast95(e.message,true);
+  }
+}
+window.__sw95z={view:viewZ,print:printZ,pdf:pdfZ,
+  whatsapp:whatsappZ,close:closeZ};
+window.__sw95={version:'95.0',apply:apply,stats:stats,fmt:fmt};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V95_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V95_OVERLAY + "</body>"
+APP_VERSION = "95.0"
+
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -41743,7 +42191,7 @@ APP_VERSION = "94.0"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "94.0"
+APP_VERSION = "95.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
