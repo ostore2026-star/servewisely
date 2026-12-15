@@ -3476,7 +3476,7 @@ class Handler(BaseHTTPRequestHandler):
                     d["login"] = business_login_info(conn, d["id"])
                     d["team_count"] = conn.execute("SELECT COUNT(*) c FROM team_members WHERE business_id=?",(d["id"],)).fetchone()["c"]
                     _sub = current_sub_row(conn, d["id"])
-                    d["subscription"] = sub_view(conn, _sub) if _sub else None
+                    d["subscription"] = sub_view(conn, _sub, business_id=d["id"])
                     out.append(d)
             return self.send_json(200, out)
         if path == "/admin/api/conversations":
@@ -8842,8 +8842,11 @@ function ensureTeamNav(){
 }
 
 /* ---------- Inbox assignment bar + event pills ---------- */
-function openGuest(){
-  /* v20: selection is authoritative — no chat selected means NO
+function currentGuestNumber(){
+  /* v128: renamed — this no-arg getter used to be called openGuest(),
+     which overwrote the portal core openGuest(guest) opener, so Radar
+     "Open chat" (and guest-list clicks) did nothing.
+     v20: selection is authoritative — no chat selected means NO
      assignment card, even if a stale guest sits in localStorage. */
   try{if(typeof current!=='undefined'){
     if(!current||!current.guest)return null;
@@ -8919,7 +8922,7 @@ function ensureAssignHeadBtn(a){
   btn.innerHTML=ava+'<span>'+esc(name.split(/\s+/)[0])+'</span>';
 }
 async function refreshMeta(force){
-  const guest=openGuest();const card=$('threadCard');
+  const guest=currentGuestNumber();const card=$('threadCard');
   if(!guest||!card)return;
   /* v21: never rebuild the assignment card while a dropdown is open or
      the user is typing in the right column — replacing/moving a
@@ -10558,10 +10561,10 @@ document.addEventListener('pointerdown',function(e){
     openSelect=null;protectUntil=Date.now()+300;flush();
   }
 },true);
-document.addEventListener('focusin',function(e){
+if(document.addEventListener)document.addEventListener('focusin',function(e){
   if(isField(e.target))focusedEl=e.target;
 },true);
-document.addEventListener('focusout',function(e){
+if(document.addEventListener)document.addEventListener('focusout',function(e){
   if(focusedEl===e.target)focusedEl=null;
   if(openSelect===e.target)openSelect=null;
   flush();
@@ -13545,9 +13548,34 @@ BILLING_STATUS_LABELS = {
     "due_soon": "Due soon", "past_due": "Past due (grace)",
     "expired": "Expired", "suspended": "Suspended", "cancelled": "Cancelled"}
 
-def sub_view(conn, row, today=None):
+def sub_view(conn, row, today=None, business_id=None):
     if row is None:
-        return None
+        # v127: a business with no subscription row is "No plan", never
+        # null — admin/portal billing render subscription fields
+        # directly and crashed on days_remaining of null.
+        d = {"id": None, "business_id": business_id, "plan_id": None,
+             "plan": None, "plan_name": "No plan", "status": "no_plan",
+             "status_label": BILLING_STATUS_LABELS["no_plan"],
+             "days_remaining": None, "cycle": "monthly",
+             "cycle_label": billing_cycle_label("monthly"),
+             "custom_days": 30, "amount_fils": 0, "amount": 0,
+             "amount_fmt": _bfmt(0), "setup_fee_fils": 0, "setup_fee": 0,
+             "setup_fee_fmt": _bfmt(0), "monthly_equiv_fils": 0,
+             "monthly_equiv_fmt": _bfmt(0), "start_date": None,
+             "renewal_date": None, "trial_end": None, "grace_days": 7,
+             "payment_link": "", "notes": "", "ai_blocked": True,
+             "read_only": True, "features_on": [], "entitlements": None,
+             "cancel_at_period_end": False, "period_progress": 0}
+        if business_id:
+            try:
+                _ent = entitlements_for_business(business_id)
+                d["entitlements"] = _ent
+                d["features_on"] = [FEATURE_LABELS[k] for k in FEATURE_KEYS
+                                    if _ent["features"].get(k)]
+                d["read_only"] = _ent["read_only"]
+            except Exception:
+                pass
+        return d
     d = dict(row)
     today = today or billing_today()
     status, days = billing_status(d, today)
@@ -13658,7 +13686,8 @@ def billing_for_business(business_id):
         biz = conn.execute("SELECT * FROM businesses WHERE id=?", (business_id,)).fetchone()
         if not biz:
             return None
-        sub = sub_view(conn, current_sub_row(conn, business_id), today)
+        sub = sub_view(conn, current_sub_row(conn, business_id), today,
+                       business_id=business_id)
         plans = [plan_view(r) for r in conn.execute(
             "SELECT * FROM plans WHERE is_active=1 ORDER BY sort_order,id").fetchall()]
         payments = [payment_view(r) for r in conn.execute(
@@ -13702,7 +13731,8 @@ def admin_billing():
         businesses = []
         for b in conn.execute("SELECT * FROM businesses ORDER BY id").fetchall():
             bd = dict(b)
-            sub = sub_view(conn, current_sub_row(conn, bd["id"]), today)
+            sub = sub_view(conn, current_sub_row(conn, bd["id"]), today,
+                           business_id=bd["id"])
             businesses.append({
                 "id": bd["id"], "name": bd["name"], "type": bd.get("type"),
                 "location": bd.get("location"), "logo": bd.get("logo") or "",
@@ -14839,6 +14869,13 @@ var BDATA=null, BFILTER={status:'all',q:'',sort:'renewal'};
 function E(s){return esc(s==null?'':s);}
 function badge(s){if(!s)return '<span class="sw-bill-badge no_plan">No plan</span>';
   return '<span class="sw-bill-badge '+E(s.status)+'">'+E(s.status_label)+'</span>';}
+var NO_PLAN={plan_name:'No plan',status:'no_plan',status_label:'No plan assigned',
+  cycle:'monthly',cycle_label:'Monthly',custom_days:30,amount:0,amount_fils:0,
+  amount_fmt:'AED 0.00',monthly_equiv_fmt:'AED 0.00',setup_fee:0,setup_fee_fils:0,
+  setup_fee_fmt:'AED 0.00',days_remaining:null,start_date:null,renewal_date:null,
+  trial_end:null,grace_days:7,payment_link:'',notes:'',features_on:[],
+  read_only:true,cancel_at_period_end:false};
+function subOf(b){return (b&&b.subscription)||NO_PLAN;}
 function daysTxt(s){if(!s||s.days_remaining==null)return '—';
   var d=s.days_remaining;return d>=0?d+' day'+(d===1?'':'s')+' left':Math.abs(d)+' day'+(d===-1?'':'s')+' overdue';}
 function modal(html){closeModal();var m=document.createElement('div');m.className='sw-bill-modal';m.id='swBillModal';
@@ -14889,22 +14926,28 @@ async function loadAdminBilling(){
   catch(e){host.innerHTML='<div class="card empty">Could not load billing: '+E(e.message)+'</div>';}
 }
 function bizRows(){
-  var list=(BDATA.businesses||[]).slice();
-  if(BFILTER.status!=='all')list=list.filter(function(b){return b.subscription&&b.subscription.status===BFILTER.status;});
-  if(BFILTER.q)list=list.filter(function(b){return (b.name+' '+(b.subscription?b.subscription.plan_name:'')).toLowerCase().indexOf(BFILTER.q)>=0;});
-  if(BFILTER.sort==='name')list.sort(function(a,b){return a.name.localeCompare(b.name);});
-  else if(BFILTER.sort==='amount')list.sort(function(a,b){return (b.subscription.amount_fils||0)-(a.subscription.amount_fils||0);});
-  else list.sort(function(a,b){var x=a.subscription.days_remaining,y=b.subscription.days_remaining;
+  var list=((BDATA&&BDATA.businesses)||[]).filter(Boolean).slice();
+  if(BFILTER.status!=='all')list=list.filter(function(b){
+    return subOf(b).status===BFILTER.status;});
+  if(BFILTER.q)list=list.filter(function(b){
+    return ((b.name||'')+' '+subOf(b).plan_name).toLowerCase()
+      .indexOf(BFILTER.q)>=0;});
+  if(BFILTER.sort==='name')list.sort(function(a,b){
+    return String(a.name||'').localeCompare(String(b.name||''));});
+  else if(BFILTER.sort==='amount')list.sort(function(a,b){
+    return (subOf(b).amount_fils||0)-(subOf(a).amount_fils||0);});
+  else list.sort(function(a,b){
+    var x=subOf(a).days_remaining,y=subOf(b).days_remaining;
     return (x==null?99999:x)-(y==null?99999:y);});
   return list;
 }
 function renderAdminBilling(){
   var host=$('billingPage');if(!host||!BDATA)return;
   var s=BDATA.summary;
-  var exp=(BDATA.expiring_30||[]).map(function(b){
+  var exp=(BDATA.expiring_30||[]).filter(Boolean).map(function(b){var u=subOf(b);
     return '<div class="row" style="justify-content:space-between;padding:8px 0;border-bottom:1px solid rgba(148,163,184,.15)">'+
-    '<span><b>'+E(b.name)+'</b> · '+E(b.subscription.plan_name)+' · renews '+E(b.subscription.renewal_date||'—')+'</span>'+
-    badge(b.subscription)+' <span>'+daysTxt(b.subscription)+'</span></div>';}).join('')
+    '<span><b>'+E(b.name)+'</b> · '+E(u.plan_name)+' · renews '+E(u.renewal_date||'—')+'</span>'+
+    badge(u)+' <span>'+daysTxt(u)+'</span></div>';}).join('')
     ||'<div class="empty">Nothing expiring in the next 30 days.</div>';
   var reqs=(BDATA.requests||[]).map(function(r){
     return '<div class="row" style="justify-content:space-between;padding:8px 0;border-bottom:1px solid rgba(148,163,184,.15)">'+
@@ -14922,12 +14965,12 @@ function renderAdminBilling(){
     '<p style="color:var(--muted)">👥 Team seats: <b>'+E(p.team_seats_label||p.team_seats)+'</b> · '+
     (p.entitlements?p.entitlements.length:0)+' plan features</p>'+
     '<ul>'+(p.entitlement_labels||p.features||[]).map(function(f){return '<li>'+E(f)+'</li>';}).join('')+'</ul></div>';}).join('');
-  var rows=bizRows().map(function(b){var u=b.subscription;
+  var rows=bizRows().map(function(b){var u=subOf(b);
     return '<tr><td><b>'+E(b.name)+'</b><div style="color:var(--muted)">'+E(b.location||'')+'</div></td>'+
     '<td>'+E(u.plan_name)+'<div style="color:var(--muted)">'+E(u.cycle_label)+'</div>'+
     '<div style="color:var(--muted);font-size:12px">'+(u.features_on?u.features_on.length:0)+' features on'+
     (u.read_only?' · 🔒 read-only':'')+
-    (u.entitlements?' · seats '+u.entitlements.limits.team_seats_used+'/'+E(u.entitlements.limits.team_seats_label):'')+
+    (u.entitlements&&u.entitlements.limits?' · seats '+u.entitlements.limits.team_seats_used+'/'+E(u.entitlements.limits.limits.team_seats_label):'')+
     '</div></td>'+
     '<td><b>'+E(u.amount_fmt)+'</b><div style="color:var(--muted)">'+E(u.monthly_equiv_fmt)+'/mo equiv.</div></td>'+
     '<td>'+E(u.start_date||'—')+'</td><td><b>'+E(u.renewal_date||'—')+'</b><div>'+daysTxt(u)+'</div></td>'+
@@ -14985,11 +15028,11 @@ function renderAdminBilling(){
 }
 function decorateBusinesses(){
   if(!IS_ADMIN||!BDATA)return;
-  var map={};(BDATA.businesses||[]).forEach(function(b){map[b.id]=b.subscription;});
+  var map={};(BDATA.businesses||[]).filter(Boolean).forEach(function(b){map[b.id]=subOf(b);});
   document.querySelectorAll('#bizList table tr').forEach(function(tr){
     var btn=tr.querySelector('button[onclick*="openBizModal"]');if(!btn)return;
     var m=/openBizModal\((\d+)\)/.exec(btn.getAttribute('onclick')||'');if(!m)return;
-    var u=map[m[1]];if(!u)return;
+    var u=map[m[1]]||NO_PLAN;
     var cell=tr.cells[0];if(!cell)return;
     var sig=u.plan_name+'|'+u.status+'|'+(u.renewal_date||'');
     var old=cell.querySelector('.sw-bill-cell');
@@ -15042,7 +15085,7 @@ async function savePlan(id){
   catch(e){toast(e.message,true);}
 }
 function editSub(id){
-  var b=findBiz(id),u=b.subscription;
+  var b=findBiz(id);if(!b)return;var u=subOf(b);
   var opts=(BDATA.plans||[]).filter(function(p){return p.is_active||p.id===u.plan_id;}).map(function(p){
     return '<option value="'+p.id+'"'+(p.id===u.plan_id?' selected':'')+'>'+E(p.name)+' — '+E(p.monthly_fmt)+'/mo</option>';}).join('');
   modal('<h3>Subscription — '+E(b.name)+'</h3>'+
@@ -15074,7 +15117,7 @@ async function saveSub(id){
   catch(e){toast(e.message,true);}
 }
 function recordPay(id){
-  var b=findBiz(id),u=b.subscription;
+  var b=findBiz(id);if(!b)return;var u=subOf(b);
   modal('<h3>Record payment — '+E(b.name)+'</h3>'+
   '<p style="color:var(--muted)">'+E(u.plan_name)+' · '+E(u.cycle_label)+' · renews '+E(u.renewal_date||'—')+
   '. Recording extends the renewal by one cycle from the later of today / current renewal date and creates an invoice.</p>'+
@@ -15145,7 +15188,7 @@ function ensurePortalNav(){
   }
 }
 function bannerFor(u){
-  if(!u)return '';
+  u=u||NO_PLAN;
   var msg='',bad=false;
   if(u.status==='trial')msg='🎁 You are on a free trial'+(u.trial_end?' ending <b>'+E(u.trial_end)+'</b>':'')+' ('+daysTxt(u)+'). Renew before it ends to keep AI replies running.';
   else if(u.status==='due_soon')msg='⏰ Your '+E(u.plan_name)+' plan renews on <b>'+E(u.renewal_date)+'</b> ('+daysTxt(u)+'). Please renew to avoid interruption.';
@@ -15188,7 +15231,7 @@ function paintBanner(){
 }
 function renderPortalBilling(){
   var host=$('page');if(!host||!BDATA)return;
-  var u=BDATA.subscription,b=BDATA.business;
+  var u=BDATA.subscription||NO_PLAN,b=BDATA.business||{};
   var payBtn=u.payment_link
     ?'<a class="btn" target="_blank" rel="noopener" href="'+E(u.payment_link)+'">💳 Pay / Renew now</a>'
     :'<a class="btn" target="_blank" rel="noopener" href="https://wa.me/'+E(BDATA.contact.whatsapp)+'?text='+
@@ -15276,7 +15319,9 @@ window.__swBill={version:'35.0',closeModal:closeModal,editPlan:editPlan,savePlan
   requestPlan:requestPlan,
   filter:function(k,v){BFILTER[k]=k==='q'?String(v).toLowerCase():v;renderAdminBilling();
     var q=$('billQ');if(q&&k==='q'){q.focus();q.setSelectionRange(q.value.length,q.value.length);}},
-  loadAdmin:loadAdminBilling,loadPortal:function(){return loadPortalBilling(true);}};
+  loadAdmin:loadAdminBilling,loadPortal:function(){return loadPortalBilling(true);},
+  bizRows:bizRows,renderAdmin:renderAdminBilling,subOf:subOf,NO_PLAN:NO_PLAN,
+  _setData:function(d){BDATA=d;}};
 })();
 </script>
 """
@@ -16638,10 +16683,81 @@ def _menu_norm_name(v):
 
 def _menu_parse(data):
     """Normalize menu import payload (dict/list/JSON text/CSV text) to
-    [{name, name_ar, items:[{...}]}]. Raises ValueError with reason."""
+    [{name, name_ar, items:[{...}]}], collecting row-numbered errors.
+    CSV columns: category,category_ar,item,name_ar,price,description,
+    image,available,prep,sku,tags,cost,variants,modifiers.
+    variants cell: "Small:10;Regular:15" (name:full price).
+    modifiers cell: "Extra:Extra cheese:5;Spice:Spicy:0"
+    (group:name:extra price). Raises ValueError if nothing valid."""
     import csv as _csv, io as _io
+    errors = []
+
+    def _bool(v, default=True):
+        if v is None or v == "":
+            return default
+        if isinstance(v, bool):
+            return v
+        t = str(v).strip().lower()
+        if t in ("1", "yes", "y", "true", "available", "on"):
+            return True
+        if t in ("0", "no", "n", "false", "unavailable", "off"):
+            return False
+        return None
+
+    def _num(v):
+        try:
+            return float(str(v).replace(",", "").replace("AED", "").strip())
+        except Exception:
+            return None
+
+    def _variants(v, where):
+        out = []
+        if isinstance(v, str):
+            for part in v.split(";"):
+                part = part.strip()
+                if not part:
+                    continue
+                bits = [b.strip() for b in part.rsplit(":", 1)]
+                if len(bits) != 2 or not bits[0] or _num(bits[1]) is None:
+                    errors.append(f"{where}: variant '{part}' must be Name:Price")
+                    continue
+                out.append({"name": bits[0][:80], "name_ar": "",
+                            "price": _num(bits[1]), "price_fils": None})
+            return out
+        for x in v or []:
+            if isinstance(x, dict) and str(x.get("name") or "").strip():
+                out.append({"name": str(x["name"]).strip()[:80],
+                            "name_ar": str(x.get("name_ar") or "")[:80],
+                            "price": x.get("price"),
+                            "price_fils": x.get("price_fils")})
+        return out
+
+    def _modifiers(v, where):
+        out = []
+        if isinstance(v, str):
+            for part in v.split(";"):
+                part = part.strip()
+                if not part:
+                    continue
+                bits = [b.strip() for b in part.split(":")]
+                if len(bits) != 3 or not bits[0] or not bits[1] or _num(bits[2]) is None:
+                    errors.append(
+                        f"{where}: modifier '{part}' must be Group:Name:Price")
+                    continue
+                out.append({"group_name": bits[0][:60], "name": bits[1][:80],
+                            "name_ar": "", "price": _num(bits[2])})
+            return out
+        for x in v or []:
+            if isinstance(x, dict) and str(x.get("name") or "").strip():
+                out.append({"name": str(x["name"]).strip()[:80],
+                            "name_ar": str(x.get("name_ar") or "")[:80],
+                            "group_name": str(x.get("group_name")
+                                              or x.get("group") or "Add-ons")[:60],
+                            "price": x.get("price") or 0})
+        return out
+
     if isinstance(data, str):
-        text = data.strip()
+        text = data.strip().lstrip("\ufeff")
         if not text:
             raise ValueError("Paste or upload menu JSON/CSV first.")
         if text[0] in "[{":
@@ -16650,24 +16766,48 @@ def _menu_parse(data):
             except Exception as exc:
                 raise ValueError(f"Invalid JSON: {exc}")
         else:
-            rows = list(_csv.DictReader(_io.StringIO(text)))
-            if not rows:
-                raise ValueError("CSV has no rows.")
+            reader = _csv.DictReader(_io.StringIO(text))
+            fields = [(f or "").strip().lower() for f in (reader.fieldnames or [])]
+            if not ({"item", "name"} & set(fields)):
+                raise ValueError(
+                    "CSV header must include at least: category,item,price "
+                    "(download the sample CSV).")
             cats = {}
-            for r in rows:
+            for rn, r in enumerate(reader, start=2):
                 r = {(k or "").strip().lower(): (v or "").strip()
                      for k, v in r.items() if k}
+                if not any(r.values()):
+                    continue
+                name = r.get("item") or r.get("name") or ""
+                if not name:
+                    errors.append(f"Row {rn}: item name is missing")
+                    continue
+                price = _num(r.get("price") or r.get("rate"))
+                if price is None or price < 0:
+                    errors.append(f"Row {rn} ({name}): price must be a number "
+                                  "like 12 or 12.50")
+                    continue
+                avail = _bool(r.get("available", r.get("is_available")))
+                if avail is None:
+                    errors.append(f"Row {rn} ({name}): available must be yes/no")
+                    avail = True
+                prep = _num(r.get("prep") or r.get("prep_minutes"))
+                if (r.get("prep") or r.get("prep_minutes")) and \
+                        (prep is None or prep < 0 or prep > 240):
+                    errors.append(f"Row {rn} ({name}): prep must be minutes 0-240")
+                    prep = 10
                 cat = r.get("category") or "Menu"
-                item = {"name": r.get("item") or r.get("name") or "",
-                        "name_ar": r.get("name_ar") or r.get("arabic") or "",
-                        "price": r.get("price") or r.get("rate") or 0,
-                        "description": r.get("description") or "",
+                item = {"name": name, "name_ar": r.get("name_ar") or r.get("arabic") or "",
+                        "price": price, "description": r.get("description") or "",
                         "image": r.get("image") or r.get("image_url") or "",
-                        "tags": r.get("tags") or ""}
-                if item["name"]:
-                    cats.setdefault(cat, {"name": cat,
-                                          "name_ar": r.get("category_ar") or "",
-                                          "items": []})["items"].append(item)
+                        "tags": r.get("tags") or "", "cost": _num(r.get("cost")) or 0,
+                        "available": avail, "prep_minutes": int(prep or 10),
+                        "sku": r.get("sku") or "",
+                        "variants": _variants(r.get("variants") or "", f"Row {rn}"),
+                        "modifiers": _modifiers(r.get("modifiers") or "", f"Row {rn}")}
+                cats.setdefault(cat, {"name": cat,
+                                      "name_ar": r.get("category_ar") or "",
+                                      "items": []})["items"].append(item)
             data = list(cats.values())
     if isinstance(data, dict):
         if isinstance(data.get("categories"), list):
@@ -16675,53 +16815,55 @@ def _menu_parse(data):
         elif isinstance(data.get("items"), list):
             cats = {}
             for it in data["items"]:
-                cat = str(it.get("category") or "Menu")
-                cats.setdefault(cat, {"name": cat, "items": []})["items"].append(it)
+                if isinstance(it, dict):
+                    cat = str(it.get("category") or "Menu")
+                    cats.setdefault(cat, {"name": cat, "items": []})["items"].append(it)
             data = list(cats.values())
         elif isinstance(data.get("menu"), list):
             data = data["menu"]
         else:
             raise ValueError("JSON must have 'categories' or 'items'.")
     if not isinstance(data, list) or not data:
-        raise ValueError("Menu data is empty.")
-    out, errors = [], []
+        raise ValueError("Menu data is empty. " + "; ".join(errors[:3]))
+    out = []
     for ci, c in enumerate(data):
         if not isinstance(c, dict):
             errors.append(f"Category #{ci+1} is not an object"); continue
         cname = str(c.get("name") or c.get("category") or "Menu").strip()[:60]
         items = []
         for ii, it in enumerate(c.get("items") or []):
-            if not isinstance(it, dict) or not str(it.get("name") or "").strip():
-                errors.append(f"{cname} item #{ii+1} has no name"); continue
-            variants = []
-            for v in it.get("variants") or it.get("options") or []:
-                if isinstance(v, dict) and str(v.get("name") or "").strip():
-                    variants.append({"name": str(v["name"]).strip()[:80],
-                                     "name_ar": str(v.get("name_ar") or "")[:80],
-                                     "price": v.get("price"),
-                                     "price_fils": v.get("price_fils")})
-            mods = []
-            for m in it.get("modifiers") or it.get("addons") or it.get("add_ons") or []:
-                if isinstance(m, dict) and str(m.get("name") or "").strip():
-                    mods.append({"name": str(m["name"]).strip()[:80],
-                                 "name_ar": str(m.get("name_ar") or "")[:80],
-                                 "group_name": str(m.get("group_name") or "Add-ons")[:60],
-                                 "price": m.get("price") or 0})
+            where = f"{cname} item #{ii+1}"
+            if not isinstance(it, dict) or not str(it.get("name") or it.get("item") or "").strip():
+                errors.append(f"{where} has no name"); continue
+            name = str(it.get("name") or it.get("item")).strip()[:100]
+            price = it.get("price")
+            if price is None and it.get("price_fils") is not None:
+                price = round(int(it.get("price_fils") or 0) / 100, 2)
+            price = _num(price)
+            if price is None or price < 0:
+                errors.append(f"{where} ({name}): price must be a number like 12")
+                continue
+            avail = _bool(it.get("is_available", it.get("available", True)))
+            if avail is None:
+                errors.append(f"{where} ({name}): available must be yes/no")
+                avail = True
+            prep = _num(it.get("prep_minutes", it.get("prep")))
             img = str(it.get("image") or it.get("image_url") or "")[:500]
             if img and not (img.startswith("https://") or img.startswith("http://")
                             or img.startswith("data:image/")):
                 img = ""
             items.append({
-                "name": str(it["name"]).strip()[:100],
+                "name": name,
                 "name_ar": str(it.get("name_ar") or it.get("arabic") or "")[:100],
-                "price": it.get("price") if it.get("price") is not None
-                         else round(int(it.get("price_fils") or 0) / 100, 2),
-                "cost": it.get("cost") or 0,
+                "price": price, "cost": _num(it.get("cost")) or 0,
                 "description": str(it.get("description") or "")[:300],
                 "image": img, "tags": str(it.get("tags") or "")[:80],
-                "tax_pct": it.get("tax_pct"),
-                "is_available": it.get("is_available", it.get("available", True)),
-                "variants": variants, "modifiers": mods})
+                "tax_pct": it.get("tax_pct"), "is_available": avail,
+                "prep_minutes": int(prep) if prep is not None and 0 <= prep <= 240 else 10,
+                "sku": str(it.get("sku") or "")[:40],
+                "variants": _variants(it.get("variants") or it.get("options"), where),
+                "modifiers": _modifiers(
+                    it.get("modifiers") or it.get("addons") or it.get("add_ons"), where)})
         out.append({"name": cname,
                     "name_ar": str(c.get("name_ar") or "")[:60],
                     "items": items})
@@ -16732,6 +16874,10 @@ def _menu_parse(data):
 def pos_import_menu(conn, bid, data, mode="import", replace_example=False):
     """Preview or import menu. Dedupe/update by category+item name."""
     pos_init(conn)
+    try:
+        conn.execute("ALTER TABLE pos_items ADD COLUMN sku TEXT DEFAULT ''")
+    except Exception:
+        pass
     cats, errors = _menu_parse(data)
     total = sum(len(c["items"]) for c in cats)
     existing = {}
@@ -16744,9 +16890,13 @@ def pos_import_menu(conn, bid, data, mode="import", replace_example=False):
                 if (_menu_norm_name(c["name"]), _menu_norm_name(it["name"])) in existing)
     preview = {"categories": len(cats), "items": total,
                "new_items": total - dupes, "updated_items": dupes,
-               "errors": errors[:10],
+               "errors": errors[:30], "error_count": len(errors),
                "sample": [{"category": c["name"], "name": it["name"],
-                           "name_ar": it["name_ar"], "price": it["price"]}
+                           "name_ar": it["name_ar"], "price": it["price"],
+                           "available": it["is_available"],
+                           "prep_minutes": it["prep_minutes"], "sku": it["sku"],
+                           "variants": len(it["variants"]),
+                           "modifiers": len(it["modifiers"])}
                           for c in cats for it in c["items"]][:12],
                "category_names": [c["name"] for c in cats]}
     if mode == "preview":
@@ -16784,22 +16934,25 @@ def pos_import_menu(conn, bid, data, mode="import", replace_example=False):
             vals = (cid, it["name"], it["name_ar"], it["description"],
                     price_fils, _pos_money(it["cost"]), img,
                     float(it["tax_pct"]) if it["tax_pct"] not in (None, "") else None,
-                    it["tags"], 1 if it["is_available"] else 0, ii, now_iso())
+                    it["tags"], 1 if it["is_available"] else 0, ii, now_iso(),
+                    int(it.get("prep_minutes") or 10), it.get("sku") or "")
             key = (_menu_norm_name(c["name"]), _menu_norm_name(it["name"]))
             if key in existing:
                 iid = existing[key]
                 conn.execute(
                     "UPDATE pos_items SET category_id=?,name=?,name_ar=?,description=?,"
                     "price_fils=?,cost_fils=?,image=CASE WHEN ?='' THEN image ELSE ? END,"
-                    "tax_pct=?,tags=?,is_available=?,sort_order=?,updated_at=? WHERE id=?",
-                    vals[:6] + (img, img) + vals[7:] + (iid,))
+                    "tax_pct=?,tags=?,is_available=?,sort_order=?,prep_minutes=?,sku=?,"
+                    "updated_at=? WHERE id=?",
+                    vals[:6] + (img, img) + vals[7:11] + vals[12:] + (vals[11], iid))
                 updated += 1
             else:
                 iid = conn.execute(
                     "INSERT INTO pos_items (business_id,category_id,name,name_ar,description,"
                     "price_fils,cost_fils,image,tax_pct,tags,is_available,sort_order,"
-                    "created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (bid,) + vals[:11] + (now_iso(), now_iso())).lastrowid
+                    "prep_minutes,sku,created_at,updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (bid,) + vals[:11] + vals[12:] + (now_iso(), now_iso())).lastrowid
                 existing[key] = iid
                 created += 1
             # variants -> modifier group with price delta from base
@@ -19471,13 +19624,19 @@ function viewTables(){
       '<div class="card empty">No unpaid '+(isDel?'delivery':'takeaway')+' bills.</div>')+'</div>';
 }
 function menuItems(){
+  var catOrd={};(S.categories||[]).forEach(function(c,ix){
+    catOrd[c.id]=(c.sort_order!=null?c.sort_order:ix);});
   return (S.items||[]).slice().sort(function(a,b){
-    return ((b.is_favorite?1:0)-(a.is_favorite?1:0))||
-      ((b.is_available?1:0)-(a.is_available?1:0));
+    var ca=(a.category_id in catOrd)?catOrd[a.category_id]:9999;
+    var cb=(b.category_id in catOrd)?catOrd[b.category_id]:9999;
+    return (ca-cb)||((b.is_favorite?1:0)-(a.is_favorite?1:0))||
+      ((b.is_available?1:0)-(a.is_available?1:0))||
+      ((a.sort_order||0)-(b.sort_order||0))||
+      String(a.name).localeCompare(String(b.name));
   }).filter(function(i){
     if(CAT!=='all'&&String(i.category_id)!==String(CAT))return false;
-    if(SEARCH&&(i.name+' '+(i.name_ar||'')+' '+(i.description||'')+' '+(i.tags||'')).toLowerCase()
-        .indexOf(SEARCH)<0)return false;
+    if(SEARCH&&(i.name+' '+(i.name_ar||'')+' '+(i.description||'')+' '+(i.tags||'')+
+        ' '+(i.sku||'')).toLowerCase().indexOf(SEARCH)<0)return false;
     return true;
   });
 }
@@ -19522,24 +19681,43 @@ function viewOrders(){
       '<small> / Total '+E(o.total_fmt)+'</small></span>'+
       (sel?'<span class="sw78-sel-lbl">● Open in cart</span>':'')+'</button>';
   }).join('');
-  var cats='<button class="'+(CAT==='all'?'active':'')+'" onclick="__swPos.cat(\'all\')">All</button>'+
-    (S.categories||[]).map(function(c){
+  var _catCount={};(S.items||[]).forEach(function(i){
+    _catCount[i.category_id]=(_catCount[i.category_id]||0)+1;});
+  var cats='<button class="'+(CAT==='all'?'active':'')+'" onclick="__swPos.cat(\'all\')">All items'+
+    '<span class="sw129-n">'+(S.items||[]).length+'</span></button>'+
+    (S.categories||[]).slice().sort(function(a,b){
+      return ((a.sort_order||0)-(b.sort_order||0))||(a.id-b.id);}).map(function(c){
       return '<button class="'+(String(CAT)===String(c.id)?'active':'')+
-        '" onclick="__swPos.cat(\''+c.id+'\')">'+E(c.name)+(c.name_ar?' '+E(c.name_ar):'')+'</button>';
+        '" onclick="__swPos.cat(\''+c.id+'\')">'+E(c.name)+
+        (c.name_ar?' <small dir="rtl" lang="ar">'+E(c.name_ar)+'</small>':'')+
+        '<span class="sw129-n">'+(_catCount[c.id]||0)+'</span></button>';
     }).join('');
   var _allItems=menuItems();
+  var _catName={};(S.categories||[]).forEach(function(c){_catName[c.id]=c;});
+  var _modCount={};(S.modifiers||[]).forEach(function(m){
+    if(m.item_id)_modCount[m.item_id]=(_modCount[m.item_id]||0)+1;});
+  var _lastCat='__none';
   var items=_allItems.slice(0,MENU_LIMIT).map(function(i){
-    return '<button type="button" class="sw-pos-item sw47-item'+(i.is_available?'':' unavail')+
+    var head='';
+    if(CAT==='all'&&!SEARCH&&String(i.category_id)!==_lastCat){
+      _lastCat=String(i.category_id);
+      var _c=_catName[i.category_id];
+      head='<div class="sw129-grouphead">'+E(_c?_c.name:'Uncategorised')+
+        (_c&&_c.name_ar?' <small dir="rtl" lang="ar">'+E(_c.name_ar)+'</small>':'')+
+        '<span>'+(_catCount[i.category_id]||0)+' items</span></div>';
+    }
+    return head+'<button type="button" class="sw-pos-item sw47-item sw129-item'+(i.is_available?'':' unavail')+
       '" '+(i.is_available?'':'disabled aria-disabled="true" ')+
-      'onclick="__swPos.addItem('+i.id+')">'+
+      'title="'+E(i.name)+'" onclick="__swPos.addItem('+i.id+')">'+
       (i.is_favorite?'<span class="sw47-fav">⭐</span>':'')+
       (i.image?'<img src="'+E(i.image)+'" alt="">':
-        '<div class="sw-pos-thumb">'+E(i.name.split(/\s+/).slice(0,2).map(function(w){return w[0]||'';}).join('').toUpperCase())+'</div>')+
-      '<b>'+E(i.name)+'</b>'+(i.name_ar?'<div><small dir="rtl" lang="ar">'+E(i.name_ar)+'</small></div>':'')+
-      '<span class="pr">'+E(i.price_fmt)+'</span>'+
-      (i.tags?'<div><small>'+E(i.tags)+'</small></div>':'')+
-      (i.is_available?'':'<div><small>Unavailable</small></div>')+
-      (i.stock_qty!=null?'<div><small>Stock: '+i.stock_qty+'</small></div>':'')+'</button>';
+        '<div class="sw-pos-thumb sw129-thumb">'+E(i.name.split(/\s+/).slice(0,2).map(function(w){return w[0]||'';}).join('').toUpperCase())+'</div>')+
+      '<b class="sw129-name">'+E(i.name)+'</b>'+
+      (i.name_ar?'<span class="sw129-ar" dir="rtl" lang="ar">'+E(i.name_ar)+'</span>':'')+
+      '<span class="sw129-foot"><span class="pr">'+E(i.price_fmt)+'</span>'+
+      (_modCount[i.id]?'<span class="sw129-opt">options</span>':'')+
+      (i.is_available?'':'<span class="sw129-unavail">Unavailable</span>')+'</span>'+
+      (i.stock_qty!=null?'<small class="sw129-stock">Stock: '+i.stock_qty+'</small>':'')+'</button>';
   }).join('');
   var dayWarn=S.day?'':'<div class="sw47-daywarn">🌙 <b>Day is closed.</b> '+
     'Open the day before taking orders. <button class="btn sm" '+
@@ -19907,41 +20085,102 @@ function patchCartOnly(){
   return true;
 }
 function viewMenu(){
-  var budget=MENU_LIMIT; /* v44 total render budget across categories */
-  var cats=(S.categories||[]).map(function(c){
-    var items=(S.items||[]).filter(function(i){return i.category_id===c.id;});
-    var shown=items.slice(0,Math.max(0,budget));budget-=shown.length;
-    return '<div class="card" style="margin-bottom:12px"><div class="row" style="justify-content:space-between">'+
-      '<h3>'+E(c.name)+' <small style="color:var(--muted)">('+items.length+')</small></h3>'+
-      '<span><button class="btn ghost sm" onclick="__swPos.catEdit('+c.id+')">Edit</button> '+
-      '<button class="btn ghost sm" onclick="__swPos.catDelete('+c.id+')">Delete</button></span></div>'+
-      shown.map(function(i){
-        return '<div class="sw-pos-line">'+(i.image?'<img src="'+E(i.image)+'" style="width:46px;height:46px;object-fit:cover;border-radius:9px">':'')+
-          '<div class="grow"><b>'+E(i.name)+'</b>'+(i.name_ar?' <span dir="rtl" lang="ar">'+E(i.name_ar)+'</span>':'')+' <span style="color:#14d3a2;font-weight:800">'+E(i.price_fmt)+'</span>'+
-          (i.description?'<div><small style="color:var(--muted)">'+E(i.description)+'</small></div>':'')+
-          '<div><small>'+E(i.tags||'')+(i.stock_qty!=null?' · stock '+i.stock_qty:'')+
-          ' · prep '+i.prep_minutes+'m</small></div></div>'+
-          '<label style="font-size:12px"><input type="checkbox" '+(i.is_available?'checked':'')+
-          ' onchange="__swPos.avail('+i.id+',this.checked)"> Available</label>'+
-          '<button class="btn ghost sm" onclick="__swPos.itemEdit('+i.id+')">Edit</button>'+
-          '<button class="btn ghost sm" onclick="__swPos.itemDelete('+i.id+')">Delete</button></div>';
-      }).join('')+(items.length>shown.length?'<button class="btn ghost" style="margin-top:8px" onclick="__swPos.moreMenu()">Show more items ('+(items.length-shown.length)+' more in '+E(c.name)+')</button>':'')+'</div>';
+  var catsSorted=(S.categories||[]).slice().sort(function(a,b){
+    return ((a.sort_order||0)-(b.sort_order||0))||(a.id-b.id);});
+  var allItems=(S.items||[]).slice().sort(function(a,b){
+    return ((a.sort_order||0)-(b.sort_order||0))||
+      String(a.name).localeCompare(String(b.name));});
+  var uncat=allItems.filter(function(i){return !i.category_id;});
+  var groups=catsSorted.map(function(c){return {id:c.id,cat:c,
+    items:allItems.filter(function(i){return i.category_id===c.id;})};});
+  if(uncat.length)groups.push({id:0,cat:{name:'Uncategorised',name_ar:''},items:uncat});
+  var sel=(window.__sw129&&__sw129.cat!=null)?String(__sw129.cat):'';
+  if(sel!=='all'&&!groups.some(function(g){return String(g.id)===sel;}))
+    sel=groups.length?String(groups[0].id):'all';
+  if(window.__sw129)__sw129.cat=sel;
+  var modsByItem={};(S.modifiers||[]).forEach(function(m){
+    if(m.item_id)(modsByItem[m.item_id]=modsByItem[m.item_id]||[]).push(m);});
+  function rowHtml(i,g){
+    var mods=(modsByItem[i.id]||[]).slice(0,6).map(function(m){
+      return '<span class="sw129-chip">'+E(m.group_name)+': '+E(m.name)+
+        (m.price_fils?' +'+money(m.price_fils):'')+'</span>';}).join('');
+    var extra=(modsByItem[i.id]||[]).length>6?
+      '<span class="sw129-chip">+'+((modsByItem[i.id].length)-6)+' more</span>':'';
+    var search=(i.name+' '+(i.name_ar||'')+' '+(i.sku||'')+' '+(i.tags||'')+
+      ' '+(g.cat.name||'')).toLowerCase();
+    return '<div class="sw129-row'+(i.is_available?'':' off')+'" data-sw129-row '+
+      'data-search="'+E(search)+'">'+
+      (i.image?'<img class="sw129-img" src="'+E(i.image)+'" alt="">':
+        '<div class="sw129-img sw129-initials">'+E(i.name.split(/\s+/).slice(0,2).map(function(w){return w[0]||'';}).join('').toUpperCase())+'</div>')+
+      '<div class="sw129-main"><b>'+E(i.name)+'</b>'+
+      (i.name_ar?' <span class="sw129-ar" dir="rtl" lang="ar">'+E(i.name_ar)+'</span>':'')+
+      (i.description?'<div class="sw129-desc">'+E(i.description)+'</div>':'')+
+      '<div class="sw129-meta">⏱ '+i.prep_minutes+'m'+
+      (i.sku?' · SKU '+E(i.sku):'')+(i.tags?' · '+E(i.tags):'')+
+      (i.stock_qty!=null?' · stock '+i.stock_qty:'')+
+      (i.is_available?'':' · <b class="sw129-unavail">Unavailable</b>')+'</div>'+
+      (mods?'<div class="sw129-chips">'+mods+extra+'</div>':'')+'</div>'+
+      '<div class="sw129-price">'+E(i.price_fmt)+'</div>'+
+      '<label class="sw129-avail" title="Available to order"><input type="checkbox" '+
+      (i.is_available?'checked':'')+' onchange="__swPos.avail('+i.id+',this.checked)">'+
+      '<span>Available</span></label>'+
+      '<span class="sw129-actions"><button class="btn ghost sm" '+
+      'onclick="__swPos.itemEdit('+i.id+')">Edit</button>'+
+      '<button class="btn ghost sm" onclick="__swPos.itemDelete('+i.id+')">Delete</button></span></div>';
+  }
+  var tabs='<button type="button" class="sw129-tab'+(sel==='all'?' active':'')+
+    '" data-sw129-tab="all" onclick="__sw129.setCat(\'all\')">'+
+    '<span>All items</span><span class="sw129-n">'+allItems.length+'</span></button>'+
+    groups.map(function(g){
+      return '<button type="button" class="sw129-tab'+
+        (String(g.id)===sel?' active':'')+'" data-sw129-tab="'+g.id+'" '+
+        'onclick="__sw129.setCat(\''+g.id+'\')"><span>'+E(g.cat.name)+
+        (g.cat.name_ar?' <small dir="rtl" lang="ar">'+E(g.cat.name_ar)+'</small>':'')+
+        '</span><span class="sw129-n">'+g.items.length+'</span></button>';
+    }).join('');
+  var panels=groups.map(function(g){
+    var show=(sel==='all'||String(g.id)===sel);
+    return '<section class="card sw129-panel" data-sw129-panel="'+g.id+'"'+
+      (show?'':' style="display:none"')+'>'+
+      '<div class="sw129-panelhead"><h3>'+E(g.cat.name)+
+      (g.cat.name_ar?' <small dir="rtl" lang="ar">'+E(g.cat.name_ar)+'</small>':'')+
+      ' <span class="sw129-n">'+g.items.length+'</span></h3><span>'+
+      '<button class="btn sm" onclick="__sw129.addItem('+(g.id||'null')+')">+ Add item</button> '+
+      (g.id?'<button class="btn ghost sm" onclick="__swPos.catEdit('+g.id+')">Edit category</button> '+
+      '<button class="btn ghost sm" onclick="__swPos.catDelete('+g.id+')">Delete</button>':'')+
+      '</span></div>'+
+      (g.items.length?g.items.map(function(i){return rowHtml(i,g);}).join(''):
+        '<div class="empty">No items in this category yet. Tap + Add item.</div>')+
+      '</section>';
   }).join('');
-  var uncat=(S.items||[]).filter(function(i){return !i.category_id;});
-  var mods=(S.modifiers||[]).slice(0,40).map(function(m){
+  var mods=(S.modifiers||[]).slice(0,60).map(function(m){
+    var it=(S.items||[]).filter(function(x){return x.id===m.item_id;})[0];
     return '<div class="sw-pos-total"><span>'+E(m.group_name)+' · '+E(m.name)+
-      (m.item_id?'':' (all items)')+'</span><b>+'+money(m.price_fils)+'</b>'+
+      (m.name_ar?' <span dir="rtl" lang="ar">'+E(m.name_ar)+'</span>':'')+
+      ' <small style="color:var(--muted)">'+(it?E(it.name):'all items')+'</small></span>'+
+      '<b>+'+money(m.price_fils)+'</b>'+
       '<button class="btn ghost sm" onclick="__swPos.modEdit('+m.id+')">Edit</button>'+
       '<button class="btn ghost sm" onclick="__swPos.modDelete('+m.id+')">Delete</button></div>';
   }).join('');
-  return '<div class="sw-pos-bar"><button class="btn" onclick="__swPos.itemEdit()">+ Add item</button>'+
+  return '<div class="sw-pos-bar"><button class="btn" onclick="__sw129.addItem('+
+    (sel!=='all'&&sel!=='0'?sel:'null')+')">+ Add item</button>'+
     '<button class="btn ghost" onclick="__swPos.catEdit()">+ Category</button>'+
     '<button class="btn ghost" onclick="__swPos.modEdit()">+ Modifier / add-on</button>'+
-    '<button class="btn ghost" onclick="__swPos.settingsEdit()">⚙ POS settings</button>'+'<button class="btn ghost" onclick="__swPos.importMenu()">⬆ Import menu</button>'+
+    '<button class="btn ghost" onclick="__swPos.settingsEdit()">⚙ POS settings</button>'+
+    '<button class="btn ghost" onclick="__swPos.importMenu()">⬆ Import menu</button>'+
     '<button class="btn ghost" onclick="__swPos.loadGrandpa()">🍽 Load GrandPa menu</button></div>'+
-    cats+(uncat.length?'<div class="card"><h3>Uncategorised</h3>'+
-      uncat.map(function(i){return '<div class="sw-pos-total"><span>'+E(i.name)+'</span><b>'+E(i.price_fmt)+'</b></div>';}).join('')+'</div>':'')+
-    '<div class="card"><h3>Modifiers & add-ons</h3>'+(mods||'<div class="empty">No modifiers yet. Example: Extra cheese +AED 5.</div>')+'</div>';
+    '<div class="sw129-layout"><aside class="sw129-side">'+
+    '<div class="sw129-sidehead">Categories</div>'+tabs+
+    '<button type="button" class="btn ghost sm sw129-addcat" '+
+    'onclick="__swPos.catEdit()">+ New category</button></aside>'+
+    '<div class="sw129-content"><div class="sw129-searchbar">'+
+    '<input id="sw129MenuSearch" placeholder="🔍 Search items, Arabic, SKU…" value="'+
+    E((window.__sw129&&__sw129.q)||'')+'" oninput="__sw129.filter(this.value)">'+
+    '<span id="sw129Count" class="sw129-count"></span></div>'+
+    (panels||'<div class="card empty">No categories yet. Tap + Category to start your menu.</div>')+
+    '<div class="card" style="margin-top:12px"><h3>Modifiers &amp; add-ons</h3>'+
+    (mods||'<div class="empty">No modifiers yet. Example: Extra cheese +AED 5.</div>')+
+    '</div></div></div>';
 }
 function viewDay(){
   /* v116: portal Day is owned by the v88 module; never emit the
@@ -21211,15 +21450,29 @@ window.__swPos={
   importMenu:function(bid){
     this._importBid=bid||null;
     modal('<h3>⬆ Import menu</h3>'+
-      '<p style="color:var(--muted);line-height:1.6">Paste JSON or CSV, or choose a file. '+
-      'JSON: {"categories":[{"name":"Shawarma","name_ar":"","items":[{"name":"Chicken Saj Shawarma",'+
-      '"name_ar":"شاورما دجاج","price":12,"image":"https://…",'+
-      '"variants":[{"name":"Small","name_ar":"صغير","price":10}]}]}]}<br>'+
-      'CSV columns: category,item,name_ar,price,description,image</p>'+
-      '<div class="sw-pos-form"><label>Menu file (.json / .csv)</label>'+
+      '<ol class="sw129-steps">'+
+      '<li><b>Download a sample</b> and fill your items in the same columns.</li>'+
+      '<li><b>Upload the file</b> (or paste its contents below).</li>'+
+      '<li>Tap <b>Preview</b> — check counts and fix any row errors shown.</li>'+
+      '<li>Tap <b>Import menu</b>. Same category + item name updates the old item; new names are added.</li></ol>'+
+      '<div class="row" style="gap:8px;flex-wrap:wrap;margin:10px 0">'+
+      '<button class="btn ghost sm" onclick="__sw129.sample(\'csv\')">⬇ Sample CSV</button>'+
+      '<button class="btn ghost sm" onclick="__sw129.sample(\'json\')">⬇ Sample JSON</button></div>'+
+      '<div class="sw129-cols"><b>CSV columns:</b> '+
+      '<code>category</code> <code>category_ar</code> <code>item</code> '+
+      '<code>name_ar</code> <code>price</code> <code>description</code> '+
+      '<code>image</code> <code>available</code> <code>prep</code> '+
+      '<code>sku</code> <code>tags</code> <code>cost</code> '+
+      '<code>variants</code> <code>modifiers</code><br>'+
+      '<small>Required: <b>category, item, price</b>. available = yes/no · '+
+      'prep = minutes · image = https link<br>'+
+      'variants example: <code>Small:10;Regular:15</code> (name:full price)<br>'+
+      'modifiers example: <code>Extra:Extra cheese:5;Spice:Spicy:0</code> '+
+      '(group:name:extra price)</small></div>'+
+      '<div class="sw-pos-form"><label>Menu file (.csv / .json)</label>'+
       '<input type="file" accept=".json,.csv,.txt" onchange="__swPos.importFile(this)">'+
-      '<label>Or paste menu JSON / CSV</label>'+
-      '<textarea id="impText" rows="9" placeholder="Paste menu here…"></textarea>'+
+      '<label>Or paste menu CSV / JSON</label>'+
+      '<textarea id="impText" rows="8" placeholder="category,item,price&#10;Shawarma,Chicken Saj Shawarma,12"></textarea>'+
       '<label style="display:flex;gap:8px;align-items:center">'+
       '<input type="checkbox" id="impReplace" style="width:auto"> '+
       'Replace example menu (only if menu is still the example)</label></div>'+
@@ -21232,7 +21485,8 @@ window.__swPos={
   importFile:function(input){
     var f=input.files&&input.files[0];if(!f)return;
     var rd=new FileReader();
-    rd.onload=function(){$('impText').value=String(rd.result||'');};
+    rd.onload=function(){$('impText').value=String(rd.result||'');
+      if(window.__swPos&&__swPos.previewImport)__swPos.previewImport();};
     rd.readAsText(f);
   },
   _importCall:async function(mode){
@@ -21247,23 +21501,33 @@ window.__swPos={
     return act(payload,true);
   },
   previewImport:async function(){
+    var box=$('impPreview');if(box)box.innerHTML='<div class="card">Checking…</div>';
     try{var r=await this._importCall('preview');var p=r.result||{};
+      var errs=p.errors||[];
       $('impPreview').innerHTML='<div class="card"><b>'+p.categories+
-        ' categories · '+p.items+' items</b><br><small style="color:var(--muted)">'+
-        p.new_items+' new · '+p.updated_items+' will update (same category + name)'+
-        ((p.errors||[]).length?'<br>⚠ '+E(p.errors.join('; ')):'')+'</small>'+
+        ' categories · '+p.items+' items</b> — '+p.new_items+' new · '+
+        p.updated_items+' will update (same category + name)'+
+        (errs.length?'<div class="sw129-errors"><b>⚠ '+(p.error_count||errs.length)+
+          ' problem(s) — these rows will be skipped:</b><ul>'+
+          errs.map(function(x){return '<li>'+E(x)+'</li>';}).join('')+'</ul></div>':
+          '<div class="sw129-ok">✅ No errors. Ready to import.</div>')+
         (p.sample||[]).map(function(x){
           return '<div class="sw-pos-total"><span>'+E(x.category)+' · '+E(x.name)+
             (x.name_ar?' <span dir="rtl" lang="ar">'+E(x.name_ar)+'</span>':'')+
-            '</span><b>'+E(x.price)+'</b></div>';}).join('')+'</div>';
-    }catch(e){}
+            (x.available===false?' · unavailable':'')+
+            (x.variants?' · '+x.variants+' variants':'')+
+            (x.modifiers?' · '+x.modifiers+' modifiers':'')+
+            '</span><b>AED '+E(x.price)+'</b></div>';}).join('')+'</div>';
+    }catch(e){if(box)box.innerHTML='<div class="card sw129-errors">⚠ '+
+      E(e.message||'Could not read this menu file.')+'</div>';}
   },
   doImport:async function(){
     if(!await __swConfirm('Import this menu now? Existing items with the same category + name will be updated.'))return;
     try{var r=await this._importCall('import');var p=r.result||{};
       closeModal();
       if(this._importBid)renderAdmin();else render();
-      toast('🍽 Menu imported: '+p.created+' new, '+p.updated+' updated');
+      toast('🍽 Menu imported: '+p.created+' new, '+p.updated+' updated'+
+        (p.error_count?' · '+p.error_count+' row(s) skipped':''));
     }catch(e){}
   },
   loadGrandpa:async function(bid){
@@ -33596,6 +33860,59 @@ html[data-theme="light"] #sw66Loading{background:rgba(232,238,247,.62)}
   .sw47-layout,.sw-pos-layout{grid-template-columns:minmax(0,1fr)!important}
   .sw47-cart,.sw-pos-cart{width:100%;max-width:100%;min-width:0}
   .sw47-menu{grid-template-columns:repeat(auto-fill,minmax(132px,1fr))!important}}
+
+/* ===== v129: slim icon-only sidebar rail (collapsed state) ===== */
+@media(min-width:821px){
+ body.sw102-side-hidden aside{display:flex!important;width:70px!important;
+  flex:0 0 70px!important;padding:14px 8px!important;align-items:center}
+ body.sw102-side-hidden #sw102SideToggle{left:70px!important}
+ body.sw102-side-hidden aside .logo{font-size:0!important;text-align:center;
+  padding:0!important}
+ body.sw102-side-hidden aside .logo span,
+ body.sw102-side-hidden aside .logo small{display:none!important}
+ body.sw102-side-hidden aside .logo::before{content:'S';display:inline-flex;
+  align-items:center;justify-content:center;width:42px;height:42px;
+  border-radius:13px;background:var(--brand-button,var(--accent,#14d3a2));
+  color:var(--brand-on-button,#04241a);font-size:21px;font-weight:900}
+ body.sw102-side-hidden aside .bizhead{padding:4px!important;border:0!important;
+  background:transparent!important;margin:6px 0!important;text-align:center}
+ body.sw102-side-hidden aside .bizhead>b,
+ body.sw102-side-hidden aside .bizhead>div:not(.crm-biz-logo){display:none!important}
+ body.sw102-side-hidden .crm-biz-logo{margin:0!important}
+ body.sw102-side-hidden .crm-biz-logo>*{width:44px!important;height:44px!important;
+  font-size:15px!important}
+ body.sw102-side-hidden aside nav{width:100%}
+ body.sw102-side-hidden aside nav button{position:relative;
+  justify-content:center!important;padding:11px 0!important;min-height:46px;
+  border-radius:13px}
+ body.sw102-side-hidden .sw129-navlabel{display:none!important}
+ body.sw102-side-hidden .sw129-navicon{font-size:20px;line-height:1}
+ body.sw102-side-hidden aside nav button .count{position:absolute;top:3px;
+  right:3px;font-size:10px!important;min-width:17px;padding:0 4px;
+  border-radius:999px;z-index:2}
+ body.sw102-side-hidden aside nav button.active{
+  background:var(--brand-button,var(--accent,#14d3a2))!important;
+  color:var(--brand-on-button,#04241a)!important}
+ body.sw102-side-hidden .side-foot{align-items:center;text-align:center;
+  padding:8px 2px!important;width:100%}
+ body.sw102-side-hidden .sw-foot-status span:not(.dot),
+ body.sw102-side-hidden .sw-foot-role{display:none!important}
+ body.sw102-side-hidden .sw-foot-status{justify-content:center}
+ body.sw102-side-hidden .sw-foot-logout{font-size:0!important;width:44px;
+  min-height:42px;padding:0!important;border-radius:12px}
+ body.sw102-side-hidden .sw-foot-logout::before{content:'⏻';font-size:18px}
+ body.sw102-side-hidden .sw55-theme-btn{font-size:0!important;width:44px;
+  min-height:42px;padding:0!important;justify-content:center;border-radius:12px;
+  margin:8px auto 0!important}
+ body.sw102-side-hidden .sw55-theme-btn::before{content:'☀️';font-size:18px}
+ html[data-theme="light"] body.sw102-side-hidden .sw55-theme-btn::before{content:'🌙'}
+}
+#sw129RailTip{position:fixed;z-index:400;pointer-events:none;opacity:0;
+ background:#0d1830;color:#eef3ff;border:1px solid rgba(140,165,210,.4);
+ padding:6px 11px;border-radius:9px;font-size:13px;font-weight:700;
+ box-shadow:0 8px 24px rgba(0,0,0,.35);white-space:nowrap;
+ transform:translateY(-50%)}
+#sw129RailTip.on{opacity:1}
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;
     animation-iteration-count:1!important;transition-duration:.01ms!important;
@@ -49310,6 +49627,626 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V126_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V126_OVERLAY + "</body>"
 APP_VERSION = "126.0"
 
+# v127 admin overview HTTP 501: transient-deploy / keep-alive retry.
+# First load right after a deploy (persistent disk = no zero-downtime)
+# could get one 501/502/503 from the edge or a poisoned keep-alive
+# connection, and Promise.all blanked the whole Overview. Idempotent
+# GET API calls now retry transient 5xx/network failures with backoff,
+# final 5xx gets a safe plain-English error, and an Overview error
+# card auto-retries loadAll a few times before asking the user.
+V127_OVERLAY = r"""<script>
+/* ===== ServeWisely v127: transient 5xx auto-retry (deploy window) ===== */
+(function(){
+"use strict";
+if(window.__sw127)return;
+var TRANSIENT={501:1,502:1,503:1,504:1};
+var DELAYS=[700,1500,3000];
+var origFetch=window.fetch?window.fetch.bind(window):null;
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
+function reqInfo(input,opts){
+  var url='',method='GET';
+  try{
+    if(typeof input==='string')url=input;
+    else if(input){url=input.url||'';method=input.method||method;}
+    if(opts&&opts.method)method=opts.method;
+    var u=new URL(url,location.href);
+    return {method:String(method).toUpperCase(),
+      api:u.origin===location.origin&&
+        /^\/(admin|portal)\/api\/|^\/health/.test(u.pathname),
+      path:u.pathname};
+  }catch(_){return {method:'GET',api:false,path:''};}
+}
+function safeErrorResponse(res,path){
+  /* Replace opaque HTML 5xx (edge/proxy) with safe JSON detail. */
+  try{
+    var ct=(res.headers.get('content-type')||'');
+    if(ct.indexOf('application/json')>=0)return Promise.resolve(res);
+    return res.clone().text().then(function(){
+      var body=JSON.stringify({error:'Server temporarily unavailable '+
+        '(HTTP '+res.status+') — this can happen for a few seconds '+
+        'while ServeWisely updates. Please retry.',
+        code:'transient_5xx',status:res.status,path:path});
+      return new Response(body,{status:res.status,
+        headers:{'Content-Type':'application/json'}});
+    }).catch(function(){return res;});
+  }catch(_){return Promise.resolve(res);}
+}
+if(origFetch)window.fetch=async function(input,opts){
+  var info=reqInfo(input,opts);
+  var retryable=info.api&&(info.method==='GET'||info.method==='HEAD');
+  var lastErr=null;
+  for(var attempt=0;attempt<=DELAYS.length;attempt++){
+    try{
+      var res=await origFetch(input,opts);
+      if(retryable&&TRANSIENT[res.status]&&attempt<DELAYS.length){
+        try{await res.clone().text();}catch(_){}
+        await sleep(DELAYS[attempt]);
+        continue;
+      }
+      if(info.api&&res.status>=500)return safeErrorResponse(res,info.path);
+      return res;
+    }catch(e){
+      lastErr=e;
+      var aborted=e&&e.name==='AbortError';
+      if(retryable&&!aborted&&attempt<DELAYS.length){
+        await sleep(DELAYS[attempt]);
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw lastErr||new Error('Network error');
+};
+/* Overview error card: auto-retry loadAll (deploy may still be
+   finishing) up to 3 times, then leave the manual Retry button. */
+var ovRetries=0,ovLast=0,ovBusy=false;
+function overviewErrorHost(){
+  var hosts=[document.getElementById('view-overview'),
+             document.getElementById('page')];
+  for(var i=0;i<hosts.length;i++){
+    var h=hosts[i];
+    if(h&&/Could not load overview:.*(HTTP 5\d\d|temporarily unavailable|Failed to fetch|Network)/i
+        .test(h.textContent||''))return h;
+  }
+  return null;
+}
+setInterval(function(){
+  try{
+    var host=overviewErrorHost();
+    if(!host){ovRetries=0;return;}
+    if(ovBusy||ovRetries>=3||Date.now()-ovLast<2500)return;
+    if(typeof loadAll!=='function')return;
+    ovRetries++;ovLast=Date.now();ovBusy=true;
+    var note=document.createElement('div');
+    note.style.cssText='margin-top:10px;font-size:13px;opacity:.75';
+    note.textContent='Retrying automatically… ('+ovRetries+'/3)';
+    host.appendChild(note);
+    Promise.resolve(loadAll()).catch(function(){}).then(function(){
+      ovBusy=false;});
+  }catch(_){ovBusy=false;}
+},1000);
+window.__sw127={version:'127.0',transient:TRANSIENT,delays:DELAYS,
+  overviewRetries:function(){return ovRetries;}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V127_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V127_OVERLAY + "</body>"
+APP_VERSION = "127.0"
+
+# v128 radar open chat + solved tab.
+# Root cause of "Open chat does nothing / alert cards pile up under
+# Inbox": the v12 team overlay defined a no-arg getter also named
+# openGuest(), overwriting the portal core openGuest(guest) opener
+# (renamed to currentGuestNumber above). Clicking Open chat therefore
+# never selected the thread, and alert-card DOM leaked across the
+# shared #page container / keep-alive cache into Inbox, one more card
+# per attempt. Fix: idempotent open (same guest, rapid clicks = one
+# open), leaked .alert-card cleanup outside Radar, and Radar tabs
+# Open / Solved with counts — Mark resolved moves the card to Solved,
+# Reopen moves it back. Admin + portal.
+V128_OVERLAY = r"""<style>
+.sw128-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 14px}
+.sw128-tabs button{border:1px solid var(--line,#24344f);background:var(--panel,#0f1a2e);
+  color:var(--text,#e8eefc);border-radius:999px;padding:9px 16px;font-weight:800;
+  min-height:42px;cursor:pointer}
+.sw128-tabs button.active{background:#14d3a2;color:#04241a;border-color:#14d3a2}
+.sw128-tabs .n{opacity:.75;font-weight:700}
+.sw128-ava{display:inline-flex;align-items:center;justify-content:center;width:40px;
+  height:40px;border-radius:50%;background:#db2777;color:#fff;font-weight:800;
+  margin-right:10px;vertical-align:middle;flex:none}
+</style>
+<script>
+/* ===== ServeWisely v128: Radar Open chat idempotent + Open/Solved tabs ===== */
+(function(){
+"use strict";
+if(window.__sw128)return;
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+function $(id){return document.getElementById(id);}
+function E(s){try{return esc(s);}catch(_){
+  return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}}
+function alertsList(){try{return (typeof alerts!=='undefined'&&
+  Array.isArray(alerts))?alerts:[];}catch(_){return[];}}
+function searchVal(){try{return (typeof searchQ!=='undefined'&&searchQ)||'';}
+  catch(_){return '';}}
+function curPage(){try{return IS_ADMIN?view:page;}catch(_){return null;}}
+function risk(r){try{return riskBadge(r);}catch(_){
+  return r==null?'':'<span class="badge">'+r+'% risk</span>';}}
+function when(t){try{return fmtTime(t);}catch(_){return '';}}
+function say(m,err){try{toast(m,err);}catch(_){}}
+
+var tab='open';
+try{var _t=sessionStorage.getItem('sw128_radar_tab');
+  if(_t==='solved'||_t==='open')tab=_t;}catch(_){}
+function counts(){
+  var list=alertsList(),open=0,solved=0;
+  list.forEach(function(a){if(a&&a.resolved)solved++;else if(a)open++;});
+  return {open:open,solved:solved,total:list.length};
+}
+function initials(a){
+  var n=String((a&&a.guest_name)||'').trim();
+  if(n)return n.split(/\s+/).map(function(w){return w[0];})
+    .slice(0,2).join('').toUpperCase();
+  return String((a&&a.guest_number)||'??').slice(-2);
+}
+function cardHtml(a){
+  var solved=!!a.resolved;
+  var openBtn=IS_ADMIN
+    ? '<button type="button" class="btn ghost sm" onclick="__sw128.openChat('+
+      (a.business_id||0)+',\''+E(a.guest_number)+'\')">Open chat</button>'
+    : '<button type="button" class="btn ghost sm" onclick="__sw128.openChat(null,\''+
+      E(a.guest_number)+'\')">Open chat</button>';
+  return '<div class="card alert-card '+E(a.severity||'')+
+    (solved?' resolved':'')+'" data-alert-id="'+a.id+'"'+
+    (solved?' style="opacity:.72"':'')+'>'+
+    '<div class="row" style="justify-content:space-between;align-items:flex-start">'+
+      '<span><span class="sw128-ava">'+E(initials(a))+'</span>'+
+      risk(a.risk)+' <span class="badge '+
+      (a.severity==='critical'?'red':'amber')+'">'+E(a.severity||'')+'</span> '+
+      '<b>'+E(a.issue||'Guest unhappy')+'</b> '+
+      (solved?'<span class="badge">solved</span>'
+             :'<span class="badge amber">open</span>')+'</span>'+
+      '<span class="when" data-time="'+E(a.created_at||'')+'">'+
+      when(a.created_at)+'</span></div>'+
+    '<div style="color:var(--muted);margin-top:6px">'+
+      (IS_ADMIN&&a.business_name?E(a.business_name)+' · ':'')+
+      'Guest +'+E(a.guest_number)+'</div>'+
+    (a.guest_words?'<div class="quote">“'+E(a.guest_words)+'”</div>':'')+
+    (a.manual_mode?'<div><span class="badge off">⏸ Manual mode — Radar caught this</span></div>':'')+
+    '<div style="color:var(--muted)"><b style="color:var(--text)">'+
+      (a.role==='user'?'Guest message':'AI replied')+':</b> '+E(a.text||'')+'</div>'+
+    '<div class="row" style="margin-top:12px">'+openBtn+
+      '<button type="button" class="btn '+(solved?'ghost':'')+' sm" '+
+      'onclick="__sw128.resolve('+a.id+','+(solved?1:0)+')">'+
+      (solved?'↩ Reopen':'✓ Mark resolved')+'</button></div></div>';
+}
+function tabsHtml(c){
+  return '<div class="sw128-tabs" role="tablist">'+
+    '<button type="button" role="tab" data-sw128-tab="open" class="'+
+      (tab==='open'?'active':'')+'" onclick="__sw128.setTab(\'open\')">'+
+      '◎ Open <span class="n">('+c.open+')</span></button>'+
+    '<button type="button" role="tab" data-sw128-tab="solved" class="'+
+      (tab==='solved'?'active':'')+'" onclick="__sw128.setTab(\'solved\')">'+
+      '✓ Solved <span class="n">('+c.solved+')</span></button></div>';
+}
+function renderAlerts128(force){
+  /* Portal shares one #page: never paint alert cards into Inbox. */
+  if(!IS_ADMIN&&curPage()&&curPage()!=='alerts')return;
+  var host=IS_ADMIN?$('alertList'):$('page');
+  if(!host)return;
+  var q=searchVal();
+  var sev='';
+  if(IS_ADMIN){var f=$('alertFilter');sev=f?f.value:'';}
+  var list=alertsList().filter(function(a){
+    if(!a)return false;
+    if(tab==='open'&&a.resolved)return false;
+    if(tab==='solved'&&!a.resolved)return false;
+    if(sev==='critical'&&a.severity!=='critical')return false;
+    if(sev==='high'&&a.severity!=='high')return false;
+    if(q&&(((a.business_name||'')+' '+a.guest_number+' '+(a.issue||'')+
+      ' '+(a.guest_words||'')).toLowerCase().indexOf(q)<0))return false;
+    return true;
+  });
+  var c=counts();
+  var html=tabsHtml(c)+(list.length?list.map(cardHtml).join('')
+    :'<div class="card empty sw128-empty"><div class="big">'+
+      (tab==='solved'?'✓':'🛡️')+'</div>'+
+      (tab==='solved'
+        ?'No solved alerts yet. Mark an alert resolved and it will move here.'
+        :'No open Radar alerts. Your guests are happy.')+'</div>');
+  var sig=tab+'|'+c.open+'|'+c.solved+'|'+q+'|'+sev+'|'+
+    list.map(function(a){return a.id+':'+(a.resolved?1:0);}).join(',');
+  if(!force&&host.dataset.sw128sig===sig&&
+     host.querySelector('.alert-card,.sw128-empty'))return;
+  host.dataset.sw128sig=sig;
+  if(host.dataset.htmlSig!==undefined)delete host.dataset.htmlSig;
+  host.innerHTML=html;
+}
+function setTab(t){
+  tab=(t==='solved')?'solved':'open';
+  try{sessionStorage.setItem('sw128_radar_tab',tab);}catch(_){}
+  renderAlerts128(true);
+}
+
+/* ---- resolve / reopen: card moves between Open and Solved ---- */
+var busy={};
+async function resolve128(id,undo){
+  if(busy[id])return;
+  busy[id]=1;
+  var a=alertsList().filter(function(x){return x&&x.id===id;})[0];
+  var prev=a?a.resolved:null;
+  if(a)a.resolved=undo?0:1;               /* optimistic: moves tab now */
+  renderAlerts128(true);
+  try{
+    await api((IS_ADMIN?'/admin':'/portal')+'/api/alerts/resolve',
+      {method:'POST',body:JSON.stringify({id:id,undo:!!undo})});
+    say(undo?'Alert reopened — back in Open'
+            :'Alert solved ✓ — moved to Solved tab');
+    try{if(typeof loadAll==='function')loadAll();}catch(_){}
+  }catch(e){
+    if(a)a.resolved=prev;                 /* revert on failure */
+    renderAlerts128(true);
+    say((e&&e.message)||'Could not update alert',true);
+  }finally{delete busy[id];}
+}
+
+/* ---- leaked alert-card cleanup + dedupe ---- */
+function cleanupLeaks(){
+  try{
+    var onAlerts=curPage()==='alerts';
+    var seen={};
+    document.querySelectorAll('.alert-card').forEach(function(card){
+      var inAdminAlerts=card.closest&&card.closest('#view-alerts');
+      if(!onAlerts&&!inAdminAlerts){card.remove();return;}
+      if(IS_ADMIN&&!inAdminAlerts){card.remove();return;}
+      var id=card.getAttribute('data-alert-id');
+      if(id){
+        if(seen[id]){card.remove();return;}
+        seen[id]=1;
+      }
+    });
+  }catch(_){}
+}
+
+/* ---- idempotent Open chat: rapid clicks select the thread once ---- */
+var lastOpen={key:'',at:0,promise:null};
+function openChat128(bid,guest){
+  guest=String(guest||'');
+  if(!guest)return Promise.resolve();
+  var key=(bid||'')+':'+guest,now=Date.now();
+  if(lastOpen.key===key&&now-lastOpen.at<2000&&lastOpen.promise)
+    return lastOpen.promise;
+  cleanupLeaks();
+  var p;
+  try{
+    if(IS_ADMIN){
+      if(typeof show==='function')show('conversations');
+      p=Promise.resolve(
+        (typeof openThread==='function')?openThread(bid,guest):null);
+    }else{
+      p=Promise.resolve(
+        (typeof origOpenGuest==='function')?origOpenGuest(guest):null);
+    }
+  }catch(e){p=Promise.reject(e);}
+  lastOpen={key:key,at:now,promise:p};
+  var done=function(){cleanupLeaks();};
+  p.then(done,done);
+  setTimeout(cleanupLeaks,80);
+  setTimeout(cleanupLeaks,400);
+  return p;
+}
+var origOpenGuest=null;
+if(!IS_ADMIN&&typeof window.openGuest==='function'){
+  origOpenGuest=window.openGuest;
+  window.openGuest=function(guest){return openChat128(null,guest);};
+}
+if(IS_ADMIN&&typeof window.openThread==='function'){
+  var origOpenThread=window.openThread;
+  window.openThread=function(bid,guest){
+    var key=(bid||'')+':'+guest,now=Date.now();
+    if(lastOpen.key===key&&now-lastOpen.at<2000&&lastOpen.promise)
+      return lastOpen.promise;
+    var p=Promise.resolve(origOpenThread(bid,guest));
+    lastOpen={key:key,at:now,promise:p};
+    return p;
+  };
+}
+
+/* ---- own the Radar render/resolve + page-switch cleanup ---- */
+window.renderAlerts=function(){renderAlerts128(false);};
+window.resolveAlert=function(id,undo){return resolve128(id,undo);};
+if(typeof window.show==='function'&&!window.show.__sw128){
+  var origShow=window.show;
+  var wrappedShow=function(p){
+    var r=origShow.apply(this,arguments);
+    cleanupLeaks();
+    if(p==='alerts')renderAlerts128(true);
+    return r;
+  };
+  wrappedShow.__sw128=true;
+  window.show=wrappedShow;
+}
+setInterval(cleanupLeaks,1000);
+cleanupLeaks();
+
+window.__sw128={version:'128.0',tab:function(){return tab;},
+  setTab:setTab,render:function(){renderAlerts128(true);},
+  resolve:resolve128,openChat:openChat128,cleanup:cleanupLeaks,
+  counts:counts};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V128_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V128_OVERLAY + "</body>"
+APP_VERSION = "128.0"
+
+# v129 menu understandable + full-system design polish.
+# Menu editor: categories as left vertical tabs (counts, Arabic), only the
+# selected category's items as clean rows (price/Arabic/modifier chips/
+# available/edit/delete), search across items, add-item-in-category;
+# mobile becomes horizontal category chips. Orders/Billing: category
+# tabs with counts, items grouped under category headers, sorted,
+# compact cards with Arabic secondary and prominent price. Import:
+# step-by-step popup, downloadable sample CSV/JSON with every column,
+# variants/modifiers cell formats, row-numbered validation in Preview.
+# Design polish: calmer spacing/type scale, clearer hierarchy, brand
+# palette accents, dark/light contrast, no layout-shift animations.
+V129_OVERLAY = r"""<style>
+/* ===== v129 menu editor ===== */
+.sw129-layout{display:grid;grid-template-columns:230px minmax(0,1fr);gap:16px;align-items:start}
+.sw129-side{position:sticky;top:12px;display:flex;flex-direction:column;gap:6px;
+  background:var(--panel,#101c30);border:1px solid var(--line,#24344f);
+  border-radius:16px;padding:12px}
+.sw129-sidehead{font-size:12px;font-weight:800;letter-spacing:.08em;
+  text-transform:uppercase;color:var(--muted,#93a4c0);padding:2px 6px 6px}
+.sw129-tab{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  width:100%;text-align:left;border:1px solid transparent;background:transparent;
+  color:var(--text,#e8eefc);border-radius:11px;padding:10px 12px;font-weight:700;
+  font-size:14.5px;cursor:pointer;min-height:44px}
+.sw129-tab small{color:var(--muted,#93a4c0);font-weight:600}
+.sw129-tab:hover{background:rgba(127,150,190,.12)}
+.sw129-tab.active{background:var(--brand-button,var(--accent,#14d3a2));color:var(--brand-on-button,#04241a)}
+.sw129-tab.active small{color:inherit;opacity:.75}
+.sw129-n{display:inline-flex;align-items:center;justify-content:center;min-width:24px;
+  padding:1px 7px;border-radius:999px;background:rgba(127,150,190,.22);
+  font-size:12px;font-weight:800;margin-left:7px;vertical-align:1px}
+.sw129-tab.active .sw129-n{background:rgba(0,0,0,.18)}
+.sw129-addcat{margin-top:6px}
+.sw129-content{min-width:0}
+.sw129-searchbar{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+.sw129-searchbar input{flex:1;min-height:46px;font-size:15px}
+.sw129-count{color:var(--muted,#93a4c0);font-size:13px;font-weight:700;white-space:nowrap}
+.sw129-panel{margin-bottom:14px}
+.sw129-panelhead{display:flex;align-items:center;justify-content:space-between;
+  gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.sw129-panelhead h3{margin:0;font-size:18px}
+.sw129-panelhead h3 small{color:var(--muted,#93a4c0);font-size:14px}
+.sw129-row{display:flex;align-items:center;gap:14px;padding:12px 6px;
+  border-top:1px solid var(--line,#24344f)}
+.sw129-row.off{opacity:.62}
+.sw129-img{width:52px;height:52px;border-radius:12px;object-fit:cover;flex:none}
+.sw129-initials{display:flex;align-items:center;justify-content:center;
+  background:rgba(127,150,190,.18);font-weight:800;font-size:16px;
+  color:var(--muted,#93a4c0)}
+.sw129-main{flex:1;min-width:0}
+.sw129-main b{font-size:15.5px}
+.sw129-ar{color:var(--muted,#93a4c0);font-size:13.5px}
+.sw129-desc{color:var(--muted,#93a4c0);font-size:13px;margin-top:2px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sw129-meta{color:var(--muted,#93a4c0);font-size:12.5px;margin-top:3px}
+.sw129-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.sw129-chip{font-size:11.5px;font-weight:700;padding:2px 8px;border-radius:999px;
+  background:rgba(127,150,190,.16);color:var(--text,#e8eefc)}
+.sw129-price{font-size:16.5px;font-weight:800;color:var(--brand-price,var(--brand-button,var(--accent,#14d3a2)));
+  white-space:nowrap}
+.sw129-avail{display:flex;flex-direction:column;align-items:center;gap:2px;
+  font-size:11.5px;color:var(--muted,#93a4c0);cursor:pointer}
+.sw129-avail input{width:20px;height:20px;accent-color:var(--brand-button,var(--accent,#14d3a2))}
+.sw129-actions{display:flex;gap:6px;flex:none}
+.sw129-unavail{color:#f87171;font-weight:800}
+/* ===== v129 orders menu ===== */
+.sw47-cats button small{opacity:.72;font-weight:600}
+.sw129-grouphead{grid-column:1/-1;display:flex;align-items:baseline;gap:9px;
+  font-size:16px;font-weight:800;padding:14px 2px 2px;color:var(--text,#e8eefc)}
+.sw129-grouphead small{color:var(--muted,#93a4c0);font-weight:600}
+.sw129-grouphead span{margin-left:auto;font-size:12px;font-weight:700;
+  color:var(--muted,#93a4c0)}
+.sw129-item{text-align:left;align-items:stretch;gap:3px;padding:12px}
+.sw129-thumb{height:44px!important;font-size:15px!important}
+.sw129-name{font-size:14.5px;line-height:1.3}
+.sw129-item .sw129-ar{font-size:12.5px}
+.sw129-foot{display:flex;align-items:center;gap:8px;margin-top:auto;padding-top:6px}
+.sw129-foot .pr{font-size:16px;font-weight:800;
+  color:var(--brand-price,var(--brand-button,var(--accent,#14d3a2)))}
+.sw129-opt{font-size:11px;font-weight:800;padding:2px 7px;border-radius:999px;
+  background:rgba(127,150,190,.2)}
+.sw129-stock{color:var(--muted,#93a4c0)}
+/* ===== v129 import popup ===== */
+.sw129-steps{margin:8px 0 4px;padding-left:22px;line-height:1.75;font-size:14.5px}
+.sw129-cols{background:rgba(127,150,190,.1);border:1px solid var(--line,#24344f);
+  border-radius:12px;padding:12px 14px;font-size:13.5px;line-height:1.9;margin-bottom:12px}
+.sw129-cols code{background:rgba(127,150,190,.2);padding:1px 6px;border-radius:6px;
+  font-size:12.5px}
+.sw129-errors{color:#f87171;margin:10px 0;font-size:13.5px}
+.sw129-errors ul{margin:6px 0 0;padding-left:20px;line-height:1.7}
+.sw129-ok{color:var(--brand-button,var(--accent,#14d3a2));font-weight:700;margin:10px 0}
+/* ===== v129 design polish (admin+portal) ===== */
+body{font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}
+h1{font-size:26px;letter-spacing:-.01em}h2{font-size:21px}h3{font-size:16.5px}
+.card{border-radius:16px;padding:18px}
+.btn{min-height:42px;border-radius:11px;font-weight:700;padding:9px 16px}
+.btn.sm{min-height:36px;padding:6px 12px}
+input,select,textarea{border-radius:11px;min-height:42px;font-size:15px}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--brand-button,var(--accent,#14d3a2));
+  outline-offset:1px}
+label{font-size:13px;font-weight:700;color:var(--muted,#93a4c0)}
+.kpi b,.kpis b{font-size:24px;letter-spacing:-.01em}
+table th{font-size:12px;letter-spacing:.05em;text-transform:uppercase;
+  color:var(--muted,#93a4c0)}
+table td{padding-top:10px;padding-bottom:10px}
+nav button,.sw-pos-bar button{min-height:42px}
+.sw-pos-bar{gap:8px;flex-wrap:wrap}
+.empty{color:var(--muted,#93a4c0);padding:22px;text-align:center;font-size:14.5px}
+@media(max-width:900px){
+  .sw129-layout{grid-template-columns:minmax(0,1fr)}
+  .sw129-side{position:static;flex-direction:row;flex-wrap:nowrap;
+    overflow-x:auto;padding:8px;scrollbar-width:none}
+  .sw129-side::-webkit-scrollbar{display:none}
+  .sw129-sidehead{display:none}
+  .sw129-tab{width:auto;white-space:nowrap;flex:none}
+  .sw129-addcat{flex:none;margin-top:0}
+  .sw129-row{flex-wrap:wrap}
+  .sw129-price{margin-left:auto}
+  .card{padding:14px}
+  body{font-size:14.5px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+<script>
+/* ===== ServeWisely v129: menu tabs/filter/add-in-category + samples ===== */
+(function(){
+"use strict";
+if(window.__sw129)return;
+var SAMPLE_CSV=[
+ 'category,category_ar,item,name_ar,price,description,image,available,prep,sku,tags,cost,variants,modifiers',
+ 'Shawarma,شاورما,Chicken Saj Shawarma,شاورما دجاج صاج,12,Fresh saj wrap,,yes,10,SHW-01,spicy,5,"Small:10;Regular:12","Extra:Extra cheese:3;Spice:Spicy:0"',
+ 'Shawarma,شاورما,Beef Shawarma,شاورما لحم,14,,,yes,10,SHW-02,,6,"Small:12;Regular:14",',
+ 'Drinks,مشروبات,Fresh Mint Lemonade,ليمون نعناع,15,,,yes,5,DRK-01,veg,4,"Small:10;Large:15",',
+ 'Desserts,حلويات,Kunafa,كنافة,25,Pistachio kunafa,,no,15,DES-01,,9,,'
+].join('\n');
+var SAMPLE_JSON=JSON.stringify({categories:[
+ {name:'Shawarma',name_ar:'شاورما',items:[
+  {name:'Chicken Saj Shawarma',name_ar:'شاورما دجاج صاج',price:12,
+   description:'Fresh saj wrap',image:'',available:true,prep:10,sku:'SHW-01',
+   tags:'spicy',cost:5,
+   variants:[{name:'Small',name_ar:'صغير',price:10},
+             {name:'Regular',name_ar:'عادي',price:12}],
+   modifiers:[{group_name:'Extra',name:'Extra cheese',name_ar:'جبن إضافي',price:3},
+              {group_name:'Spice',name:'Spicy',name_ar:'حار',price:0}]}]},
+ {name:'Drinks',name_ar:'مشروبات',items:[
+  {name:'Fresh Mint Lemonade',name_ar:'ليمون نعناع',price:15,available:true,
+   prep:5,sku:'DRK-01',variants:[{name:'Small',price:10},{name:'Large',price:15}]}]}
+]},null,2);
+function panels(){return Array.prototype.slice.call(
+  document.querySelectorAll('[data-sw129-panel]'));}
+function applyCat(){
+  var sel=String(window.__sw129.cat||'all');
+  document.querySelectorAll('[data-sw129-tab]').forEach(function(t){
+    t.classList.toggle('active',t.getAttribute('data-sw129-tab')===sel);});
+  panels().forEach(function(pn){
+    pn.style.display=(sel==='all'||
+      pn.getAttribute('data-sw129-panel')===sel)?'':'none';});
+}
+function filter(q){
+  window.__sw129.q=q||'';
+  var needle=String(q||'').trim().toLowerCase(),visible=0;
+  panels().forEach(function(pn){
+    var shown=0;
+    pn.querySelectorAll('[data-sw129-row]').forEach(function(r){
+      var hit=!needle||(r.getAttribute('data-search')||'').indexOf(needle)>=0;
+      r.style.display=hit?'':'none';if(hit){shown++;visible++;}});
+    pn.style.display=needle?(shown?'':'none'):'';
+  });
+  if(!needle)applyCat();
+  var c=document.getElementById('sw129Count');
+  if(c)c.textContent=needle?(visible+' item(s) found'):'';
+  return visible;
+}
+window.__sw129={version:'129.0',cat:null,q:'',
+  setCat:function(id){window.__sw129.cat=String(id);
+    var inp=document.getElementById('sw129MenuSearch');
+    if(inp&&inp.value){inp.value='';window.__sw129.q='';}
+    filter('');applyCat();},
+  filter:filter,applyCat:applyCat,
+  addItem:function(catId){
+    if(!window.__swPos||!__swPos.itemEdit)return;
+    __swPos.itemEdit();
+    if(catId!=null)setTimeout(function(){
+      var sel=document.getElementById('itCat');
+      if(sel)sel.value=String(catId);},60);},
+  sample:function(kind){
+    var isCsv=kind==='csv';
+    var blob=new Blob(['\ufeff'+(isCsv?SAMPLE_CSV:SAMPLE_JSON)],
+      {type:isCsv?'text/csv;charset=utf-8':'application/json'});
+    var a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);
+    a.download=isCsv?'servewisely-menu-sample.csv':'servewisely-menu-sample.json';
+    document.body.appendChild(a);a.click();a.remove();
+    setTimeout(function(){URL.revokeObjectURL(a.href);},2000);},
+  sampleCsv:SAMPLE_CSV,sampleJson:SAMPLE_JSON};
+
+/* ---- v129 slim rail: wrap nav icon/label, tooltips ---- */
+function railEnhance(){
+  var aside=document.querySelector('#shell aside')||document.querySelector('aside');
+  if(!aside)return;
+  aside.querySelectorAll('nav button').forEach(function(b){
+    if(b.dataset.sw129Nav)return;
+    var node=null;
+    for(var i=0;i<b.childNodes.length;i++){
+      if(b.childNodes[i].nodeType===3&&b.childNodes[i].textContent.trim()){
+        node=b.childNodes[i];break;}}
+    if(!node)return;
+    var text=node.textContent.trim();
+    var m=text.match(/^(\S+)\s+(.*)$/);
+    var icon=m?m[1]:'•',label=m?m[2]:text;
+    var ic=document.createElement('span');ic.className='sw129-navicon';
+    ic.textContent=icon;ic.setAttribute('aria-hidden','true');
+    var lb=document.createElement('span');lb.className='sw129-navlabel';
+    lb.textContent=' '+label;
+    b.replaceChild(lb,node);b.insertBefore(ic,lb);
+    b.dataset.sw129Nav='1';b.dataset.sw129Tip=label;
+    if(!b.getAttribute('aria-label'))b.setAttribute('aria-label',label);
+  });
+  var lo=aside.querySelector('.sw-foot-logout');
+  if(lo&&!lo.dataset.sw129Tip){lo.dataset.sw129Tip='Log out';
+    lo.setAttribute('aria-label','Log out');}
+  var th=aside.querySelector('.sw55-theme-btn');
+  if(th)th.dataset.sw129Tip='Dark / light mode';
+  var logo=aside.querySelector('.logo');
+  if(logo&&!logo.dataset.sw129Tip)logo.dataset.sw129Tip='ServeWisely';
+  var biz=aside.querySelector('.bizhead');
+  if(biz){var bn=document.getElementById('bizName');
+    biz.dataset.sw129Tip=bn?bn.textContent:'Business';}
+}
+var railTip=null;
+function railTipShow(target){
+  if(!document.body.classList.contains('sw102-side-hidden')||
+     window.innerWidth<=820)return;
+  var el=target.closest?target.closest('[data-sw129-tip]'):null;
+  if(!el)return;
+  if(!railTip){railTip=document.createElement('div');railTip.id='sw129RailTip';
+    document.body.appendChild(railTip);}
+  var r=el.getBoundingClientRect();
+  railTip.textContent=el.dataset.sw129Tip;
+  railTip.style.left=(r.right+12)+'px';
+  railTip.style.top=(r.top+r.height/2)+'px';
+  railTip.classList.add('on');
+}
+function railTipHide(){if(railTip)railTip.classList.remove('on');}
+if(document.addEventListener)document.addEventListener('mouseover',function(e){railTipShow(e.target);});
+if(document.addEventListener)if(document.addEventListener)document.addEventListener('mouseout',function(e){
+  if(e.target.closest&&e.target.closest('[data-sw129-tip]'))railTipHide();});
+if(document.addEventListener)document.addEventListener('focusin',function(e){railTipShow(e.target);});
+if(document.addEventListener)document.addEventListener('focusout',railTipHide);
+window.__sw129.railEnhance=railEnhance;
+railEnhance();setInterval(railEnhance,1000);
+/* re-apply search after re-renders (available toggle etc.) without
+   stealing focus: only touches row/panel display when it differs */
+setInterval(function(){
+  try{
+    if(!panels().length||!window.__sw129.q)return;
+    var inp=document.getElementById('sw129MenuSearch');
+    if(inp&&document.activeElement===inp)return;
+    filter(window.__sw129.q);
+  }catch(_){}
+},900);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V129_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V129_OVERLAY + "</body>"
+APP_VERSION = "129.0"
 
 
 def _v46_entry(data, ctype, cache):
@@ -51670,9 +52607,123 @@ window.__sw123={version:'123.0',
 """
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V123_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V123_OVERLAY + "</body>"
-APP_VERSION = "126.0"
+
+# ------------------------------------------------------------ v127 HTTP 501
+# Root mechanisms for "Could not load overview: HTTP 501" on first load
+# after deploy: (1) BaseHTTPRequestHandler answers any unimplemented
+# method (OPTIONS/PUT/PATCH/DELETE) with an HTML 501; (2) several POST
+# routes return 401/404 WITHOUT reading the request body, so the next
+# request on the same keep-alive connection parses the leftover JSON
+# body as a request line -> 501 Unsupported method; (3) a handler
+# exception dropped the connection with no JSON at all. Fix all three:
+# JSON 405 for other methods, drain/close unread bodies, safe JSON 500.
+import traceback as _v127_traceback
+
+_v127_orig_handle_one = Handler.handle_one_request
+def _v127_handle_one(self):
+    self._v127_response_started = False
+    self._v127_body_read = False
+    self._v118_headers_sent = False  # security headers every response
+    self._v118_extra_headers = []
+    return _v127_orig_handle_one(self)
+Handler.handle_one_request = _v127_handle_one
+
+_v127_orig_send_response = Handler.send_response
+def _v127_send_response(self, code, message=None):
+    self._v127_response_started = True
+    return _v127_orig_send_response(self, code, message)
+Handler.send_response = _v127_send_response
+
+_v127_orig_read_json = Handler.read_json
+def _v127_read_json(self):
+    self._v127_body_read = True
+    return _v127_orig_read_json(self)
+Handler.read_json = _v127_read_json
+
+def _v127_drain_unread_body(self):
+    """Never leave a request body to poison the next keep-alive request."""
+    if getattr(self, "_v127_body_read", False):
+        return
+    try:
+        length = int(self.headers.get("Content-Length", 0) or 0)
+    except Exception:
+        length = 0
+    if length <= 0:
+        return
+    if length > 1024 * 1024:
+        self.close_connection = True
+        return
+    try:
+        try:
+            self.connection.settimeout(2)
+        except Exception:
+            pass
+        remaining = length
+        while remaining > 0:
+            chunk = self.rfile.read(min(65536, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+        self._v127_body_read = True
+    except Exception:
+        self.close_connection = True
+    finally:
+        try:
+            self.connection.settimeout(None)
+        except Exception:
+            pass
+
+def _v127_wrap(orig):
+    def wrapped(self):
+        try:
+            return orig(self)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+        except Exception:
+            print("v127 HANDLER ERROR", self.command, self.path,
+                  flush=True)
+            _v127_traceback.print_exc()
+            self.close_connection = True
+            if not getattr(self, "_v127_response_started", False):
+                try:
+                    return self.send_json(500, {
+                        "error": "Something went wrong on the server. "
+                                 "Wait a few seconds and try again.",
+                        "code": "server_error", "status": 500,
+                        "path": urlparse(self.path).path,
+                        "version": APP_VERSION})
+                except Exception:
+                    pass
+        finally:
+            _v127_drain_unread_body(self)
+    return wrapped
+Handler.do_GET = _v127_wrap(Handler.do_GET)
+Handler.do_POST = _v127_wrap(Handler.do_POST)
+Handler.do_HEAD = _v127_wrap(Handler.do_HEAD)
+
+def _v127_method_not_allowed(self):
+    self._v118_extra_headers = [("Allow", "GET, POST, HEAD, OPTIONS")]
+    if self.command == "OPTIONS":
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        _v127_drain_unread_body(self)
+        return
+    self.send_json(405, {
+        "error": f"Method {self.command} is not supported. "
+                 "Use GET or POST.",
+        "code": "method_not_allowed", "status": 405,
+        "path": urlparse(self.path).path, "version": APP_VERSION})
+    _v127_drain_unread_body(self)
+Handler.do_OPTIONS = _v127_method_not_allowed
+Handler.do_PUT = _v127_method_not_allowed
+Handler.do_PATCH = _v127_method_not_allowed
+Handler.do_DELETE = _v127_method_not_allowed
+Handler.do_TRACE = _v127_method_not_allowed
+
+APP_VERSION = "129.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Printer Access Fallback) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Menu Understandable + Design Polish) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
