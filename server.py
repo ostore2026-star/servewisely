@@ -14990,10 +14990,10 @@ function bannerFor(u){
   if(u.status==='trial')msg='🎁 You are on a free trial'+(u.trial_end?' ending <b>'+E(u.trial_end)+'</b>':'')+' ('+daysTxt(u)+'). Renew before it ends to keep AI replies running.';
   else if(u.status==='due_soon')msg='⏰ Your '+E(u.plan_name)+' plan renews on <b>'+E(u.renewal_date)+'</b> ('+daysTxt(u)+'). Please renew to avoid interruption.';
   else if(u.status==='past_due'){bad=true;msg='⚠ Payment is past due. You are in the grace period — AI is still on, but please renew now before it pauses.';}
-  else if(u.status==='expired'){bad=true;msg='🔴 Your subscription has expired and <b>AI auto-replies are paused</b>. Manual inbox replies and Radar alerts still work, and your data is safe. Renew to reactivate AI immediately.';}
-  else if(u.status==='suspended'){bad=true;msg='🔴 Your subscription is suspended and AI auto-replies are paused. Manual inbox still works. Please contact ServeWisely.';}
-  else if(u.status==='cancelled'){bad=true;msg='Your subscription is cancelled. AI auto-replies are off; your data and manual inbox remain available. Contact ServeWisely to restart.';}
-  else if(u.status==='no_plan')msg='Your plan setup is pending with ServeWisely. Features unlock as soon as a plan is assigned — meanwhile you have read-only access.';
+  else if(u.status==='expired'){bad=true;msg='🔴 <b>Read-only mode.</b> Your subscription has expired and <b>AI auto-replies are paused</b>. Login, basic Overview, read-only Inbox and Billing remain available, and your data is safe. Renew to reactivate AI immediately.';}
+  else if(u.status==='suspended'){bad=true;msg='🔴 <b>Read-only mode.</b> Your subscription is suspended and AI auto-replies are paused. Login, basic Overview, read-only Inbox and Billing remain available. Please contact ServeWisely.';}
+  else if(u.status==='cancelled'){bad=true;msg='🔒 <b>Read-only mode.</b> Your subscription is cancelled. AI auto-replies are off; login, basic Overview, read-only Inbox and Billing remain available. Contact ServeWisely to restart.';}
+  else if(u.status==='no_plan')msg='🔒 <b>Read-only mode.</b> Your plan setup is pending with ServeWisely. Features unlock as soon as a plan is assigned. Login, basic Overview, read-only Inbox and Billing remain available.';
   if(!msg)return '';
   return '<div class="sw-bill-banner'+(bad?' bad':'')+'" id="swBillBanner">'+msg+
     ' <a href="#" onclick="show(\'billing\');return false">View billing →</a></div>';
@@ -15011,7 +15011,13 @@ function paintBanner(){
   if(IS_ADMIN||!BDATA)return;
   var main=document.querySelector('main');if(!main)return;
   var html=bannerFor(BDATA.subscription);
-  var old=$('swBillBanner');
+  /* v92 single banner authority: this global banner is the ONE plan
+     banner. Remove every duplicate copy (incl. legacy in-page banner
+     and the v35 read-only banner, whose detail is merged above). */
+  var olds=document.querySelectorAll('#swBillBanner');
+  var old=olds[0]||null;
+  for(var i=1;i<olds.length;i++)olds[i].remove();
+  var ent=$('swEntBanner');if(ent&&html)ent.remove();
   if(!html){if(old)old.remove();return;}
   if(old&&old.outerHTML===html)return;
   if(old)old.remove();
@@ -15042,7 +15048,7 @@ function renderPortalBilling(){
     ||'<tr><td colspan="6"><div class="empty">No payments yet. Your invoices will appear here after payment.</div></td></tr>';
   var planOpts=(BDATA.plans||[]).map(function(p){
     return '<option value="'+p.id+'">'+E(p.name)+' — '+E(p.monthly_fmt)+'/mo · '+E(p.quarterly_fmt)+'/qtr · '+E(p.yearly_fmt)+'/yr</option>';}).join('');
-  host.innerHTML=bannerFor(u)+
+  host.innerHTML=/* v92: plan banner lives once, globally (paintBanner) */
     '<div class="card"><div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:10px">'+
     '<div><h3 style="margin:0">'+E(u.plan_name)+' plan</h3><div style="color:var(--muted)">'+E(b.name)+' · '+E(u.cycle_label)+'</div></div>'+badge(u)+'</div>'+
     '<div class="sw-bill-grid">'+
@@ -15341,7 +15347,8 @@ function paint(){
   /* read-only banner */
   var main=document.querySelector('main');
   var old=$('swEntBanner');
-  if(ENT.read_only&&main){
+  /* v92: the global plan banner already carries the read-only message */
+  if(ENT.read_only&&main&&!$('swBillBanner')){
     var html='🔒 <b>Read-only mode.</b> '+esc(ENT.reason||'')+
       ' Login, basic Overview, read-only Inbox and Billing remain available. '+
       '<a href="#" id="swEntBannerLink">Renew / view Billing →</a>';
@@ -38966,23 +38973,23 @@ window.__sw88={version:'88.0',render:function(){render88(true);},
     if(F.busy)return;
     var v=info()||{},d=v.dashboard||{},cash=d.cash||{};
     if((d.open_orders||[]).length){
-      toast88('Finish Step 1 first: '+(d.open_orders.length)+
-        ' open bill(s) must be settled or cancelled.',true);
+      toast88('First settle or cancel the '+(d.open_orders.length)+
+        ' open bill(s) in Step 1 above. Then you can close the day.',true);
       window.scrollTo({top:0,behavior:'smooth'});return;
     }
     var counted=F.useCloseDenoms?denomTotal(F.closeDenoms)
       :(F.counted===''?null:parseFloat(F.counted)||0);
     if(counted==null){
-      toast88('Step 3: count the cash in the drawer first.',true);return;}
+      toast88('Count the cash in the drawer in Step 2 above, then close.',true);return;}
     var diff=Math.round(counted*100)-(cash.expected_cash_fils||0);
     if(diff!==0&&!F.varianceReason.trim()){
       toast88('Cash '+(diff<0?'shortage ':'excess ')+money(Math.abs(diff))+
-        '. Write the reason in Step 3, then close.',true);
+        '. Write the reason in Step 2 above, then close.',true);
       var r=$('sw88VarianceReason');if(r)r.focus();return;
     }
     var msg='Close the day?\n\nSales: '+money(d.sales_fils)+
-      '\nExpected cash: '+money(cash.expected_cash_fils)+
-      '\nCounted cash: '+money(counted*100)+
+      '\nCash should be in drawer: '+money(cash.expected_cash_fils)+
+      '\nCash you counted: '+money(counted*100)+
       '\nDifference: '+(diff===0?'None — cash matches ✅':
         (diff<0?'Shortage ':'Excess ')+money(Math.abs(diff)))+
       '\n\nAfter closing, today\'s bills are locked and orders stop '+
@@ -38999,7 +39006,7 @@ window.__sw88={version:'88.0',render:function(){render88(true);},
       await act88(data);
       F.counted='';F.closeDenoms={};F.useCloseDenoms=false;
       F.varianceReason='';F.closeNote='';
-      toast88('🌙 Day closed. Z report saved in Day history.');
+      toast88('🌙 Day closed. Today\'s final report is saved in History.');
     }catch(e){toast88(e.message,true);}
     F.busy=false;await refresh();
   },
@@ -40865,6 +40872,429 @@ APP_VERSION = "91.0"
 
 
 
+# ------------------------------------------------------------ v92 single banner
+# Screenshot: Billing showed "Your plan setup is pending..." twice plus a
+# similar read-only banner. Three painters: paintBanner() global banner,
+# renderPortalBilling() in-page copy (same id), v35 #swEntBanner.
+# Source fixes above merge them into ONE global plan banner; this overlay
+# is the safety-net authority for any duplicate banner/toast that legacy
+# layers or rerenders still produce, portal + admin.
+APP_VERSION = "92.0"
+
+V92_OVERLAY = r"""<style>
+/* ===== v92 single banner authority ===== */
+.sw92-dismiss{float:right;margin:-2px -4px 0 10px;border:none;background:transparent;
+  color:inherit;font-size:17px;line-height:1;cursor:pointer;opacity:.75;padding:2px 6px}
+.sw92-dismiss:hover{opacity:1}
+</style>
+<script>
+/* ===== ServeWisely v92: one banner per issue, no duplicate toasts =====
+   Priority: expired/suspended/cancelled > read-only > no-plan >
+   past-due > due-soon > trial. The highest-priority plan banner stays;
+   every other copy is removed. Sources were fixed so nothing recreates
+   the duplicates (no churn/blink). Non-critical banners (trial,
+   due-soon, past-due) get a dismiss x for the session; critical
+   read-only/expired/suspended/cancelled/no-plan banners stay until
+   the issue is resolved. Identical toasts within 3s show once. */
+(function(){
+"use strict";
+function $(id){return document.getElementById(id);}
+var stats={removed:0,dismissed:0,toastsSuppressed:0};
+function priority(el){
+  var t=(el.textContent||'').toLowerCase();
+  if(/suspended|expired|cancelled/.test(t))return 50;
+  if(el.id==='swEntBanner')return 45;
+  if(/plan setup is pending|no plan/.test(t))return 46;
+  if(/past due|grace period/.test(t))return 30;
+  if(/renews on/.test(t))return 20;
+  if(/free trial/.test(t))return 10;
+  return el.classList&&el.classList.contains('bad')?50:15;
+}
+function dismissible(el){
+  var p=priority(el);
+  return p>0&&p<=30; /* trial / due-soon / past-due only */
+}
+function hash(txt){
+  var h=0;for(var i=0;i<txt.length;i++)h=(h*31+txt.charCodeAt(i))|0;
+  return 'sw92_dismiss_'+h;
+}
+function apply(){
+  try{
+    /* --- plan / read-only banners: exactly one --- */
+    var banners=Array.prototype.slice.call(document.querySelectorAll(
+      '#swBillBanner,#swEntBanner,.sw-bill-banner'));
+    /* admin billing list banner is informational, not a plan-state
+       banner for this business: only dedupe identical copies of it */
+    var plan=banners.filter(function(el){
+      return el.id==='swBillBanner'||el.id==='swEntBanner'||
+        !/business\(es\) have/.test(el.textContent||'');});
+    var info=banners.filter(function(el){return plan.indexOf(el)<0;});
+    var seenInfo={};
+    info.forEach(function(el){
+      var k=(el.textContent||'').trim();
+      if(seenInfo[k]){el.remove();stats.removed++;}
+      else seenInfo[k]=1;
+    });
+    if(plan.length){
+      plan.sort(function(a,b){return priority(b)-priority(a);});
+      var winner=plan[0];
+      for(var i=1;i<plan.length;i++){plan[i].remove();stats.removed++;}
+      /* dismissed non-critical banner stays hidden this session */
+      var key=hash((winner.textContent||'').trim().replace(/^×/,''));
+      var dismissed=false;
+      try{dismissed=sessionStorage.getItem(key)==='1';}catch(_){}
+      if(dismissible(winner)&&dismissed){
+        winner.style.display='none';
+      }else{
+        if(winner.style.display==='none')winner.style.display='';
+        if(dismissible(winner)&&!winner.querySelector('.sw92-dismiss')){
+          var x=document.createElement('button');
+          x.type='button';x.className='sw92-dismiss';
+          x.setAttribute('aria-label','Dismiss');x.textContent='×';
+          x.onclick=function(){
+            try{sessionStorage.setItem(key,'1');}catch(_){}
+            winner.style.display='none';stats.dismissed++;
+          };
+          winner.insertBefore(x,winner.firstChild);
+        }
+      }
+    }
+    /* --- other singleton banners: first copy wins --- */
+    ['tokenBanner','swSyncBanner','v24Banner'].forEach(function(id){
+      var all=document.querySelectorAll('#'+id);
+      for(var j=1;j<all.length;j++){all[j].remove();stats.removed++;}
+    });
+  }catch(_){}
+}
+/* --- identical toasts within 3s show once --- */
+try{
+  var origToast=window.toast,lastMsg='',lastAt=0;
+  if(typeof origToast==='function'&&!origToast.__sw92){
+    var wrapped=function(msg,err){
+      var now=Date.now(),m=String(msg==null?'':msg);
+      if(m&&m===lastMsg&&now-lastAt<3000){
+        stats.toastsSuppressed++;return;
+      }
+      lastMsg=m;lastAt=now;
+      return origToast.apply(this,arguments);
+    };
+    wrapped.__sw92=true;window.toast=wrapped;
+  }
+}catch(_){}
+window.__sw92={version:'92.0',apply:apply,stats:stats};
+var queued=false,applying=false;
+function queue(){
+  if(queued||applying)return;queued=true;
+  requestAnimationFrame(function(){
+    queued=false;applying=true;apply();applying=false;});
+}
+try{new MutationObserver(queue).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+queue();setInterval(queue,2000);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V92_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V92_OVERLAY + "</body>"
+APP_VERSION = "92.0"
+
+
+# ------------------------------------------------- v92 Day tabs (simple UI)
+# User still found the v91 one-column Day Open/Close confusing: too much
+# on screen at once. v92: status hero + compact KPI strip + segmented
+# tabs [Open Day | Close Day | Expenses | History]; only the selected
+# section is visible. Existing v88/v89/v91 nodes are moved, never
+# rebuilt, so every handler, input and logic rule is preserved.
+V92_DAY_OVERLAY = r"""<style>
+/* ===== v92 Day Open/Close: simple tabs, one section at a time ===== */
+#sw88Day.sw92-day{max-width:860px;margin:0 auto;
+  padding:2px 2px calc(26px + env(safe-area-inset-bottom))}
+.sw92-day .sw89-hero .sw88-banner{border-radius:18px;padding:16px 18px;
+  margin:0 0 10px}
+.sw92-day .sw89-hero .sw88-banner h3{font-size:21px;margin:0 0 2px}
+.sw92-day .sw89-hero .sw88-banner p{font-size:13.5px;margin:2px 0}
+/* compact KPI strip */
+.sw92-day .sw89-kpis .sw88-cards{display:grid;
+  grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:0 0 10px}
+.sw92-day .sw89-kpis .sw88-card{border-radius:14px;padding:10px 12px}
+.sw92-day .sw89-kpis .sw88-card small{font-size:11.5px}
+.sw92-day .sw89-kpis .sw88-card b{font-size:17px}
+.sw92-day .sw89-kpis .sw88-card span{font-size:11.5px}
+.sw92-day .sw91-formula{margin:0 0 10px;padding:8px 14px}
+/* segmented tab bar */
+.sw92-tabs{position:sticky;top:8px;z-index:30;display:flex;gap:4px;
+  padding:4px;border-radius:16px;margin:0 0 14px;
+  background:var(--surface,#101b30);border:1px solid var(--line,#24344f);
+  box-shadow:0 8px 24px rgba(0,0,0,.22)}
+.sw92-tab{flex:1 1 0;min-height:52px;border:none;border-radius:12px;
+  background:transparent;color:var(--muted,#93a4c4);cursor:pointer;
+  font-size:14px;font-weight:800;padding:6px 2px;line-height:1.25;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px}
+.sw92-tab .sw92-tab-ic{font-size:17px;line-height:1}
+.sw92-tab.active{background:var(--accent,#14d3a2);
+  color:var(--brand-on-button,#04241a)}
+.sw92-tab .sw92-badge{display:inline-block;min-width:18px;padding:0 5px;
+  border-radius:999px;background:#f43f5e;color:#fff;font-size:11px;
+  font-weight:900;line-height:18px;vertical-align:2px;margin-left:4px}
+.sw92-tab.active .sw92-badge{background:#04241a;color:#fff}
+/* panels: one visible */
+.sw92-panel{display:none}
+.sw92-panel.active{display:block;animation:sw92Fade .18s ease}
+@keyframes sw92Fade{from{opacity:0;transform:translateY(4px)}to{opacity:1}}
+@media(prefers-reduced-motion:reduce){.sw92-panel.active{animation:none}}
+.sw92-panel .sw88-step{margin:0 0 14px;border-radius:18px;padding:20px 22px}
+.sw92-panel .sw88-step h3{font-size:18px}
+.sw92-panel input,.sw92-panel select,.sw92-panel textarea{
+  min-height:48px;font-size:16px;border-radius:12px}
+.sw92-panel .sw88-actions .btn{min-height:54px;font-size:16px;
+  font-weight:800;border-radius:14px;padding:0 22px}
+.sw92-note{border:1px dashed var(--line,#24344f);border-radius:18px;
+  padding:26px 22px;text-align:center}
+.sw92-note .sw92-note-ic{font-size:34px;display:block;margin-bottom:8px}
+.sw92-note h3{margin:0 0 6px;font-size:19px}
+.sw92-note p{color:var(--muted,#93a4c4);margin:0 auto 16px;max-width:420px;
+  line-height:1.55}
+.sw92-note .btn{min-height:52px;font-size:15.5px;font-weight:800;
+  border-radius:14px;padding:0 22px;margin:0 4px 8px}
+.sw92-intro{font-size:14.5px;line-height:1.6;margin:0 2px 14px;
+  color:var(--muted,#93a4c4)}
+.sw92-intro b{color:inherit}
+.sw92-day .sw91-steps:empty,.sw92-day .sw89-layout:empty{display:none}
+@media(max-width:700px){
+  .sw92-day .sw89-kpis .sw88-cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .sw92-tabs{top:4px}
+  .sw92-tab{font-size:12px;min-height:50px}
+  .sw92-panel .sw88-step{padding:16px}
+  .sw92-panel .sw88-actions .btn{flex:1 1 100%}
+  #sw88Day.sw92-day{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
+}
+</style>
+<script>
+/* ===== ServeWisely v92: Day Open/Close tabs =====
+   Moves existing step nodes into tab panels; never rebuilds them, so
+   v88 open/close logic, v89 expenses and v91 styling stay intact.
+   Only one section visible at a time. Selected tab survives rerenders;
+   opening the day lands on Expenses, closing lands on Open Day. */
+(function(){
+"use strict";
+if(document.querySelector('nav button[data-view]'))return; /* portal only */
+function $(id){return document.getElementById(id);}
+var TABS=[
+  {id:'open',ic:'☀️',label:'Open Day'},
+  {id:'close',ic:'🌙',label:'Close Day'},
+  {id:'expenses',ic:'📤',label:'Expenses'},
+  {id:'history',ic:'🗂',label:'History'}];
+var TAB=null,lastStatus=null,applying=false;
+try{TAB=sessionStorage.getItem('sw92_day_tab')||null;}catch(_){}
+function setTab(t,save){
+  TAB=t;
+  if(save!==false){try{sessionStorage.setItem('sw92_day_tab',t);}catch(_){}}
+  paint();
+}
+function classify(step,dayOpen){
+  var h=step.querySelector('h3'),t=h?h.textContent:'';
+  if(/Day history/.test(t)||step.querySelector('.sw91-historybox')||
+     /Day history/.test(step.textContent||''))return 'history';
+  if(/Expenses/.test(t))return 'expenses';
+  if(!dayOpen&&/Count the cash in the drawer|Check and open/.test(t))
+    return 'open';
+  return 'close'; /* finish bills / count cash / Z report */
+}
+function notePanel(ic,title,text,btns){
+  var d=document.createElement('div');d.className='sw92-note';
+  d.innerHTML='<span class="sw92-note-ic">'+ic+'</span><h3>'+title+
+    '</h3><p>'+text+'</p>';
+  (btns||[]).forEach(function(b){
+    var btn=document.createElement('button');
+    btn.type='button';btn.className='btn'+(b.ghost?' ghost':'');
+    btn.textContent=b.label;
+    btn.onclick=function(){setTab(b.tab);};
+    d.appendChild(btn);
+  });
+  return d;
+}
+var INTRO={
+  open:'<b>Start of day.</b> Count the starting cash for change, '+
+    'then open the day. After that, orders can be taken.',
+  close:'<b>End of day, in order:</b> settle every open bill, count '+
+    'the cash, check today\'s final report, then close. '+
+    'Nothing is locked until you tap Close day.',
+  expenses:'<b>Money paid out today</b> — vegetables, rent, delivery '+
+    'payouts. Cash expenses reduce the cash that should be in the '+
+    'drawer at night. You can edit or cancel with a reason.',
+  history:'<b>Past days.</b> Closed days are locked so reports stay '+
+    'correct. A manager can reopen a day with a reason if needed.'};
+var KPI_LABELS={'💰 Sales today':'💰 Today\'s sales',
+  '🧾 Open bills':'🧾 Bills still open',
+  '📤 Expenses':'📤 Money paid out',
+  '🏦 Expected cash in drawer':'🏦 Cash should be in drawer'};
+var STEP_LABELS=[
+  [/Count the cash in the drawer/,'Count the starting cash'],
+  [/Check and open the day/,'Open the day'],
+  [/Finish open bills/,'Settle or cancel open bills'],
+  [/Expenses \/ payouts/,'Money paid out'],
+  [/Count the cash in the drawer/,'Count cash in the drawer'],
+  [/Check the Z report, then close/,'Check today\'s final report, then close']];
+function plainLabels(day,panels){
+  /* KPI labels in plain words */
+  day.querySelectorAll('.sw88-cards .sw88-card small').forEach(function(l){
+    var t=l.textContent.trim();
+    if(KPI_LABELS[t])l.textContent=KPI_LABELS[t];
+  });
+  var fsum=day.querySelector('.sw91-formula summary');
+  if(fsum)fsum.textContent='🧮 How we calculate cash in the drawer';
+  /* banner: business period -> plain */
+  day.querySelectorAll('.sw88-banner p').forEach(function(pp){
+    pp.childNodes.forEach(function(n){
+      if(n.nodeType===3)n.nodeValue=n.nodeValue
+        .replace('Business period:','Today\'s business hours:')
+        .replace('Opening cash float','Starting cash');
+    });
+  });
+  TABS.forEach(function(t){
+    var panel=panels[t.id];
+    if(!panel.querySelector(':scope > .sw92-intro')){
+      var intro=document.createElement('p');
+      intro.className='sw92-intro';intro.innerHTML=INTRO[t.id];
+      panel.insertBefore(intro,panel.firstChild);
+    }
+    /* renumber + rename steps inside this tab, in order */
+    var n=0;
+    panel.querySelectorAll(':scope > .sw88-step').forEach(function(step){
+      var h=step.querySelector('h3');if(!h)return;
+      if(/Day history/.test(h.textContent))return;
+      n++;
+      var num=h.querySelector('.sw88-num');
+      if(num&&!/done/.test(num.className))num.textContent=n;
+      else if(num)num.textContent='✓';
+      h.childNodes.forEach(function(node){
+        if(node.nodeType!==3)return;
+        if(/Count the cash in the drawer/.test(node.nodeValue))
+          node.nodeValue=node.nodeValue.replace(
+            'Count the cash in the drawer',
+            t.id==='open'?'Count the starting cash'
+                        :'Count cash in the drawer');
+        STEP_LABELS.forEach(function(pair){
+          if(pair[0].test(node.nodeValue))
+            node.nodeValue=node.nodeValue.replace(pair[0],pair[1]);
+        });
+      });
+    });
+  });
+}
+function build(day){
+  if(day.querySelector(':scope > .sw92-tabs'))return;
+  var banner=day.querySelector('.sw88-banner');
+  var open=!!(banner&&banner.classList.contains('open'));
+  var status=open?'open':'closed';
+  if(lastStatus&&lastStatus!==status){
+    /* just opened -> Expenses; just closed -> Open Day */
+    TAB=open?'expenses':'open';
+    try{sessionStorage.setItem('sw92_day_tab',TAB);}catch(_){}
+  }
+  if(!TAB||!TABS.some(function(t){return t.id===TAB;}))
+    TAB=open?'close':'open';
+  lastStatus=status;
+  day.classList.add('sw92-day');
+  /* compact KPIs: hide cash/card/online collected cards (in Z step) */
+  day.querySelectorAll('.sw88-cards .sw88-card').forEach(function(c){
+    var l=c.querySelector('small');
+    if(l&&/Cash collected|Card collected|Online collected/
+       .test(l.textContent))c.style.display='none';
+  });
+  /* open-bills badge for Close Day tab */
+  var openBills=0;
+  day.querySelectorAll('.sw88-step h3').forEach(function(h){
+    var m=/Finish open bills \((\d+)\)/.exec(h.textContent);
+    if(m)openBills=parseInt(m[1],10)||0;
+  });
+  /* tab bar after hero/KPIs */
+  var bar=document.createElement('div');
+  bar.className='sw92-tabs';bar.setAttribute('role','tablist');
+  TABS.forEach(function(t){
+    var b=document.createElement('button');
+    b.type='button';b.className='sw92-tab';b.dataset.sw92Tab=t.id;
+    b.setAttribute('role','tab');
+    b.innerHTML='<span class="sw92-tab-ic">'+t.ic+'</span><span>'+
+      t.label+(t.id==='close'&&openBills
+        ?'<span class="sw92-badge">'+openBills+'</span>':'')+'</span>';
+    b.onclick=function(){setTab(t.id);};
+    bar.appendChild(b);
+  });
+  var anchor=day.querySelector('.sw89-kpis')||
+    day.querySelector('.sw89-hero')||banner;
+  if(anchor&&anchor.parentNode===day)anchor.after(bar);
+  else day.insertBefore(bar,day.firstChild);
+  /* panels + move steps */
+  var panels={};
+  TABS.forEach(function(t){
+    var p=document.createElement('div');
+    p.className='sw92-panel';p.dataset.sw92Panel=t.id;
+    day.appendChild(p);panels[t.id]=p;
+  });
+  Array.prototype.slice.call(day.querySelectorAll('.sw88-step'))
+    .forEach(function(step){panels[classify(step,open)].appendChild(step);});
+  /* empty-tab guidance, plain words */
+  if(open&&!panels.open.children.length){
+    panels.open.appendChild(notePanel('✅','Day is open',
+      'Orders can be taken. Add payouts in Expenses during the day, '+
+      'then count the cash and close at night.',
+      [{label:'📤 Add expense',tab:'expenses'},
+       {label:'🌙 Go to Close Day',tab:'close',ghost:true}]));
+  }
+  if(!open&&!panels.close.children.length){
+    panels.close.appendChild(notePanel('🌙','Day is closed',
+      'There is nothing to close yet. Open the day first, take '+
+      'orders, then come back here at night to count and close.',
+      [{label:'☀️ Open the day',tab:'open'}]));
+  }
+  if(!open&&!panels.expenses.children.length){
+    panels.expenses.appendChild(notePanel('📤','Expenses',
+      'Open the day first. Then you can record vegetables, rent, '+
+      'payouts and other money paid out here.',
+      [{label:'☀️ Open the day',tab:'open'}]));
+  }
+  plainLabels(day,panels);
+  /* history details auto-open inside its own tab */
+  panels.history.querySelectorAll('details').forEach(function(d){
+    d.open=true;});
+  paint();
+}
+function paint(){
+  var day=$('sw88Day');if(!day)return;
+  day.querySelectorAll('.sw92-tab').forEach(function(b){
+    var on=b.dataset.sw92Tab===TAB;
+    b.classList.toggle('active',on);
+    b.setAttribute('aria-selected',on?'true':'false');
+  });
+  day.querySelectorAll('.sw92-panel').forEach(function(p){
+    p.classList.toggle('active',p.dataset.sw92Panel===TAB);
+  });
+}
+function apply(){
+  if(applying)return;
+  var day=$('sw88Day');if(!day)return;
+  if(!day.querySelector('.sw88-step'))return;
+  applying=true;
+  try{build(day);paint();}catch(_){}
+  applying=false;
+}
+window.__sw92day={version:'92.0',apply:apply,
+  tab:function(){return TAB;},setTab:setTab};
+var queued=false;
+function queue(){if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;apply();});}
+try{new MutationObserver(queue).observe(document.documentElement,
+  {childList:true,subtree:true});}catch(_){}
+queue();setInterval(queue,2000);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V92_DAY_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V92_DAY_OVERLAY + "</body>"
+APP_VERSION = "92.0"
+
+
 # ------------------------------------------------------------ v46 performance
 # Diagnosis: portal/admin HTML (~620KB, 172KB gzipped) was re-hashed and
 # re-gzipped on EVERY request and sent with Cache-Control: no-store, so the
@@ -40873,7 +41303,7 @@ APP_VERSION = "91.0"
 # setInterval injectors ran even in hidden tabs; pos/billing DDL init checks
 # ran on every state call. v46: split JS/CSS to immutable hashed static
 # assets, precompute gzip+ETag once at startup, slim state, scheduler shim.
-APP_VERSION = "91.0"
+APP_VERSION = "92.0"
 
 _V46_SCHEDULER = r"""<script>
 /* v57 loop guard + v58 fetch snapshot dedupe — runs FIRST, before every legacy overlay.
