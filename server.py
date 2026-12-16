@@ -3506,7 +3506,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, filtered_conversations(
                     bid, "admin", q,
                     {"type": "admin", "key": "admin", "username": "admin"}))
-            return self.send_json(200, admin_conversations(bid, "admin"))
+            return self.send_json(200, [{k: v for k, v in _c.items() if k != "_search_hay"} for _c in admin_conversations(bid, "admin")])  # v156 payload
         if path == "/admin/api/unread":
             per, total = unread_counts(bid, "admin")
             return self.send_json(200, {"total": total,
@@ -4012,7 +4012,7 @@ class Handler(BaseHTTPRequestHandler):
             if _filter_requested(q):
                 return self.send_json(200, filtered_conversations(
                     bid, "portal", q, actor))
-            return self.send_json(200, admin_conversations(bid, "portal"))
+            return self.send_json(200, [{k: v for k, v in _c.items() if k != "_search_hay"} for _c in admin_conversations(bid, "portal")])  # v156 payload
         if path == "/portal/api/unread":
             per, total = unread_counts(bid, "portal")
             return self.send_json(200, {"total": total,
@@ -4610,12 +4610,12 @@ function enter(){$('loginWrap').classList.add('hidden');$('shell').classList.rem
   var _hashPage=(location.hash||'').replace(/^#\/?/,'').split('/')[0]
     .toLowerCase();
   if(_hashPage&&(_hashPage==='billing'||_hashPage==='pos'||
-      _hashPage==='posbackend'||TITLES[_hashPage])){
+      TITLES[_hashPage])){ /* v156 */
     _target=_hashPage; /* v54: reload/deep-link hash always wins */
   }else if(!window.__swManualLogin&&_alive){
     var _saved=null;try{_saved=localStorage.getItem('sw_admin_view');}catch(_){}
     if(_saved&&(_saved==='billing'||_saved==='pos'||
-        _saved==='posbackend'||TITLES[_saved]))_target=_saved;
+        TITLES[_saved]))_target=_saved; /* v156 */
   }
   window.__swManualLogin=false;
   window.__swLanding=_target;
@@ -5259,7 +5259,9 @@ function rtStartPoll(){
   if(RT.poll)return;
   let tick=0;
   RT.poll=setInterval(()=>{if(document.hidden)return;tick++;
-    rtPollThread();window.rtAdapter.softRefresh();},2500); /* v20: list sync every 2.5s, signature-guarded */
+    /* v156 SSE-first: live stream = 15s safety poll; stream down = 2.5s */
+    if(RT.connected&&tick%6!==0)return;
+    rtPollThread();window.rtAdapter.softRefresh();},2500);
 }
 function rtStopPoll(){/* polling is a permanent safety net in v7 */}
 function rtStartClock(){
@@ -6817,8 +6819,9 @@ function renderTeamPage(){
 function renderPage(){
   if(!TITLES[page])page='overview';
   $('pageTitle').textContent=TITLES[page][0];$('pageSub').textContent=TITLES[page][1];
-  ({overview:renderOverview,inbox:renderInbox,customers:renderCustomers,alerts:renderAlerts,
-    profile:renderProfile,password:renderPassword,team:renderTeamPage}[page]||renderOverview)();
+  var _r156={overview:renderOverview,inbox:renderInbox,customers:renderCustomers,alerts:renderAlerts,
+    profile:renderProfile,password:renderPassword,team:renderTeamPage}[page];
+  if(_r156)_r156(); /* v156 billing/pos/backend own their paint, never Overview under their title */
 }
 function renderOverview(){
   if(!stats)return;
@@ -7304,7 +7307,9 @@ function rtStartPoll(){
   if(RT.poll)return;
   let tick=0;
   RT.poll=setInterval(()=>{if(document.hidden)return;tick++;
-    rtPollThread();window.rtAdapter.softRefresh();},2500); /* v20: list sync every 2.5s, signature-guarded */
+    /* v156 SSE-first: live stream = 15s safety poll; stream down = 2.5s */
+    if(RT.connected&&tick%6!==0)return;
+    rtPollThread();window.rtAdapter.softRefresh();},2500);
 }
 function rtStopPoll(){/* polling is a permanent safety net in v7 */}
 function rtStartClock(){
@@ -8809,6 +8814,9 @@ function paintTeam(host){
   /* v134: identical content = zero DOM writes (no blink, form/creds kept) */
   const _sig=JSON.stringify(TEAM);
   if(host.dataset.teamSig===_sig&&host.querySelector('.card'))return;
+  var _ae156=document.activeElement;
+  if(_ae156&&host.contains(_ae156)&&/INPUT|TEXTAREA|SELECT/.test(_ae156.tagName))
+    return; /* v156 never wipe a form being typed; next tick repaints */
   host.dataset.teamSig=_sig;
   const presets=TEAM.role_presets||{};
   host.innerHTML=
@@ -15434,10 +15442,20 @@ function ensureAdminNav(){
   main.appendChild(sec);
   try{TITLES.billing=['Billing & Renewals','Plans, subscriptions, payments and renewal dates'];}catch(_){}
 }
+var _billInflight156=null;
 async function loadAdminBilling(){
   var host=$('billingPage');if(!host)return;
-  try{BDATA=await api('/admin/api/billing');renderAdminBilling();decorateBusinesses();}
+  if(_billInflight156)return _billInflight156; /* v156 dedupe */
+  _billInflight156=(async function(){
+  try{BDATA=await api('/admin/api/billing');
+    var ae=document.activeElement;
+    var typing=ae&&/INPUT|TEXTAREA|SELECT/.test(ae.tagName)&&host.contains(ae);
+    if(!typing&&!document.querySelector('.sw-bill-modal'))renderAdminBilling();
+    decorateBusinesses();}
   catch(e){host.innerHTML='<div class="card empty">Could not load billing: '+E(e.message)+'</div>';}
+  finally{_billInflight156=null;}
+  })();
+  return _billInflight156;
 }
 function bizRows(){
   var list=((BDATA&&BDATA.businesses)||[]).filter(Boolean).slice();
@@ -15959,12 +15977,13 @@ function bannerFor(u){
     ' <a href="#" onclick="show(\'billing\');return false">View billing →</a></div>';
 }
 async function loadPortalBilling(render){
+  var _seq156=window._navSeq,_page156=window.page;
   try{BDATA=await api('/portal/api/billing');}
-  catch(e){if(render){var h=$('page');if(h)h.innerHTML='<div class="card empty">'+
+  catch(e){if(render&&window._navSeq===_seq156&&window.page===_page156){var h=$('page');if(h)h.innerHTML='<div class="card empty">'+
     (e.message.indexOf('permission')>=0?'Billing is available to the business owner only.':'Could not load billing: '+E(e.message))+'</div>';}
     return null;}
   paintBanner();
-  if(render)renderPortalBilling();
+  if(render&&window._navSeq===_seq156&&window.page===_page156)renderPortalBilling(); /* v156 stale paint guard */
   return BDATA;
 }
 function paintBanner(){
@@ -16521,11 +16540,14 @@ var bootWatch=setInterval(function(){
   var shell=$('shell');
   if(shell&&!shell.classList.contains('hidden')){
     if(!bootDone)finishBoot(false);
-    skeleton();captureCache();
+    skeleton();
+    if(bootDone){clearInterval(bootWatch);captureCache();
+      document.addEventListener('visibilitychange',function(){
+        if(document.hidden)captureCache();});}
   }else if(!token()){
-    clearCache();finishBoot(true);
+    clearCache();finishBoot(true);clearInterval(bootWatch);
   }
-},180);
+},180); /* v156 stops after boot, no 180ms forever */
 /* logout clears cached summaries */
 try{
   var _logout=window.logout;
@@ -20300,7 +20322,7 @@ function tabsHtml(){
    their work already present and stay quiet. Full innerHTML only on
    tab change (intentional navigation paint, once). */
 var MORPH115={renders:0,full:0,mutations:0,zero:0,kept:0,last:0};
-var MORPH_KEEP_CLS=/^sw(49|51|60|66|74|89|92|94|96|98|100|101|102|103|105|107|108|109|110|111|113|114|115|116|117)-/;
+var MORPH_KEEP_CLS=/^sw(49|51|60|66|74|89|92|94|96|98|100|101|102|103|105|107|108|109|110|111|113|114|115|116|117|118|12[0-9]|13[0-9]|14[0-9]|15[0-9])-/; /* v156 */
 var MORPH_CORE_ID={swPosCart:1,swCartLines:1,swCartTotals:1,sw45Chips:1,
   posGuest:1,posPhone:1,posType:1,posTable:1,sw45CustSlot:1};
 function morphKey115(el,textIdx){
@@ -20318,6 +20340,9 @@ function morphKey115(el,textIdx){
   if(d.availId)return 'avail:'+d.availId;
   if(d.sw45Panel)return 'panel:'+d.sw45Panel;
   if(d.sw45Icon)return 'icon:'+d.sw45Icon;
+  if(d.key)return 'key:'+d.key; /* v156 stable key */
+  if(d.sw129Panel)return 'catpanel:'+d.sw129Panel;
+  if(d.modifierId)return 'mod:'+d.modifierId;
   var oc=el.getAttribute&&el.getAttribute('onclick');
   if(oc)return el.tagName+':'+oc;
   return el.tagName+':'+(typeof el.className==='string'?el.className:'');
@@ -22032,7 +22057,8 @@ window.__swPos={
        error with Retry, intent kept. Optimistic local open only when
        items are already present, then verified if still pristine. */
     setOpenIntent(id);
-    window.__sw77Opening={id:id,at:Date.now()};
+    var _openSeq156=(window.__sw156OpenSeq=(window.__sw156OpenSeq||0)+1);
+    window.__sw77Opening={id:id,at:Date.now(),seq:_openSeq156};
     var local=(S.orders||[]).concat(S.history||[]).filter(function(x){return x.id===id;})[0];
     var optimistic=!!(local&&Array.isArray(local.items)&&local.items.length);
     if(optimistic)openOrder(local);
@@ -22053,6 +22079,7 @@ window.__swPos={
     var done=function(){if(window.__sw77Opening&&
       window.__sw77Opening.id===id)window.__sw77Opening=null;};
     return api('/portal/api/pos/order?id='+id).then(function(r){
+      if(window.__sw156OpenSeq!==_openSeq156)return r.order; /* v156 stale tap ignored */
       var o=r.order;
       if(o&&(o.status==='completed'||o.status==='cancelled'||o.status==='void')){
         done();openOrder(o);return o;}
@@ -22165,13 +22192,20 @@ window.__swPos={
     closeModal();if(!patchCartOnly())render();},
   saveAndPrintKot:function(){return this.saveOrder({printKot:true});},
   saveOrder:function(opts){
-    /* v74: one merged action. Duplicate clicks return the same promise,
-       so the order is saved/updated exactly once. */
-    if(this._savePromise)return this._savePromise;
+    /* v74+v156: duplicate clicks one save; a Print-KOT intent arriving
+       during a Save-only flight is queued, never silently dropped. */
+    if(this._savePromise){
+      if(opts&&opts.printKot)this._pendingPrintKot156=true;
+      return this._savePromise;
+    }
     var self=this;
     this._savePromise=(async function(){
-      try{return await self._saveOrderOnce(opts||{});}
-      finally{self._savePromise=null;}
+      try{var r=await self._saveOrderOnce(opts||{});
+        if(self._pendingPrintKot156&&!(opts&&opts.printKot)){
+          self._pendingPrintKot156=false;
+          r=await self._saveOrderOnce({printKot:true});}
+        return r;}
+      finally{self._savePromise=null;self._pendingPrintKot156=false;}
     })();
     return this._savePromise;
   },
@@ -22331,6 +22365,13 @@ window.__swPos={
     this.doPay();
   },
   doPay:async function(){
+    if(this._payPromise156)return this._payPromise156; /* v156 double-pay guard */
+    var self156=this;
+    this._payPromise156=(async function(){try{return await self156._doPayOnce156();}
+      finally{self156._payPromise156=null;}})();
+    return this._payPromise156;
+  },
+  _doPayOnce156:async function(){
     var pays=[];
     if(num('payCash')>0)pays.push({method:'cash',amount:num('payCash'),
       tendered:num('payTendered')||null,reference:val('payRef')});
@@ -27598,7 +27639,11 @@ function injectHistory(){
     var d=document.createElement('div');
     d.innerHTML='<label>Cancel charge (AED, optional)</label>'+
      '<input type="number" step="0.01" id="cbCharge" placeholder="0.00">'+
-     '<p style="color:#94a3b8;font-size:13px">Cancellation slip will auto-print (setting in POS settings).</p>';
+     '<label>Cancel charge collected via</label><select id="cbChargeMethod">'+
+     '<option value="deducted_from_refund">Deducted from refund</option>'+
+     '<option value="cash">Cash</option><option value="card">Card</option>'+
+     '<option value="online">Online</option><option value="not_collected">Not collected</option></select>'+
+     '<p style="color:#94a3b8;font-size:13px">Cancellation slip will auto-print (setting in POS settings).</p>'; /* v156 dead v123 overlay retired */
     cb.parentNode.appendChild(d);
   }
 }
@@ -27967,9 +28012,14 @@ function sigOf(st){
   var h=(st.history||[]).length+':'+((st.history||[])[0]||{}).id;
   var b=Object.keys(st.boards||{}).map(function(k){
     var v=st.boards[k]||{};return k+v.count+'/'+v.due_fils;}).join(',');
+  var menu156=(st.items||[]).map(function(x){return x.id+':'+x.price_fils+':'+(x.available?1:0)+':'+x.name;}).join(',');
+  var tbl156=(st.tables||[]).map(function(x){return x.id+':'+x.name+':'+x.status;}).join(',');
+  var mod156=(st.modifiers||[]).map(function(x){return x.id+':'+x.price_fils+':'+JSON.stringify(x.item_ids||x.item_id||'');}).join(',');
+  var cat156=(st.categories||[]).map(function(x){return x.id+':'+x.name;}).join(',');
   return o+'|'+h+'|'+b+'|'+JSON.stringify((st.overview||{}).unpaid||{})+'|'+
-    (st.day?st.day.id+st.day.status:'closed')+'|'+
-    ((st.advanced||{}).kds||[]).map(function(x){return x.id+x.kitchen_status;}).join(',');
+    (st.day?st.day.id+st.day.status+':'+(st.day.expected_cash_fils||0)+':'+(st.day.expenses_fils||0):'closed')+'|'+
+    ((st.advanced||{}).kds||[]).map(function(x){return x.id+x.kitchen_status;}).join(',')+
+    '|'+menu156+'|'+tbl156+'|'+mod156+'|'+cat156+'|'+JSON.stringify(st.settings||{}); /* v156 */
 }
 function focusSnap(){
   var ae=document.activeElement;
@@ -29968,7 +30018,7 @@ document.addEventListener('touchmove',onScroll,{passive:true});
 
 /* ---------- route state ---------- */
 var PAGES=IS_ADMIN?['overview','businesses','conversations','customers',
-  'alerts','settings','team','billing','pos','posbackend']
+  'alerts','settings','team','billing','pos'] /* v156 admin has no Backend page */
   :['overview','inbox','customers','alerts','profile','team','billing',
     'password','pos','posbackend'];
 var POS_TABS=['overview','tables','orders','menu','day','reports','kds',
@@ -30361,7 +30411,7 @@ var BACKEND_ALIAS={report:'reportcenter',reports:'reportcenter','report-center':
   center:'reportcenter',centre:'reportcenter',adv:'advanced'};
 var RANGES=['today','yesterday','week','month','custom'];
 var PAGES=IS_ADMIN?['overview','businesses','conversations','customers',
-  'alerts','settings','team','billing','pos','posbackend']
+  'alerts','settings','team','billing','pos'] /* v156 admin has no Backend page */
   :['overview','inbox','customers','alerts','profile','team','billing',
     'password','pos','posbackend'];
 var POS_TABS=['overview','tables','orders','menu','day','reports','kds',
@@ -30942,7 +30992,7 @@ var TAB_ALIAS={order:'orders',billing:'orders',table:'tables',
   tdt:'tables',report:'reports',kitchen:'kds','day-open':'day',
   'report-center':'reportcenter',adv:'advanced'};
 var PAGES=IS_ADMIN?['overview','businesses','conversations','customers',
-  'alerts','settings','team','billing','pos','posbackend']
+  'alerts','settings','team','billing','pos'] /* v156 admin has no Backend page */
   :['overview','inbox','customers','alerts','profile','team','billing',
     'password','pos','posbackend'];
 var POS_TABS=['overview','tables','orders','menu','day','reports','kds'];
@@ -32157,9 +32207,7 @@ try{var _t55q=false;new MutationObserver(function(){
 function badge55(){var b=$('swVersionBadge');
   if(b&&b.textContent!=='ServeWisely v55 · Theme · KDS · Timings')
     b.textContent='ServeWisely v55 · Theme · KDS · Timings';}
-setInterval(badge55,250);
-try{new MutationObserver(function(){badge55();}).observe(document.body,
-  {childList:true,subtree:true,characterData:true});}catch(_){}
+/* v156 badge war retired: badge element removed in v65, no tick/observer */
 })();
 </script>
 """
@@ -35993,7 +36041,7 @@ window.__sw70stats=stats;
 
 /* ---------------- 1. route authority ---------------- */
 var PAGES=IS_ADMIN?['overview','businesses','conversations','customers',
-  'alerts','settings','team','billing','pos','posbackend']
+  'alerts','settings','team','billing','pos'] /* v156 admin has no Backend page */
   :['overview','inbox','customers','alerts','profile','team','billing',
     'password','pos','posbackend'];
 var POS_TABS=['overview','tables','orders','menu','day','reports','kds'];
@@ -44454,7 +44502,7 @@ button.sw94-busy::after{content:" …"}
 (function(){
 "use strict";
 var MODAL_SEL='.sw89-modal,.sw-pos-modal,.sw-bill-modal,.sw43-modal,.sw56-modal-back,'+
-  '.sw60-dlg-back,.sw51-modal,.overlay,.modal.show,dialog[open]';
+  '.sw60-dlg-back,.sw51-modal,.overlay,.modal.show,dialog[open],.sw50-confirm,.sw53-day-modal,#sw126modal,#sw132Lock'; /* v156 */
 function $(id){return document.getElementById(id);}
 var stats={modalOpens:0,rendersDeferred:0,flushes:0,flushSkipped:0,
   dupRemoved:0,scrollRestores:0,busyBlocked:0};
@@ -48562,7 +48610,7 @@ table{overscroll-behavior-x:contain;overscroll-behavior-y:auto;
 "use strict";
 var MODAL_SEL='.sw89-modal,.sw-pos-modal,.sw-bill-modal,.sw43-modal,.sw56-modal-back,'+
   '.sw60-dlg-back,.sw51-modal,.sw50-confirm,.overlay,'+
-  '.modal.show,dialog[open]';
+  '.modal.show,dialog[open],.sw53-day-modal,#sw126modal,#sw132Lock'; /* v156 */
 var stats={locksReleased:0,normalized:0,audits:0};
 function visible(el){
   try{
@@ -49029,7 +49077,7 @@ var stats={captures:0,restores:0,compensations:0,userCancels:0,
 var anchor=null,restoreQueued=false;
 var MODAL_SEL='.sw89-modal,.sw-pos-modal,.sw-bill-modal,.sw43-modal,.sw56-modal-back,'+
   '.sw60-dlg-back,.sw51-modal,.sw51-cust-modal,.overlay,'+
-  '.modal.show,dialog[open]';
+  '.modal.show,dialog[open],.sw50-confirm,.sw53-day-modal,#sw126modal,#sw132Lock'; /* v156 */
 function modalOpen(){
   var els=document.querySelectorAll(MODAL_SEL);
   for(var i=0;i<els.length;i++){
@@ -50026,7 +50074,7 @@ window.__swRunEnhancers=function(){
     if(!e||e.dead||t-(e.last||0)<e.delay)continue;
     e.last=t;try{e.fn.apply(null,e.args||[]);}catch(_){}
     ran++;
-    if(performance.now()-start>40)break;
+    if(performance.now()-start>14)break; /* v156 frame budget */
   }
   enhCursor=enhancers.length?(enhCursor+ran)%enhancers.length:0;enhRuns++;
   stats.enhancerBatches=enhRuns;
@@ -50060,7 +50108,7 @@ window.setInterval=function(fn,delay){var extraArgs=[].slice.call(arguments,2);
     enhancers.push(entry);enhById[eid]=entry;
     /* native heartbeat only drives enhancer registry; fn itself is not
        also registered natively, so no double execution */
-    entry.native=_si.call(window,function(){window.__swRunEnhancers();},1500);
+    if(!window.__sw156Heartbeat){window.__sw156Heartbeat=_si.call(window,function(){window.__swRunEnhancers();},700);} /* v156 one heartbeat */
     return -eid;
   }
   return _si.apply(window,[wrapped,d].concat(extraArgs));
@@ -50068,7 +50116,7 @@ window.setInterval=function(fn,delay){var extraArgs=[].slice.call(arguments,2);
 window.clearInterval=function(id){
   if(id<0&&enhById[-id]){var e=enhById[-id];e.dead=true;
     delete enhById[-id];enhancers=enhancers.filter(function(x){return x!==e;});
-    if(e.native)_ci.call(window,e.native);return;}
+    return;} /* v156 shared heartbeat keeps running */
   return _ci.call(window,id);};
 /* ---- MutationObserver: coalesce + storm circuit breaker ---- */
 var _MO=window.MutationObserver;
@@ -50080,14 +50128,8 @@ if(_MO){
       var t=now();
       times=times.filter(function(x){return t-x<2000;});
       times.push(t);stats.observerCallbacks++;
-      if(times.length>240){ /* storm: disconnect 10s, then re-observe */
-        stats.observerTrips++;times=[];
-        try{obs.disconnect();}catch(_){}
-        toastOnce('A background watcher was paused to keep the page responsive');
-        setTimeout(function(){
-          if(!dead&&args){try{obs.observe(args[0],args[1]);}catch(_){}}
-        },10000);
-        return;
+      if(times.length>600){ /* v156 storm: skip this frame, never disconnect (dead widget) */
+        stats.observerTrips++;times=[];return;
       }
       var _t0=performance.now();
       try{cb(records,obs);}catch(_){}
@@ -50122,7 +50164,7 @@ try{
       '|'+String(this.textContent||'').slice(0,40);
     if(Object.keys(clickLog).length>200)clickLog={}; /* v132 sweep */
     var t=now(),arr=(clickLog[key]||[]).filter(function(x){return t-x<3000;});
-    if(arr.length>=6){stats.clicksSuppressed++;clickLog[key]=arr;return;}
+    if(arr.length>=24){stats.clicksSuppressed++; /* v156 rapid qty/save */clickLog[key]=arr;return;}
     arr.push(t);clickLog[key]=arr;
     return _click.apply(this,arguments);
   };
@@ -55233,6 +55275,7 @@ function restore(why){
   if(S.els)S.els.forEach(function(rec,el){
     try{
       if(!document.contains(el))return;
+      if(inModal(el))return; /* v155: never restore popup sheet */
       if(rec.thread&&rec.atBottom){
         var bottom=el.scrollHeight-el.clientHeight;
         if(Math.abs(el.scrollTop-bottom)>2){
@@ -55296,8 +55339,15 @@ function isThread(el){
   try{return !!(el.classList&&(el.classList.contains("thread")||
     el.id==="thread"||el.id==="messages"));}catch(_){return false;}
 }
+function inModal(el){
+  try{return !!(el&&el.closest&&el.closest(
+    '.sw-bill-modal,.sw-pos-modal,.sw89-modal,.sw43-modal,'+
+    '.sw56-modal-back,.sw60-dlg-back,.sw51-modal,.overlay,.sw50-confirm,.sw53-day-modal,#sw126modal,#sw132Lock,#swSearchBox,#swNotifPanel,#crmDrawer')); /* v156 */}
+  catch(_){return false;}
+}
 function trackEl(el){
   if(!S.els||!el||el===document||el===window)return;
+  if(inModal(el))return; /* v155: popup sheet scroll is the user's */
   if(S.els.size>40){var first=S.els.keys().next().value;S.els.delete(first);}
   S.els.set(el,{top:el.scrollTop||0,left:el.scrollLeft||0,
     thread:isThread(el),
@@ -55308,6 +55358,8 @@ try{
     var t=now(),target=e.target;
     if(t<S.restoringUntil&&S.snap&&
        Math.abs((window.scrollY||0)-S.snap.y)<=1)return; /* our restore */
+    if(target&&target!==document&&target!==window&&inModal(target)){
+      noteInput(true);return; /* v155: popup internal scroll = user */ }
     var momentum=(t-S.physScrollAt)<MOMENTUM_MS;
     if(momentum||S.dragging||!idle()){
       /* user scroll / momentum / intentional post-click scroll */
@@ -56655,10 +56707,11 @@ body.sw94-modal-open,body.sw48-lock,body.sw51-lock{
 "use strict";
 if(window.__sw152)return;
 var stats={captures:0,restores:0,blockedScrollTo:0,blockedSiv:0,
-  modalHolds:0,userCancels:0,hashBlocked:0,fetchHolds:0};
+  modalHolds:0,userCancels:0,hashBlocked:0,fetchHolds:0,
+  internalReleased:0};
 var hold=null,restoreQueued=false,restoring=false;
 var MODAL_SEL='.sw-bill-modal,.sw-pos-modal,.sw89-modal,.sw43-modal,'+
-  '.sw56-modal-back,.sw60-dlg-back,.sw51-modal,.overlay,dialog[open]';
+  '.sw56-modal-back,.sw60-dlg-back,.sw51-modal,.overlay,dialog[open],.sw50-confirm,.sw53-day-modal,#sw126modal,#sw132Lock,#swSearchBox,#swNotifPanel,#crmDrawer'; /* v156 */
 var NAV_SEL='#nav,#swBottomNav,[data-page],[data-view],[data-pos-tab],'+
   '[data-backend-tab],[data-more],.sw92-tabs,.sw49-tabs,.sw44-tabs,'+
   '.sw150-chips,.sw-notif-tabs';
@@ -56678,12 +56731,19 @@ function modalOpen(){
 function isNavOnclick(oc){
   return /scrollIntoView|__sw44\.tab|__sw49\.backend|__swPos\.board\(|\bshow\(|openGuest|openThread|crmDetail|location\.|window\.open|tableTap|newBoardOrder/.test(oc||'');
 }
+function modalOf(el){
+  try{return (el&&el.closest)?el.closest(MODAL_SEL):null;}
+  catch(_){return null;}
+}
 function scrollersFor(el){
   var out=[{el:null,x:window.scrollX||0,y:window.scrollY||0}];
   var seen=[];
+  var modal=modalOf(el); /* v155: action inside popup (plan checkbox):
+     hold ONLY the background; the sheet scroll belongs to the user */
   function add(node){
     if(!node||node===document.body||
        node===document.documentElement)return;
+    if(modal&&modal.contains&&modal.contains(node))return;
     if(seen.indexOf(node)>=0)return;
     try{
       if(node.scrollHeight>node.clientHeight+2||
@@ -56696,7 +56756,7 @@ function scrollersFor(el){
   }
   var n=el;
   while(n&&n!==document.body){add(n);n=n.parentElement;}
-  ['main','#page','#swNotifList','.sw-notif-list','#convList']
+  ['main','#page'] /* v156 lists only when action is inside them (ancestor walk) */
     .forEach(function(sel){
       try{add(document.querySelector(sel));}catch(_){}
     });
@@ -56802,9 +56862,12 @@ try{
   },true);
   document.addEventListener('keydown',function(e){
     try{
-      if(/^(PageDown|PageUp|Home|End)$/.test(e.key||'')&&
-         !modalOpen()){
-        if(hold){hold.userMoved=true;stats.userCancels++;}
+      if(/^(PageDown|PageUp|Home|End|ArrowDown|ArrowUp)$/
+           .test(e.key||'')){
+        if(modalOpen()){
+          if(window.__sw152ReleaseInternal)
+            window.__sw152ReleaseInternal();
+        }else if(hold){hold.userMoved=true;stats.userCancels++;}
         return;
       }
       if((e.key==='Enter'||e.key===' ')&&document.activeElement){
@@ -56813,10 +56876,24 @@ try{
       }
     }catch(_){}
   },true);
+  function releaseInternal(){
+    if(!hold)return 0;
+    var before=hold.scroll.length;
+    hold.scroll=hold.scroll.filter(function(sc){
+      return !sc.el||!modalOf(sc.el);});
+    var n=before-hold.scroll.length;
+    if(n)stats.internalReleased+=n;
+    return n;
+  }
+  window.__sw152ReleaseInternal=releaseInternal;
   ['wheel','touchmove'].forEach(function(ev){
     window.addEventListener(ev,function(e){
       if(!hold||hold.userMoved)return;
-      if(modalOpen())return; /* popup internal scroll; bg held */
+      if(modalOpen()){
+        /* v155: user scrolling the popup wins — release sheet,
+           keep holding only the background page */
+        releaseInternal();return;
+      }
       hold.userMoved=true;stats.userCancels++;
     },{passive:true,capture:true});
   });
@@ -56893,6 +56970,7 @@ try{
 }catch(_){}
 window.__sw152={version:'152.0',stats:stats,capture:capture,
   restore:restore,extend:extend,modalOpen:modalOpen,
+  releaseInternal:(window.__sw152ReleaseInternal||function(){return 0;}),
   isNavOnclick:isNavOnclick,actionTarget:actionTarget,
   hold:function(){return hold;},
   cancel:function(){if(hold)hold.userMoved=true;}};
@@ -57206,6 +57284,167 @@ window.__sw154={version:'154.0',panel:PANEL,key:KEY,stats:stats,
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V154_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V154_OVERLAY + "</body>"
 APP_VERSION = "154.0"
+
+# ---------------------------------------------------------------------------
+# v155: plan checkbox scroll fight. Report: adding a plan, selected 2
+# feature checkboxes, then cannot scroll — up brings down, down brings
+# up. Root causes: (1) v152 captured the modal SHEET itself on checkbox
+# pointerdown and restored it on every scroll event; its wheel handler
+# returned early while a modal was open, so the hold never cancelled
+# and fought every user scroll inside the popup forever (restore also
+# never expires while modal open). (2) v143 tracked the same sheet with
+# a different snapshot and restored that — two authorities bouncing the
+# sheet between positions. Fixed at source above (v152 capture holds
+# background only + wheel/touch/key release internal; v143 never
+# tracks/restores modal-internal scrollers). v155 below is the final
+# user-scroll authority: physical wheel/touch/scrollbar-drag/scroll-keys
+# ALWAYS win, in popup and page; checkbox focus never scrolls.
+# ---------------------------------------------------------------------------
+V155_OVERLAY = r"""
+<style>
+/* v155: popup sheet scrolls naturally, never chains to background */
+.sw-bill-sheet,.sw-pos-sheet,.sw43-sheet,.sw89-box,.sw60-dlg,
+.sw56-modal,.overlay>.modal{
+  overscroll-behavior:contain!important;
+  -webkit-overflow-scrolling:touch;touch-action:pan-y}
+.sw-bill-sheet input[type="checkbox"],
+.sw-bill-sheet input[type="radio"]{touch-action:manipulation}
+</style>
+<script>
+/* ===== ServeWisely v155: user scroll always wins ===== */
+(function(){
+"use strict";
+if(window.__sw155)return;
+var stats={wheel:0,touch:0,drag:0,keys:0,internalReleased:0,
+  pageCancels:0,checkboxFocus:0};
+var MODAL_SEL='.sw-bill-modal,.sw-pos-modal,.sw89-modal,.sw43-modal,'+
+  '.sw56-modal-back,.sw60-dlg-back,.sw51-modal,.overlay,dialog[open],.sw50-confirm,.sw53-day-modal,#sw126modal,#sw132Lock,#swSearchBox,#swNotifPanel,#crmDrawer'; /* v156 */
+function modalOf(el){
+  try{return (el&&el.closest)?el.closest(MODAL_SEL):null;}
+  catch(_){return null;}
+}
+function releaseInternal(){
+  var n=0;
+  try{
+    if(window.__sw152&&window.__sw152.releaseInternal)
+      n=window.__sw152.releaseInternal()||0;
+    else if(window.__sw152&&window.__sw152.hold){
+      var h=window.__sw152.hold();
+      if(h&&h.scroll){
+        var before=h.scroll.length;
+        h.scroll=h.scroll.filter(function(sc){
+          return !sc.el||!modalOf(sc.el);});
+        n=before-h.scroll.length;
+      }
+    }
+  }catch(_){}
+  stats.internalReleased+=n;
+  return n;
+}
+function userScrollIntent(target,kind){
+  stats[kind]=(stats[kind]||0)+1;
+  try{if(window.__sw143&&window.__sw143.noteInput)
+    window.__sw143.noteInput(true);}catch(_){}
+  if(modalOf(target)){releaseInternal();return 'modal';}
+  /* page scroll: cancel action hold, re-snapshot idle authority
+     after momentum so it holds the NEW position, not the old */
+  try{if(window.__sw152&&window.__sw152.cancel){
+    window.__sw152.cancel();stats.pageCancels++;}}catch(_){}
+  try{
+    if(window.__sw143&&window.__sw143.capture){
+      setTimeout(function(){
+        try{window.__sw143.capture('user');}catch(_){}
+      },900);
+    }
+  }catch(_){}
+  return 'page';
+}
+/* window capture: runs before document-level v143/v152 handlers */
+try{
+  window.addEventListener('wheel',function(e){
+    userScrollIntent(e.target,'wheel');
+  },{passive:true,capture:true});
+  window.addEventListener('touchmove',function(e){
+    userScrollIntent(e.target,'touch');
+  },{passive:true,capture:true});
+  window.addEventListener('pointerdown',function(e){
+    /* scrollbar drag inside popup: target is sheet/modal itself,
+       not a control — release internal before any capture */
+    var t=e.target;
+    if(t&&modalOf(t)&&!(t.closest&&
+       t.closest('button,a,input,select,textarea,label,[onclick]'))){
+      stats.drag++;releaseInternal();
+      try{if(window.__sw143)window.__sw143.noteInput(true);}catch(_){}
+    }
+  },{passive:true,capture:true});
+  window.addEventListener('keydown',function(e){
+    var k=e.key||'';
+    if(!/^(PageDown|PageUp|Home|End|ArrowDown|ArrowUp)$/.test(k))return;
+    var t=document.activeElement;
+    /* arrows inside text/number/select edit, they don't scroll */
+    if(t&&/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName||'')&&
+       t.type!=='checkbox'&&t.type!=='radio')return;
+    userScrollIntent(t,'keys');
+  },{passive:true,capture:true});
+  document.addEventListener('focusin',function(e){
+    var t=e.target;
+    if(t&&(t.type==='checkbox'||t.type==='radio'))stats.checkboxFocus++;
+  },true);
+}catch(_){}
+window.__sw155={version:'155.0',stats:stats,modalOf:modalOf,
+  releaseInternal:releaseInternal,userScrollIntent:userScrollIntent};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V155_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V155_OVERLAY + "</body>"
+APP_VERSION = "155.0"
+# ------------------------------------------------------------ v156 stability
+# Full-system consolidation (see audits): scheduler single heartbeat,
+# badge/bootWatch retirement, nav-seq stale-paint guards, open-order seq,
+# save/pay intent, morph keep, POS sync signature, SSE-first polling,
+# modal selector completion, team dirty-form guard, payload strip above.
+# This final overlay only adds: Escape closes topmost modal, toast/search
+# z-order, scoped content-visibility for long lists. No timers/observers.
+V156_OVERLAY = r"""<style>
+/* v156: toasts above modals, search below PIN lock, long-list paint cost */
+#toast,.toast,#swToast{z-index:100010!important}
+#swSearchBox{z-index:9980!important}
+.guest,.sw-history-row,[data-bill-no]{content-visibility:auto;contain-intrinsic-size:auto 72px}
+@media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+</style>
+<script>
+/* ===== ServeWisely v156: Escape + verify (no timers, no observers) ===== */
+(function(){
+"use strict";
+if(window.__sw156)return;
+var SEL='.sw-bill-modal,.sw-pos-modal,.sw89-modal,.sw43-modal,.sw51-modal,.sw50-confirm,.sw53-day-modal,#sw126modal,.overlay';
+document.addEventListener('keydown',function(e){
+  if(e.key!=='Escape')return;
+  if(document.getElementById('sw132Lock'))return; /* PIN lock never Esc-closed */
+  var open=[].slice.call(document.querySelectorAll(SEL)).filter(function(m){
+    var st=getComputedStyle(m);return st.display!=='none'&&st.visibility!=='hidden';});
+  if(!open.length)return;
+  var top=open[open.length-1];
+  var btn=top.querySelector('[data-close],.sw-modal-close,button[onclick*="closeModal"],button[onclick*="close43"],button[onclick*="closeBill"]');
+  if(btn){e.preventDefault();btn.click();}
+  else if(top.classList.contains('sw-bill-modal')||top.classList.contains('sw-pos-modal')){
+    e.preventDefault();top.remove();}
+},true);
+window.__sw156={version:'156.0',verify:function(){
+  return {version:'156.0',
+    scheduler:window.__sw57stats||null,
+    heartbeat:!!window.__sw156Heartbeat,
+    openSeq:window.__sw156OpenSeq||0,
+    modals:document.querySelectorAll(SEL).length};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V156_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V156_OVERLAY + "</body>"
+APP_VERSION = "156.0"
+
+
 
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
@@ -58231,13 +58470,15 @@ def admin_conversations(business_id=None, reader='admin'):
                 meaningful[(r["business_id"],
                             norm_guest(r["guest_number"]))] = r["role"]
             hay = {}
+            _scope156 = " AND business_id=?" if business_id else ""
+            _args156 = (business_id,) if business_id else ()
             for r in conn.execute(
                     "SELECT business_id,guest_number,"
                     "GROUP_CONCAT(text,' ') t,GROUP_CONCAT(issue,' ') i,"
                     "GROUP_CONCAT(COALESCE(media_filename,''),' ') f,"
                     "GROUP_CONCAT(COALESCE(media_caption,''),' ') cap "
-                    "FROM messages WHERE role='user' "
-                    "GROUP BY business_id,guest_number"):
+                    "FROM messages WHERE role='user'" + _scope156 +
+                    " GROUP BY business_id,guest_number", _args156):
                 hay[(r["business_id"], norm_guest(r["guest_number"]))] = \
                     ((r["t"] or "") + " " + (r["i"] or "") + " " +
                      (r["f"] or "") + " " + (r["cap"] or "")).lower()
@@ -60923,9 +61164,9 @@ def pos_action(bid, actor, data):
             return 400, {"error": str(exc)}
     return _v146_orig_pos_action(bid, actor, data)
 
-APP_VERSION = "154.0"
+APP_VERSION = "156.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Sidebar scroll + theme consolidated) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Full system stability) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
