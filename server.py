@@ -70008,6 +70008,371 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V220_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V220_OVERLAY + "</body>"
 APP_VERSION = "220.0"
 
+# ------------------------------------------------------------ v221
+# Portal exact accurate (Usama video: Portal Overview scroll ghost
+# overlap, More "All sections" duplicate ghost rows, POS bottom nav
+# shows duplicate POS + POS Reception both active, search clipped;
+# "nothing exact accurate"). Root causes: several mobile authorities
+# (v32 tick data-mpage, v38 POS injector data-mpage, v171 rebuild
+# data-mpage171/data-more171, legacy More injectors data-more) each
+# append/activate their own buttons, so the same page exists twice
+# and two actives paint; mobile top/bottom bars are translucent
+# (rgba + backdrop blur) so scrolling content ghosts through them;
+# the closed More sheet is only translated off-screen, still
+# painted/visible at the edge; topbar search+select+buttons flex
+# without min-width:0 so the search clips. v221 is the single
+# signature-guarded mobile authority for Admin + Portal: one root
+# each, bottom nav exactly primary+More with ONE active, More rows
+# single (deduped by page, close+navigate on tap), opaque bars,
+# closed sheet truly hidden, top/search always fit, one visible
+# view section. Idle = zero DOM work (signature unchanged).
+V221_OVERLAY = r"""<style>
+/* ===== v221 portal/admin exact: single layer, opaque bars ===== */
+@media(max-width:820px){
+  html,body{overflow-x:clip!important;max-width:100vw}
+  /* opaque fixed bars: scrolling content never ghosts through */
+  #swMobileTop,#swBottomNav{
+    background:var(--panel,#101a2e)!important;opacity:1!important;
+    backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+    isolation:isolate;contain:layout paint;box-sizing:border-box!important;
+    left:0!important;right:0!important;width:100%!important}
+  #swMobileTop{display:flex!important;align-items:center!important;
+    gap:8px!important;padding:calc(8px + env(safe-area-inset-top)) 10px 8px!important}
+  #swMobileTop .sw-m-ava{flex:none!important}
+  #swMobileTop .sw-m-name{flex:1 1 auto!important;min-width:0!important}
+  #swMobileTop .sw-m-name b,#swMobileTop .sw-m-name small{
+    display:block!important;white-space:nowrap!important;
+    overflow:hidden!important;text-overflow:ellipsis!important}
+  #swMobileTop .sw-m-live{flex:0 1 auto!important;min-width:0!important;
+    max-width:26vw!important;overflow:hidden!important;
+    text-overflow:ellipsis!important;white-space:nowrap!important}
+  #swMobileTop button{flex:none!important}
+  #swBottomNav{display:flex!important}
+  body.sw-kb #swBottomNav,body.sw162-chat-fs #swBottomNav{
+    display:none!important}
+  #swBottomNav button{flex:1 1 0!important;min-width:0!important;
+    overflow:hidden!important;white-space:nowrap!important;
+    text-overflow:ellipsis!important;font-size:10.5px!important}
+  #swBottomNav button .sw-bn-ico{flex:none!important}
+  /* one scroll layer: content clears both fixed bars */
+  main{padding-top:calc(64px + env(safe-area-inset-top))!important;
+    padding-bottom:calc(92px + env(safe-area-inset-bottom))!important;
+    box-sizing:border-box!important;max-width:100vw!important}
+  body.sw162-chat-fs main{padding-top:0!important;padding-bottom:0!important}
+  #page .card,.kpis .kpi{transform:none!important}
+  /* topbar/search always fit, never clipped */
+  main .topbar{display:flex!important;flex-wrap:wrap!important;
+    gap:8px!important;width:100%!important;min-width:0!important;
+    box-sizing:border-box!important;overflow:visible!important}
+  main .topbar h1{flex:1 1 140px!important;min-width:0!important;
+    overflow:hidden!important;text-overflow:ellipsis!important}
+  main .topbar .search{order:5!important;flex:1 1 100%!important;
+    width:100%!important;max-width:100%!important;min-width:0!important;
+    box-sizing:border-box!important}
+  main .topbar .search input{width:100%!important;max-width:100%!important;
+    min-width:0!important;box-sizing:border-box!important}
+  main .topbar select{flex:1 1 140px!important;min-width:0!important;
+    max-width:100%!important;text-overflow:ellipsis!important}
+  main .topbar button,main .topbar .btn{flex:0 1 auto!important;
+    min-width:0!important;max-width:100%!important}
+  /* More sheet: closed = truly hidden (no ghost rows at edge) */
+  #swMoreBackdrop{visibility:hidden!important;pointer-events:none!important;
+    opacity:0!important}
+  #swMoreBackdrop.open{visibility:visible!important;
+    pointer-events:auto!important;opacity:1!important}
+  #swMoreSheet{background:var(--panel,#101a2e)!important;opacity:1!important;
+    backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+    visibility:hidden!important;pointer-events:none!important;
+    transform:translateY(105%)!important;
+    transition:transform .25s ease,visibility 0s linear .25s!important;
+    isolation:isolate;contain:layout paint;
+    max-height:88dvh!important;overflow-y:auto!important;
+    overscroll-behavior:contain;box-sizing:border-box!important}
+  #swMoreSheet.open{visibility:visible!important;
+    pointer-events:auto!important;transform:none!important;
+    transition:transform .25s ease!important}
+  #swMoreSheet .sw171-more-grid{display:grid!important;
+    grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px!important}
+  #swMoreSheet button{position:static!important;transform:none!important;
+    animation:none!important;min-width:0!important;max-width:100%!important;
+    overflow:hidden!important;text-overflow:ellipsis!important;
+    box-sizing:border-box!important}
+}
+@media(max-width:380px){
+  #swMobileTop .sw-m-live{display:none!important}
+  #swMoreSheet .sw171-more-grid{grid-template-columns:minmax(0,1fr)!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v221: portal/admin exact mobile authority ===== */
+(function(){
+"use strict";
+if(window.__sw221)return;
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var PRIMARY=IS_ADMIN?['overview','conversations','businesses','pos','__more']
+  :['overview','inbox','pos','customers','__more'];
+var LABELS=IS_ADMIN?{overview:'Home',conversations:'Chats',
+    businesses:'Businesses',pos:'POS',__more:'More'}
+  :{overview:'Home',inbox:'Inbox',pos:'POS Reception',
+    customers:'Customers',__more:'More'};
+var PAGE_ORDER=IS_ADMIN?['overview','businesses','conversations',
+    'customers','alerts','templates','broadcast','pos','billing',
+    'team','settings','__theme','__logout']
+  :['overview','inbox','customers','alerts','templates','broadcast',
+    'pos','posbackend','billing','team','profile','password',
+    '__theme','__logout'];
+var stats={checks:0,enforceRuns:0,idleNoops:0,rootsRemoved:0,
+  navDupesRemoved:0,navExtrasRemoved:0,moreDupesRemoved:0,
+  viewsHidden:0,moreClosed:0,moreNavs:0};
+var lastSig=null;
+function $(id){return document.getElementById(id);}
+function all(sel,root){
+  return Array.prototype.slice.call(
+    (root||document).querySelectorAll(sel));}
+function keyOf(b){
+  if(!b||!b.dataset)return '';
+  return b.dataset.mpage171||b.dataset.mpage||b.dataset.more171||
+    b.dataset.more||b.dataset.more48||'';}
+function curPage(){
+  var b=document.querySelector('#shell>aside nav button.active')||
+    document.querySelector('nav button.active');
+  if(b&&b.dataset&&(b.dataset.page||b.dataset.view))
+    return b.dataset.page||b.dataset.view;
+  var h=(window.location&&window.location.hash||'').toLowerCase();
+  for(var i=0;i<PAGE_ORDER.length;i++)
+    if(h.indexOf(PAGE_ORDER[i])>=0)return PAGE_ORDER[i];
+  return 'overview';}
+function dedupeRoots(){
+  ['swMobileTop','swBottomNav','swMoreSheet','swMoreBackdrop',
+   'shell','page'].forEach(function(id){
+    var els=all('#'+id);
+    for(var i=1;i<els.length;i++){
+      if(els[i].remove){els[i].remove();stats.rootsRemoved++;}}});}
+function setLabel(b,label){
+  if(!label||!b.childNodes)return;
+  var done=false;
+  Array.prototype.slice.call(b.childNodes).forEach(function(n){
+    if(n.nodeType===3){
+      var want=done?'':label;
+      if(n.textContent!==want)n.textContent=want;
+      done=true;}});
+  if(!done&&document.createTextNode)
+    b.appendChild(document.createTextNode(label));}
+function fixNav(cur){
+  var nav=$('swBottomNav');if(!nav)return [];
+  var seen={},kept=[];
+  all('button',nav).forEach(function(b){
+    var k=keyOf(b);
+    if(!k||PRIMARY.indexOf(k)<0){
+      if(b.remove){b.remove();stats.navExtrasRemoved++;}return;}
+    if(seen[k]){
+      /* keep the v171 button (correct label), drop the legacy twin */
+      var prev=seen[k];
+      if(b.dataset.mpage171&&!prev.dataset.mpage171){
+        if(prev.remove)prev.remove();
+        kept[kept.indexOf(prev)]=b;seen[k]=b;
+      }else if(b.remove)b.remove();
+      stats.navDupesRemoved++;return;}
+    seen[k]=b;kept.push(b);});
+  kept.forEach(function(b){
+    var k=keyOf(b);
+    b.dataset.mpage=k;b.dataset.mpage171=k;
+    setLabel(b,LABELS[k]);});
+  var order=PRIMARY.filter(function(k){return seen[k];});
+  var current=all('button',nav).map(keyOf).join(',');
+  if(current!==order.join(','))
+    order.forEach(function(k){nav.appendChild(seen[k]);});
+  /* exactly one active: the page, or More when page lives in More */
+  var target=PRIMARY.indexOf(cur)>=0&&cur!=='__more'?cur:'__more';
+  if(!seen[target])target=order[0];
+  kept.forEach(function(b){
+    var on=keyOf(b)===target;
+    if(b.classList.contains('active')!==on)
+      b.classList.toggle('active',on);
+    if(b.setAttribute)b.setAttribute('aria-current',on?'page':'false');});
+  return order;}
+function fixMore(cur){
+  var sheet=$('swMoreSheet');if(!sheet)return [];
+  var heads=all('h3',sheet);
+  heads.forEach(function(h,i){
+    if(i===0){if(h.textContent!=='All sections')
+      h.textContent='All sections';}
+    else if(h.remove){h.remove();stats.moreDupesRemoved++;}});
+  var seen={},kept=[];
+  all('button',sheet).forEach(function(b){
+    var k=keyOf(b);
+    if(!k){if(b.remove){b.remove();stats.moreDupesRemoved++;}return;}
+    if(seen[k]){
+      var prev=seen[k];
+      if(b.dataset.more171&&!prev.dataset.more171){
+        if(prev.remove)prev.remove();
+        kept[kept.indexOf(prev)]=b;seen[k]=b;
+      }else if(b.remove)b.remove();
+      stats.moreDupesRemoved++;return;}
+    seen[k]=b;kept.push(b);});
+  kept.forEach(function(b){
+    var k=keyOf(b);
+    b.dataset.more171=k;
+    /* legacy attrs make v171 sync delete the row; strip them */
+    try{delete b.dataset.more;}catch(_){b.dataset.more='';}
+    try{delete b.dataset.more48;}catch(_){b.dataset.more48='';}
+    var on=k===cur;
+    if(b.classList.contains('active')!==on)
+      b.classList.toggle('active',on);});
+  /* single grid, rows in page order, theme/logout after grid */
+  var grids=all('.sw171-more-grid',sheet);
+  var grid=grids[0]||null;
+  for(var i=1;i<grids.length;i++)
+    if(grids[i].remove){grids[i].remove();stats.moreDupesRemoved++;}
+  var ordered=PAGE_ORDER.filter(function(k){return seen[k];});
+  Object.keys(seen).forEach(function(k){
+    if(ordered.indexOf(k)<0)ordered.push(k);});
+  if(grid){
+    var inGrid=ordered.filter(function(k){
+      return k!=='__theme'&&k!=='__logout';});
+    var curOrder=all('button',grid).map(keyOf).join(',');
+    if(curOrder!==inGrid.join(','))
+      inGrid.forEach(function(k){grid.appendChild(seen[k]);});
+    ['__theme','__logout'].forEach(function(k){
+      if(seen[k]&&seen[k].parentElement!==sheet)
+        sheet.appendChild(seen[k]);});}
+  return ordered;}
+function fixViews(cur){
+  var secs=all('section[id^="view-"]');
+  var byId={},uniq=[];
+  secs.forEach(function(s){
+    if(byId[s.id]){if(s.remove){s.remove();stats.rootsRemoved++;}return;}
+    byId[s.id]=s;uniq.push(s);});
+  var visible=uniq.filter(function(s){
+    if(s.classList.contains('hidden'))return false;
+    try{return getComputedStyle(s).display!=='none';}
+    catch(_){return true;}});
+  if(visible.length<=1)return visible.map(function(s){return s.id;});
+  var want='view-'+((cur==='templates'||cur==='broadcast')
+    ?'sw161':cur);
+  var keep=byId[want]&&visible.indexOf(byId[want])>=0
+    ?byId[want]:visible[0];
+  visible.forEach(function(s){
+    if(s!==keep){s.classList.add('hidden');stats.viewsHidden++;}});
+  return [keep.id];}
+function signature(){
+  var nav=$('swBottomNav'),sheet=$('swMoreSheet');
+  return [curPage(),
+    all('#swMobileTop').length,all('#swBottomNav').length,
+    all('#swMoreSheet').length,all('#swMoreBackdrop').length,
+    nav?all('button',nav).map(function(b){
+      return keyOf(b)+(b.classList.contains('active')?'*':'')+
+        ':'+(b.textContent||'').trim();}).join(','):'',
+    sheet?all('button',sheet).map(function(b){
+      return keyOf(b)+(b.classList.contains('active')?'*':'');
+      }).join(','):'',
+    sheet&&sheet.classList.contains('open')?'open':'closed',
+    all('section[id^="view-"]').filter(function(s){
+      return !s.classList.contains('hidden');})
+      .map(function(s){return s.id;}).join(',')
+  ].join('|');}
+function enforce(force){
+  stats.checks++;
+  var sig=signature();
+  if(!force&&sig===lastSig){stats.idleNoops++;return false;}
+  var cur=curPage();
+  try{dedupeRoots();}catch(_){}
+  try{fixNav(cur);}catch(_){}
+  try{fixMore(cur);}catch(_){}
+  try{fixViews(cur);}catch(_){}
+  stats.enforceRuns++;
+  lastSig=signature();
+  return true;}
+function closeMore(){
+  var s=$('swMoreSheet'),b=$('swMoreBackdrop');
+  var was=s&&s.classList.contains('open');
+  if(s)s.classList.remove('open');
+  if(b)b.classList.remove('open');
+  if(was)stats.moreClosed++;
+  lastSig=signature();
+  return !!was;}
+function go(p){
+  closeMore();
+  stats.moreNavs++;
+  if(window.__sw171&&__sw171.go)__sw171.go(p);
+  else if(window.show)show(p);
+  setTimeout(function(){enforce(true);},80);}
+function btnOf(t){
+  for(var n=t;n&&n!==document.body;n=n.parentElement)
+    if(n.tagName==='BUTTON')return n;
+  return null;}
+document.addEventListener('click',function(e){
+  var t=e.target;
+  if(t&&t.id==='swMoreBackdrop'){closeMore();return;}
+  var b=btnOf(t);if(!b)return;
+  var sheet=$('swMoreSheet');
+  var inSheet=false;
+  for(var n=b;n;n=n.parentElement)if(n===sheet)inSheet=true;
+  if(!inSheet)return;
+  var k=keyOf(b);
+  if(!k||k==='__theme')return; /* theme toggles in place */
+  if(e.preventDefault)e.preventDefault();
+  if(e.stopPropagation)e.stopPropagation();
+  if(k==='__logout'){closeMore();if(window.logout)logout();return;}
+  go(k);
+},true);
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape')closeMore();});
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  setTimeout(function(){queued=false;enforce();},40);}
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true,attributes:true,
+   attributeFilter:['class']});}catch(_){}
+window.addEventListener('resize',queue);
+window.addEventListener('hashchange',queue);
+enforce(true);
+window.__sw221={version:'221.0',stats:stats,enforce:enforce,
+  closeMore:closeMore,go:go,curPage:curPage,signature:signature,
+  verify:function(){
+    var nav=$('swBottomNav'),sheet=$('swMoreSheet');
+    var navKeys=nav?all('button',nav).map(keyOf):[];
+    var navActive=nav?all('button',nav).filter(function(b){
+      return b.classList.contains('active');}).map(keyOf):[];
+    var moreKeys=sheet?all('button',sheet).map(keyOf):[];
+    var moreDupes=moreKeys.length-
+      moreKeys.filter(function(k,i){return moreKeys.indexOf(k)===i;}).length;
+    var navDupes=navKeys.length-
+      navKeys.filter(function(k,i){return navKeys.indexOf(k)===i;}).length;
+    var search=document.querySelector('main .topbar .search');
+    var sr=null;try{sr=search?search.getBoundingClientRect():null;}
+    catch(_){}
+    var searchFits=!sr||(sr.left>=-1&&
+      sr.right<=window.innerWidth+1);
+    var sheetHidden=true;
+    if(sheet&&!sheet.classList.contains('open')){
+      try{sheetHidden=getComputedStyle(sheet).visibility==='hidden';}
+      catch(_){sheetHidden=false;}}
+    var visViews=all('section[id^="view-"]').filter(function(s){
+      if(s.classList.contains('hidden'))return false;
+      try{return getComputedStyle(s).display!=='none';}
+      catch(_){return true;}}).map(function(s){return s.id;});
+    return {version:'221.0',admin:IS_ADMIN,page:curPage(),
+      viewport:window.innerWidth,navKeys:navKeys,
+      navActive:navActive,navDupes:navDupes,
+      moreKeys:moreKeys,moreDupes:moreDupes,
+      roots:{top:all('#swMobileTop').length,
+        nav:all('#swBottomNav').length,
+        sheet:all('#swMoreSheet').length,
+        backdrop:all('#swMoreBackdrop').length},
+      searchFits:searchFits,sheetClosedHidden:sheetHidden,
+      visibleViews:visViews,stats:stats,
+      ok:navDupes===0&&moreDupes===0&&navActive.length===1&&
+        all('#swBottomNav').length<=1&&
+        all('#swMoreSheet').length<=1&&searchFits&&
+        sheetHidden&&visViews.length<=1};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V221_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V221_OVERLAY + "</body>"
+APP_VERSION = "221.0"
 
 
 def _v46_split(html, name):
@@ -72992,7 +73357,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v220';"
+    "const C='servewisely-v221';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -76196,9 +76561,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "220.0"
+APP_VERSION = "221.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Fullscreen max chat) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Portal exact accurate) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
