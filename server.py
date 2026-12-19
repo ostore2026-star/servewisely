@@ -67876,6 +67876,295 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V210_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V210_OVERLAY + "</body>"
 APP_VERSION = "210.0"
 
+
+# ------------------------------------------------------------ v211
+# Mobile chat scroll + composer. Video: guest list would not scroll
+# (ancestors unconstrained, card ran under bottom nav) and open chat
+# pushed composer below bottom nav (tall head + wrapped search/quick
+# rows consumed fixed thread card, #thread could not shrink).
+# v211 constrains every ancestor, compacts head/search/quick to one
+# row each, thread/list are the only scrollers, composer is a fixed
+# flex footer inside the card above bottom nav / keyboard.
+V211_OVERLAY = r"""<style>
+/* ===== v211 mobile chat: list/thread scroll, composer visible ===== */
+@media(max-width:820px){
+  body.sw-inbox{height:100dvh!important;overflow:hidden!important}
+  body.sw-inbox #shell{height:100dvh!important;min-height:0!important;
+    overflow:hidden!important}
+  body.sw-inbox main{height:100dvh!important;min-height:0!important;
+    display:flex!important;flex-direction:column!important;
+    overflow:hidden!important;
+    padding-top:calc(62px + env(safe-area-inset-top))!important;
+    padding-bottom:calc(72px + env(safe-area-inset-bottom))!important}
+  body.sw-inbox main>.topbar,body.sw-inbox #swInboxHead,
+  body.sw-inbox #swSyncBanner{flex:0 0 auto!important}
+  body.sw-inbox #page,body.sw-inbox #view-conversations{
+    flex:1 1 auto!important;min-height:0!important;height:auto!important;
+    max-height:100%!important;display:flex!important;
+    flex-direction:column!important;overflow:hidden!important}
+  body.sw-inbox .chat-layout,body.sw-inbox .chatwrap,
+  body.sw162-chat-fs .chat-layout,body.sw162-chat-fs .chatwrap{
+    flex:1 1 auto!important;min-height:0!important;height:auto!important;
+    max-height:100%!important;display:flex!important;
+    flex-direction:column!important;overflow:hidden!important;gap:0!important}
+  /* guest list: card fills space above bottom nav, list scrolls */
+  body.sw-inbox .chat-layout>.card:first-child,
+  body.sw-inbox .chatwrap>.card:first-child,
+  body.sw162-chat-fs .chat-layout>.card:first-child,
+  body.sw162-chat-fs .chatwrap>.card:first-child{
+    flex:1 1 auto!important;min-height:0!important;height:auto!important;
+    max-height:100%!important;display:flex!important;
+    flex-direction:column!important;overflow:hidden!important;
+    margin:0!important}
+  body.sw-inbox #convList,body.sw162-chat-fs #convList{
+    flex:1 1 0!important;min-height:0!important;height:auto!important;
+    max-height:none!important;overflow-y:auto!important;
+    overflow-x:hidden!important;-webkit-overflow-scrolling:touch;
+    overscroll-behavior:contain;touch-action:pan-y!important;
+    scroll-behavior:smooth}
+  #convList>.guest{touch-action:pan-y!important}
+  body.sw-chat-open .chat-layout>.card:first-child,
+  body.sw-chat-open .chatwrap>.card:first-child{display:none!important}
+  body:not(.sw-chat-open) #threadCard{display:none!important}
+  body:not(.sw-details-open) #guestDetailsCard{
+    visibility:hidden!important;pointer-events:none!important}
+  /* open chat: one fixed layer between mobile top and bottom nav */
+  body.sw-chat-open #threadCard{
+    position:fixed!important;z-index:905!important;
+    top:calc(62px + env(safe-area-inset-top))!important;
+    left:0!important;right:0!important;
+    bottom:calc(70px + env(safe-area-inset-bottom))!important;
+    height:auto!important;min-height:0!important;max-height:none!important;
+    width:100%!important;max-width:100vw!important;margin:0!important;
+    padding:0!important;border-radius:0!important;
+    display:flex!important;flex-direction:column!important;
+    overflow:hidden!important;background:var(--panel,#101a2e)!important}
+  body.sw-kb.sw-chat-open #threadCard{
+    top:calc(var(--sw211-vvtop,0px) + 62px +
+      env(safe-area-inset-top))!important;
+    bottom:auto!important;
+    height:calc(var(--sw211-vvh,100dvh) - 62px -
+      env(safe-area-inset-top))!important}
+  body.sw-kb #swBottomNav{display:none!important}
+  body.sw-chat-open #threadWrap{
+    flex:1 1 0!important;min-height:0!important;height:auto!important;
+    max-height:100%!important;display:flex!important;
+    flex-direction:column!important;overflow:hidden!important;
+    padding:0!important;gap:0!important}
+  /* compact head: never eats thread/composer */
+  body.sw-chat-open #threadWrap>.row:first-child,
+  body.sw-chat-open #threadCard>.row:first-child{
+    flex:0 0 auto!important;max-height:118px!important;
+    overflow:hidden!important;padding:6px 10px!important;margin:0!important}
+  body.sw-chat-open .sw135-th-head{gap:6px!important}
+  body.sw-chat-open #threadTitle{font-size:16px!important;
+    white-space:nowrap!important;overflow:hidden!important;
+    text-overflow:ellipsis!important;max-width:100%!important}
+  body.sw-chat-open #guestInfo{font-size:12px!important;
+    white-space:nowrap!important;overflow:hidden!important;
+    text-overflow:ellipsis!important}
+  /* thread is the scroller */
+  body.sw-chat-open #thread,body.sw-chat-open #threadCard .thread{
+    flex:1 1 0!important;min-height:0!important;height:auto!important;
+    max-height:none!important;overflow-y:auto!important;
+    overflow-x:hidden!important;-webkit-overflow-scrolling:touch;
+    overscroll-behavior:contain;touch-action:pan-y!important;
+    scroll-behavior:smooth;padding:10px!important;margin:0!important}
+  #thread .bubble{touch-action:pan-y!important}
+  /* search + quick: one swipe row each, fixed height */
+  body.sw-chat-open #v13ComposerBar,body.sw-chat-open #threadCard .v13-bar{
+    flex:0 0 auto!important;height:42px!important;min-height:42px!important;
+    max-height:42px!important;display:flex!important;flex-wrap:nowrap!important;
+    align-items:center!important;gap:6px!important;overflow-x:auto!important;
+    overflow-y:hidden!important;padding:3px 8px!important;margin:0!important;
+    scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  body.sw-chat-open #threadCard .quick{
+    flex:0 0 auto!important;height:46px!important;min-height:46px!important;
+    max-height:46px!important;display:flex!important;flex-wrap:nowrap!important;
+    align-items:center!important;gap:6px!important;overflow-x:auto!important;
+    overflow-y:hidden!important;padding:3px 8px!important;margin:0!important;
+    scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  body.sw-chat-open #v13ComposerBar::-webkit-scrollbar,
+  body.sw-chat-open #threadCard .quick::-webkit-scrollbar{display:none}
+  body.sw-chat-open #v13ComposerBar>*,
+  body.sw-chat-open #threadCard .quick>*{flex:0 0 auto!important}
+  body.sw-chat-open #v13ThreadSearch{flex:1 1 150px!important;
+    min-width:130px!important;height:36px!important;min-height:36px!important}
+  body.sw-chat-open #threadCard .v13-bar button,
+  body.sw-chat-open #threadCard .quick button{
+    height:36px!important;min-height:36px!important;max-height:36px!important;
+    white-space:nowrap!important;padding:0 10px!important}
+  body.sw-kb.sw-chat-open #threadCard .quick{display:none!important}
+  /* composer: pinned footer inside card, above nav/keyboard */
+  body.sw-chat-open .sw135-composer,
+  body.sw-chat-open #threadWrap>.row:has(>textarea){
+    flex:0 0 auto!important;position:relative!important;z-index:3!important;
+    display:flex!important;flex-wrap:nowrap!important;align-items:flex-end!important;
+    gap:6px!important;margin:0!important;
+    padding:6px 8px calc(6px + env(safe-area-inset-bottom))!important;
+    background:var(--panel,#101a2e)!important;
+    border-top:1px solid var(--line,#22304d)!important;
+    visibility:visible!important;opacity:1!important}
+  body.sw-chat-open #replyText,body.sw-chat-open #manualText{
+    flex:1 1 auto!important;min-width:0!important;width:auto!important;
+    height:46px!important;min-height:46px!important;max-height:92px!important;
+    font-size:16px!important;visibility:visible!important}
+  body.sw-chat-open .sw135-composer button,
+  body.sw-chat-open #threadWrap>.row:has(>textarea) button{
+    flex:0 0 auto!important;min-width:44px!important;min-height:46px!important}
+  body.sw-chat-open #threadWrap>p,body.sw-chat-open #threadCard>p{
+    display:none!important}
+}
+@media(max-width:820px) and (max-height:560px){
+  body.sw-chat-open #threadCard .quick,
+  body.sw-chat-open #v13ComposerBar{display:none!important}
+  body.sw-chat-open #threadWrap>.row:first-child{
+    max-height:86px!important;overflow-y:auto!important}}
+</style>
+<script>
+/* ===== ServeWisely v211: mobile chat scroll/composer authority ===== */
+(function(){
+"use strict";
+if(window.__sw211)return;
+var stats={checks:0,dupesRemoved:0,pins:0,vvUpdates:0};
+function $(id){return document.getElementById(id);}
+function visible(el){
+  if(!el)return false;
+  try{for(var n=el;n&&n!==document.body;n=n.parentElement){
+      if(n.style&&n.style.display==='none')return false;
+      var cs=getComputedStyle(n);
+      if(cs.display==='none'||cs.visibility==='hidden')return false;}
+    return true;}
+  catch(_){return !el.classList.contains('hidden');}}
+function dedupe(){
+  var page=$('page')||document.body;
+  /* one chat layer only: keep wrap holding selected guest */
+  var wraps=page.querySelectorAll('.chatwrap,.chat-layout');
+  if(wraps.length>1){
+    var cur=null;
+    try{cur=(typeof current!=='undefined'&&current)?current.guest:null;}
+    catch(_){}
+    var keep=wraps[0];
+    wraps.forEach(function(w){var tc=w.querySelector('#threadCard');
+      if(cur&&tc&&tc.dataset&&tc.dataset.guest===String(cur))keep=w;});
+    wraps.forEach(function(w){if(w!==keep){w.remove();
+      stats.dupesRemoved++;}});
+  }
+  ['threadCard','convList','thread','replyText','manualText',
+   'v13ComposerBar','guestDetailsCard'].forEach(function(id){
+    var els=page.querySelectorAll('#'+id);
+    for(var i=1;i<els.length;i++){els[i].remove();
+      stats.dupesRemoved++;}
+  });
+  var wrap=$('threadWrap');
+  if(wrap){
+    ['.quick','.sw135-composer'].forEach(function(sel){
+      var els=wrap.querySelectorAll(':scope > '+sel);
+      for(var i=1;i<els.length;i++){els[i].remove();
+        stats.dupesRemoved++;}
+    });
+  }
+}
+function pin(el,props){
+  if(!el)return;
+  try{var cs=getComputedStyle(el);
+    Object.keys(props).forEach(function(k){
+      var want=props[k],got=cs.getPropertyValue(k);
+      if(got!==want){el.style.setProperty(k,want,'important');
+        stats.pins++;}});
+  }catch(_){}}
+function viewport(){
+  var vv=window.visualViewport;
+  var h=vv?vv.height:window.innerHeight;
+  var top=vv?vv.offsetTop:0;
+  document.documentElement.style.setProperty(
+    '--sw211-vvh',Math.round(h)+'px');
+  document.documentElement.style.setProperty(
+    '--sw211-vvtop',Math.round(top)+'px');
+  stats.vvUpdates++;
+}
+function enforce(){
+  stats.checks++;viewport();
+  if(window.innerWidth>820)return;
+  dedupe();
+  pin($('convList'),{'overflow-y':'auto','touch-action':'pan-y'});
+  pin($('thread'),{'overflow-y':'auto','touch-action':'pan-y',
+    'min-height':'0px'});
+  var box=$('replyText')||$('manualText');
+  if(box&&document.body.classList.contains('sw-chat-open')){
+    var comp=box.closest?box.closest('.sw135-composer')||box.parentElement:null;
+    pin(comp,{'display':'flex','visibility':'visible','opacity':'1'});
+    pin(box,{'visibility':'visible','display':'block'});
+  }
+}
+var queued=false;
+function queue(){if(queued)return;queued=true;
+  setTimeout(function(){queued=false;enforce();},60);}
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+window.addEventListener('resize',queue);
+if(window.visualViewport){
+  window.visualViewport.addEventListener('resize',queue);
+  window.visualViewport.addEventListener('scroll',queue);}
+document.addEventListener('focusin',function(e){
+  if(e.target&&/^(replyText|manualText)$/.test(e.target.id||'')){
+    document.body.classList.add('sw-kb');queue();
+    setTimeout(function(){var th=$('thread');
+      if(th)th.scrollTop=th.scrollHeight;},250);}},true);
+document.addEventListener('focusout',function(e){
+  if(e.target&&/^(replyText|manualText)$/.test(e.target.id||'')){
+    setTimeout(function(){
+      var a=document.activeElement;
+      if(!a||!/^(replyText|manualText)$/.test(a.id||''))
+        document.body.classList.remove('sw-kb');queue();},120);}},true);
+setInterval(enforce,1500);
+enforce();
+window.__sw211={version:'211.0',stats:stats,enforce:enforce,
+  verify:function(){
+    var list=$('convList'),th=$('thread');
+    var box=$('replyText')||$('manualText');
+    var comp=box&&box.closest?
+      box.closest('.sw135-composer')||box.parentElement:null;
+    var nav=$('swBottomNav');
+    function rect(el){try{return el?el.getBoundingClientRect():null;}
+      catch(_){return null;}}
+    var cr=rect(comp),nr=rect(nav),br=rect(box);
+    var open=document.body.classList.contains('sw-chat-open');
+    var dupes=0;
+    ['threadCard','convList','thread','v13ComposerBar'].forEach(
+      function(id){var n=document.querySelectorAll('#'+id).length;
+        if(n>1)dupes+=n-1;});
+    function scrollable(el){
+      if(!el)return false;
+      try{var cs=getComputedStyle(el);
+        return (cs.overflowY==='auto'||cs.overflowY==='scroll')&&
+          el.clientHeight>0;}catch(_){return false;}}
+    var composerVisible=!open||(!!cr&&cr.height>0&&cr.bottom<=
+      (nr&&visible(nav)?nr.top+1:window.innerHeight+1)&&
+      cr.top>=0&&visible(box));
+    return{version:'211.0',viewport:window.innerWidth,
+      chatOpen:open,
+      listScrollable:scrollable(list),
+      listClientH:list?list.clientHeight:null,
+      listScrollH:list?list.scrollHeight:null,
+      threadScrollable:scrollable(th),
+      threadClientH:th?th.clientHeight:null,
+      threadScrollH:th?th.scrollHeight:null,
+      composerVisible:composerVisible,
+      composerBottom:cr?Math.round(cr.bottom):null,
+      navTop:nr?Math.round(nr.top):null,
+      boxHeight:br?Math.round(br.height):null,
+      dupes:dupes,
+      ok:window.innerWidth>820||
+        (dupes===0&&composerVisible&&
+         (open?scrollable(th):scrollable(list)))};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V211_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V211_OVERLAY + "</body>"
+APP_VERSION = "211.0"
+
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
         data = data.encode()
@@ -70865,7 +71154,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v210';"
+    "const C='servewisely-v211';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -74069,9 +74358,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "210.0"
+APP_VERSION = "211.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Chats visible repeat fix: list fills, filters one row) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Mobile chat scroll + composer visible) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
