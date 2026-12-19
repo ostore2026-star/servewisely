@@ -21491,20 +21491,26 @@ function cartHtml(){
             (m.price_fils?' <b>+'+money(m.price_fils)+'</b>':'')+'</span>';
         }).join('')+'</span></div>';
     }).join('');
-    return '<div class="sw-pos-line sw67-line" data-cart-line="'+idx+'">'+
-      '<div class="grow sw67-line-main">'+
+    /* v181 clean cart line: head (name+unit | qty), variant/add-on
+       chips, then ONE action row Note/Add-ons/cross with line total
+       right-aligned. No scattered wrapping controls. */
+    return '<div class="sw-pos-line sw67-line sw181-line" data-cart-line="'+idx+'">'+
+      '<div class="grow sw67-line-main sw181-main">'+
+      '<div class="sw181-head"><div class="sw181-title">'+
       '<div class="sw67-line-name"><b>'+E(name)+'</b>'+
       (nameAr?'<span class="sw67-line-ar" dir="rtl" lang="ar">'+E(nameAr)+'</span>':'')+'</div>'+
-      modHtml+
-      (l.notes?'<div class="sw67-note">📝 '+E(l.notes)+'</div>':'')+
-      '<div class="sw67-line-meta"><span class="sw67-unit">'+money(unit+mods)+' each</span>'+
-      '<button type="button" class="btn ghost sm" onclick="__swPos.lineNote('+idx+')">📝 Note</button>'+
-      '<button type="button" class="btn ghost sm" onclick="__swPos.lineMods('+idx+')">➕ Add-ons</button>'+
-      '<button type="button" class="sw50-remove" title="Remove item" aria-label="Remove item" onclick="__swPos.qty('+idx+',-9999)">✕</button></div></div>'+
-      '<div class="sw67-line-side"><div class="sw-pos-qty">'+
+      '<span class="sw67-unit sw181-unit">'+money(unit+mods)+' each</span></div>'+
+      '<div class="sw-pos-qty sw181-qty">'+
       '<button type="button" aria-label="Decrease" onclick="__swPos.qty('+idx+',-1)">−</button><b>'+l.qty+
-      '</b><button type="button" aria-label="Increase" onclick="__swPos.qty('+idx+',1)">+</button></div>'+
-      '<b class="sw67-line-total">'+money(Math.round((unit+mods)*l.qty))+'</b></div></div>';
+      '</b><button type="button" aria-label="Increase" onclick="__swPos.qty('+idx+',1)">+</button></div></div>'+
+      modHtml+
+      (l.notes?'<div class="sw67-note sw181-note">📝 '+E(l.notes)+'</div>':'')+
+      '<div class="sw67-line-meta sw181-actions">'+
+      '<button type="button" class="btn ghost sm sw181-act" onclick="__swPos.lineNote('+idx+')">📝 Note</button>'+
+      '<button type="button" class="btn ghost sm sw181-act" onclick="__swPos.lineMods('+idx+')">➕ Add-ons</button>'+
+      '<button type="button" class="sw50-remove sw181-remove" title="Remove item" aria-label="Remove item" onclick="__swPos.qty('+idx+',-9999)">✕</button>'+
+      '<b class="sw67-line-total sw181-total">'+money(Math.round((unit+mods)*l.qty))+'</b>'+
+      '</div></div></div>';
   }).join('')||'<div class="empty">No items yet — tap menu items.</div>';
   var types=(S.settings.order_types||[]).map(function(x){
     return '<option value="'+x+'"'+(CART.order_type===x?' selected':'')+'>'+
@@ -61685,6 +61691,115 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V180_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V180_OVERLAY + "</body>"
 APP_VERSION = "180.0"
 
+
+# ------------------------------------------------------------ v181
+# Proper formatted cart line (screenshot: Note/Add-ons/cross/price
+# scattered by wrapping). Markup restructured in cartHtml: head row
+# name+unit price | qty stepper, variant/add-on chips, then ONE
+# aligned action row Note / Add-ons / cross with line total right.
+V181_OVERLAY = r"""<style>
+/* ===== v181 compact professional cart line ===== */
+#swPosCart .sw181-line{display:block!important;padding:12px 2px!important;
+  border-bottom:1px solid var(--line)!important}
+#swPosCart .sw181-line:last-child{border-bottom:0!important}
+#swPosCart .sw181-main{min-width:0!important}
+#swPosCart .sw181-head{display:flex!important;align-items:flex-start!important;
+  justify-content:space-between!important;gap:10px!important}
+#swPosCart .sw181-title{min-width:0;flex:1 1 auto}
+#swPosCart .sw181-line .sw67-line-name{display:flex;flex-wrap:wrap;
+  gap:2px 8px;align-items:baseline}
+#swPosCart .sw181-line .sw67-line-name b{font-size:15.5px!important;
+  line-height:1.3!important;overflow-wrap:break-word!important}
+#swPosCart .sw181-line .sw67-line-ar{font-size:13.5px}
+#swPosCart .sw181-unit{display:block;margin-top:2px;color:var(--muted);
+  font-size:12.5px;font-weight:700;font-variant-numeric:tabular-nums}
+#swPosCart .sw181-qty{display:inline-flex!important;align-items:center!important;
+  gap:0!important;flex:0 0 auto!important;border:1px solid var(--line);
+  border-radius:11px;overflow:hidden;background:var(--surface2,#12233d)}
+#swPosCart .sw181-qty button{width:40px!important;height:40px!important;
+  min-width:40px!important;min-height:40px!important;flex:0 0 40px!important;
+  display:inline-flex!important;align-items:center;justify-content:center;
+  border:0!important;border-radius:0!important;background:transparent!important;
+  color:inherit!important;font-size:19px!important;font-weight:800;
+  cursor:pointer;pointer-events:auto!important;touch-action:manipulation}
+#swPosCart .sw181-qty b{min-width:26px;text-align:center;font-size:15px;
+  font-variant-numeric:tabular-nums}
+#swPosCart .sw181-line .sw67-modrow{display:flex!important;flex-wrap:wrap;
+  gap:5px 7px;align-items:center;margin-top:7px}
+#swPosCart .sw181-line .sw67-modlabel{min-width:64px;font-size:10px;
+  font-weight:900;letter-spacing:.07em;text-transform:uppercase;
+  color:var(--muted)}
+#swPosCart .sw181-line .sw67-chips{display:flex;flex-wrap:wrap;gap:5px;min-width:0}
+#swPosCart .sw181-line .sw67-chip{display:inline-flex;flex-wrap:wrap;gap:4px;
+  align-items:center;border:1px solid var(--line);
+  background:var(--surface2,#12233d);border-radius:999px;
+  padding:2px 9px;font-size:12.5px;line-height:1.4;overflow-wrap:anywhere}
+#swPosCart .sw181-line .sw67-chip b{color:var(--brand-price-safe,var(--price));
+  font-variant-numeric:tabular-nums}
+#swPosCart .sw181-note{margin-top:7px;font-size:13px}
+#swPosCart .sw181-actions{display:flex!important;flex-wrap:nowrap!important;
+  align-items:center!important;gap:7px!important;margin-top:10px!important;
+  max-width:100%}
+#swPosCart .sw181-act{min-height:38px!important;height:38px!important;
+  flex:0 0 auto!important;white-space:nowrap!important;
+  padding:0 12px!important;border-radius:10px!important;
+  font-size:13px!important;display:inline-flex!important;
+  align-items:center!important;justify-content:center!important;
+  touch-action:manipulation}
+#swPosCart .sw181-remove{position:relative!important;z-index:2;
+  flex:0 0 38px!important;width:38px!important;height:38px!important;
+  min-width:38px!important;min-height:38px!important;margin:0!important;
+  border-radius:10px!important;display:inline-flex!important;
+  align-items:center;justify-content:center;font-size:15px!important;
+  cursor:pointer;pointer-events:auto!important;touch-action:manipulation}
+#swPosCart .sw181-total{margin-inline-start:auto!important;
+  white-space:nowrap!important;text-align:right;font-size:16px!important;
+  font-variant-numeric:tabular-nums;
+  color:var(--brand-price-safe,var(--price));pointer-events:none!important}
+@media(max-width:420px){
+  #swPosCart .sw181-line{padding:11px 0!important}
+  #swPosCart .sw181-act{padding:0 9px!important;font-size:12.5px!important}
+  #swPosCart .sw181-qty button{width:38px!important;height:38px!important;
+    min-width:38px!important;min-height:38px!important;flex-basis:38px!important}
+  #swPosCart .sw181-line .sw67-modlabel{min-width:58px}}
+</style>
+<script>
+/* ===== ServeWisely v181: cart layout verify ===== */
+(function(){
+"use strict";
+if(window.__sw181)return;
+window.__sw181={version:'181.0',verify:function(){
+  var lines=Array.prototype.slice.call(document.querySelectorAll(
+    '#swPosCart .sw181-line'));
+  function box(line,sel){var el=line.querySelector(sel);
+    if(!el)return null;var r=el.getBoundingClientRect();
+    return {x:r.x,y:r.y,w:r.width,h:r.height};}
+  function overlap(a,b){return !!(a&&b&&
+    a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h);}
+  var out=lines.map(function(line){
+    var rm=box(line,'.sw181-remove'),pr=box(line,'.sw181-total'),
+        qt=box(line,'.sw181-qty'),acts=Array.prototype.slice.call(
+          line.querySelectorAll('.sw181-actions>*'));
+    var tops=acts.map(function(el){
+      return el.getBoundingClientRect().y;});
+    var name=line.querySelector('.sw67-line-name b');
+    return {name:name?name.textContent.trim():'',
+      remove:rm,total:pr,qty:qt,
+      removeOverlapsTotal:overlap(rm,pr),
+      qtyOverlapsTotal:overlap(qt,pr),
+      actionRowAligned:acts.length===4&&
+        Math.max.apply(null,tops)-Math.min.apply(null,tops)<=6,
+      totalRight:!!(pr&&rm&&pr.x>=rm.x+rm.w)};});
+  return {version:'181.0',lines:out.length,cartLines:out,
+    ok:out.every(function(l){return l.actionRowAligned&&
+      !l.removeOverlapsTotal&&!l.qtyOverlapsTotal&&l.totalRight;})};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V181_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V181_OVERLAY + "</body>"
+APP_VERSION = "181.0"
+
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
         data = data.encode()
@@ -64703,7 +64818,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v180';"
+    "const C='servewisely-v181';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -67651,9 +67766,9 @@ def init_db():
     except Exception as exc:
         print("v178 init skipped:", repr(exc), flush=True)
 
-APP_VERSION = "180.0"
+APP_VERSION = "181.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (export menu) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (cart layout) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
