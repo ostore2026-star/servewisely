@@ -69357,6 +69357,173 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V216_OVERLAY + "</body>"
 APP_VERSION = "216.0"
 
 
+# ------------------------------------------------------------ v217
+# Template popup responsive + reliable close (Usama: template icon
+# popup messed up, cross not cancelling; complete sections/features
+# responsive). Causes: on phones the v183 sheet stacked list+detail
+# in ONE tall scrolling sheet (94dvh cap from v205, align flex-end),
+# so the head/✕ scrolled away / sat under mobile bars and the list
+# + preview + send fought for height; ✕ relied on a single listener
+# re-bound on every paint, so a repaint/dupe could leave it dead.
+# v217: sheet is a fixed-height flex column (head + search pinned,
+# only list/detail scroll), ✕ always visible 48px, and ONE capture-
+# phase close authority (✕ / Cancel / backdrop / Esc) that no
+# repaint can lose. Plus a complete-sections responsive pass:
+# every modal/sheet fits the viewport, tables scroll in wrappers,
+# grid children can shrink, inputs never overflow/zoom.
+V217_OVERLAY = r"""<style>
+/* ===== v217 template popup responsive + reliable close ===== */
+.sw183-modal,.sw161-modal{z-index:100080!important;
+  padding:calc(10px + env(safe-area-inset-top)) 10px
+    calc(10px + env(safe-area-inset-bottom))!important;
+  align-items:center!important;justify-content:center!important;
+  box-sizing:border-box!important}
+.sw183-sheet,.sw161-sheet{display:flex!important;flex-direction:column!important;
+  width:min(920px,100%)!important;max-width:min(920px,100%)!important;
+  max-height:100%!important;overflow:hidden!important;
+  box-sizing:border-box!important;min-width:0!important}
+.sw183-head{flex:0 0 auto!important;flex-wrap:nowrap!important;
+  align-items:flex-start!important;min-width:0!important}
+.sw183-head>div:first-child{flex:1 1 auto!important;min-width:0!important}
+.sw183-head h3{overflow-wrap:anywhere}
+.sw183-sub{overflow-wrap:anywhere}
+.sw183-window{flex:0 1 auto!important;text-align:center}
+.sw183-x{flex:0 0 auto!important;width:48px!important;height:48px!important;
+  min-width:48px!important;min-height:48px!important;margin-left:auto!important;
+  pointer-events:auto!important;touch-action:manipulation!important;
+  position:relative!important;z-index:5!important;cursor:pointer!important}
+.sw183-search{flex:0 0 auto!important;font-size:16px!important;
+  max-width:100%!important}
+.sw183-note{flex:0 0 auto!important;overflow-wrap:anywhere}
+.sw183-cols{flex:1 1 auto!important;min-height:0!important;
+  min-width:0!important}
+.sw183-cols>div{min-height:0!important;min-width:0!important}
+.sw183-list{max-height:none!important;height:100%!important;
+  overflow-y:auto!important;overscroll-behavior:contain;
+  -webkit-overflow-scrolling:touch;align-content:start}
+.sw183-detail{height:100%!important;overflow-y:auto!important;
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+  box-sizing:border-box!important}
+.sw183-card{min-width:0!important}
+.sw183-foot{position:sticky;bottom:0;background:inherit;
+  padding:10px 0 calc(4px + env(safe-area-inset-bottom));z-index:2}
+.sw183-var input{font-size:16px!important;max-width:100%!important}
+@media(max-width:760px){
+  .sw183-modal,.sw161-modal{padding:8px!important;
+    padding-top:calc(8px + env(safe-area-inset-top))!important;
+    padding-bottom:calc(8px + env(safe-area-inset-bottom))!important;
+    align-items:stretch!important}
+  .sw183-sheet,.sw161-sheet{width:100%!important;height:100%!important;
+    max-height:100%!important;padding:12px!important}
+  .sw183-head{gap:8px!important}
+  .sw183-window{display:none!important}
+  .sw183-cols{grid-template-columns:minmax(0,1fr)!important;
+    overflow-y:auto!important;overscroll-behavior:contain;
+    -webkit-overflow-scrolling:touch}
+  .sw183-list{height:auto!important;overflow:visible!important}
+  .sw183-detail{height:auto!important;overflow:visible!important}
+  .sw183-foot .btn{flex:1 1 140px!important;min-height:48px!important}}
+@media(min-width:761px) and (max-width:1180px){
+  .sw183-sheet{width:min(860px,100%)!important}
+  .sw183-cols{grid-template-columns:minmax(0,1fr) minmax(0,1fr)!important}}
+/* ===== v217 complete sections/features responsive audit ===== */
+html,body{overflow-x:clip!important;max-width:100%!important}
+main,#page,#shell{min-width:0!important;max-width:100%!important}
+.card,.kpis>*,.cols>*,.grid2>*,.grid3>*,.sw161-grid>*{
+  min-width:0!important}
+img,video,iframe,canvas,svg{max-width:100%}
+pre{overflow-x:auto;max-width:100%}
+input,select,textarea{max-width:100%!important;box-sizing:border-box}
+@media(max-width:1180px){
+  input,select,textarea{font-size:16px!important}}
+.overlay,.modal-back,.sw-pos-modal,.sw-bill-modal,.sw43-modal,
+.sw51-modal,.sw53-day-modal,.sw56-modal-back,.sw50-confirm,
+.sw89-modal,.sw193-modal{box-sizing:border-box!important;
+  max-width:100vw!important;max-height:100dvh!important}
+.modal,.sw-pos-sheet,.sw-bill-sheet,.sw43-sheet,.sw51-sheet,
+.sw56-sheet,.sw89-box,.sw124-box,.sw126-box,.sw193-sheet{
+  max-width:calc(100vw - 16px)!important;
+  max-height:calc(100dvh - 16px)!important;
+  overflow-y:auto!important;box-sizing:border-box!important;
+  min-width:0!important}
+.modal .btn,.sw183-sheet .btn,.sw161-sheet .btn{
+  max-width:100%!important;white-space:normal!important}
+table{max-width:100%}
+.sw-bill-table,.sw161-table,.table-wrap{overflow-x:auto!important;
+  max-width:100%!important;-webkit-overflow-scrolling:touch}
+@media(max-width:820px){
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  .cols,.grid2,.grid3{grid-template-columns:minmax(0,1fr)!important}}
+@media(max-width:380px){
+  .kpis{grid-template-columns:minmax(0,1fr)!important}}
+</style>
+<script>
+/* ===== ServeWisely v217: template popup close authority ===== */
+(function(){
+"use strict";
+if(window.__sw217)return;
+var stats={closes:0,backdropCloses:0,escCloses:0};
+function modals(){
+  return document.querySelectorAll('.sw183-modal,.sw161-modal');}
+function closeAll(){
+  var list=modals(),n=0;
+  Array.prototype.forEach.call(list,function(m){m.remove();n++;});
+  if(n)stats.closes+=n;
+  return n;}
+/* ONE capture-phase handler: repainting the sheet (paint/bind) or
+   duplicate modals can never lose ✕ / Cancel. Runs before any
+   legacy handler that might swallow the tap. */
+document.addEventListener('click',function(e){
+  var t=e.target;
+  if(!t)return;
+  if(t.classList&&(t.classList.contains('sw183-modal')||
+      t.classList.contains('sw161-modal'))){
+    e.preventDefault();e.stopPropagation();
+    stats.backdropCloses++;closeAll();return;}
+  var btn=t.closest?t.closest(
+    '#sw183Close,.sw183-x,#sw183Cancel,.sw161-x,'+
+    '.sw183-modal [aria-label="Close"],'+
+    '.sw161-modal [aria-label="Close"]'):null;
+  if(btn){
+    e.preventDefault();e.stopPropagation();
+    if(window.__sw183&&__sw183.close){
+      try{__sw183.close();}catch(_){}}
+    closeAll();}
+},true);
+document.addEventListener('keydown',function(e){
+  if(e.key!=='Escape')return;
+  if(modals().length){
+    e.preventDefault();stats.escCloses++;closeAll();}
+},true);
+window.__sw217={version:'217.0',stats:stats,close:closeAll,
+  verify:function(){
+    var m=document.querySelector('.sw183-modal');
+    var sheet=m?m.querySelector('.sw183-sheet'):null;
+    var x=m?m.querySelector('.sw183-x'):null;
+    var list=m?m.querySelector('.sw183-list'):null;
+    function rect(el){try{return el?el.getBoundingClientRect():null;}
+      catch(_){return null;}}
+    var sr=rect(sheet),xr=rect(x);
+    var de=document.documentElement;
+    var sheetFits=!sr||(sr.left>=-1&&sr.top>=-1&&
+      sr.right<=window.innerWidth+1&&
+      sr.bottom<=window.innerHeight+1);
+    var xVisible=!x||(!!xr&&xr.width>=44&&xr.height>=44&&
+      xr.top>=-1&&xr.right<=window.innerWidth+1);
+    return{version:'217.0',viewport:window.innerWidth,
+      modalOpen:!!m,sheetFits:sheetFits,xVisible:xVisible,
+      listScrollable:!!list&&list.scrollHeight>list.clientHeight,
+      hOverflow:de.scrollWidth>window.innerWidth+1,
+      closes:stats.closes,
+      ok:sheetFits&&xVisible&&de.scrollWidth<=window.innerWidth+1};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V217_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V217_OVERLAY + "</body>"
+APP_VERSION = "217.0"
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -72339,7 +72506,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v216';"
+    "const C='servewisely-v217';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -75543,9 +75710,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "216.0"
+APP_VERSION = "217.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Mobile keyboard composer) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Template popup responsive) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
