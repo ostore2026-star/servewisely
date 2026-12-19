@@ -21347,8 +21347,7 @@ function viewOrders(){
       '<p class="sw78-open-empty">No open orders. Tap a table on T/D/T or '+
       'start a new order, add items, then Save.</p>')+'</div>'+
     '<div class="sw-pos-layout sw47-layout"><div class="sw47-menucol sw186-menucol"><div class="sw-pos-bar sw47-searchbar">'+
-    '<input id="sw179MenuSearch" type="search" autocomplete="off" placeholder="🔍 Search menu, Arabic, category…" value="'+E(SEARCH)+'" oninput="__swPos.search(this.value)" style="flex:1;min-width:180px">'+
-    '<button class="btn sw47-newbtn" onclick="__swPos.newOrder()">+ New order</button></div>'+
+    '<input id="sw179MenuSearch" type="search" autocomplete="off" placeholder="🔍 Search menu, Arabic, category…" value="'+E(SEARCH)+'" oninput="__swPos.search(this.value)" style="flex:1 1 100%;width:100%;min-width:0"></div>'+
     '<div class="sw-pos-cats sw47-cats sw186-cats">'+cats+'</div>'+
     '<div class="sw-pos-menu sw47-menu sw186-menu">'+(items||
       '<div class="card empty sw179-nomatch">No items found — '+
@@ -21532,7 +21531,10 @@ function cartHtml(){
      and Save. Old Customer/Type/Table/WhatsApp/Guests icon tabs
      and their panels are gone (no clutter, no panel blink/scroll).
      Customer Name/Number/Address fields (v189) stay: optional for
-     dine-in/takeaway, delivery uses the same details + extras. */
+     dine-in/takeaway, delivery uses the same details + extras.
+     v192: customer details show at the BOTTOM of the cart for all
+     three types (below the items, before totals/actions); the top
+     keeps only the type tabs + Table/Guests (or pickup time). */
   var _allowed190=(S.settings.order_types||[]).filter(function(x){
     return ['dine_in','takeaway','delivery'].indexOf(x)>=0;});
   var _typeDefs190=[['dine_in','🍽 Dine-in'],['takeaway','🛍 Takeaway'],
@@ -21543,7 +21545,10 @@ function cartHtml(){
       var on=CART.order_type===d[0];
       return '<button type="button" role="tab" data-sw190-type="'+d[0]+
         '" aria-selected="'+(on?'true':'false')+'" class="sw190-type'+
-        (on?' active':'')+'" onclick="__sw190.setType(\''+d[0]+'\')">'+
+        (on?' active':'')+'" title="Double-click: new '+
+        d[1].replace(/^\S+\s+/,'').toLowerCase()+' order" '+
+        'onclick="__sw190.setType(\''+d[0]+'\')" '+
+        'ondblclick="__sw192.newOrder(\''+d[0]+'\')">'+
         d[1]+'</button>';
     }).join('')+'</div>';
   var tables='<option value="">No table</option>'+(S.tables||[]).map(function(tb){
@@ -21626,10 +21631,18 @@ function cartHtml(){
   var _pct=!_linesN?8:(CART.id?72:42);
   return '<div class="sw50-cart-head"><h3 class="sw47-cart-title">'+(CART.id?((CART.bill_no?'🧾 Bill '+CART.bill_no:'Order #'+CART.order_no)+(CART.token_code?' · '+E(CART.token_code):'')):'🆕 New order')+
     (CART.id?kitchenTag({id:CART.id,kitchen_status:CART.kitchen_status||CART.status}):'')+'</h3>'+
-    typeTabs+typeFields+custFields+delExtras+'</div>'+
+    typeTabs+typeFields+'</div>'+
     '<div class="sw50-cart-body">'+
     '<div id="swCartLines">'+lines+'</div></div>'+
     '<div class="sw50-cart-foot"><div id="swCartTotals">'+
+    /* v192: customer details at the bottom, below items and before
+       totals/actions, for dine-in, takeaway and delivery alike.
+       Inside #swCartTotals so the cart-only morph patch (type
+       switch, Save customer, edit chip) updates it in place. */
+    '<div class="sw192-custwrap" id="sw192CustWrap">'+
+    '<div class="sw192-custhead">👤 Customer details'+
+    (CART.order_type==='delivery'?'':' <span>(optional)</span>')+
+    '</div>'+custFields+delExtras+'</div>'+
     '<div class="sw50-progress" title="'+(CART.id?'Bill saved — settle when paid':'Add items, then Save bill')+'"><i style="width:'+_pct+'%"></i></div>'+
     '<div class="sw-pos-total"><span>Subtotal</span><b>'+money(t.subtotal)+'</b></div>'+
     '<div class="sw-pos-total"><span>Discount</span><span>−'+money(t.discount)+
@@ -29036,7 +29049,6 @@ V47_OVERLAY = r"""<style>
 .sw47-layout{grid-template-columns:1fr 400px}
 .sw47-searchbar{position:sticky;top:0;z-index:5;background:var(--bg,#0a1120);padding:8px 0}
 .sw47-searchbar input{font-size:16px;padding:13px 16px;border-radius:14px}
-.sw47-newbtn{padding:13px 18px;font-size:15px;font-weight:800;border-radius:14px}
 .sw47-cats{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 10px;scrollbar-width:thin}
 .sw47-cats button{flex:0 0 auto;padding:10px 16px;border-radius:999px;font-weight:700;font-size:14px}
 .sw47-menu{grid-template-columns:repeat(auto-fill,minmax(148px,1fr))}
@@ -30752,8 +30764,11 @@ function fsActive(){
     document.body.classList.contains('sw54-fs');
 }
 function paintExpand(){
+  /* v192: compact icon button only (words in title/aria-label) */
   document.querySelectorAll('.sw51-expand').forEach(function(b){
-    b.textContent=fsActive()?'⛶ Exit expand':'⛶ Expand';
+    b.textContent='⛶';
+    b.title=fsActive()?'Exit expand':'Expand POS to full screen';
+    b.setAttribute('aria-label',b.title);
   });
 }
 function exitFallbackFs(){
@@ -30785,11 +30800,15 @@ async function toggleExpand(){
 }
 document.addEventListener('fullscreenchange',paintExpand);
 function injectExpand(){
+  /* v192: ONE Expand button only — head bar if present, else the
+     backend tabs; remove any duplicate copies already in the DOM */
+  var existing=document.querySelectorAll('.sw51-expand');
+  for(var i=1;i<existing.length;i++)existing[i].remove();
   var bars=[];
   var head=document.querySelector('#sw44Head .sw-pos-bar');
-  if(head)bars.push(head);
   var backend=document.querySelector('.sw49-tabs');
-  if(backend)bars.push(backend);
+  if(head)bars.push(head);
+  else if(backend)bars.push(backend);
   bars.forEach(function(bar){
     if(bar.querySelector('.sw51-expand'))return;
     var b=document.createElement('button');
@@ -63801,7 +63820,8 @@ function post(data){
     {method:'POST',body:JSON.stringify(data)});
 }
 function repaint(){
-  /* head morph only: fields/tab swap in place, scroll kept (v188) */
+  /* cart morph only: fields/chip swap in place at the cart
+     bottom (v192), scroll kept (v188) */
   if(window.__swPos&&__swPos._patchCart&&__swPos._patchCart())return;
   if(window.__swPos&&__swPos._render)__swPos._render();
 }
@@ -64012,7 +64032,8 @@ function setType(type){
   if(type!=='dine_in'){k.table_id=null;k.table_name='';}
   stats.switches++;
   if(window.__sw82&&__sw82.enforce)try{__sw82.enforce();}catch(_){}
-  /* cart-head morph only: items/menu/search/scroll untouched */
+  /* cart morph only (head tabs/fields + bottom customer block):
+     items/menu/search/scroll untouched */
   intentional=true;
   var patched=false;
   try{patched=!!(window.__swPos&&__swPos._patchCart&&
@@ -64254,6 +64275,195 @@ window.__sw191={version:'191.0',verify:function(){
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V191_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V191_OVERLAY + "</body>"
 APP_VERSION = "191.0"
+
+
+# ------------------------------------------------------------ v192
+# Customer details at the BOTTOM of the cart (Usama: "Customers
+# details should show down. Means bottom"), for all three tabs
+# dine-in / takeaway / delivery. Source cartHtml now renders:
+# top = title + Dine-in/Takeaway/Delivery tabs + Table/Guests
+# (dine-in) or pickup time (takeaway); then the items; then, in
+# the foot before progress/totals/actions, the Customer details
+# block (Name/Number, Address for takeaway/delivery, Save
+# customer, saved-customer chip, delivery fee for delivery).
+# The block lives inside #swCartTotals so patchCartOnly's morph
+# (type switch, Save customer collapse, chip edit) updates it in
+# place with no blink/shake/scroll (v188/v190 stability kept).
+# v191 responsive field grid + any-number save unchanged.
+# Double-click a Dine-in/Takeaway/Delivery tab = new order of that
+# type (fresh cart, that tab selected). If the current cart has
+# unsaved items (new cart with items, or a saved bill with unsaved
+# changes) the site confirm popup asks first so nothing is lost;
+# cancelling restores the type/table the first click switched.
+# A clean saved bill needs no confirm (it stays saved).
+# Button cleanup (audit): Orders had TWO + New order buttons (open
+# strip + search bar) and bar buttons stretched flex:1 oversized;
+# now one proper-size New order in the open-orders head, search
+# full width, Expand is a compact 42px icon button injected once
+# (duplicates removed), .sw-pos-bar buttons no longer stretch.
+# Segmented/tab/modal action flex rules audited and kept (they are
+# equal-width by design); no function removed.
+V192_OVERLAY = r"""<style>
+/* ===== v192 customer details at cart bottom ===== */
+.sw192-custwrap{box-sizing:border-box;max-width:100%;overflow:hidden;
+  margin:2px 0 12px;padding-top:10px;
+  border-top:1px solid var(--line,#24344f);overflow-anchor:none}
+.sw192-custhead{font-size:12px;font-weight:800;letter-spacing:.05em;
+  text-transform:uppercase;color:var(--muted,#93a4c4);
+  margin:0 0 8px;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+.sw192-custhead span{font-weight:700;text-transform:none;
+  letter-spacing:0}
+.sw192-custwrap .sw189-cust,.sw192-custwrap .sw189-del,
+.sw192-custwrap .sw190-custtab{margin:0 0 8px}
+.sw192-custwrap .sw189-del{margin-bottom:0}
+.sw192-custwrap .sw190-custtab:last-child{margin-bottom:0}
+@media(max-width:480px){
+  .sw192-custwrap{margin-bottom:10px;padding-top:8px}
+  .sw192-custhead{font-size:11.5px}}
+/* ===== v192 duplicate/oversized button cleanup ===== */
+.sw51-expand{flex:0 0 auto!important;width:42px!important;
+  height:42px!important;min-height:42px!important;
+  padding:0!important;font-size:18px!important;line-height:1!important}
+.sw47-open-head{flex-wrap:wrap}
+.sw47-open-head .sw78-newbtn{flex:0 0 auto!important;
+  margin-left:auto;min-height:42px;padding:9px 16px;
+  font-weight:800;white-space:nowrap}
+.sw47-searchbar input{flex:1 1 100%!important;width:100%!important;
+  min-width:0!important;box-sizing:border-box}
+.sw-pos-bar .btn{flex:0 0 auto!important}
+@media(max-width:560px){
+  .sw-pos-bar .btn{flex:0 0 auto!important;min-height:44px!important}
+  .sw47-open-head .sw78-newbtn{margin-left:0}}
+</style>
+<script>
+/* ===== ServeWisely v192: customer details bottom verify ===== */
+(function(){
+"use strict";
+if(window.__sw192)return;
+var TYPES=['dine_in','takeaway','delivery'];
+var LABEL={dine_in:'dine-in',takeaway:'takeaway',delivery:'delivery'};
+var stats={newOrders:0,confirmed:0,cancelled:0,restored:0};
+var pending=null,confirmOpen=false;
+function $(id){return document.getElementById(id);}
+function cart(){try{return window.__swPos&&window.__swPos._cart&&
+  window.__swPos._cart();}catch(_){return null;}}
+function after(a,b){ /* true when b comes after a in the DOM */
+  return !!(a&&b&&a.compareDocumentPosition&&
+    (a.compareDocumentPosition(b)&
+     Node.DOCUMENT_POSITION_FOLLOWING));}
+/* first click of a double-click switches the current cart's type
+   (setType); remember what it was so Cancel can restore it */
+document.addEventListener('click',function(e){
+  var btn=e.target&&e.target.closest&&
+    e.target.closest('[data-sw190-type]');
+  if(!btn)return;
+  var k=cart();if(!k)return;
+  var now=Date.now();
+  if(pending&&pending.type===btn.dataset.sw190Type&&
+     pending.cartRef===k&&now-pending.at<700)return;
+  pending={type:btn.dataset.sw190Type,prevType:k.order_type,
+    table_id:k.table_id||null,table_name:k.table_name||'',
+    cartRef:k,at:now};
+},true);
+function unsavedItems(k){
+  if(!k||!(k.items&&k.items.length))return false;
+  if(!k.id)return true;
+  try{return !!(window.__swPos&&window.__swPos._dirty82&&
+    window.__swPos._dirty82());}catch(_){return false;}}
+function startNew(type){
+  pending=null;stats.newOrders++;
+  if(window.__swPos&&window.__swPos.newOrder)window.__swPos.newOrder(type);
+  if(window.toast)window.toast('🆕 New '+LABEL[type]+
+    ' order — add items, then Save');
+  return true;}
+function restorePrev(type){
+  var k=cart();
+  if(pending&&pending.type===type&&pending.prevType!==type&&
+     k&&k===pending.cartRef){
+    k.order_type=pending.prevType;
+    k.table_id=pending.table_id;k.table_name=pending.table_name;
+    stats.restored++;
+    if(!(window.__swPos&&window.__swPos._patchCart&&window.__swPos._patchCart())&&
+       window.__swPos&&window.__swPos._render)window.__swPos._render();
+  }
+  pending=null;}
+function newOrder(type){
+  if(TYPES.indexOf(type)<0||confirmOpen)return Promise.resolve(false);
+  var k=cart();
+  if(!unsavedItems(k))return Promise.resolve(startNew(type));
+  var msg=k.id
+    ?('Start a new '+LABEL[type]+' order? Unsaved changes to '+
+      'this bill will be lost. The saved bill stays as last saved.')
+    :('Start a new '+LABEL[type]+' order? Current unsaved '+
+      'items will be lost.');
+  if(typeof window.__swConfirm!=='function'){
+    restorePrev(type);return Promise.resolve(false);}
+  confirmOpen=true;
+  return window.__swConfirm(msg,'New '+LABEL[type]+' order?',
+    'Start new order','Keep current').then(function(ok){
+    confirmOpen=false;
+    if(ok){stats.confirmed++;return startNew(type);}
+    stats.cancelled++;restorePrev(type);return false;
+  }).catch(function(){confirmOpen=false;restorePrev(type);
+    return false;});}
+window.__sw192={version:'192.0',stats:stats,newOrder:newOrder,
+  verify:function(){
+  var k=cart();
+  var head=document.querySelector('#swPosCart .sw50-cart-head');
+  var tabs=document.querySelector('[data-sw190-type]');
+  var lines=$('swCartLines');
+  var wrap=$('sw192CustWrap');
+  var cust=$('sw189Cust');
+  var chip=document.querySelector('[data-sw190-cust-edit]');
+  var grand=document.querySelector('#swPosCart .sw47-grand');
+  var actions=document.querySelector('#swPosCart .sw47-actions');
+  var type=k?k.order_type:null;
+  var inHead=!!(head&&wrap&&head.contains(wrap));
+  var belowItems=after(lines,wrap);
+  var beforeTotals=after(wrap,grand)&&after(wrap,actions);
+  var topOk=!tabs||after(tabs,lines);
+  if(type==='dine_in'&&tabs)
+    topOk=topOk&&after(tabs,$('posTable'))&&
+      after($('posTable'),lines)&&after($('posGuests'),lines);
+  var tabEls=Array.prototype.slice.call(
+    document.querySelectorAll('[data-sw190-type]'));
+  var dblTabs=tabEls.filter(function(b){
+    return (b.getAttribute('ondblclick')||'')
+      .indexOf('__sw192.newOrder')>=0;}).length;
+  var fieldsOk=true;
+  if(k&&wrap){
+    if(cust)fieldsOk=!!$('posGuest')&&!!$('posPhone')&&
+      (type==='dine_in'?!$('posAddress'):!!$('posAddress'))&&
+      (type==='delivery'?!!$('posDeliveryFee'):!$('sw189Del'));
+    else fieldsOk=!!chip;
+  }
+  return {version:'192.0',orderType:type,
+    custWrap:!!wrap,custInHead:inHead,
+    custBelowItems:belowItems,custBeforeTotals:beforeTotals,
+    topTabsTableGuests:topOk,
+    fieldsVisible:!!cust,savedCustomerChip:!!chip,
+    nameField:!!$('posGuest'),numberField:!!$('posPhone'),
+    addressField:!!$('posAddress'),
+    deliveryFeeField:!!$('posDeliveryFee'),
+    custOverflow:!!(wrap&&wrap.scrollWidth>wrap.clientWidth+2),
+    tabs:tabEls.length,dblClickTabs:dblTabs,stats:stats,
+    expandButtons:document.querySelectorAll('.sw51-expand').length,
+    newOrderButtons:Array.prototype.slice.call(
+      document.querySelectorAll('button')).filter(function(b){
+        return (b.textContent||'').trim()==='+ New order';}).length,
+    fieldsOk:fieldsOk,
+    ok:(!k||!wrap)||(!inHead&&belowItems&&beforeTotals&&topOk&&
+      fieldsOk&&dblTabs===tabEls.length&&
+      document.querySelectorAll('.sw51-expand').length<=1&&
+      !(wrap.scrollWidth>wrap.clientWidth+2))};
+}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V192_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V192_OVERLAY + "</body>"
+APP_VERSION = "192.0"
 
 
 def _v46_entry(data, ctype, cache):
@@ -67274,7 +67484,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v191';"
+    "const C='servewisely-v192';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -70475,9 +70685,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "191.0"
+APP_VERSION = "192.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (responsive customer fields, simple delivery, any number, wider categories) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (customer details at cart bottom for dine-in/takeaway/delivery) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
