@@ -58783,6 +58783,174 @@ APP_VERSION = "159.0"
 
 
 
+# ------------------------------------------------------------ v160
+# Responsiveness restore: user video shows Portal/Admin main content
+# squeezed into a narrow vertical-letter column on a normal laptop
+# (Billing/Overview/Businesses), sidebar and topbar controls normal.
+# Stacked overlays left no authoritative shell width contract: main
+# children could shrink-to-fit under competing flex/grid/inline rules.
+# v160 is the ONE shell contract: sidebar fixed 248/80, main flexes to
+# all remaining width, #page/sections/cards/grids full width with
+# minmax(0,1fr) columns, normal word wrapping (no vertical letters),
+# stale inline width/flex/transform on shell/main/page cleared, stale
+# inbox body classes removed off-inbox. Breakpoints laptop/tablet/
+# mobile/zoom. No timers, no observers.
+V160_OVERLAY = r"""<style>
+/* ===== v160 responsiveness restore: one shell contract ===== */
+@media screen{
+html,body{width:100%!important;max-width:100%!important;
+  overflow-x:clip!important}
+#shell{display:flex!important;width:100%!important;max-width:100vw!important;
+  min-height:100dvh!important;align-items:stretch!important;
+  box-sizing:border-box!important}
+#shell>main{flex:1 1 auto!important;min-width:0!important;
+  width:auto!important;max-width:1560px!important;
+  margin-inline:auto!important;box-sizing:border-box!important;
+  transform:none!important;zoom:1!important}
+#shell>main>.topbar{width:100%!important;max-width:100%!important;
+  min-width:0!important;box-sizing:border-box!important}
+#page,#shell>main>section{width:100%!important;max-width:100%!important;
+  min-width:0!important;box-sizing:border-box!important;
+  transform:none!important}
+#page>.card,#page>.cols,#page>.kpis,#page>.grid2,#page>.grid3,
+#shell>main>section>.card,#shell>main>section>.cols,
+#shell>main>section>.kpis{width:auto!important;max-width:100%!important;
+  min-width:0!important;box-sizing:border-box!important}
+.card,.kpi{min-width:0!important;max-width:100%!important;
+  box-sizing:border-box!important;overflow-wrap:break-word;
+  word-break:normal!important}
+.card h1,.card h2,.card h3,.card p,.card td,.card th,
+.kpi .value,.kpi .label,.kpi .delta{overflow-wrap:break-word;
+  word-break:normal!important}
+.cols{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;
+  gap:16px!important;width:100%!important;box-sizing:border-box!important}
+.grid2{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;
+  gap:14px!important;width:100%!important;box-sizing:border-box!important}
+.grid3{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;
+  gap:14px!important;width:100%!important;box-sizing:border-box!important}
+.kpis{display:grid!important;
+  grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr))!important;
+  gap:14px!important;width:100%!important;box-sizing:border-box!important}
+.topbar{display:flex!important;flex-wrap:wrap!important;align-items:center!important;
+  gap:10px 12px!important}
+.topbar .sw135-title,.topbar>div:first-child{flex:1 1 240px!important;
+  min-width:min(240px,100%)!important;max-width:100%!important}
+.topbar h1,.topbar .sub{white-space:normal!important;overflow:visible!important;
+  text-overflow:clip!important;overflow-wrap:break-word;word-break:normal!important}
+.topbar .search{flex:1 1 220px!important;min-width:min(220px,100%)!important;
+  max-width:420px!important}
+.topbar select,.topbar .btn,.topbar .sw-notif-wrap{flex:0 1 auto!important;
+  max-width:100%!important}
+#page table,#shell>main>section table{width:100%!important;
+  max-width:100%!important;box-sizing:border-box!important}
+.chat-layout,.chatwrap{width:100%!important;max-width:100%!important;
+  min-width:0!important;box-sizing:border-box!important}
+.chat-layout>.card,.chatwrap>.card{min-width:0!important}
+.sw-pos-layout,.sw47-layout{width:100%!important;max-width:100%!important;
+  min-width:0!important;box-sizing:border-box!important}
+@media(min-width:821px){
+  #shell>aside{width:248px!important;flex:0 0 248px!important;
+    min-width:248px!important;max-width:248px!important;
+    box-sizing:border-box!important}
+  body.sw102-side-hidden #shell>aside{width:80px!important;
+    flex:0 0 80px!important;min-width:80px!important;max-width:80px!important}
+  #shell>main{padding:22px 26px 60px!important}
+}
+@media(min-width:821px) and (max-width:1180px){
+  #shell>main{padding:18px 16px 56px!important}
+  .kpis{grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr))!important}
+  .chat-layout,.chatwrap{grid-template-columns:290px minmax(0,1fr)!important}
+  .chat-layout.no-details,.chatwrap.no-details{
+    grid-template-columns:290px minmax(0,1fr)!important}
+}
+@media(max-width:1100px){
+  .cols{grid-template-columns:minmax(0,1fr)!important}
+  .grid3{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  .sw-pos-layout,.sw47-layout{grid-template-columns:minmax(0,1fr)!important}
+}
+@media(max-width:980px){
+  .chat-layout,.chatwrap{grid-template-columns:minmax(0,1fr)!important;
+    height:auto!important;min-height:0!important}
+}
+@media(max-width:820px){
+  #shell{display:block!important}
+  #shell>main{width:100%!important;max-width:100vw!important;
+    padding:64px 12px calc(92px + env(safe-area-inset-bottom))!important}
+  .grid2,.grid3{grid-template-columns:minmax(0,1fr)!important}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:10px!important}
+  .topbar .search{flex:1 1 100%!important;max-width:none!important}
+  #page table,#shell>main>section table{display:block!important;
+    overflow-x:auto!important;overscroll-behavior-x:contain}
+  .card{padding:14px!important}
+}
+@media(max-width:460px){
+  .kpis{grid-template-columns:minmax(0,1fr)!important}
+  #shell>main{padding-left:10px!important;padding-right:10px!important}
+}
+}
+</style>
+<script>
+/* ===== ServeWisely v160: shell width authority + verify ===== */
+(function(){
+"use strict";
+if(window.__sw160)return;
+var stats={cleared:0,staleInboxRemoved:0,checks:0};
+function clearInline(el){
+  if(!el||!el.style)return;
+  ["width","maxWidth","minWidth","flex","flexBasis","flexGrow",
+   "flexShrink","gridTemplateColumns","transform","zoom",
+   "marginLeft","marginRight"].forEach(function(k){
+    if(el.style[k]){el.style[k]="";stats.cleared++;}
+  });
+}
+function repair(){
+  stats.checks++;
+  var shell=document.getElementById("shell");
+  clearInline(shell);
+  if(shell){
+    clearInline(shell.querySelector(":scope > main"));
+    clearInline(shell.querySelector(":scope > aside"));
+  }
+  clearInline(document.getElementById("page"));
+  document.querySelectorAll("#shell>main>section,#shell>main>.topbar")
+    .forEach(clearInline);
+  var h=(location.hash||"").toLowerCase();
+  if(h.indexOf("inbox")<0&&h.indexOf("conversations")<0){
+    ["sw-inbox","sw-chat-open"].forEach(function(c){
+      if(document.body.classList.contains(c)){
+        document.body.classList.remove(c);stats.staleInboxRemoved++;
+      }
+    });
+  }
+}
+function widthOf(el){return el?Math.round(el.getBoundingClientRect().width):0;}
+function verify(){
+  repair();
+  var shell=document.getElementById("shell");
+  var main=shell?shell.querySelector(":scope > main"):null;
+  var aside=shell?shell.querySelector(":scope > aside"):null;
+  var page=document.getElementById("page")||
+    (main?main.querySelector(":scope > section:not(.hidden)"):null);
+  var vw=window.innerWidth||0,mw=widthOf(main),pw=widthOf(page);
+  var collapsed=document.body.classList.contains("sw102-side-hidden");
+  var ok=vw<=820?mw>=vw-2:mw>=vw-(collapsed?80:248)-2;
+  return {version:"160.0",viewport:vw,shell:widthOf(shell),
+    aside:widthOf(aside),main:mw,page:pw,collapsed:collapsed,
+    mainShare:vw?Math.round(mw/vw*100):0,ok:!!ok,stats:stats};
+}
+repair();
+window.addEventListener("resize",function(){repair();});
+window.addEventListener("hashchange",function(){repair();});
+window.__sw160={version:"160.0",repair:repair,verify:verify,stats:stats};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V160_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V160_OVERLAY + "</body>"
+APP_VERSION = "160.0"
+
+
+
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
         data = data.encode()
@@ -62502,9 +62670,9 @@ def pos_action(bid, actor, data):
             return 400, {"error": str(exc)}
     return _v146_orig_pos_action(bid, actor, data)
 
-APP_VERSION = "159.0"
+APP_VERSION = "160.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Expense module current-day + full search/filter, manager-only adjustment) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Responsiveness restore: one shell width contract, no narrow vertical text) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
