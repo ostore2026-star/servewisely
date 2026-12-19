@@ -34262,16 +34262,17 @@ function openModifierPopup(itemId,editIdx){
   var back=document.createElement('div');back.className='sw60-dlg-back';
   back.id='sw60ModBack';back.setAttribute('role','dialog');
   back.setAttribute('aria-modal','true');
-  back.innerHTML='<div class="sw60-dlg sw60-mod"><h3>'+E(item.name)+
+  back.innerHTML='<div class="sw60-dlg sw60-mod sw185-mod">'+
+    '<div class="sw185-head"><div class="sw185-title"><h3>'+E(item.name)+
     (item.name_ar?' <span dir="rtl" lang="ar">'+E(item.name_ar)+'</span>':'')+
-    '</h3><p style="margin-bottom:8px">Base '+money(item.price_fils)+
-    ' · choose options</p>'+
+    '</h3><p>Base '+money(item.price_fils)+
+    ' · choose options</p></div>'+
     '<input id="sw60ModSearch" placeholder="🔍 Search options…" '+
-    'oninput="__sw60.modSearch(this.value)" autocomplete="off">'+
-    '<div class="sw60-mod-groups" id="sw60ModGroups"></div>'+
-    '<label style="font-weight:700">Item note</label>'+
+    'oninput="__sw60.modSearch(this.value)" autocomplete="off"></div>'+
+    '<div class="sw60-mod-groups sw185-groups" id="sw60ModGroups"></div>'+
+    '<div class="sw185-note-row"><label for="sw60ModNote">Item note</label>'+
     '<input id="sw60ModNote" placeholder="Less spicy, no onion…" value="'+
-    E(modCtx.note)+'">'+
+    E(modCtx.note)+'"></div>'+
     '<div class="sw60-mod-foot"><div class="sw60-qty">'+
     '<button type="button" onclick="__sw60.modQty(-1)">−</button>'+
     '<b id="sw60ModQty">'+modCtx.qty+'</b>'+
@@ -34299,7 +34300,8 @@ function renderModGroups(q){
     var opts=modCtx.groups[g].filter(function(m){
       return !q||(m.name+' '+(m.name_ar||'')).toLowerCase().indexOf(q)>=0;});
     if(!opts.length)return '';
-    return '<h4>'+E(g)+(modCtx.single(g)?' <small>(choose 1)</small>':
+    return '<section class="sw185-group" data-sw185-group="'+E(g)+'">'+
+      '<h4>'+E(g)+(modCtx.single(g)?' <small>(choose 1)</small>':
       ' <small>(choose many)</small>')+'</h4><div class="sw60-mod-opts">'+
       opts.map(function(m){
         var unavail=m.is_active===0||m.is_available===0||m.available===false;
@@ -34314,8 +34316,8 @@ function renderModGroups(q){
             E(m.name_ar)+'</span>':'<span class="sw157-opt-ar"></span>')+
           '<span class="sw157-opt-price">'+
           (unavail?'Unavailable':(m.price_fils?'+'+money(m.price_fils):'Free'))+
-          '</span></button>';}).join('')+'</div>';
-  }).join('')||'<p>No options match.</p>';
+          '</span></button>';}).join('')+'</div></section>';
+  }).join('')||'<p class="sw185-nomatch">No options match.</p>';
 }
 function modTotalFils(){
   if(!modCtx)return 0;
@@ -62866,6 +62868,129 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V184_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V184_OVERLAY + "</body>"
 APP_VERSION = "184.0"
 
+# ------------------------------------------------------------ v185
+# Item options popup landscape. v184 wide-popup list missed the
+# .sw60-mod dialog (720px, groups capped at 52dvh with scroll,
+# options 2-column stacked Variants over Add-ons), so items with
+# options still opened long/vertical. v185: wide landscape sheet,
+# title/base + search in one head row, Variants and Add-ons side
+# by side in columns, compact option cards, note + qty/actions in
+# single rows -- fits without scrolling on desktop/tablet; only a
+# very large option list scrolls inside the groups area while head
+# and footer stay visible. Mobile stays a fitting sheet.
+V185_OVERLAY = r"""<style>
+/* ===== v185 item options popup: wide landscape, columns, no scroll ===== */
+.sw185-mod{box-sizing:border-box}
+.sw185-head{display:grid;grid-template-columns:minmax(0,1fr) minmax(240px,400px);
+  gap:10px 18px;align-items:center}
+.sw185-title h3{margin:0!important}
+.sw185-title p{margin:3px 0 0!important;line-height:1.35!important}
+.sw185-head input{margin:0!important}
+.sw185-groups{display:grid;grid-template-columns:minmax(0,1fr);
+  gap:6px 22px;align-items:start}
+.sw185-group{min-width:0}
+.sw185-group h4{margin:12px 0 8px}
+.sw185-note-row{display:grid;grid-template-columns:84px minmax(0,1fr);
+  gap:10px;align-items:center;margin-top:14px}
+.sw185-note-row label{font-weight:700}
+.sw185-note-row input{margin:0!important}
+.sw185-nomatch{grid-column:1/-1;margin:14px 0 4px!important}
+@media(min-width:700px){
+  .sw60-dlg-back{padding:14px!important}
+  .sw185-mod{width:min(1120px,97vw)!important;max-width:1120px!important;
+    max-height:94dvh!important;padding:18px 24px!important;
+    overflow:hidden!important;display:flex;flex-direction:column}
+  /* Variants | Add-ons side by side when both groups exist */
+  .sw185-groups:has(>.sw185-group+.sw185-group){
+    grid-template-columns:minmax(300px,.88fr) minmax(0,1.12fr)}
+  .sw185-groups{max-height:none!important;overflow-y:auto;
+    overscroll-behavior:contain;scrollbar-gutter:stable;padding-right:2px}
+  .sw185-mod .sw60-mod-opts{
+    grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:9px!important}
+  /* single group: use the full width in 4 columns */
+  .sw185-group:only-child .sw60-mod-opts{
+    grid-template-columns:repeat(4,minmax(0,1fr))!important}
+  .sw185-mod .sw157-opt{min-height:62px!important;
+    padding:10px 40px 10px 14px!important}
+  .sw185-mod .sw157-opt-ar{min-height:0}
+  .sw185-mod .sw60-mod-foot{flex-wrap:nowrap!important;margin-top:14px;
+    padding-top:12px}
+  .sw185-mod .sw60-mod-foot .btn{min-height:48px;white-space:nowrap}
+  .sw185-mod .sw60-qty button{width:46px;height:46px}
+}
+@media(min-width:700px) and (max-width:900px){
+  .sw185-head{grid-template-columns:minmax(0,1fr) minmax(210px,300px)}
+  .sw185-mod{padding:14px 18px!important}
+  .sw185-group:only-child .sw60-mod-opts{
+    grid-template-columns:repeat(3,minmax(0,1fr))!important}
+}
+@media(min-width:700px) and (max-height:860px){
+  /* short landscape screens: compact so nothing scrolls down */
+  .sw185-mod{padding:12px 20px!important}
+  .sw185-group h4{margin:8px 0 6px}
+  .sw185-mod .sw157-opt{min-height:52px!important;
+    padding:8px 36px 8px 12px!important}
+  .sw185-mod .sw157-opt-name{font-size:15px}
+  .sw185-mod .sw157-opt-ar{font-size:13px}
+  .sw185-note-row{margin-top:10px}
+  .sw185-mod .sw60-mod-foot{margin-top:10px;padding-top:10px}
+  .sw185-mod .sw60-mod-foot .btn{min-height:44px}
+}
+@media(max-width:699px){
+  /* mobile: fitting sheet, head stacked, options still 2-column */
+  .sw185-mod{width:100%!important;max-height:94dvh!important;
+    padding:16px!important}
+  .sw185-head{grid-template-columns:minmax(0,1fr)}
+  .sw185-groups{max-height:none!important;overflow:visible}
+  .sw185-mod .sw60-mod-opts{
+    grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px!important}
+  .sw185-mod .sw157-opt{min-height:64px!important;
+    padding:10px 36px 10px 12px!important}
+  .sw185-note-row{grid-template-columns:74px minmax(0,1fr)}
+  .sw185-mod .sw60-mod-foot .btn{flex:1 1 42%!important;min-height:50px!important}
+}
+@media(max-width:420px){
+  .sw185-mod .sw157-opt-name{font-size:14.5px}
+  .sw185-note-row{grid-template-columns:minmax(0,1fr);gap:5px}
+}
+</style>
+<script>
+/* ===== ServeWisely v185: item options popup landscape verify ===== */
+(function(){
+"use strict";
+if(window.__sw185)return;
+function cols(el){
+  if(!el||!window.getComputedStyle)return null;
+  var v=getComputedStyle(el).gridTemplateColumns||'';
+  return v&&v!=='none'?v.trim().split(/\s+/).length:null;}
+window.__sw185={version:'185.0',verify:function(){
+  var dlg=document.querySelector('.sw185-mod');
+  var groups=document.querySelector('.sw185-groups');
+  var sections=Array.prototype.slice.call(
+    document.querySelectorAll('.sw185-group'));
+  var opts=document.querySelector('.sw185-mod .sw60-mod-opts');
+  var r=dlg?dlg.getBoundingClientRect():null;
+  return {version:'185.0',
+    open:!!dlg,
+    width:r?Math.round(r.width):null,
+    height:r?Math.round(r.height):null,
+    landscape:r?r.width>r.height:null,
+    groupNames:sections.map(function(x){
+      return x.getAttribute('data-sw185-group');}),
+    groupColumns:cols(groups),
+    optionColumns:cols(opts),
+    dialogScrolls:dlg?dlg.scrollHeight>dlg.clientHeight+2:null,
+    groupsScroll:groups?groups.scrollHeight>groups.clientHeight+2:null,
+    ok:!dlg||(r.width>=Math.min(700,window.innerWidth*0.9))};
+}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V185_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V185_OVERLAY + "</body>"
+APP_VERSION = "185.0"
+
+
 
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
@@ -65885,7 +66010,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v184';"
+    "const C='servewisely-v185';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -69086,9 +69211,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "184.0"
+APP_VERSION = "185.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (settle print choice + wide popups) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (item options popup landscape) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
