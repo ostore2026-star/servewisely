@@ -21275,14 +21275,16 @@ function viewOrders(){
   }).join('');
   var _catCount={};(S.items||[]).forEach(function(i){
     _catCount[i.category_id]=(_catCount[i.category_id]||0)+1;});
-  var cats='<button class="'+(CAT==='all'?'active':'')+'" onclick="__swPos.cat(\'all\')">All items'+
+  var cats='<button class="'+(CAT==='all'?'active':'')+'" onclick="__swPos.cat(\'all\')">'+
+    '<span class="sw187-catlabel"><span class="sw187-catname">All items</span></span>'+
     '<span class="sw129-n">'+(S.items||[]).length+'</span></button>'+
     (S.categories||[]).slice().sort(function(a,b){
       return ((a.sort_order||0)-(b.sort_order||0))||(a.id-b.id);}).map(function(c){
       return '<button class="'+(String(CAT)===String(c.id)?'active':'')+
-        '" onclick="__swPos.cat(\''+c.id+'\')">'+E(c.name)+
-        (c.name_ar?' <small dir="rtl" lang="ar">'+E(c.name_ar)+'</small>':'')+
-        '<span class="sw129-n">'+(_catCount[c.id]||0)+'</span></button>';
+        '" title="'+E(c.name)+'" onclick="__swPos.cat(\''+c.id+'\')">'+
+        '<span class="sw187-catlabel"><span class="sw187-catname">'+E(c.name)+'</span>'+
+        (c.name_ar?'<small class="sw187-catar" dir="rtl" lang="ar">'+E(c.name_ar)+'</small>':'')+
+        '</span><span class="sw129-n">'+(_catCount[c.id]||0)+'</span></button>';
     }).join('');
   var _allItems=menuItems();
   var _catName={};(S.categories||[]).forEach(function(c){_catName[c.id]=c;});
@@ -21775,12 +21777,14 @@ function viewMenu(){
   }
   var tabs='<button type="button" class="sw129-tab'+(sel==='all'?' active':'')+
     '" data-sw129-tab="all" onclick="__sw129.setCat(\'all\')">'+
-    '<span>All items</span><span class="sw129-n">'+allItems.length+'</span></button>'+
+    '<span class="sw187-catlabel"><span class="sw187-catname">All items</span></span>'+
+    '<span class="sw129-n">'+allItems.length+'</span></button>'+
     groups.map(function(g){
       return '<button type="button" class="sw129-tab'+
         (String(g.id)===sel?' active':'')+'" data-sw129-tab="'+g.id+'" '+
-        'onclick="__sw129.setCat(\''+g.id+'\')"><span>'+E(g.cat.name)+
-        (g.cat.name_ar?' <small dir="rtl" lang="ar">'+E(g.cat.name_ar)+'</small>':'')+
+        'title="'+E(g.cat.name)+'" onclick="__sw129.setCat(\''+g.id+'\')">'+
+        '<span class="sw187-catlabel"><span class="sw187-catname">'+E(g.cat.name)+'</span>'+
+        (g.cat.name_ar?'<small class="sw187-catar" dir="rtl" lang="ar">'+E(g.cat.name_ar)+'</small>':'')+
         '</span><span class="sw129-n">'+g.items.length+'</span></button>';
     }).join('');
   var panels=groups.map(function(g){
@@ -63176,6 +63180,232 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V186_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V186_OVERLAY + "</body>"
 APP_VERSION = "186.0"
 
+# ------------------------------------------------------------ v187
+# Orders scale fix. Screenshot: categories rail and item tiles looked
+# huge, items effectively one per row at his laptop/tablet width.
+# Root cause: expanded sidebar + 400-460px cart + 196px category rail
+# starved the menu column, and v186 tile fonts/padding were oversized
+# for that remaining width. v187 rebalances every width: compact
+# category rail, narrower cart, exactly 3 readable items per row from
+# tablet portrait up, cart right on laptop/tablet landscape, no
+# horizontal squeeze. Mobile keeps chip-row categories.
+V187_OVERLAY = r"""<style>
+/* ===== v187 orders scale: compact rail, 3 readable items/row ===== */
+@media screen{
+main:has(.sw186-menucol){box-sizing:border-box!important}
+.sw47-layout.sw-pos-layout{width:100%!important;max-width:100%!important;
+  min-width:0!important;box-sizing:border-box!important;
+  align-items:start!important}
+.sw186-menucol.sw47-menucol{display:grid!important;align-items:start;
+  min-width:0!important;width:100%!important;max-width:100%!important;
+  box-sizing:border-box!important;gap:10px 12px!important;
+  grid-template-columns:168px minmax(0,1fr)!important}
+.sw186-menucol>.sw47-searchbar{grid-column:1/-1!important;
+  min-width:0!important}
+.sw186-menucol .sw47-searchbar input{min-height:42px!important;
+  font-size:14px!important}
+.sw186-cats.sw47-cats{display:flex!important;flex-direction:column!important;
+  flex-wrap:nowrap!important;overflow-x:hidden!important;
+  overflow-y:auto!important;gap:4px!important;width:100%!important;
+  max-width:100%!important;box-sizing:border-box!important;
+  position:sticky!important;top:10px!important;
+  max-height:calc(100dvh - 20px)!important;padding:9px!important;
+  border-radius:14px!important;scrollbar-width:thin}
+.sw186-cats::before{font-size:11px!important;padding:0 5px 3px!important}
+.sw186-cats button{display:flex!important;align-items:center!important;
+  justify-content:space-between!important;gap:6px!important;
+  width:100%!important;flex:none!important;white-space:normal!important;
+  text-align:left!important;border-radius:10px!important;
+  padding:8px 10px!important;font-weight:700!important;
+  font-size:13.5px!important;line-height:1.25!important;
+  min-height:42px!important;box-sizing:border-box!important}
+.sw186-cats button small{font-size:11.5px!important}
+.sw186-cats button .sw129-n{font-size:11px!important;
+  padding:2px 7px!important;flex:none!important}
+/* category content never leaves the bar: label truncates, count stays */
+.sw186-cats.sw47-cats{overflow-x:hidden!important;
+  overscroll-behavior-x:none!important}
+.sw186-cats button,.sw129-side .sw129-tab{
+  overflow:hidden!important;max-width:100%!important;
+  box-sizing:border-box!important}
+.sw187-catlabel{display:flex!important;flex-direction:column!important;
+  flex:1 1 auto!important;min-width:0!important;max-width:100%!important;
+  overflow:hidden!important;text-align:left!important;gap:0!important}
+.sw187-catname,.sw187-catar{display:block!important;min-width:0!important;
+  max-width:100%!important;white-space:nowrap!important;
+  overflow:hidden!important;text-overflow:ellipsis!important}
+.sw187-catar{font-size:11.5px!important;font-weight:600!important;
+  line-height:1.3!important;opacity:.75;text-align:left!important}
+.sw186-cats button.active .sw187-catar{opacity:.85}
+.sw186-cats button .sw129-n,.sw129-side .sw129-tab .sw129-n{
+  flex:none!important;margin-left:auto!important}
+.sw129-side{overflow-x:hidden!important;max-width:100%!important;
+  box-sizing:border-box!important}
+.sw129-side .sw129-tab{min-width:0!important}
+.sw186-menu.sw47-menu{display:grid!important;width:100%!important;
+  max-width:100%!important;min-width:0!important;
+  box-sizing:border-box!important;
+  grid-template-columns:repeat(3,minmax(0,1fr))!important;
+  gap:10px!important;align-items:stretch!important}
+.sw186-menu>*{min-width:0!important;max-width:100%!important;
+  box-sizing:border-box!important}
+.sw186-menu .sw129-grouphead,.sw186-menu .sw179-nomatch{
+  grid-column:1/-1!important}
+.sw186-menucol>.btn{grid-column:2!important;justify-self:start!important}
+.sw186-menu .sw182-tile{padding:11px!important;gap:4px!important;
+  min-height:132px!important;width:100%!important;
+  max-width:100%!important;box-sizing:border-box!important;
+  overflow:hidden!important}
+.sw186-menu .sw129-thumb{height:42px!important;font-size:15px!important;
+  width:100%!important;max-width:100%!important}
+.sw186-menu .sw129-name{font-size:14.5px!important;
+  line-height:1.3!important;font-weight:800!important;
+  overflow-wrap:break-word!important;word-break:normal!important}
+.sw186-menu .sw129-ar{font-size:12.5px!important;line-height:1.35!important;
+  overflow-wrap:break-word!important}
+.sw186-menu .sw182-tile-foot{flex-wrap:wrap!important;
+  gap:5px 7px!important;width:100%!important;min-width:0!important}
+.sw186-menu .sw182-tile-price{font-size:15.5px!important;
+  font-weight:800!important;white-space:nowrap!important}
+.sw186-menu .sw129-opt{font-size:11px!important;padding:2px 7px!important}
+.sw186-menu .sw129-unavail{font-size:11.5px!important;font-weight:800!important}
+#swPosCart,.sw47-cart,.sw-pos-cart{width:100%!important;
+  max-width:100%!important;min-width:0!important;
+  box-sizing:border-box!important;justify-self:stretch!important}
+@media(min-width:821px){
+  main:has(.sw186-menucol){padding:16px 18px 48px!important}}
+@media(min-width:1501px){
+  .sw47-layout.sw-pos-layout{
+    grid-template-columns:minmax(0,1fr) clamp(400px,30%,460px)!important;
+    gap:14px!important}
+  .sw186-menu.sw47-menu{max-width:840px!important}}
+@media(min-width:1201px) and (max-width:1500px){
+  .sw47-layout.sw-pos-layout{
+    grid-template-columns:minmax(0,1fr) clamp(350px,32%,400px)!important;
+    gap:12px!important}}
+@media(min-width:1025px) and (max-width:1200px){
+  .sw47-layout.sw-pos-layout{
+    grid-template-columns:minmax(0,1fr) 330px!important;gap:12px!important}
+  .sw186-menucol.sw47-menucol{
+    grid-template-columns:152px minmax(0,1fr)!important}
+  .sw186-menu .sw129-name{font-size:14px!important}}
+@media(min-width:821px) and (max-width:1024px){
+  .sw47-layout.sw-pos-layout{
+    grid-template-columns:minmax(0,1fr) 300px!important;gap:10px!important}
+  .sw186-menucol.sw47-menucol{
+    grid-template-columns:136px minmax(0,1fr)!important;gap:9px 10px!important}
+  .sw186-cats{padding:7px!important}
+  .sw186-cats button{font-size:13px!important;padding:7px 8px!important;
+    min-height:40px!important}
+  .sw186-menu{gap:8px!important}
+  .sw186-menu .sw182-tile{padding:9px!important;min-height:124px!important}
+  .sw186-menu .sw129-thumb{height:36px!important;font-size:14px!important}
+  .sw186-menu .sw129-name{font-size:13.5px!important}
+  .sw186-menu .sw129-ar{font-size:12px!important}
+  .sw186-menu .sw182-tile-price{font-size:14.5px!important}}
+@media(min-width:641px) and (max-width:820px){
+  /* tablet portrait / zoomed laptop: cart below, rail + 3 items stay */
+  .sw47-layout.sw-pos-layout{
+    grid-template-columns:minmax(0,1fr)!important;gap:12px!important}
+  .sw186-menucol.sw47-menucol{
+    grid-template-columns:128px minmax(0,1fr)!important;gap:9px 10px!important}
+  .sw186-cats{padding:7px!important;position:sticky!important;
+    top:10px!important;max-height:calc(100dvh - 20px)!important}
+  .sw186-cats button{font-size:13px!important;padding:7px 8px!important;
+    min-height:40px!important}
+  .sw186-menu{gap:8px!important}
+  .sw186-menu .sw182-tile{padding:9px!important;min-height:124px!important}
+  .sw186-menu .sw129-thumb{height:36px!important}
+  .sw186-menu .sw129-name{font-size:13.5px!important}
+  .sw186-menu .sw129-ar{font-size:12px!important}
+  .sw186-menu .sw182-tile-price{font-size:14.5px!important}}
+@media(max-width:640px){
+  .sw47-layout.sw-pos-layout{
+    grid-template-columns:minmax(0,1fr)!important;gap:10px!important}
+  .sw186-menucol.sw47-menucol{
+    grid-template-columns:minmax(0,1fr)!important;gap:9px!important}
+  .sw186-menucol>.sw47-searchbar{grid-column:1!important}
+  .sw186-cats.sw47-cats{flex-direction:row!important;
+    overflow-x:auto!important;overflow-y:hidden!important;
+    position:static!important;max-height:none!important;
+    padding:7px!important;scrollbar-width:none!important;
+    -webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+  .sw186-cats::-webkit-scrollbar{display:none!important}
+  .sw186-cats::before{display:none!important}
+  .sw186-cats button{width:auto!important;flex:0 0 auto!important;
+    white-space:nowrap!important;min-height:42px!important;
+    border-radius:999px!important;padding:8px 12px!important;
+    font-size:13px!important}
+  .sw186-cats .sw187-catlabel{flex-direction:row!important;
+    align-items:baseline!important;gap:6px!important}
+  .sw186-cats .sw187-catar{display:inline-block!important}
+  .sw186-menu{gap:8px!important}
+  .sw186-menucol>.btn{grid-column:1!important}
+  .sw186-menu .sw182-tile{padding:9px!important;min-height:120px!important}
+  .sw186-menu .sw129-thumb{height:34px!important;font-size:13px!important}
+  .sw186-menu .sw129-name{font-size:13.5px!important}
+  .sw186-menu .sw129-ar{font-size:12px!important}
+  .sw186-menu .sw182-tile-price{font-size:14px!important}}
+@media(max-width:480px){
+  .sw186-menu.sw47-menu{
+    grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  .sw186-menu .sw129-name{font-size:14px!important}}
+}
+</style>
+<script>
+/* ===== ServeWisely v187: orders scale verify ===== */
+(function(){
+"use strict";
+if(window.__sw187)return;
+function cols(el){
+  if(!el||!window.getComputedStyle)return null;
+  var v=getComputedStyle(el).gridTemplateColumns||'';
+  return v&&v!=='none'?v.trim().split(/\s+/).length:null;}
+window.__sw187={version:'187.0',verify:function(){
+  var cats=document.querySelector('.sw186-cats');
+  var menu=document.querySelector('.sw186-menu');
+  var cart=document.getElementById('swPosCart');
+  var tiles=Array.prototype.slice.call(
+    document.querySelectorAll('.sw186-menu .sw182-tile'));
+  var cr=cats?cats.getBoundingClientRect():null;
+  var mr=menu?menu.getBoundingClientRect():null;
+  var kr=cart?cart.getBoundingClientRect():null;
+  var tr=tiles.length?tiles[0].getBoundingClientRect():null;
+  var vw=window.innerWidth;
+  var overflow=tiles.filter(function(t){
+    return t.scrollWidth>t.clientWidth+2;}).length;
+  var catBtns=cats?Array.prototype.slice.call(
+    cats.querySelectorAll('button')):[];
+  var catOverflow=catBtns.filter(function(b){
+    return b.scrollWidth>b.clientWidth+2;}).length;
+  var catsHScroll=!!(cats&&cats.scrollWidth>cats.clientWidth+2);
+  var doc=document.documentElement;
+  var noHScroll=!doc||doc.scrollWidth<=vw+2;
+  var wantCols=vw<=480?2:3;
+  return {version:'187.0',viewport:vw,
+    catsWidth:cr?Math.round(cr.width):null,
+    catsLeft:!!(cr&&mr&&vw>640&&cr.right<=mr.left+2),
+    catsDirection:cats?getComputedStyle(cats).flexDirection:null,
+    menuWidth:mr?Math.round(mr.width):null,
+    itemColumns:cols(menu),wantColumns:wantCols,
+    tileWidth:tr?Math.round(tr.width):null,
+    tiles:tiles.length,tileOverflow:overflow,
+    catOverflow:catOverflow,catsHScroll:catsHScroll,
+    cartWidth:kr?Math.round(kr.width):null,
+    cartRight:!!(kr&&mr&&vw>820&&kr.left>=mr.right-2),
+    noHScroll:noHScroll,
+    ok:(!menu)||(cols(menu)===wantCols&&overflow===0&&noHScroll&&
+      catOverflow===0&&!catsHScroll&&
+      (vw<=640||(cr&&cr.width<=176&&mr&&cr.right<=mr.left+2))&&
+      (vw<=820||(kr&&mr&&kr.left>=mr.right-2)))};
+}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V187_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V187_OVERLAY + "</body>"
+APP_VERSION = "187.0"
+
 
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
@@ -66195,7 +66425,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v186';"
+    "const C='servewisely-v187';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -69396,9 +69626,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "186.0"
+APP_VERSION = "187.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (orders categories left) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (orders scale) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
