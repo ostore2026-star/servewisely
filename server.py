@@ -58949,6 +58949,15 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V160_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V160_OVERLAY + "</body>"
 APP_VERSION = "160.0"
 
+# ------------------------------------------------------------ v161
+# Templates + Broadcast sidebar sections (Portal + Admin), related to
+# Chat/Inbox + Radar. Overlay inserted before the v46 static split so
+# it ships in the hashed bundles. Backend is appended at end of file.
+V161_OVERLAY = '<style>\n/* ===== v161 Templates + Broadcast ===== */\n@media screen{html,body{width:100%!important;max-width:100%!important}}\n.sw161-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));gap:14px}\n.sw161-card{border:1px solid var(--line,#24344f);border-radius:16px;padding:16px;background:var(--surface,transparent);min-width:0}\n.sw161-card h3{margin:0 0 6px;overflow-wrap:break-word}\n.sw161-meta{color:var(--muted,#93a4c4);font-size:13px;margin:2px 0 8px}\n.sw161-body{white-space:pre-wrap;overflow-wrap:break-word;line-height:1.55;background:rgba(37,211,102,.07);border:1px solid rgba(37,211,102,.25);border-radius:12px;padding:12px;margin:8px 0}\n.sw161-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}\n.sw161-badge{display:inline-block;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:800;border:1px solid var(--line,#24344f)}\n.sw161-badge.approved{background:#14532d;color:#bbf7d0}.sw161-badge.pending{background:#713f12;color:#fde68a}\n.sw161-badge.rejected{background:#7f1d1d;color:#fecaca}.sw161-badge.draft{background:#334155;color:#e2e8f0}\n.sw161-badge.sending{background:#1e3a8a;color:#bfdbfe}.sw161-badge.completed{background:#14532d;color:#bbf7d0}\n.sw161-badge.paused{background:#713f12;color:#fde68a}.sw161-badge.cancelled,.sw161-badge.failed{background:#7f1d1d;color:#fecaca}\n.sw161-badge.scheduled{background:#4c1d95;color:#ddd6fe}\n.sw161-toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 14px}\n.sw161-toolbar .sp{flex:1}\n.sw161-note{border:1px solid var(--line,#24344f);border-radius:14px;padding:12px 14px;margin:0 0 14px;line-height:1.55}\n.sw161-note.warn{border-color:#713f12;background:rgba(245,158,11,.08)}\n.sw161-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}\n.sw161-form .full{grid-column:1/-1}\n.sw161-form label{display:block;font-weight:700;margin:0 0 5px;font-size:13.5px}\n.sw161-form input,.sw161-form select,.sw161-form textarea{width:100%;box-sizing:border-box}\n.sw161-modal{position:fixed;inset:0;background:rgba(2,6,17,.72);z-index:10060;display:flex;align-items:center;justify-content:center;padding:14px}\n.sw161-sheet{background:var(--bg,#0b1220);color:var(--text,#e8eefc);border:1px solid var(--line,#24344f);border-radius:18px;max-width:860px;width:100%;max-height:calc(100dvh - 28px);overflow:auto;padding:20px;box-sizing:border-box}\n.sw161-preview{background:#0b141a;border-radius:16px;padding:16px}\n.sw161-bubble{background:#005c4b;color:#e7ffdb;border-radius:12px;padding:12px 14px;max-width:92%;white-space:pre-wrap;overflow-wrap:break-word;line-height:1.55}\n.sw161-bubble .hdr{font-weight:800;margin-bottom:6px}\n.sw161-bubble .ftr{opacity:.75;font-size:12.5px;margin-top:8px}\n.sw161-bubble .btns{margin-top:10px;display:grid;gap:6px}\n.sw161-bubble .btns span{border-top:1px solid rgba(255,255,255,.25);padding-top:7px;text-align:center;color:#7dd3fc;font-weight:700}\n.sw161-progress{height:10px;border-radius:999px;background:rgba(148,163,184,.25);overflow:hidden;margin:8px 0}\n.sw161-progress i{display:block;height:100%;background:#25d366;border-radius:999px}\n.sw161-stats{display:flex;gap:14px;flex-wrap:wrap;font-size:13.5px;margin:6px 0}\n.sw161-table{width:100%;border-collapse:collapse;font-size:13.5px}\n.sw161-table th,.sw161-table td{padding:8px;border-bottom:1px solid var(--line,#24344f);text-align:left;overflow-wrap:break-word}\n@media(max-width:820px){.sw161-form{grid-template-columns:minmax(0,1fr)}.sw161-sheet{padding:14px}}\n</style>\n<script>\n/* ===== ServeWisely v161: Templates + Broadcast ===== */\n(function(){\n"use strict";\nif(window.__sw161)return;\nvar IS_ADMIN=!!document.querySelector(\'nav button[data-view]\');\nvar PAGE=null, STATE=null, BUSY=false, POLL=null, DETAIL=null;\nvar COMPOSER=null; /* broadcast draft being edited */\nfunction $(id){return document.getElementById(id);}\nfunction E(s){return String(s==null?\'\':s).replace(/[&<>"\']/g,function(c){\n  return {\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\',"\'":\'&#39;\'}[c];});}\nfunction toast161(m,err){if(window.toast)toast(m,err);else alert(m);}\nfunction base(){return IS_ADMIN?\'/admin/api/wa\':\'/portal/api/wa\';}\nfunction bizId(){\n  if(!IS_ADMIN)return null;\n  var sel=$(\'sw161Biz\');\n  if(sel&&sel.value)return parseInt(sel.value,10);\n  var f=$(\'bizFilter\');\n  if(f&&f.value)return parseInt(f.value,10);\n  return STATE&&STATE.business?STATE.business.id:null;\n}\nasync function loadState(){\n  var q=IS_ADMIN&&bizId()?(\'?business_id=\'+bizId()):\'\';\n  STATE=await api(base()+\'/state\'+q);\n  return STATE;\n}\nasync function act(data){\n  if(BUSY)return null;\n  BUSY=true;\n  try{\n    if(IS_ADMIN&&bizId())data.business_id=bizId();\n    var r=await api(base()+\'/action\',{method:\'POST\',\n      body:JSON.stringify(data)});\n    if(r&&r.state)STATE=r.state;\n    return r;\n  }finally{BUSY=false;}\n}\nfunction host(){\n  if(!IS_ADMIN)return $(\'page\');\n  var main=document.querySelector(\'#shell>main\');\n  if(!main)return null;\n  var sec=$(\'view-sw161\');\n  if(!sec){sec=document.createElement(\'section\');sec.id=\'view-sw161\';\n    main.appendChild(sec);}\n  return sec;\n}\nfunction setTitle(t,sub){\n  var a=$(\'pageTitle\'),b=$(\'pageSub\');\n  if(a)a.textContent=t; if(b)b.textContent=sub;\n  document.querySelectorAll(\'#nav button\').forEach(function(x){\n    var p=x.dataset.page||x.dataset.view;\n    x.classList.toggle(\'active\',p===PAGE);});\n}\nfunction bizPicker(){\n  if(!IS_ADMIN||!STATE||!(STATE.businesses||[]).length)return \'\';\n  var cur=STATE.business?STATE.business.id:\'\';\n  return \'<label style="font-weight:700">Business <select id="sw161Biz" \'+\n    \'onchange="__sw161.switchBiz(this.value)">\'+\n    STATE.businesses.map(function(b){\n      return \'<option value="\'+b.id+\'"\'+(b.id===cur?\' selected\':\'\')+\'>\'+\n        E(b.name)+\'</option>\';}).join(\'\')+\'</select></label>\';\n}\nfunction lockedNote(){\n  if(!STATE||!STATE.feature_locked)return \'\';\n  return \'<div class="sw161-note warn">🔒 \'+E(STATE.feature_message)+\n    \' You can prepare templates and drafts; sending unlocks with the \'+\n    \'WhatsApp templates plan feature.</div>\';\n}\nfunction statusBadge(s){\n  return \'<span class="sw161-badge \'+E(s)+\'">\'+E(s)+\'</span>\';\n}\nfunction varsOf(body){\n  var seen={},out=[],m,re=/\\{\\{\\s*(\\d+)\\s*\\}\\}/g;\n  while((m=re.exec(body||\'\'))){var n=parseInt(m[1],10);\n    if(!seen[n]){seen[n]=1;out.push(n);}}\n  return out.sort(function(a,b){return a-b;});\n}\nfunction renderPreview(t,values,custName){\n  var body=String(t.body||\'\').replace(/\\{\\{\\s*(\\d+)\\s*\\}\\}/g,function(_,n){\n    var v=(values||[])[parseInt(n,10)-1];\n    if(!v)return \'{{\'+n+\'}}\';\n    if(typeof v===\'string\')return v;\n    if(v.source===\'customer_name\')return custName||\'Guest\';\n    if(v.source===\'business_name\')\n      return STATE&&STATE.business?STATE.business.name:\'Business\';\n    if(v.source===\'phone\')return \'+9715…\';\n    return v.value||(\'{{\'+n+\'}}\');});\n  return \'<div class="sw161-preview"><div class="sw161-bubble">\'+\n    (t.header_text?\'<div class="hdr">\'+E(t.header_text)+\'</div>\':\'\')+\n    E(body)+\n    (t.footer_text?\'<div class="ftr">\'+E(t.footer_text)+\'</div>\':\'\')+\n    ((t.buttons||[]).length?\'<div class="btns">\'+t.buttons.map(function(b){\n      return \'<span>\'+E(b.text)+\'</span>\';}).join(\'\')+\'</div>\':\'\')+\n    \'</div></div>\';\n}\n\n/* ---------------- Templates page ---------------- */\nfunction templatesHtml(){\n  var tpls=(STATE&&STATE.templates)||[];\n  var h=\'<div class="sw161-toolbar">\'+bizPicker()+\n    \'<span class="sp"></span>\'+\n    \'<label style="font-weight:700">WABA ID <input id="sw161Waba" \'+\n    \'placeholder="WhatsApp Business Account ID" value="\'+\n    E(STATE?STATE.waba_id:\'\')+\'" style="width:210px"></label>\'+\n    \'<button type="button" class="btn ghost" onclick="__sw161.saveWaba()">Save WABA</button>\'+\n    \'<button type="button" class="btn" onclick="__sw161.editTemplate()">＋ New template</button></div>\';\n  h+=lockedNote();\n  h+=\'<div class="sw161-note">🧾 Templates are pre-approved WhatsApp \'+\n    \'messages. <b>Draft → Submit to Meta → Approved</b>, then use them \'+\n    \'in <b>Broadcast</b> or test-send to a guest. Marketing templates \'+\n    \'need customer opt-in. Replies land in Inbox and Radar scores them \'+\n    \'like normal chats.</div>\';\n  if(!tpls.length)\n    return h+\'<div class="card empty">No templates yet. Create your first template.</div>\';\n  h+=\'<div class="sw161-grid">\'+tpls.map(function(t){\n    return \'<div class="sw161-card"><h3>\'+E(t.name)+\' \'+statusBadge(t.status)+\'</h3>\'+\n      \'<div class="sw161-meta">\'+E(t.category)+\' · \'+E(t.language)+\n      (t.variables&&t.variables.length?\' · variables {{\'+\n        t.variables.join(\'}}, {{\')+\'}}\':\'\')+\n      (t.rejection_reason?\'<br>⚠ \'+E(t.rejection_reason):\'\')+\'</div>\'+\n      renderPreview(t,[],\'Guest\')+\n      \'<div class="sw161-actions">\'+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.editTemplate(\'+t.id+\')">Edit</button>\'+\n      (t.status!==\'approved\'\n        ?\'<button type="button" class="btn sm" onclick="__sw161.submitTemplate(\'+t.id+\')">Submit to Meta</button>\':\'\')+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.syncTemplate(\'+t.id+\')">Sync status</button>\'+\n      (t.status!==\'approved\'\n        ?\'<button type="button" class="btn ghost sm" onclick="__sw161.markTemplate(\'+t.id+\',\\\'approved\\\')">Mark approved</button>\':\'\')+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.testTemplate(\'+t.id+\')">Test send</button>\'+\n      \'<button type="button" class="btn sm" onclick="__sw161.useInBroadcast(\'+t.id+\')">📣 Use in broadcast</button>\'+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.deleteTemplate(\'+t.id+\')">Delete</button>\'+\n      \'</div></div>\';}).join(\'\')+\'</div>\';\n  return h;\n}\nfunction closeModal(){var m=$(\'sw161Modal\');if(m)m.remove();}\nfunction openModal(html){\n  closeModal();\n  var d=document.createElement(\'div\');\n  d.id=\'sw161Modal\';d.className=\'sw161-modal\';\n  d.innerHTML=\'<div class="sw161-sheet">\'+html+\'</div>\';\n  d.addEventListener(\'click\',function(e){if(e.target===d)closeModal();});\n  document.body.appendChild(d);\n  return d;\n}\nvar EDIT_TPL=null;\nfunction editTemplate(id){\n  var t={name:\'\',language:\'en\',category:\'utility\',header_text:\'\',\n         body:\'Hello {{1}}, \',footer_text:\'\',buttons:[]};\n  if(id){var found=((STATE&&STATE.templates)||[]).filter(function(x){\n    return x.id===id;})[0]; if(found)t=JSON.parse(JSON.stringify(found));}\n  EDIT_TPL=t;\n  var btns=(t.buttons||[]).concat([{},{},{}]).slice(0,3);\n  openModal(\'<h2 style="margin-top:0">\'+(id?\'Edit\':\'New\')+\' template</h2>\'+\n    \'<div class="sw161-form">\'+\n    \'<div><label>Name (lowercase_underscore)</label><input id="tName" value="\'+E(t.name)+\'"></div>\'+\n    \'<div><label>Language</label><select id="tLang">\'+\n      [\'en\',\'en_US\',\'ar\',\'ur\',\'hi\'].map(function(l){\n        return \'<option\'+(t.language===l?\' selected\':\'\')+\'>\'+l+\'</option>\';\n      }).join(\'\')+\'</select></div>\'+\n    \'<div><label>Category</label><select id="tCat">\'+\n      [\'utility\',\'marketing\',\'authentication\'].map(function(c){\n        return \'<option\'+(t.category===c?\' selected\':\'\')+\'>\'+c+\'</option>\';\n      }).join(\'\')+\'</select></div>\'+\n    \'<div><label>Header (optional, max 60)</label><input id="tHeader" maxlength="60" value="\'+E(t.header_text)+\'"></div>\'+\n    \'<div class="full"><label>Body — use {{1}}, {{2}} for variables \'+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.insertVar()">Insert variable</button></label>\'+\n      \'<textarea id="tBody" rows="4" maxlength="1024">\'+E(t.body)+\'</textarea></div>\'+\n    \'<div><label>Footer (optional, max 60)</label><input id="tFooter" maxlength="60" value="\'+E(t.footer_text)+\'"></div>\'+\n    \'<div></div>\'+\n    btns.map(function(b,i){\n      return \'<div><label>Button \'+(i+1)+\'</label><select id="tBtnType\'+i+\'">\'+\n        [\'\',\'quick_reply\',\'url\',\'phone\'].map(function(x){\n          return \'<option value="\'+x+\'"\'+((b.type||\'\')===x?\' selected\':\'\')+\'>\'+\n            (x||\'— none —\')+\'</option>\';}).join(\'\')+\'</select>\'+\n        \'<input id="tBtnText\'+i+\'" placeholder="Button text" value="\'+E(b.text||\'\')+\'" style="margin-top:6px">\'+\n        \'<input id="tBtnVal\'+i+\'" placeholder="URL or phone (if needed)" value="\'+\n        E(b.url||b.phone||\'\')+\'" style="margin-top:6px"></div>\';}).join(\'\')+\n    \'<div class="full"><label>WhatsApp preview</label><div id="tPreview"></div></div>\'+\n    \'</div>\'+\n    \'<div class="sw161-actions">\'+\n    \'<button type="button" class="btn" onclick="__sw161.saveTemplate()">Save draft</button>\'+\n    \'<button type="button" class="btn ghost" onclick="__sw161.closeModal()">Cancel</button></div>\'+\n    \'<p class="sw161-meta">Editing an approved template returns it to draft — Meta approval is for the exact submitted text.</p>\');\n  [\'tName\',\'tHeader\',\'tBody\',\'tFooter\'].forEach(function(i){\n    $(i).addEventListener(\'input\',previewEdit);});\n  previewEdit();\n}\nfunction readEdit(){\n  var buttons=[];\n  for(var i=0;i<3;i++){\n    var type=$(\'tBtnType\'+i).value,text=$(\'tBtnText\'+i).value.trim(),\n        val=$(\'tBtnVal\'+i).value.trim();\n    if(type&&text)buttons.push({type:type,text:text,\n      url:type===\'url\'?val:\'\',phone:type===\'phone\'?val:\'\'});\n  }\n  return {id:EDIT_TPL&&EDIT_TPL.id||null,\n    name:$(\'tName\').value,language:$(\'tLang\').value,\n    category:$(\'tCat\').value,header_text:$(\'tHeader\').value,\n    body:$(\'tBody\').value,footer_text:$(\'tFooter\').value,buttons:buttons};\n}\nfunction previewEdit(){\n  var p=$(\'tPreview\'); if(p)p.innerHTML=renderPreview(readEdit(),[],\'Ahmed\');\n}\nfunction insertVar(){\n  var ta=$(\'tBody\'),n=varsOf(ta.value).length+1;\n  var s=ta.selectionStart||ta.value.length;\n  ta.value=ta.value.slice(0,s)+\'{{\'+n+\'}}\'+ta.value.slice(s);\n  ta.focus();previewEdit();\n}\nasync function saveTemplate(){\n  try{await act(Object.assign({action:\'template_save\'},readEdit()));\n    closeModal();toast161(\'Template saved ✅\');render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function deleteTemplate(id){\n  if(window.__swConfirm&&!await __swConfirm(\'Delete this template?\'))return;\n  try{await act({action:\'template_delete\',id:id});\n    toast161(\'Template deleted\');render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function submitTemplate(id){\n  try{var r=await act({action:\'template_submit\',id:id,\n      waba_id:($(\'sw161Waba\')||{}).value||\'\'});\n    toast161(\'Submitted to Meta — status: pending approval ⏳\');render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function syncTemplate(id){\n  try{var r=await act({action:\'template_sync\',id:id,\n      waba_id:($(\'sw161Waba\')||{}).value||\'\'});\n    toast161(\'Meta status: \'+(r&&r.status));render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function markTemplate(id,status){\n  if(window.__swConfirm&&!await __swConfirm(\n    \'Mark approved only if this exact template is already approved in Meta. Continue?\'))return;\n  try{await act({action:\'template_mark\',id:id,status:status});\n    toast161(\'Template marked \'+status);render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function testTemplate(id){\n  var t=((STATE&&STATE.templates)||[]).filter(function(x){\n    return x.id===id;})[0]; if(!t)return;\n  var phone=window.__swPrompt?await __swPrompt(\n    \'Test WhatsApp number (with country code):\',\'+971\'):prompt(\n    \'Test WhatsApp number (with country code):\',\'+971\');\n  if(!phone)return;\n  var values=varsOf(t.body).map(function(n){\n    return {source:n===1?\'customer_name\':\'text\',\n            value:n===1?\'\':\'test\'};});\n  try{await act({action:\'template_test_send\',id:id,phone:phone,\n      variable_values:values});\n    toast161(\'Test message sent 📲 — check Inbox thread\');\n  }catch(e){toast161(e.message,true);}\n}\nasync function saveWaba(){\n  try{await act({action:\'waba_save\',\n      waba_id:($(\'sw161Waba\')||{}).value||\'\'});\n    toast161(\'WABA ID saved ✅\');\n  }catch(e){toast161(e.message,true);}\n}\n\n/* ---------------- Broadcast page ---------------- */\nfunction statsLine(s){\n  s=s||{};\n  return \'<div class="sw161-stats"><span>👥 <b>\'+(s.total||0)+\'</b> recipients</span>\'+\n    \'<span>📤 sent <b>\'+(s.reached||0)+\'</b></span>\'+\n    \'<span>✓✓ delivered <b>\'+(s.delivery_rate||0)+\'%</b></span>\'+\n    \'<span>👀 read <b>\'+(s.read_rate||0)+\'%</b></span>\'+\n    \'<span>💬 replies <b>\'+(s.replied||0)+\'</b> (\'+(s.reply_rate||0)+\'%)</span>\'+\n    \'<span>⚠ failed <b>\'+(s.failed||0)+\'</b></span>\'+\n    \'<span>⏭ skipped <b>\'+(s.skipped||0)+\'</b></span></div>\';\n}\nfunction broadcastsHtml(){\n  var list=(STATE&&STATE.broadcasts)||[];\n  var cc=(STATE&&STATE.customer_counts)||{};\n  var h=\'<div class="sw161-toolbar">\'+bizPicker()+\n    \'<span class="sw161-meta">Customers \'+(cc.total||0)+\n    \' · opted in \'+(cc.opted_in||0)+\' · opted out \'+(cc.opted_out||0)+\n    \' · VIP \'+(cc.vip||0)+\'</span><span class="sp"></span>\'+\n    \'<button type="button" class="btn ghost" onclick="__sw161.refresh()">↻ Refresh</button>\'+\n    \'<button type="button" class="btn" onclick="__sw161.editBroadcast()">＋ New broadcast</button></div>\';\n  h+=lockedNote();\n  h+=\'<div class="sw161-note">📣 <b>Template mode</b> uses an approved \'+\n    \'template and works anytime (marketing = opted-in only). \'+\n    \'<b>Session mode</b> sends free text only to guests who messaged \'+\n    \'in the last 24 hours. Replies appear in Inbox; STOP opts a guest \'+\n    \'out automatically.</div>\';\n  if(DETAIL)h+=detailHtml();\n  if(!list.length)\n    return h+\'<div class="card empty">No broadcasts yet. Create one from an approved template.</div>\';\n  h+=\'<div class="sw161-grid">\'+list.map(function(b){\n    var s=b.stats||{},pct=s.total?Math.round(100*(s.reached+(s.failed||0)+\n      (s.skipped||0)+(s.cancelled||0))/s.total):0;\n    return \'<div class="sw161-card"><h3>\'+E(b.name)+\' \'+statusBadge(b.status)+\'</h3>\'+\n      \'<div class="sw161-meta">\'+E(b.mode)+\' mode\'+\n      (b.template?\' · template \'+E(b.template.name)+\' (\'+\n        E(b.template.category)+\')\':\'\')+\n      (b.scheduled_at?\' · scheduled \'+E(String(b.scheduled_at).slice(0,16).replace(\'T\',\' \')):\'\')+\n      \' · \'+E(b.rate_per_min)+\'/min</div>\'+\n      \'<div class="sw161-progress"><i style="width:\'+pct+\'%"></i></div>\'+\n      statsLine(s)+\n      \'<div class="sw161-actions">\'+\n      (b.status===\'draft\'||b.status===\'scheduled\'\n        ?\'<button type="button" class="btn ghost sm" onclick="__sw161.editBroadcast(\'+b.id+\')">Edit</button>\'+\n         \'<button type="button" class="btn sm" onclick="__sw161.sendBroadcast(\'+b.id+\')">Send now</button>\':\'\')+\n      (b.status===\'sending\'\n        ?\'<button type="button" class="btn ghost sm" onclick="__sw161.bcAction(\\\'broadcast_pause\\\',\'+b.id+\')">⏸ Pause</button>\':\'\')+\n      (b.status===\'paused\'\n        ?\'<button type="button" class="btn sm" onclick="__sw161.bcAction(\\\'broadcast_resume\\\',\'+b.id+\')">▶ Resume</button>\':\'\')+\n      ([\'draft\',\'scheduled\',\'sending\',\'paused\'].indexOf(b.status)>=0\n        ?\'<button type="button" class="btn ghost sm" onclick="__sw161.bcAction(\\\'broadcast_cancel\\\',\'+b.id+\')">Cancel</button>\':\'\')+\n      ((s.failed||0)>0\n        ?\'<button type="button" class="btn ghost sm" onclick="__sw161.bcAction(\\\'broadcast_retry\\\',\'+b.id+\')">↻ Retry failed (\'+s.failed+\')</button>\':\'\')+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.detailBroadcast(\'+b.id+\')">Recipients</button>\'+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.exportBroadcast(\'+b.id+\')">⬇ CSV</button>\'+\n      (b.status!==\'sending\'\n        ?\'<button type="button" class="btn ghost sm" onclick="__sw161.bcAction(\\\'broadcast_delete\\\',\'+b.id+\')">Delete</button>\':\'\')+\n      \'</div></div>\';}).join(\'\')+\'</div>\';\n  return h;\n}\nfunction detailHtml(){\n  var b=DETAIL.broadcast,recips=DETAIL.recipients||[];\n  return \'<div class="sw161-card" style="margin-bottom:14px"><h3>📋 \'+\n    E(b.name)+\' — recipients \'+statusBadge(b.status)+\'</h3>\'+statsLine(b.stats)+\n    \'<div style="overflow-x:auto"><table class="sw161-table"><thead><tr>\'+\n    \'<th>Guest</th><th>Status</th><th>Sent</th><th>Reply</th><th>Error</th><th></th>\'+\n    \'</tr></thead><tbody>\'+\n    recips.map(function(r){\n      return \'<tr><td>\'+E(r.name||\'\')+\'<br>\'+E(r.phone)+\'</td><td>\'+\n        statusBadge(r.status)+\'</td><td>\'+E(String(r.sent_at||\'\').slice(0,16).replace(\'T\',\' \'))+\n        \'</td><td>\'+E(r.reply_text||\'\')+\'</td><td>\'+E(r.error_message||\'\')+\n        \'</td><td><button type="button" class="btn ghost sm" \'+\n        \'onclick="__sw161.openChat(\\\'\'+E(r.phone)+\'\\\')">Open chat</button></td></tr>\';\n    }).join(\'\')+\'</tbody></table></div>\'+\n    \'<div class="sw161-actions"><button type="button" class="btn ghost sm" \'+\n    \'onclick="__sw161.closeDetail()">Close recipients</button></div></div>\';\n}\nfunction composerDefaults(tplId){\n  return {id:null,name:\'\',mode:\'template\',template_id:tplId||null,\n    message_text:\'\',audience:{tags:\'\',vip:false,optin:\'\',search:\'\',\n    manual_phones:\'\'},variable_values:[],rate_per_min:30,\n    scheduled_at:\'\'};\n}\nfunction editBroadcast(id,tplId){\n  var b=composerDefaults(tplId);\n  if(id){var found=((STATE&&STATE.broadcasts)||[]).filter(function(x){\n    return x.id===id;})[0];\n    if(found)b=JSON.parse(JSON.stringify(found));}\n  COMPOSER=b;\n  var tpls=(STATE&&STATE.templates)||[];\n  var tags=(STATE&&STATE.tags)||[];\n  openModal(\'<h2 style="margin-top:0">\'+(id?\'Edit\':\'New\')+\' broadcast</h2>\'+\n    \'<div class="sw161-form">\'+\n    \'<div><label>Broadcast name</label><input id="bName" value="\'+E(b.name)+\'"></div>\'+\n    \'<div><label>Mode</label><select id="bMode" onchange="__sw161.composerVars()">\'+\n      \'<option value="template"\'+(b.mode===\'template\'?\' selected\':\'\')+\'>Template (approved, anytime)</option>\'+\n      \'<option value="session"\'+(b.mode===\'session\'?\' selected\':\'\')+\'>Session text (24h window only)</option>\'+\n      \'</select></div>\'+\n    \'<div><label>Template</label><select id="bTpl" onchange="__sw161.composerVars()">\'+\n      \'<option value="">— choose —</option>\'+\n      tpls.map(function(t){\n        return \'<option value="\'+t.id+\'"\'+\n          (String(b.template_id)===String(t.id)?\' selected\':\'\')+\'>\'+\n          E(t.name)+\' · \'+E(t.category)+\' · \'+E(t.status)+\'</option>\';\n      }).join(\'\')+\'</select></div>\'+\n    \'<div><label>Send speed (per minute)</label><input id="bRate" type="number" min="1" max="1000" value="\'+E(b.rate_per_min||30)+\'"></div>\'+\n    \'<div class="full"><label>Session message (session mode, or leave template body)</label>\'+\n      \'<textarea id="bText" rows="3">\'+E(b.message_text||\'\')+\'</textarea></div>\'+\n    \'<div class="full" id="bVars"></div>\'+\n    \'<div><label>Audience tags (comma, any match)</label>\'+\n      \'<input id="bTags" list="sw161Tags" value="\'+E((b.audience||{}).tags||\'\')+\'">\'+\n      \'<datalist id="sw161Tags">\'+tags.map(function(t){\n        return \'<option value="\'+E(t)+\'">\';}).join(\'\')+\'</datalist></div>\'+\n    \'<div><label>Opt-in rule</label><select id="bOptin">\'+\n      \'<option value="">Auto (marketing=opted-in, utility=not opted-out)</option>\'+\n      \'<option value="yes"\'+(((b.audience||{}).optin)===\'yes\'?\' selected\':\'\')+\'>Opted-in only</option>\'+\n      \'<option value="not_no"\'+(((b.audience||{}).optin)===\'not_no\'?\' selected\':\'\')+\'>Exclude opted-out</option>\'+\n      \'</select></div>\'+\n    \'<div><label>Search customers</label><input id="bSearch" value="\'+E((b.audience||{}).search||\'\')+\'"></div>\'+\n    \'<div><label><input type="checkbox" id="bVip" style="width:auto" \'+\n      ((b.audience||{}).vip?\'checked\':\'\')+\'> VIP only</label></div>\'+\n    \'<div class="full"><label>Manual numbers (one per line; added to audience)</label>\'+\n      \'<textarea id="bManual" rows="2">\'+E((b.audience||{}).manual_phones||\'\')+\'</textarea></div>\'+\n    \'<div><label>Schedule (optional)</label><input id="bWhen" type="datetime-local"></div>\'+\n    \'<div><label>&nbsp;</label><button type="button" class="btn ghost" onclick="__sw161.previewAudience()">👥 Preview audience</button></div>\'+\n    \'<div class="full" id="bPreview"></div>\'+\n    \'</div>\'+\n    \'<div class="sw161-actions">\'+\n    \'<button type="button" class="btn ghost" onclick="__sw161.saveBroadcast(false)">Save draft</button>\'+\n    \'<button type="button" class="btn ghost" onclick="__sw161.saveBroadcast(true)">🕐 Schedule</button>\'+\n    \'<button type="button" class="btn" onclick="__sw161.saveAndSend()">📣 Save &amp; send now</button>\'+\n    \'<button type="button" class="btn ghost" onclick="__sw161.closeModal()">Cancel</button></div>\');\n  composerVars();\n}\nfunction composerTemplate(){\n  var id=$(\'bTpl\')&&$(\'bTpl\').value;\n  return ((STATE&&STATE.templates)||[]).filter(function(t){\n    return String(t.id)===String(id);})[0]||null;\n}\nfunction composerVars(){\n  var hostEl=$(\'bVars\'); if(!hostEl)return;\n  var t=composerTemplate();\n  var body=t?t.body:($(\'bText\')?$(\'bText\').value:\'\');\n  var vs=varsOf(body);\n  var old=(COMPOSER&&COMPOSER.variable_values)||[];\n  hostEl.innerHTML=(t?renderPreview(t,old,\'Ahmed\'):\'\')+\n    vs.map(function(n,i){\n      var v=old[i]||{source:n===1?\'customer_name\':\'text\',value:\'\'};\n      return \'<div style="margin-top:8px"><label>Variable {{\'+n+\'}}</label>\'+\n        \'<select id="bVarSrc\'+i+\'">\'+\n        [[\'customer_name\',\'Customer name\'],[\'business_name\',\'Business name\'],\n         [\'phone\',\'Customer phone\'],[\'text\',\'Fixed text\']].map(function(o){\n          return \'<option value="\'+o[0]+\'"\'+(v.source===o[0]?\' selected\':\'\')+\'>\'+o[1]+\'</option>\';\n        }).join(\'\')+\'</select>\'+\n        \'<input id="bVarVal\'+i+\'" placeholder="Fixed text value" value="\'+\n        E(v.value||\'\')+\'" style="margin-top:6px"></div>\';}).join(\'\');\n}\nfunction readComposer(){\n  var t=composerTemplate();\n  var vs=varsOf(t?t.body:$(\'bText\').value);\n  return {id:COMPOSER&&COMPOSER.id||null,name:$(\'bName\').value,\n    mode:$(\'bMode\').value,\n    template_id:$(\'bTpl\').value?parseInt($(\'bTpl\').value,10):null,\n    message_text:$(\'bText\').value,rate_per_min:parseInt($(\'bRate\').value,10)||30,\n    audience:{tags:$(\'bTags\').value,optin:$(\'bOptin\').value,\n      search:$(\'bSearch\').value,vip:$(\'bVip\').checked,\n      manual_phones:$(\'bManual\').value},\n    variable_values:vs.map(function(n,i){\n      return {source:($(\'bVarSrc\'+i)||{}).value||\'text\',\n              value:($(\'bVarVal\'+i)||{}).value||\'\'};})};\n}\nasync function previewAudience(){\n  try{var c=readComposer();\n    var r=await act({action:\'audience_preview\',mode:c.mode,\n      template_id:c.template_id,audience:c.audience});\n    var ex=r.excluded||{};\n    $(\'bPreview\').innerHTML=\'<div class="sw161-note">👥 <b>\'+r.eligible+\n      \' eligible</b> · excluded: opted-out \'+(ex.opt_out||0)+\n      \', not opted-in \'+(ex.not_opted_in||0)+\', outside 24h \'+\n      (ex.outside_24h||0)+\', filtered \'+(ex.filtered||0)+\n      ((r.sample||[]).length?\'<br>Sample: \'+r.sample.map(function(s){\n        return E(s.name||s.phone);}).join(\', \'):\'\')+\'</div>\';\n  }catch(e){toast161(e.message,true);}\n}\nasync function saveBroadcast(schedule){\n  try{var c=readComposer();\n    var r=await act(Object.assign({action:\'broadcast_save\'},c));\n    COMPOSER.id=r.id;\n    if(schedule){\n      var when=$(\'bWhen\').value;\n      if(!when){toast161(\'Choose schedule date/time first\',true);return;}\n      var r2=await act({action:\'broadcast_schedule\',id:r.id,\n        scheduled_at:new Date(when).toISOString()});\n      toast161(\'Scheduled for \'+r2.recipients+\' recipients 🕐\');\n    }else toast161(\'Broadcast draft saved ✅\');\n    closeModal();render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function saveAndSend(){\n  try{var c=readComposer();\n    var prev=await act({action:\'audience_preview\',mode:c.mode,\n      template_id:c.template_id,audience:c.audience});\n    if(window.__swConfirm&&!await __swConfirm(\n      \'Send to \'+prev.eligible+\' eligible recipients now?\'))return;\n    var r=await act(Object.assign({action:\'broadcast_save\'},c));\n    var r2=await act({action:\'broadcast_send_now\',id:r.id});\n    toast161(\'Broadcast sending to \'+r2.recipients+\' recipients 📣\');\n    closeModal();render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function sendBroadcast(id){\n  if(window.__swConfirm&&!await __swConfirm(\'Send this broadcast now?\'))return;\n  try{var r=await act({action:\'broadcast_send_now\',id:id});\n    toast161(\'Sending to \'+r.recipients+\' recipients 📣\');render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function bcAction(action,id){\n  if(action===\'broadcast_delete\'&&window.__swConfirm&&\n     !await __swConfirm(\'Delete this broadcast and its recipient report?\'))return;\n  if(action===\'broadcast_cancel\'&&window.__swConfirm&&\n     !await __swConfirm(\'Cancel broadcast? Queued messages will not send.\'))return;\n  try{await act({action:action,id:id});toast161(\'Done ✅\');\n    if(action===\'broadcast_delete\')DETAIL=null;\n    render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function detailBroadcast(id){\n  try{DETAIL=await act({action:\'broadcast_detail\',id:id});render();\n    window.scrollTo({top:0,behavior:\'smooth\'});\n  }catch(e){toast161(e.message,true);}\n}\nfunction closeDetail(){DETAIL=null;render();}\nfunction exportBroadcast(id){\n  var q=\'?broadcast_id=\'+id+(IS_ADMIN&&bizId()?\'&business_id=\'+bizId():\'\');\n  var headers={};\n  try{\n    if(IS_ADMIN){\n      if(typeof PW!==\'undefined\'&&PW)headers[\'X-Admin-Password\']=PW;\n      if(typeof ADMIN_TOKEN!==\'undefined\'&&ADMIN_TOKEN)\n        headers[\'Authorization\']=\'Bearer \'+ADMIN_TOKEN;\n    }else if(typeof TOKEN!==\'undefined\'&&TOKEN)\n      headers[\'Authorization\']=\'Bearer \'+TOKEN;\n  }catch(_){}\n  fetch(base()+\'/export\'+q,{headers:headers}).then(function(r){\n    if(!r.ok)throw new Error(\'HTTP \'+r.status);return r.blob();\n  }).then(function(blob){\n    var a=document.createElement(\'a\');\n    a.href=URL.createObjectURL(blob);\n    a.download=\'broadcast-\'+id+\'-recipients.csv\';a.click();\n    setTimeout(function(){URL.revokeObjectURL(a.href);},4000);\n    toast161(\'CSV downloaded ⬇\');\n  }).catch(function(e){toast161(\'CSV failed: \'+e.message,true);});\n}\nfunction openChat(phone){\n  try{\n    if(IS_ADMIN){show(\'conversations\');\n      setTimeout(function(){if(window.openThread)\n        openThread(bizId(),phone);},350);\n    }else{show(\'inbox\');\n      setTimeout(function(){if(window.openGuest)openGuest(phone);},350);}\n  }catch(e){toast161(\'Open Inbox and select +\'+phone);}\n}\nfunction useInBroadcast(tplId){\n  PAGE=\'broadcast\';setTitle(\'Broadcast\',\'Bulk WhatsApp to opted-in guests\');\n  render().then(function(){editBroadcast(null,tplId);});\n}\n\n/* ---------------- page shell ---------------- */\nasync function render(){\n  var h=host(); if(!h)return;\n  if(!STATE){h.innerHTML=\'<div class="card empty">Loading…</div>\';\n    try{await loadState();}catch(e){\n      h.innerHTML=\'<div class="card empty">Could not load: \'+E(e.message)+\'</div>\';\n      return;}}\n  if(IS_ADMIN){\n    document.querySelectorAll(\'#shell>main>section\').forEach(function(s){\n      s.classList.toggle(\'hidden\',s.id!==\'view-sw161\');});\n  }\n  h.innerHTML=PAGE===\'templates\'?templatesHtml():broadcastsHtml();\n  startPoll();\n}\nfunction startPoll(){\n  if(POLL)clearInterval(POLL);\n  POLL=setInterval(async function(){\n    if(!PAGE)return;\n    var anySending=((STATE&&STATE.broadcasts)||[]).some(function(b){\n      return b.status===\'sending\';});\n    if(PAGE===\'broadcast\'&&anySending&&!$(\'sw161Modal\')){\n      try{await loadState();render();}catch(_){}\n    }\n  },4000);\n}\nasync function showPage(page){\n  PAGE=page;DETAIL=null;\n  setTitle(page===\'templates\'?\'Templates\':\'Broadcast\',\n    page===\'templates\'\n      ?\'WhatsApp message templates — draft, Meta approval, test send\'\n      :\'Bulk WhatsApp to opted-in guests — schedule, track, replies in Inbox\');\n  try{history.replaceState(null,\'\',\'#/\'+page);}catch(_){}\n  var h=host();\n  if(h)h.innerHTML=\'<div class="card empty">Loading…</div>\';\n  try{await loadState();}catch(e){toast161(e.message,true);}\n  render();\n}\nasync function refresh(){\n  try{await loadState();render();toast161(\'Refreshed ↻\');}\n  catch(e){toast161(e.message,true);}\n}\nasync function switchBiz(id){\n  STATE=null;DETAIL=null;\n  try{await loadState();render();}catch(e){toast161(e.message,true);}\n}\nfunction ensureNav(){\n  var nav=$(\'nav\'); if(!nav)return;\n  [[\'templates\',\'🧾 Templates\'],[\'broadcast\',\'📣 Broadcast\']].forEach(\n    function(item){\n      var page=item[0];\n      if(nav.querySelector(\'[data-page="\'+page+\'"],[data-view="\'+page+\'"]\'))\n        return;\n      var b=document.createElement(\'button\');b.type=\'button\';\n      if(IS_ADMIN)b.dataset.view=page;else b.dataset.page=page;\n      b.textContent=item[1];\n      b.onclick=function(){showPage(page);};\n      var anchor=nav.querySelector(\n        \'[data-page="customers"],[data-view="customers"]\');\n      if(anchor&&anchor.nextSibling)nav.insertBefore(b,anchor.nextSibling);\n      else nav.appendChild(b);\n    });\n  var sheet=$(\'swMoreSheet\');\n  if(sheet&&!IS_ADMIN){\n    [[\'templates\',\'🧾 Templates\'],[\'broadcast\',\'📣 Broadcast\']].forEach(\n      function(item){\n        if(sheet.querySelector(\'[data-more="\'+item[0]+\'"]\'))return;\n        var mb=document.createElement(\'button\');mb.type=\'button\';\n        mb.dataset.more=item[0];mb.textContent=item[1];\n        mb.onclick=function(){if(window.__swV32)__swV32.closeMore();\n          showPage(item[0]);};\n        sheet.appendChild(mb);});\n  }\n}\n/* leaving via core nav clears our page + poll */\ndocument.addEventListener(\'click\',function(e){\n  var b=e.target.closest&&e.target.closest(\n    \'#nav button[data-page],#nav button[data-view],\'+\n    \'#swBottomNav button[data-mpage],[data-more]\');\n  if(!b)return;\n  var p=b.dataset.page||b.dataset.view||b.dataset.mpage||b.dataset.more;\n  if(p&&p!==\'templates\'&&p!==\'broadcast\'&&p!==\'__more\'){\n    PAGE=null;if(POLL)clearInterval(POLL);\n    if(IS_ADMIN){var sec=$(\'view-sw161\');\n      if(sec)sec.classList.add(\'hidden\');}\n  }\n},true);\nfunction boot(){\n  ensureNav();\n  var h=(location.hash||\'\').toLowerCase();\n  if(h.indexOf(\'templates\')>=0)showPage(\'templates\');\n  else if(h.indexOf(\'broadcast\')>=0)showPage(\'broadcast\');\n}\nboot();\nsetInterval(ensureNav,3000);\nwindow.__sw161={version:\'161.0\',showPage:showPage,render:render,\n  refresh:refresh,switchBiz:switchBiz,editTemplate:editTemplate,\n  saveTemplate:saveTemplate,deleteTemplate:deleteTemplate,\n  submitTemplate:submitTemplate,syncTemplate:syncTemplate,\n  markTemplate:markTemplate,testTemplate:testTemplate,\n  saveWaba:saveWaba,insertVar:insertVar,closeModal:closeModal,\n  editBroadcast:editBroadcast,composerVars:composerVars,\n  previewAudience:previewAudience,saveBroadcast:saveBroadcast,\n  saveAndSend:saveAndSend,sendBroadcast:sendBroadcast,\n  bcAction:bcAction,detailBroadcast:detailBroadcast,\n  closeDetail:closeDetail,exportBroadcast:exportBroadcast,\n  openChat:openChat,useInBroadcast:useInBroadcast,\n  state:function(){return STATE;}};\n})();\n</script>\n'
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V161_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V161_OVERLAY + "</body>"
+APP_VERSION = "161.0"
+
 
 
 def _v46_entry(data, ctype, cache):
@@ -58960,9 +58969,40 @@ def _v46_entry(data, ctype, cache):
 
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
-    Returns (shell_html, {path: entry}) or (None, {}) to fall back inline."""
-    scripts = re.findall(r"<script>(.*?)</script>", html, re.S)
-    styles = re.findall(r"<style>(.*?)</style>", html, re.S)
+    Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
+
+    v161 root-cause fix: scan sequentially like the browser's raw-text
+    parser. The old regexes extracted '<style>...</style>' spans found
+    inside JavaScript strings (thermal print documents), leaking JS
+    string fragments into the CSS bundle. That garbage opened a
+    body{width:80mm;...} rule whose block swallowed every later
+    stylesheet (v96-v160 nested inside it), squeezing all pages to
+    80mm. Inside a script block, only </script> ends it; inside a
+    style block, only </style> ends it."""
+    scripts, styles, shell_parts = [], [], []
+    pos = 0
+    while True:
+        nxt_script = html.find("<script>", pos)
+        nxt_style = html.find("<style>", pos)
+        cands = [(i, k) for i, k in ((nxt_script, "script"),
+                                      (nxt_style, "style")) if i >= 0]
+        if not cands:
+            shell_parts.append(html[pos:])
+            break
+        start, kind = min(cands)
+        shell_parts.append(html[pos:start])
+        content_start = start + len(kind) + 2
+        end_tag = "</" + kind + ">"
+        end = html.find(end_tag, content_start)
+        if end < 0:  # unterminated block: keep rest inline, bail out
+            return None, {}
+        content = html[content_start:end]
+        if kind == "script":
+            scripts.append(content)
+        else:
+            styles.append(content)
+            shell_parts.append("\x00STYLE\x00")
+        pos = end + len(end_tag)
     if len(scripts) < 5 or not styles:
         return None, {}
     js = "\n;\n".join(scripts)
@@ -58971,11 +59011,10 @@ def _v46_split(html, name):
     ch = hashlib.sha256(css.encode()).hexdigest()[:12]
     js_path = f"/static/{name}-{jh}.js"
     css_path = f"/static/{name}-{ch}.css"
-    shell = re.sub(r"<script>.*?</script>", "", html, flags=re.S)
-    shell = re.sub(r"<style>.*?</style>",
-                   f'<link rel="stylesheet" href="{css_path}">',
-                   shell, count=1, flags=re.S)
-    shell = re.sub(r"<style>.*?</style>", "", shell, flags=re.S)
+    shell = "".join(shell_parts)
+    shell = shell.replace("\x00STYLE\x00",
+                          f'<link rel="stylesheet" href="{css_path}">', 1)
+    shell = shell.replace("\x00STYLE\x00", "")
     shell = shell.replace("</head>",
                           f'<link rel="preload" as="script" href="{js_path}"></head>', 1)
     shell = shell.replace("</body>",
@@ -62670,9 +62709,1453 @@ def pos_action(bid, actor, data):
             return 400, {"error": str(exc)}
     return _v146_orig_pos_action(bid, actor, data)
 
-APP_VERSION = "160.0"
+
+
+# ------------------------------------------------------------ v161
+# Templates + Broadcast: sidebar sections (Portal + Admin) that work
+# together with Chat/Inbox and Radar.
+#  - Templates: create/edit/delete, variables {{1}}.., category,
+#    language, header/footer/buttons, live preview, submit to Meta
+#    for approval (needs WABA id + token), sync approval status,
+#    manual mark-approved for templates approved in Meta dashboard.
+#  - Broadcast: audience from Customers (tags/VIP/opt-in/search +
+#    manual numbers), schedule or send now, template mode (approved
+#    template, works outside 24h) or session mode (free text, only
+#    inside the 24h customer-service window), per-recipient
+#    queued/sent/delivered/read/replied/failed, pause/resume/cancel,
+#    retry failed, rate limit, reports + CSV export.
+#  - Chat link: every broadcast message is stored in the guest thread
+#    (Inbox), replies are attributed to the broadcast, STOP/opt-out
+#    keywords suppress future marketing, delivery webhooks update
+#    recipient ticks. Radar keeps scoring replies as normal chats.
+# Honest limits: Meta must approve each template (name+language) on
+# the business WABA before template sends work outside 24h; marketing
+# needs opt-in; Meta messaging tier/quality limits still apply.
+
+_V161_WORKER_STARTED = False
+_V161_WORKER_LOCK = threading.Lock()
+_V161_OPTOUT_WORDS = {"stop", "unsubscribe", "opt out", "opt-out",
+                      "stop promotions", "no promotions", "إيقاف",
+                      "الغاء", "إلغاء", "band karo", "band kar do"}
+_V161_OPTIN_WORDS = {"start", "subscribe", "opt in", "opt-in"}
+
+def _v161_ensure(conn):
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS wa_templates (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            business_id INTEGER NOT NULL, name TEXT NOT NULL,
+            language TEXT DEFAULT 'en', category TEXT DEFAULT 'utility',
+            header_text TEXT DEFAULT '', body TEXT DEFAULT '',
+            footer_text TEXT DEFAULT '', buttons_json TEXT DEFAULT '[]',
+            status TEXT DEFAULT 'draft', meta_template_id TEXT DEFAULT '',
+            rejection_reason TEXT DEFAULT '', created_by TEXT DEFAULT '',
+            created_at TEXT, updated_at TEXT,
+            UNIQUE(business_id, name, language));
+        CREATE TABLE IF NOT EXISTS wa_broadcasts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            business_id INTEGER NOT NULL, name TEXT DEFAULT '',
+            template_id INTEGER, mode TEXT DEFAULT 'template',
+            message_text TEXT DEFAULT '', audience_json TEXT DEFAULT '{}',
+            variable_values_json TEXT DEFAULT '[]',
+            status TEXT DEFAULT 'draft', scheduled_at TEXT,
+            started_at TEXT, finished_at TEXT,
+            rate_per_min INTEGER DEFAULT 30,
+            created_by TEXT DEFAULT '', created_at TEXT, updated_at TEXT);
+        CREATE TABLE IF NOT EXISTS wa_broadcast_recipients (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            broadcast_id INTEGER NOT NULL, business_id INTEGER NOT NULL,
+            customer_id INTEGER, phone TEXT NOT NULL, name TEXT DEFAULT '',
+            status TEXT DEFAULT 'queued', message_id INTEGER,
+            wa_message_id TEXT, error_code TEXT, error_message TEXT,
+            attempts INTEGER DEFAULT 0, sent_at TEXT, delivered_at TEXT,
+            read_at TEXT, replied_at TEXT, reply_text TEXT DEFAULT '',
+            UNIQUE(broadcast_id, phone));
+        CREATE TABLE IF NOT EXISTS wa_suppressions (
+            business_id INTEGER NOT NULL, phone TEXT NOT NULL,
+            reason TEXT DEFAULT '', created_at TEXT,
+            PRIMARY KEY (business_id, phone));
+        CREATE TABLE IF NOT EXISTS wa_broadcast_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            business_id INTEGER, broadcast_id INTEGER, template_id INTEGER,
+            actor TEXT DEFAULT '', event TEXT DEFAULT '',
+            detail TEXT DEFAULT '', created_at TEXT);
+        CREATE INDEX IF NOT EXISTS idx_wa_tpl_biz
+            ON wa_templates(business_id, status, id);
+        CREATE INDEX IF NOT EXISTS idx_wa_bc_biz
+            ON wa_broadcasts(business_id, status, id);
+        CREATE INDEX IF NOT EXISTS idx_wa_rec_bc
+            ON wa_broadcast_recipients(broadcast_id, status, id);
+        CREATE INDEX IF NOT EXISTS idx_wa_rec_phone
+            ON wa_broadcast_recipients(business_id, phone, id);
+        CREATE INDEX IF NOT EXISTS idx_wa_rec_wamid
+            ON wa_broadcast_recipients(wa_message_id);
+    """)
+
+def _v161_event(conn, bid, event, actor="", broadcast_id=None,
+                template_id=None, detail=""):
+    try:
+        conn.execute(
+            "INSERT INTO wa_broadcast_events (business_id,broadcast_id,"
+            "template_id,actor,event,detail,created_at) VALUES (?,?,?,?,?,?,?)",
+            (bid, broadcast_id, template_id, actor, event,
+             str(detail)[:500], now_iso()))
+    except Exception:
+        pass
+
+def _v161_can(actor, what):
+    if not actor:
+        return False
+    if actor.get("type") in ("admin", "owner"):
+        return True
+    if what == "view":
+        return has_perm(actor, "inbox.view") or \
+            has_perm(actor, "customers.view")
+    if what == "manage":
+        return actor.get("role") == "manager" or \
+            has_perm(actor, "settings.view") or \
+            has_perm(actor, "profile.edit")
+    if what == "send":
+        return actor.get("role") == "manager" or \
+            (has_perm(actor, "inbox.reply") and
+             has_perm(actor, "customers.view"))
+    return False
+
+def _v161_vars(text):
+    return sorted({int(n) for n in
+                   re.findall(r"\{\{\s*(\d+)\s*\}\}", text or "")})
+
+def _v161_render(text, values, cust=None, biz=None):
+    cust = cust or {}
+    biz = biz or {}
+    def _val(i):
+        spec = values[i - 1] if 0 < i <= len(values) else {}
+        if isinstance(spec, str):
+            return spec
+        src = (spec or {}).get("source") or "text"
+        if src == "customer_name":
+            return cust.get("name") or cust.get("wa_name") or "Guest"
+        if src == "business_name":
+            return biz.get("name") or ""
+        if src == "phone":
+            return cust.get("phone") or ""
+        return str((spec or {}).get("value") or "")
+    return re.sub(r"\{\{\s*(\d+)\s*\}\}",
+                  lambda m: _val(int(m.group(1))), text or "")
+
+def _v161_param_values(values, cust, biz, count):
+    out = []
+    for i in range(1, count + 1):
+        spec = values[i - 1] if i - 1 < len(values) else {}
+        if isinstance(spec, str):
+            out.append(spec or "-")
+            continue
+        src = (spec or {}).get("source") or "text"
+        if src == "customer_name":
+            out.append((cust or {}).get("name") or
+                       (cust or {}).get("wa_name") or "Guest")
+        elif src == "business_name":
+            out.append((biz or {}).get("name") or "-")
+        elif src == "phone":
+            out.append((cust or {}).get("phone") or "-")
+        else:
+            out.append(str((spec or {}).get("value") or "-"))
+    return out
+
+def _v161_template_view(row):
+    d = dict(row)
+    try:
+        d["buttons"] = json.loads(d.pop("buttons_json") or "[]")
+    except Exception:
+        d["buttons"] = []
+    d["variables"] = _v161_vars(d.get("body") or "")
+    return d
+
+def _v161_validate_template(data):
+    name = re.sub(r"[^a-z0-9_]+", "_",
+                  str(data.get("name") or "").strip().lower()).strip("_")
+    body = str(data.get("body") or "").strip()
+    header = str(data.get("header_text") or "").strip()
+    footer = str(data.get("footer_text") or "").strip()
+    category = str(data.get("category") or "utility").lower()
+    language = str(data.get("language") or "en").strip() or "en"
+    buttons = data.get("buttons") or []
+    if not name or len(name) > 512:
+        return None, "Template name is required (lowercase letters, numbers, underscores)."
+    if category not in ("marketing", "utility", "authentication"):
+        return None, "Category must be marketing, utility or authentication."
+    if not body:
+        return None, "Template body is required."
+    if len(body) > 1024:
+        return None, "Template body is over Meta's 1024 character limit."
+    if len(header) > 60:
+        return None, "Header is over Meta's 60 character limit."
+    if len(footer) > 60:
+        return None, "Footer is over Meta's 60 character limit."
+    if _v161_vars(header):
+        return None, "Header variables are not supported yet — keep the header plain text."
+    vs = _v161_vars(body)
+    if vs and vs != list(range(1, len(vs) + 1)):
+        return None, "Variables must start at {{1}} and have no gaps ({{1}}, {{2}}, ...)."
+    if re.match(r"^\s*\{\{", body) or re.search(r"\}\}\s*$", body):
+        return None, "Meta does not allow a template body to start or end with a variable."
+    if not isinstance(buttons, list) or len(buttons) > 3:
+        return None, "Maximum 3 buttons per template."
+    clean_buttons = []
+    for b in buttons:
+        if not isinstance(b, dict):
+            continue
+        bt = str(b.get("type") or "quick_reply")
+        text = str(b.get("text") or "").strip()[:25]
+        if not text:
+            continue
+        if bt not in ("quick_reply", "url", "phone"):
+            return None, "Button type must be quick_reply, url or phone."
+        item = {"type": bt, "text": text}
+        if bt == "url":
+            item["url"] = str(b.get("url") or "").strip()
+            if not item["url"].startswith("http"):
+                return None, "URL button needs a full https:// link."
+        if bt == "phone":
+            item["phone"] = _digits(b.get("phone"))
+            if len(item["phone"]) < 7:
+                return None, "Phone button needs a valid number with country code."
+        clean_buttons.append(item)
+    return {"name": name, "language": language, "category": category,
+            "header_text": header, "body": body, "footer_text": footer,
+            "buttons": clean_buttons}, None
+
+_V161_SEED_TEMPLATES = [
+    ("booking_confirmation", "en", "utility", "",
+     "Hello {{1}}, your booking at {{2}} is confirmed. "
+     "Reply here if you need any change.", "ServeWisely", []),
+    ("weekend_offer", "en", "marketing", "Weekend offer",
+     "Hello {{1}}, enjoy {{2}} this weekend at {{3}}. "
+     "Show this message at the counter.", "Reply STOP to opt out",
+     [{"type": "quick_reply", "text": "Book a table"}]),
+    ("feedback_request", "en", "utility", "",
+     "Hello {{1}}, thank you for visiting {{2}}. "
+     "How was your experience today?", "", []),
+]
+
+def _v161_seed_templates(conn, bid):
+    n = conn.execute("SELECT COUNT(*) c FROM wa_templates "
+                     "WHERE business_id=?", (bid,)).fetchone()["c"]
+    if n:
+        return
+    for name, lang, cat, header, body, footer, buttons in \
+            _V161_SEED_TEMPLATES:
+        conn.execute(
+            "INSERT OR IGNORE INTO wa_templates (business_id,name,language,"
+            "category,header_text,body,footer_text,buttons_json,status,"
+            "created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (bid, name, lang, cat, header, body, footer,
+             json.dumps(buttons), "draft", "ServeWisely examples",
+             now_iso(), now_iso()))
+
+def _v161_biz_row(conn, bid):
+    row = conn.execute("SELECT * FROM businesses WHERE id=?",
+                       (bid,)).fetchone()
+    return dict(row) if row else None
+
+def _v161_last_inbound(conn, bid):
+    out = {}
+    for r in conn.execute(
+            "SELECT guest_number, MAX(created_at) AS last_at FROM messages "
+            "WHERE business_id=? AND role='user' GROUP BY guest_number",
+            (bid,)).fetchall():
+        out[r["guest_number"]] = r["last_at"]
+    return out
+
+def _v161_in_window(last_at):
+    if not last_at:
+        return False
+    try:
+        dt = datetime.fromisoformat(str(last_at).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - dt).total_seconds() < 24 * 3600
+    except Exception:
+        return False
+
+def _v161_audience(conn, bid, aud, mode="template", category="utility"):
+    """Eligible recipients + exclusion breakdown. Marketing needs
+    opt-in yes; utility/authentication exclude opt-outs; session mode
+    additionally needs the 24h window. Suppressions always excluded."""
+    aud = aud or {}
+    tags_wanted = [t.strip().lower() for t in
+                   str(aud.get("tags") or "").split(",") if t.strip()]
+    search = str(aud.get("search") or "").strip().lower()
+    vip_only = bool(aud.get("vip"))
+    optin_rule = str(aud.get("optin") or "").lower()
+    if category == "marketing":
+        optin_rule = "yes"
+    elif optin_rule not in ("yes", "not_no"):
+        optin_rule = "not_no"
+    suppressed = {r["phone"] for r in conn.execute(
+        "SELECT phone FROM wa_suppressions WHERE business_id=?",
+        (bid,)).fetchall()}
+    last_in = _v161_last_inbound(conn, bid)
+    eligible, excluded = [], {"opt_out": 0, "not_opted_in": 0,
+                              "outside_24h": 0, "filtered": 0,
+                              "invalid": 0}
+    seen = set()
+    rows = conn.execute(
+        "SELECT * FROM customers WHERE business_id=? ORDER BY name, phone",
+        (bid,)).fetchall()
+    manual = []
+    for raw in re.split(r"[\n,;]+", str(aud.get("manual_phones") or "")):
+        phone = norm_guest(raw)
+        if phone and len(phone) >= 7:
+            manual.append(phone)
+    manual_set = set(manual)
+    for row in rows:
+        c = dict(row)
+        phone = norm_guest(c.get("phone"))
+        if not phone or len(phone) < 7:
+            excluded["invalid"] += 1
+            continue
+        if phone in seen:
+            continue
+        if manual_set and phone not in manual_set and \
+                not aud.get("include_customers"):
+            excluded["filtered"] += 1
+            continue
+        ctags = [t.strip().lower() for t in
+                 str(c.get("tags") or "").split(",") if t.strip()]
+        if tags_wanted and not (set(tags_wanted) & set(ctags)):
+            excluded["filtered"] += 1
+            continue
+        if vip_only and not c.get("vip"):
+            excluded["filtered"] += 1
+            continue
+        if search and search not in (
+                (c.get("name") or "") + " " + (c.get("wa_name") or "") +
+                " " + phone + " " + (c.get("tags") or "")).lower():
+            excluded["filtered"] += 1
+            continue
+        seen.add(phone)
+        opt = (c.get("opt_in") or "unknown").lower()
+        if opt == "no" or phone in suppressed:
+            excluded["opt_out"] += 1
+            continue
+        if optin_rule == "yes" and opt != "yes":
+            excluded["not_opted_in"] += 1
+            continue
+        in_win = _v161_in_window(last_in.get(phone))
+        if mode == "session" and not in_win:
+            excluded["outside_24h"] += 1
+            continue
+        c["phone"] = phone
+        c["in_24h_window"] = in_win
+        eligible.append(c)
+    # manual numbers not in Customers
+    known = {norm_guest(dict(r).get("phone")) for r in rows}
+    for phone in manual:
+        if phone in seen or phone in known:
+            continue
+        seen.add(phone)
+        if phone in suppressed:
+            excluded["opt_out"] += 1
+            continue
+        if optin_rule == "yes":
+            excluded["not_opted_in"] += 1
+            continue
+        in_win = _v161_in_window(last_in.get(phone))
+        if mode == "session" and not in_win:
+            excluded["outside_24h"] += 1
+            continue
+        eligible.append({"id": None, "phone": phone, "name": "",
+                         "wa_name": "", "tags": "", "vip": 0,
+                         "opt_in": "unknown", "in_24h_window": in_win})
+    return eligible, excluded
+
+def _v161_broadcast_stats(conn, broadcast_id):
+    stats = {"total": 0, "queued": 0, "sending": 0, "sent": 0,
+             "delivered": 0, "read": 0, "replied": 0, "failed": 0,
+             "skipped": 0, "cancelled": 0}
+    for r in conn.execute(
+            "SELECT status, COUNT(*) c FROM wa_broadcast_recipients "
+            "WHERE broadcast_id=? GROUP BY status",
+            (broadcast_id,)).fetchall():
+        stats["total"] += r["c"]
+        st = r["status"]
+        if st.startswith("skipped"):
+            stats["skipped"] += r["c"]
+        elif st in stats:
+            stats[st] += r["c"]
+    reached = stats["sent"] + stats["delivered"] + stats["read"] + \
+        stats["replied"]
+    stats["reached"] = reached
+    stats["delivery_rate"] = round(
+        100 * (stats["delivered"] + stats["read"] + stats["replied"]) /
+        reached) if reached else 0
+    stats["read_rate"] = round(
+        100 * (stats["read"] + stats["replied"]) / reached) if reached else 0
+    stats["reply_rate"] = round(
+        100 * stats["replied"] / reached) if reached else 0
+    return stats
+
+def _v161_broadcast_view(conn, row):
+    d = dict(row)
+    for key, default in (("audience", {}), ("variable_values", [])):
+        try:
+            d[key] = json.loads(d.pop(key + "_json") or
+                                json.dumps(default))
+        except Exception:
+            d[key] = default
+    d["stats"] = _v161_broadcast_stats(conn, d["id"])
+    if d.get("template_id"):
+        t = conn.execute("SELECT name,language,category,status FROM "
+                         "wa_templates WHERE id=?",
+                         (d["template_id"],)).fetchone()
+        d["template"] = dict(t) if t else None
+    else:
+        d["template"] = None
+    return d
+
+def _v161_state(bid, actor, admin=False):
+    with _db_lock, db() as conn:
+        _v161_ensure(conn)
+        _v161_seed_templates(conn, bid)
+        conn.commit()
+        biz = _v161_biz_row(conn, bid)
+        templates = [_v161_template_view(r) for r in conn.execute(
+            "SELECT * FROM wa_templates WHERE business_id=? "
+            "ORDER BY status='approved' DESC, name, language",
+            (bid,)).fetchall()]
+        broadcasts = [_v161_broadcast_view(conn, r) for r in conn.execute(
+            "SELECT * FROM wa_broadcasts WHERE business_id=? "
+            "ORDER BY id DESC LIMIT 100", (bid,)).fetchall()]
+        tags = set()
+        cust_counts = {"total": 0, "opted_in": 0, "opted_out": 0, "vip": 0}
+        for r in conn.execute(
+                "SELECT tags, vip, opt_in FROM customers "
+                "WHERE business_id=?", (bid,)).fetchall():
+            cust_counts["total"] += 1
+            if (r["opt_in"] or "") == "yes":
+                cust_counts["opted_in"] += 1
+            if (r["opt_in"] or "") == "no":
+                cust_counts["opted_out"] += 1
+            if r["vip"]:
+                cust_counts["vip"] += 1
+            for t in str(r["tags"] or "").split(","):
+                if t.strip():
+                    tags.add(t.strip())
+        businesses = []
+        if admin:
+            businesses = [dict(r) for r in conn.execute(
+                "SELECT id,name,phone_number_id FROM businesses "
+                "ORDER BY name").fetchall()]
+    gate = feature_gate(bid, "templates") if bid else None
+    return {"ok": True, "version": "161.0", "business": biz,
+            "businesses": businesses, "templates": templates,
+            "broadcasts": broadcasts, "tags": sorted(tags),
+            "customer_counts": cust_counts,
+            "waba_id": kv_get(f"waba_id:{bid}", ""),
+            "can_view": _v161_can(actor, "view"),
+            "can_manage": _v161_can(actor, "manage"),
+            "can_send": _v161_can(actor, "send"),
+            "feature_locked": bool(gate),
+            "feature_message": gate[1]["error"] if gate else "",
+            "limits_note": (
+                "Meta must approve each template on your WhatsApp "
+                "Business Account before template sends work outside "
+                "the 24-hour window. Marketing needs customer opt-in. "
+                "Meta messaging tier and quality rating limits apply.")}
+
+# --- sending (module-level so tests can mock the Graph calls) ---
+def _v161_graph_send_template(phone_number_id, to, template, language,
+                              params):
+    body = {"messaging_product": "whatsapp",
+            "recipient_type": "individual", "to": _digits(to),
+            "type": "template",
+            "template": {"name": template,
+                         "language": {"code": language or "en"}}}
+    if params:
+        body["template"]["components"] = [{
+            "type": "body",
+            "parameters": [{"type": "text", "text": str(p)}
+                           for p in params]}]
+    return _graph_request("POST", f"{phone_number_id}/messages", body)
+
+def _v161_graph_send_text(phone_number_id, to, text):
+    return send_whatsapp(phone_number_id, to, text)
+
+def _v161_snapshot_recipients(conn, bc):
+    aud = {}
+    try:
+        aud = json.loads(bc.get("audience_json") or "{}")
+    except Exception:
+        aud = {}
+    category = "utility"
+    if bc.get("template_id"):
+        t = conn.execute("SELECT category FROM wa_templates WHERE id=?",
+                         (bc["template_id"],)).fetchone()
+        if t:
+            category = t["category"]
+    eligible, excluded = _v161_audience(
+        conn, bc["business_id"], aud, bc.get("mode") or "template",
+        category)
+    conn.execute("DELETE FROM wa_broadcast_recipients "
+                 "WHERE broadcast_id=? AND status='queued'", (bc["id"],))
+    for c in eligible:
+        conn.execute(
+            "INSERT OR IGNORE INTO wa_broadcast_recipients "
+            "(broadcast_id,business_id,customer_id,phone,name,status) "
+            "VALUES (?,?,?,?,?,'queued')",
+            (bc["id"], bc["business_id"], c.get("id"), c["phone"],
+             c.get("name") or c.get("wa_name") or ""))
+    return len(eligible), excluded
+
+def _v161_finish_if_done(broadcast_id):
+    with _db_lock, db() as conn:
+        _v161_ensure(conn)
+        bc = conn.execute("SELECT * FROM wa_broadcasts WHERE id=?",
+                          (broadcast_id,)).fetchone()
+        if not bc or bc["status"] not in ("sending", "paused"):
+            return
+        left = conn.execute(
+            "SELECT COUNT(*) c FROM wa_broadcast_recipients "
+            "WHERE broadcast_id=? AND status IN ('queued','sending')",
+            (broadcast_id,)).fetchone()["c"]
+        if left:
+            return
+        stats = _v161_broadcast_stats(conn, broadcast_id)
+        conn.execute(
+            "UPDATE wa_broadcasts SET status='completed', finished_at=?, "
+            "updated_at=? WHERE id=?",
+            (now_iso(), now_iso(), broadcast_id))
+        _v161_event(conn, bc["business_id"], "broadcast_completed",
+                    broadcast_id=broadcast_id,
+                    detail=json.dumps(stats))
+        conn.commit()
+        bid, name = bc["business_id"], bc["name"]
+    publish("broadcast_update", bid, {"broadcast_id": broadcast_id,
+                                      "status": "completed"})
+    try:
+        notify_business(bid, "broadcast_completed",
+                        f"Broadcast finished: {name}",
+                        f"Reached {stats['reached']} of {stats['total']} "
+                        f"· delivered {stats['delivery_rate']}% "
+                        f"· read {stats['read_rate']}% "
+                        f"· replies {stats['replied']}",
+                        icon="📣", link_page="broadcast",
+                        category="system")
+    except Exception:
+        pass
+
+def _v161_send_one(recipient_id):
+    with _db_lock, db() as conn:
+        _v161_ensure(conn)
+        rec = conn.execute(
+            "SELECT * FROM wa_broadcast_recipients WHERE id=?",
+            (recipient_id,)).fetchone()
+        if not rec or rec["status"] != "queued":
+            return False
+        bc = conn.execute("SELECT * FROM wa_broadcasts WHERE id=?",
+                          (rec["broadcast_id"],)).fetchone()
+        if not bc or bc["status"] != "sending":
+            return False
+        bid = bc["business_id"]
+        biz = _v161_biz_row(conn, bid) or {}
+        tpl = None
+        if bc["template_id"]:
+            t = conn.execute("SELECT * FROM wa_templates WHERE id=?",
+                             (bc["template_id"],)).fetchone()
+            tpl = _v161_template_view(t) if t else None
+        cust = {}
+        if rec["customer_id"]:
+            c = conn.execute("SELECT * FROM customers WHERE id=?",
+                             (rec["customer_id"],)).fetchone()
+            cust = dict(c) if c else {}
+        cust.setdefault("phone", rec["phone"])
+        cust.setdefault("name", rec["name"])
+        # re-check opt-out / window at send time (may have changed)
+        suppressed = conn.execute(
+            "SELECT 1 FROM wa_suppressions WHERE business_id=? AND phone=?",
+            (bid, rec["phone"])).fetchone()
+        category = (tpl or {}).get("category") or "utility"
+        opt = (cust.get("opt_in") or "unknown").lower()
+        skip = None
+        if suppressed or opt == "no":
+            skip = "skipped_optout"
+        elif category == "marketing" and opt != "yes":
+            skip = "skipped_optout"
+        elif bc["mode"] == "session":
+            last = _v161_last_inbound(conn, bid).get(rec["phone"])
+            if not _v161_in_window(last):
+                skip = "skipped_window"
+        if skip:
+            conn.execute(
+                "UPDATE wa_broadcast_recipients SET status=? WHERE id=?",
+                (skip, recipient_id))
+            conn.commit()
+            return True
+        try:
+            values = json.loads(bc["variable_values_json"] or "[]")
+        except Exception:
+            values = []
+        body_text = (tpl or {}).get("body") or bc["message_text"] or ""
+        rendered = _v161_render(body_text, values, cust, biz)
+        conn.execute(
+            "UPDATE wa_broadcast_recipients SET status='sending', "
+            "attempts=attempts+1 WHERE id=?", (recipient_id,))
+        conn.commit()
+    author = {"type": "broadcast", "id": bc["id"],
+              "name": f"Broadcast: {bc['name']}", "key": "broadcast"}
+    mid = store_message(bid, rec["phone"], "manual", rendered,
+                        status="sending", author=author,
+                        msg_type="template" if bc["mode"] == "template"
+                        else "text")
+    publish("manual_reply", bid, {"guest": rec["phone"], "text": rendered,
+            "message_id": mid, "business_name": biz.get("name"),
+            "role": "manual", "status": "sending",
+            "broadcast_id": bc["id"]})
+    try:
+        if bc["mode"] == "template":
+            if not tpl:
+                raise WhatsAppError("Broadcast template was deleted")
+            params = _v161_param_values(
+                values, cust, biz, len(_v161_vars(tpl["body"])))
+            resp = _v161_graph_send_template(
+                biz.get("phone_number_id"), rec["phone"], tpl["name"],
+                tpl["language"], params)
+        else:
+            resp = _v161_graph_send_text(
+                biz.get("phone_number_id"), rec["phone"], rendered)
+        wamid = ((resp.get("messages") or [{}])[0]).get("id")
+        update_delivery(mid, "sent", wa_message_id=wamid)
+        with _db_lock, db() as conn:
+            conn.execute(
+                "UPDATE wa_broadcast_recipients SET status='sent', "
+                "message_id=?, wa_message_id=?, sent_at=?, "
+                "error_code=NULL, error_message=NULL WHERE id=?",
+                (mid, wamid, now_iso(), recipient_id))
+            conn.commit()
+        publish("delivery_update", bid, {"guest": rec["phone"],
+                "message_id": mid, "status": "sent",
+                "wa_message_id": wamid, "kind": "broadcast",
+                "business_name": biz.get("name")})
+    except Exception as exc:
+        update_delivery(mid, "failed", error=exc)
+        with _db_lock, db() as conn:
+            conn.execute(
+                "UPDATE wa_broadcast_recipients SET status='failed', "
+                "message_id=?, error_code=?, error_message=? WHERE id=?",
+                (mid, str(getattr(exc, "code", "") or ""),
+                 str(exc)[:500], recipient_id))
+            conn.commit()
+        publish("delivery_update", bid, {"guest": rec["phone"],
+                "message_id": mid, "status": "failed",
+                "error_message": str(exc), "kind": "broadcast",
+                "business_name": biz.get("name")})
+    publish("broadcast_update", bid, {"broadcast_id": bc["id"]})
+    return True
+
+def _v161_process_broadcast(broadcast_id, max_send=None, delay=None):
+    sent = 0
+    while True:
+        with _db_lock, db() as conn:
+            _v161_ensure(conn)
+            bc = conn.execute("SELECT * FROM wa_broadcasts WHERE id=?",
+                              (broadcast_id,)).fetchone()
+            if not bc or bc["status"] != "sending":
+                return sent
+            rate = max(1, min(1000, int(bc["rate_per_min"] or 30)))
+            nxt = conn.execute(
+                "SELECT id FROM wa_broadcast_recipients "
+                "WHERE broadcast_id=? AND status='queued' ORDER BY id "
+                "LIMIT 1", (broadcast_id,)).fetchone()
+        if not nxt:
+            _v161_finish_if_done(broadcast_id)
+            return sent
+        if max_send is not None and sent >= max_send:
+            return sent
+        if _v161_send_one(nxt["id"]):
+            sent += 1
+        wait = (60.0 / rate) if delay is None else delay
+        if wait:
+            time.sleep(wait)
+
+def _v161_worker_loop():
+    while True:
+        try:
+            with _db_lock, db() as conn:
+                _v161_ensure(conn)
+                due = [r["id"] for r in conn.execute(
+                    "SELECT id FROM wa_broadcasts WHERE status='scheduled' "
+                    "AND scheduled_at IS NOT NULL AND scheduled_at<=?",
+                    (now_iso(),)).fetchall()]
+                for bc_id in due:
+                    conn.execute(
+                        "UPDATE wa_broadcasts SET status='sending', "
+                        "started_at=COALESCE(started_at,?), updated_at=? "
+                        "WHERE id=? AND status='scheduled'",
+                        (now_iso(), now_iso(), bc_id))
+                sending = [r["id"] for r in conn.execute(
+                    "SELECT id FROM wa_broadcasts WHERE status='sending'"
+                ).fetchall()]
+                conn.commit()
+            for bc_id in sending:
+                _v161_process_broadcast(bc_id, max_send=20)
+        except Exception as exc:
+            print("v161 broadcast worker:", repr(exc), flush=True)
+        time.sleep(5)
+
+def _v161_start_worker():
+    global _V161_WORKER_STARTED
+    with _V161_WORKER_LOCK:
+        if _V161_WORKER_STARTED:
+            return
+        _V161_WORKER_STARTED = True
+    threading.Thread(target=_v161_worker_loop, daemon=True,
+                     name="sw161-broadcast").start()
+
+def _v161_submit_template(bid, tpl, waba_id):
+    components = []
+    if tpl["header_text"]:
+        components.append({"type": "HEADER", "format": "TEXT",
+                           "text": tpl["header_text"]})
+    body_comp = {"type": "BODY", "text": tpl["body"]}
+    vs = _v161_vars(tpl["body"])
+    if vs:
+        body_comp["example"] = {"body_text": [[
+            f"example{i}" for i in vs]]}
+    components.append(body_comp)
+    if tpl["footer_text"]:
+        components.append({"type": "FOOTER", "text": tpl["footer_text"]})
+    if tpl["buttons"]:
+        btns = []
+        for b in tpl["buttons"]:
+            if b["type"] == "quick_reply":
+                btns.append({"type": "QUICK_REPLY", "text": b["text"]})
+            elif b["type"] == "url":
+                btns.append({"type": "URL", "text": b["text"],
+                             "url": b["url"]})
+            else:
+                btns.append({"type": "PHONE_NUMBER", "text": b["text"],
+                             "phone_number": "+" + b["phone"]})
+        components.append({"type": "BUTTONS", "buttons": btns})
+    return _graph_request("POST", f"{waba_id}/message_templates", {
+        "name": tpl["name"], "language": tpl["language"],
+        "category": tpl["category"].upper(), "components": components})
+
+def _v161_action(bid, actor, data):
+    data = data or {}
+    action = str(data.get("action") or "")
+    actor_name = (actor or {}).get("name") or "System"
+    if not _v161_can(actor, "view"):
+        return 403, {"error": "You do not have permission to view "
+                              "Templates & Broadcast."}
+    manage_actions = {"template_save", "template_delete", "template_submit",
+                      "template_sync", "template_mark", "waba_save",
+                      "broadcast_save", "broadcast_delete", "optout_toggle"}
+    send_actions = {"template_test_send", "broadcast_send_now",
+                    "broadcast_schedule", "broadcast_pause",
+                    "broadcast_resume", "broadcast_cancel",
+                    "broadcast_retry"}
+    if action in manage_actions and not _v161_can(actor, "manage"):
+        return 403, {"error": "Manager/owner permission needed for this."}
+    if action in send_actions and not _v161_can(actor, "send"):
+        return 403, {"error": "You do not have permission to send "
+                              "broadcasts."}
+    if action in send_actions or action == "template_submit":
+        gate = feature_gate(bid, "templates") or \
+            read_only_gate(bid, "send template/broadcast messages")
+        if gate:
+            return gate
+    with _db_lock, db() as conn:
+        _v161_ensure(conn)
+        _v161_seed_templates(conn, bid)
+        biz = _v161_biz_row(conn, bid)
+        if not biz:
+            return 404, {"error": "Business not found"}
+        conn.commit()
+
+        if action == "waba_save":
+            waba = _digits(data.get("waba_id"))
+            kv_set(f"waba_id:{bid}", waba)
+            return 200, {"ok": True, "waba_id": waba,
+                         "state": _v161_state(bid, actor)}
+
+        if action == "template_save":
+            clean, err = _v161_validate_template(data)
+            if err:
+                return 400, {"error": err}
+            tid = data.get("id")
+            dup = conn.execute(
+                "SELECT id FROM wa_templates WHERE business_id=? AND "
+                "name=? AND language=? AND id IS NOT ?",
+                (bid, clean["name"], clean["language"],
+                 int(tid) if str(tid or "").isdigit() else -1)).fetchone()
+            if dup:
+                return 409, {"error": "A template with this name + "
+                                      "language already exists."}
+            if str(tid or "").isdigit():
+                old = conn.execute(
+                    "SELECT * FROM wa_templates WHERE id=? AND business_id=?",
+                    (int(tid), bid)).fetchone()
+                if not old:
+                    return 404, {"error": "Template not found"}
+                # Editing an approved/pending template makes it a draft
+                # again: Meta approval is for the exact submitted text.
+                status = old["status"]
+                if status in ("approved", "pending") and (
+                        old["body"] != clean["body"] or
+                        old["name"] != clean["name"] or
+                        old["language"] != clean["language"] or
+                        old["category"] != clean["category"]):
+                    status = "draft"
+                conn.execute(
+                    "UPDATE wa_templates SET name=?,language=?,category=?,"
+                    "header_text=?,body=?,footer_text=?,buttons_json=?,"
+                    "status=?,updated_at=? WHERE id=?",
+                    (clean["name"], clean["language"], clean["category"],
+                     clean["header_text"], clean["body"],
+                     clean["footer_text"], json.dumps(clean["buttons"]),
+                     status, now_iso(), int(tid)))
+                _v161_event(conn, bid, "template_saved", actor_name,
+                            template_id=int(tid), detail=clean["name"])
+                conn.commit()
+                return 200, {"ok": True, "id": int(tid), "status": status,
+                             "state": _v161_state(bid, actor)}
+            cur = conn.execute(
+                "INSERT INTO wa_templates (business_id,name,language,"
+                "category,header_text,body,footer_text,buttons_json,status,"
+                "created_by,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,'draft',?,?,?)",
+                (bid, clean["name"], clean["language"], clean["category"],
+                 clean["header_text"], clean["body"], clean["footer_text"],
+                 json.dumps(clean["buttons"]), actor_name,
+                 now_iso(), now_iso()))
+            _v161_event(conn, bid, "template_created", actor_name,
+                        template_id=cur.lastrowid, detail=clean["name"])
+            conn.commit()
+            return 200, {"ok": True, "id": cur.lastrowid,
+                         "state": _v161_state(bid, actor)}
+
+        if action in ("template_delete", "template_submit",
+                      "template_sync", "template_mark",
+                      "template_test_send"):
+            tid = data.get("id")
+            row = conn.execute(
+                "SELECT * FROM wa_templates WHERE id=? AND business_id=?",
+                (int(tid), bid)).fetchone() \
+                if str(tid or "").isdigit() else None
+            if not row:
+                return 404, {"error": "Template not found"}
+            tpl = _v161_template_view(row)
+            if action == "template_delete":
+                used = conn.execute(
+                    "SELECT COUNT(*) c FROM wa_broadcasts WHERE "
+                    "template_id=? AND status IN ('scheduled','sending',"
+                    "'paused')", (tpl["id"],)).fetchone()["c"]
+                if used:
+                    return 409, {"error": "Template is used by a live "
+                                          "broadcast. Cancel it first."}
+                conn.execute("DELETE FROM wa_templates WHERE id=?",
+                             (tpl["id"],))
+                _v161_event(conn, bid, "template_deleted", actor_name,
+                            template_id=tpl["id"], detail=tpl["name"])
+                conn.commit()
+                return 200, {"ok": True, "state": _v161_state(bid, actor)}
+            if action == "template_mark":
+                status = str(data.get("status") or "").lower()
+                if status not in ("approved", "rejected", "draft",
+                                  "paused"):
+                    return 400, {"error": "Status must be approved, "
+                                          "rejected, paused or draft."}
+                conn.execute(
+                    "UPDATE wa_templates SET status=?, "
+                    "rejection_reason=?, updated_at=? WHERE id=?",
+                    (status, str(data.get("reason") or "")[:500],
+                     now_iso(), tpl["id"]))
+                _v161_event(conn, bid, "template_marked_" + status,
+                            actor_name, template_id=tpl["id"],
+                            detail=tpl["name"])
+                conn.commit()
+                return 200, {"ok": True, "status": status,
+                             "state": _v161_state(bid, actor)}
+            if action == "template_submit":
+                waba = _digits(data.get("waba_id")) or \
+                    kv_get(f"waba_id:{bid}", "")
+                if not waba:
+                    return 400, {"error": "Add your WhatsApp Business "
+                        "Account (WABA) ID first — Meta approves "
+                        "templates on the WABA, not the phone number. "
+                        "Find it in Meta Business Settings > WhatsApp "
+                        "accounts."}
+                kv_set(f"waba_id:{bid}", waba)
+                try:
+                    resp = _v161_submit_template(bid, tpl, waba)
+                except Exception as exc:
+                    return 502, {"error": f"Meta rejected the submit: "
+                                          f"{exc}", "code":
+                                 getattr(exc, "code", None)}
+                conn.execute(
+                    "UPDATE wa_templates SET status='pending', "
+                    "meta_template_id=?, rejection_reason='', "
+                    "updated_at=? WHERE id=?",
+                    (str(resp.get("id") or ""), now_iso(), tpl["id"]))
+                _v161_event(conn, bid, "template_submitted", actor_name,
+                            template_id=tpl["id"], detail=tpl["name"])
+                conn.commit()
+                return 200, {"ok": True, "status": "pending",
+                             "meta": resp,
+                             "state": _v161_state(bid, actor)}
+            if action == "template_sync":
+                waba = _digits(data.get("waba_id")) or \
+                    kv_get(f"waba_id:{bid}", "")
+                if not waba:
+                    return 400, {"error": "Add your WABA ID first to "
+                                          "sync approval status from Meta."}
+                try:
+                    resp = _graph_request(
+                        "GET",
+                        f"{waba}/message_templates?name={tpl['name']}"
+                        "&fields=name,status,language,category,id,"
+                        "rejected_reason&limit=50")
+                except Exception as exc:
+                    return 502, {"error": f"Meta sync failed: {exc}"}
+                match = None
+                for item in resp.get("data") or []:
+                    if item.get("language") == tpl["language"]:
+                        match = item
+                        break
+                if not match:
+                    return 404, {"error": "Meta has no template with "
+                        "this name + language on that WABA yet. "
+                        "Submit it first."}
+                status = str(match.get("status") or "").lower()
+                if status not in ("approved", "rejected", "pending",
+                                  "paused", "disabled"):
+                    status = "pending"
+                conn.execute(
+                    "UPDATE wa_templates SET status=?, meta_template_id=?,"
+                    " rejection_reason=?, updated_at=? WHERE id=?",
+                    (status, str(match.get("id") or ""),
+                     str(match.get("rejected_reason") or ""),
+                     now_iso(), tpl["id"]))
+                conn.commit()
+                return 200, {"ok": True, "status": status,
+                             "state": _v161_state(bid, actor)}
+            if action == "template_test_send":
+                phone = norm_guest(data.get("phone"))
+                if len(phone) < 7:
+                    return 400, {"error": "Enter a test WhatsApp number "
+                                          "with country code."}
+                values = data.get("variable_values") or []
+                cust = {"phone": phone,
+                        "name": str(data.get("name") or "Guest")}
+                rendered = _v161_render(tpl["body"], values, cust, biz)
+                author = {"type": "broadcast", "id": None,
+                          "name": f"Template test: {tpl['name']}",
+                          "key": "broadcast"}
+                mid = store_message(bid, phone, "manual", rendered,
+                                    status="sending", author=author,
+                                    msg_type="template")
+                try:
+                    if tpl["status"] == "approved":
+                        params = _v161_param_values(
+                            values, cust, biz,
+                            len(_v161_vars(tpl["body"])))
+                        resp = _v161_graph_send_template(
+                            biz.get("phone_number_id"), phone,
+                            tpl["name"], tpl["language"], params)
+                    else:
+                        last = _v161_last_inbound(conn, bid).get(phone)
+                        if not _v161_in_window(last):
+                            raise WhatsAppError(
+                                "Template is not approved yet, and this "
+                                "number is outside the 24-hour window, "
+                                "so WhatsApp will not accept a free-text "
+                                "test. Submit + get approval, or test "
+                                "to a number that messaged you in the "
+                                "last 24 hours.")
+                        resp = _v161_graph_send_text(
+                            biz.get("phone_number_id"), phone, rendered)
+                    wamid = ((resp.get("messages") or [{}])[0]).get("id")
+                    update_delivery(mid, "sent", wa_message_id=wamid)
+                except Exception as exc:
+                    update_delivery(mid, "failed", error=exc)
+                    return 502, {"error": str(exc), "message_id": mid}
+                publish("manual_reply", bid, {"guest": phone,
+                        "text": rendered, "message_id": mid,
+                        "business_name": biz.get("name"),
+                        "role": "manual", "status": "sent"})
+                return 200, {"ok": True, "message_id": mid,
+                             "wa_message_id": wamid}
+
+        if action == "audience_preview":
+            mode = str(data.get("mode") or "template")
+            category = "utility"
+            if str(data.get("template_id") or "").isdigit():
+                t = conn.execute(
+                    "SELECT category FROM wa_templates WHERE id=? AND "
+                    "business_id=?", (int(data["template_id"]), bid)
+                ).fetchone()
+                if t:
+                    category = t["category"]
+            eligible, excluded = _v161_audience(
+                conn, bid, data.get("audience") or {}, mode, category)
+            return 200, {"ok": True, "eligible": len(eligible),
+                         "excluded": excluded,
+                         "sample": [{"phone": c["phone"],
+                                     "name": c.get("name") or
+                                     c.get("wa_name") or "",
+                                     "opt_in": c.get("opt_in"),
+                                     "in_24h_window":
+                                     c.get("in_24h_window")}
+                                    for c in eligible[:10]]}
+
+        if action == "optout_toggle":
+            phone = norm_guest(data.get("phone"))
+            if len(phone) < 7:
+                return 400, {"error": "Invalid phone number"}
+            if data.get("opt_out"):
+                conn.execute(
+                    "INSERT OR REPLACE INTO wa_suppressions "
+                    "(business_id,phone,reason,created_at) VALUES (?,?,?,?)",
+                    (bid, phone, "manual", now_iso()))
+                conn.execute(
+                    "UPDATE customers SET opt_in='no' WHERE "
+                    "business_id=? AND phone=?", (bid, phone))
+            else:
+                conn.execute(
+                    "DELETE FROM wa_suppressions WHERE business_id=? "
+                    "AND phone=?", (bid, phone))
+                conn.execute(
+                    "UPDATE customers SET opt_in='yes' WHERE "
+                    "business_id=? AND phone=?", (bid, phone))
+            conn.commit()
+            return 200, {"ok": True, "phone": phone,
+                         "opt_out": bool(data.get("opt_out"))}
+
+        if action == "broadcast_save":
+            name = str(data.get("name") or "").strip() or "Broadcast"
+            mode = str(data.get("mode") or "template").lower()
+            if mode not in ("template", "session"):
+                return 400, {"error": "Mode must be template or session."}
+            tid = data.get("template_id")
+            tid = int(tid) if str(tid or "").isdigit() else None
+            if mode == "template" and not tid:
+                return 400, {"error": "Choose a template for template "
+                                      "mode broadcast."}
+            if tid:
+                t = conn.execute(
+                    "SELECT id FROM wa_templates WHERE id=? AND "
+                    "business_id=?", (tid, bid)).fetchone()
+                if not t:
+                    return 404, {"error": "Template not found"}
+            rate = max(1, min(1000, int(data.get("rate_per_min") or 30)))
+            bc_id = data.get("id")
+            if str(bc_id or "").isdigit():
+                old = conn.execute(
+                    "SELECT * FROM wa_broadcasts WHERE id=? AND "
+                    "business_id=?", (int(bc_id), bid)).fetchone()
+                if not old:
+                    return 404, {"error": "Broadcast not found"}
+                if old["status"] not in ("draft", "scheduled"):
+                    return 409, {"error": "Only draft/scheduled "
+                                          "broadcasts can be edited."}
+                conn.execute(
+                    "UPDATE wa_broadcasts SET name=?,template_id=?,mode=?,"
+                    "message_text=?,audience_json=?,"
+                    "variable_values_json=?,rate_per_min=?,updated_at=? "
+                    "WHERE id=?",
+                    (name, tid, mode,
+                     str(data.get("message_text") or "")[:4096],
+                     json.dumps(data.get("audience") or {}),
+                     json.dumps(data.get("variable_values") or []),
+                     rate, now_iso(), int(bc_id)))
+                conn.commit()
+                return 200, {"ok": True, "id": int(bc_id),
+                             "state": _v161_state(bid, actor)}
+            cur = conn.execute(
+                "INSERT INTO wa_broadcasts (business_id,name,template_id,"
+                "mode,message_text,audience_json,variable_values_json,"
+                "status,rate_per_min,created_by,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,'draft',?,?,?,?)",
+                (bid, name, tid, mode,
+                 str(data.get("message_text") or "")[:4096],
+                 json.dumps(data.get("audience") or {}),
+                 json.dumps(data.get("variable_values") or []), rate,
+                 actor_name, now_iso(), now_iso()))
+            _v161_event(conn, bid, "broadcast_created", actor_name,
+                        broadcast_id=cur.lastrowid, detail=name)
+            conn.commit()
+            return 200, {"ok": True, "id": cur.lastrowid,
+                         "state": _v161_state(bid, actor)}
+
+        if action in ("broadcast_send_now", "broadcast_schedule",
+                      "broadcast_pause", "broadcast_resume",
+                      "broadcast_cancel", "broadcast_retry",
+                      "broadcast_delete", "broadcast_detail"):
+            bc_id = data.get("id")
+            row = conn.execute(
+                "SELECT * FROM wa_broadcasts WHERE id=? AND business_id=?",
+                (int(bc_id), bid)).fetchone() \
+                if str(bc_id or "").isdigit() else None
+            if not row:
+                return 404, {"error": "Broadcast not found"}
+            bc = dict(row)
+            if action == "broadcast_detail":
+                recips = [dict(r) for r in conn.execute(
+                    "SELECT * FROM wa_broadcast_recipients WHERE "
+                    "broadcast_id=? ORDER BY id LIMIT 1000",
+                    (bc["id"],)).fetchall()]
+                return 200, {"ok": True,
+                             "broadcast": _v161_broadcast_view(conn, row),
+                             "recipients": recips}
+            if action == "broadcast_delete":
+                if bc["status"] in ("sending",):
+                    return 409, {"error": "Pause or cancel the broadcast "
+                                          "before deleting."}
+                conn.execute("DELETE FROM wa_broadcast_recipients "
+                             "WHERE broadcast_id=?", (bc["id"],))
+                conn.execute("DELETE FROM wa_broadcasts WHERE id=?",
+                             (bc["id"],))
+                conn.commit()
+                return 200, {"ok": True, "state": _v161_state(bid, actor)}
+            if action == "broadcast_pause":
+                if bc["status"] != "sending":
+                    return 409, {"error": "Only a sending broadcast can "
+                                          "be paused."}
+                conn.execute("UPDATE wa_broadcasts SET status='paused',"
+                             "updated_at=? WHERE id=?",
+                             (now_iso(), bc["id"]))
+                conn.commit()
+                publish("broadcast_update", bid,
+                        {"broadcast_id": bc["id"], "status": "paused"})
+                return 200, {"ok": True, "state": _v161_state(bid, actor)}
+            if action == "broadcast_cancel":
+                if bc["status"] in ("completed", "cancelled"):
+                    return 409, {"error": "Broadcast already finished."}
+                conn.execute(
+                    "UPDATE wa_broadcast_recipients SET status='cancelled' "
+                    "WHERE broadcast_id=? AND status='queued'", (bc["id"],))
+                conn.execute(
+                    "UPDATE wa_broadcasts SET status='cancelled',"
+                    "finished_at=?,updated_at=? WHERE id=?",
+                    (now_iso(), now_iso(), bc["id"]))
+                _v161_event(conn, bid, "broadcast_cancelled", actor_name,
+                            broadcast_id=bc["id"])
+                conn.commit()
+                publish("broadcast_update", bid,
+                        {"broadcast_id": bc["id"], "status": "cancelled"})
+                return 200, {"ok": True, "state": _v161_state(bid, actor)}
+            if action == "broadcast_retry":
+                cur = conn.execute(
+                    "UPDATE wa_broadcast_recipients SET status='queued',"
+                    "error_code=NULL,error_message=NULL WHERE "
+                    "broadcast_id=? AND status='failed'", (bc["id"],))
+                if not cur.rowcount:
+                    return 409, {"error": "No failed recipients to retry."}
+                conn.execute(
+                    "UPDATE wa_broadcasts SET status='sending',"
+                    "finished_at=NULL,updated_at=? WHERE id=?",
+                    (now_iso(), bc["id"]))
+                conn.commit()
+                _v161_start_worker()
+                return 200, {"ok": True, "retried": cur.rowcount,
+                             "state": _v161_state(bid, actor)}
+            if action == "broadcast_resume":
+                if bc["status"] != "paused":
+                    return 409, {"error": "Only a paused broadcast can "
+                                          "resume."}
+                conn.execute("UPDATE wa_broadcasts SET status='sending',"
+                             "updated_at=? WHERE id=?",
+                             (now_iso(), bc["id"]))
+                conn.commit()
+                _v161_start_worker()
+                return 200, {"ok": True, "state": _v161_state(bid, actor)}
+            # send now / schedule: validate template + audience first
+            if bc["status"] not in ("draft", "scheduled"):
+                return 409, {"error": f"Broadcast is {bc['status']}; "
+                                      "it cannot be sent again."}
+            if bc["mode"] == "template":
+                t = conn.execute(
+                    "SELECT * FROM wa_templates WHERE id=?",
+                    (bc["template_id"],)).fetchone()
+                if not t:
+                    return 400, {"error": "Broadcast template missing."}
+                if t["status"] != "approved":
+                    return 400, {"error": (
+                        f"Template '{t['name']}' is {t['status']}, not "
+                        "approved. Meta must approve it before bulk "
+                        "template sending. Submit it from Templates, "
+                        "or use session mode for guests inside the "
+                        "24-hour window.")}
+            count, excluded = _v161_snapshot_recipients(conn, bc)
+            if not count:
+                conn.commit()
+                return 400, {"error": "No eligible recipients. Check "
+                    "opt-in/tags/audience filters.", "excluded": excluded}
+            if action == "broadcast_schedule":
+                when = str(data.get("scheduled_at") or "").strip()
+                try:
+                    dt = datetime.fromisoformat(
+                        when.replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                except Exception:
+                    return 400, {"error": "Choose a valid schedule "
+                                          "date/time."}
+                if dt <= datetime.now(timezone.utc):
+                    return 400, {"error": "Schedule time must be in "
+                                          "the future."}
+                conn.execute(
+                    "UPDATE wa_broadcasts SET status='scheduled',"
+                    "scheduled_at=?,updated_at=? WHERE id=?",
+                    (dt.astimezone(timezone.utc).isoformat(),
+                     now_iso(), bc["id"]))
+                _v161_event(conn, bid, "broadcast_scheduled", actor_name,
+                            broadcast_id=bc["id"],
+                            detail=f"{count} recipients at {when}")
+                conn.commit()
+                _v161_start_worker()
+                return 200, {"ok": True, "recipients": count,
+                             "excluded": excluded,
+                             "state": _v161_state(bid, actor)}
+            conn.execute(
+                "UPDATE wa_broadcasts SET status='sending',"
+                "started_at=COALESCE(started_at,?),finished_at=NULL,"
+                "updated_at=? WHERE id=?",
+                (now_iso(), now_iso(), bc["id"]))
+            _v161_event(conn, bid, "broadcast_started", actor_name,
+                        broadcast_id=bc["id"],
+                        detail=f"{count} recipients")
+            conn.commit()
+            _v161_start_worker()
+            publish("broadcast_update", bid,
+                    {"broadcast_id": bc["id"], "status": "sending"})
+            return 200, {"ok": True, "recipients": count,
+                         "excluded": excluded,
+                         "state": _v161_state(bid, actor)}
+    return 400, {"error": f"Unknown action: {action}"}
+
+def _v161_export_csv(bid, broadcast_id):
+    with _db_lock, db() as conn:
+        _v161_ensure(conn)
+        rows = conn.execute(
+            "SELECT * FROM wa_broadcast_recipients WHERE broadcast_id=? "
+            "AND business_id=? ORDER BY id",
+            (broadcast_id, bid)).fetchall()
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["phone", "name", "status", "attempts", "sent_at",
+                     "delivered_at", "read_at", "replied_at", "reply",
+                     "error_code", "error_message", "wa_message_id"])
+    for r in rows:
+        d = dict(r)
+        writer.writerow([d.get(k) or "" for k in (
+            "phone", "name", "status", "attempts", "sent_at",
+            "delivered_at", "read_at", "replied_at", "reply_text",
+            "error_code", "error_message", "wa_message_id")])
+    return buf.getvalue()
+
+# --- inbound reply attribution + opt-out, delivery ticks ---
+_v161_orig_handle_guest = handle_guest_message
+def handle_guest_message(phone_number_id, guest, text, **kw):
+    try:
+        biz = get_business_by_phone(phone_number_id)
+        if biz:
+            phone = norm_guest(guest)
+            word = re.sub(r"\s+", " ",
+                          str(text or "").strip().lower()).strip(".! ")
+            with _db_lock, db() as conn:
+                _v161_ensure(conn)
+                if word in _V161_OPTOUT_WORDS:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO wa_suppressions "
+                        "(business_id,phone,reason,created_at) "
+                        "VALUES (?,?,?,?)",
+                        (biz["id"], phone, "guest replied STOP",
+                         now_iso()))
+                    conn.execute(
+                        "UPDATE customers SET opt_in='no' WHERE "
+                        "business_id=? AND phone=?", (biz["id"], phone))
+                elif word in _V161_OPTIN_WORDS:
+                    conn.execute(
+                        "DELETE FROM wa_suppressions WHERE business_id=? "
+                        "AND phone=?", (biz["id"], phone))
+                    conn.execute(
+                        "UPDATE customers SET opt_in='yes' WHERE "
+                        "business_id=? AND phone=?", (biz["id"], phone))
+                # attribute reply to most recent broadcast to this guest
+                rec = conn.execute(
+                    "SELECT id,broadcast_id FROM wa_broadcast_recipients "
+                    "WHERE business_id=? AND phone=? AND status IN "
+                    "('sent','delivered','read') ORDER BY id DESC LIMIT 1",
+                    (biz["id"], phone)).fetchone()
+                if rec:
+                    conn.execute(
+                        "UPDATE wa_broadcast_recipients SET "
+                        "status='replied', replied_at=?, reply_text=? "
+                        "WHERE id=?",
+                        (now_iso(), str(text or "")[:500], rec["id"]))
+                    _v161_event(conn, biz["id"], "broadcast_reply",
+                                broadcast_id=rec["broadcast_id"],
+                                detail=phone)
+                conn.commit()
+            if rec:
+                publish("broadcast_update", biz["id"],
+                        {"broadcast_id": rec["broadcast_id"],
+                         "guest": phone, "replied": True})
+    except Exception as exc:
+        print("v161 inbound hook:", repr(exc), flush=True)
+    return _v161_orig_handle_guest(phone_number_id, guest, text, **kw)
+
+_v161_orig_status = handle_status_webhook
+def handle_status_webhook(phone_number_id, st):
+    out = _v161_orig_status(phone_number_id, st)
+    try:
+        wamid = (st or {}).get("id")
+        status = str((st or {}).get("status") or "").lower()
+        if wamid and status in ("sent", "delivered", "read", "failed"):
+            rank = {"sent": 1, "delivered": 2, "read": 3, "replied": 4}
+            with _db_lock, db() as conn:
+                _v161_ensure(conn)
+                rec = conn.execute(
+                    "SELECT * FROM wa_broadcast_recipients WHERE "
+                    "wa_message_id=?", (wamid,)).fetchone()
+                if rec:
+                    cur = rec["status"]
+                    if status == "failed" and cur in (
+                            "delivered", "read", "replied"):
+                        pass
+                    elif status != "failed" and \
+                            rank.get(status, 0) < rank.get(cur, 0):
+                        pass
+                    else:
+                        col = {"delivered": "delivered_at",
+                               "read": "read_at"}.get(status)
+                        if col:
+                            conn.execute(
+                                f"UPDATE wa_broadcast_recipients SET "
+                                f"status=?, {col}=COALESCE({col},?) "
+                                f"WHERE id=?",
+                                (status, now_iso(), rec["id"]))
+                        elif status == "failed":
+                            errs = (st or {}).get("errors") or []
+                            err = errs[0] if errs else {}
+                            conn.execute(
+                                "UPDATE wa_broadcast_recipients SET "
+                                "status='failed', error_code=?, "
+                                "error_message=? WHERE id=?",
+                                (str(err.get("code") or ""),
+                                 str(err.get("title") or
+                                     err.get("message") or "")[:500],
+                                 rec["id"]))
+                        else:
+                            conn.execute(
+                                "UPDATE wa_broadcast_recipients SET "
+                                "status=? WHERE id=?",
+                                (status, rec["id"]))
+                        conn.commit()
+                        publish("broadcast_update", rec["business_id"],
+                                {"broadcast_id": rec["broadcast_id"],
+                                 "status": status})
+    except Exception as exc:
+        print("v161 status hook:", repr(exc), flush=True)
+    return out
+
+# --- HTTP routes ---
+_v161_orig_get = Handler.do_GET
+def _v161_do_get(self):
+    parsed = urlparse(self.path)
+    path, q = parsed.path, parse_qs(parsed.query)
+    if path in ("/portal/api/wa/state", "/admin/api/wa/state",
+                "/portal/api/wa/export", "/admin/api/wa/export"):
+        admin = path.startswith("/admin/")
+        if admin:
+            if not self.authed():
+                return self.send_json(401, {"error": "unauthorized"})
+            actor = actor_from_session({"role": "admin"})
+            bid_raw = q.get("business_id", [""])[0]
+            if str(bid_raw).isdigit():
+                bid = int(bid_raw)
+            else:
+                with _db_lock, db() as conn:
+                    row = conn.execute(
+                        "SELECT id FROM businesses ORDER BY id LIMIT 1"
+                    ).fetchone()
+                bid = row["id"] if row else None
+        else:
+            sess = self.portal_session()
+            if not sess:
+                return self.send_json(401, {"error": "unauthorized"})
+            actor = actor_from_session(sess)
+            bid = sess.get("business_id")
+        if not bid:
+            return self.send_json(404, {"error": "No business yet"})
+        if not _v161_can(actor, "view"):
+            return self.send_json(403, {"error": "No permission for "
+                                                 "Templates & Broadcast"})
+        _v161_start_worker()
+        if path.endswith("/export"):
+            bc_id = q.get("broadcast_id", [""])[0]
+            if not str(bc_id).isdigit():
+                return self.send_json(400, {"error": "broadcast_id "
+                                                     "required"})
+            return self.send_bytes(
+                200, _v161_export_csv(bid, int(bc_id)),
+                "text/csv; charset=utf-8")
+        return self.send_json(200, _v161_state(bid, actor, admin=admin))
+    return _v161_orig_get(self)
+Handler.do_GET = _v161_do_get
+
+_v161_orig_post = Handler.do_POST
+def _v161_do_post(self):
+    path = urlparse(self.path).path
+    if path in ("/portal/api/wa/action", "/admin/api/wa/action"):
+        admin = path.startswith("/admin/")
+        data = self.read_json()
+        if admin:
+            if not self.authed():
+                return self.send_json(401, {"error": "unauthorized"})
+            actor = actor_from_session({"role": "admin"})
+            bid_raw = data.get("business_id")
+            if str(bid_raw or "").isdigit():
+                bid = int(bid_raw)
+            else:
+                with _db_lock, db() as conn:
+                    row = conn.execute(
+                        "SELECT id FROM businesses ORDER BY id LIMIT 1"
+                    ).fetchone()
+                bid = row["id"] if row else None
+        else:
+            sess = self.portal_session()
+            if not sess:
+                return self.send_json(401, {"error": "unauthorized"})
+            actor = actor_from_session(sess)
+            bid = sess.get("business_id")
+        if not bid:
+            return self.send_json(404, {"error": "No business yet"})
+        _v161_start_worker()
+        try:
+            code, obj = _v161_action(bid, actor, data)
+        except Exception as exc:
+            print("v161 action error:", repr(exc), flush=True)
+            code, obj = 500, {"error": f"Templates/Broadcast error: {exc}"}
+        return self.send_json(code, obj)
+    return _v161_orig_post(self)
+Handler.do_POST = _v161_do_post
+
+_v161_orig_init_db = init_db
+def init_db():
+    _v161_orig_init_db()
+    try:
+        with _db_lock, db() as conn:
+            _v161_ensure(conn)
+            conn.commit()
+        _v161_start_worker()
+    except Exception as exc:
+        print("v161 init skipped:", repr(exc), flush=True)
+
+APP_VERSION = "161.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Responsiveness restore: one shell width contract, no narrow vertical text) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Templates + Broadcast: Meta templates, bulk WhatsApp, opt-in/opt-out, delivery/read/reply reports) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
