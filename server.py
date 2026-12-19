@@ -20792,8 +20792,11 @@ function morphKeep115(el){
   if(d117.sw129Panel!=null||d117.sw129Tab!=null||d117.sw129Row!=null||
      d117.itemId||d117.modifierId||d117.sw150Row!=null||
      d117.sw150Section!=null)return false;
+  if(el.dataset&&(el.dataset.sw182Avail!=null||
+     el.dataset.sw182Scope!=null))return false;
   if(el.classList&&(el.classList.contains('sw129-panel')||
      el.classList.contains('sw129-tab')||el.classList.contains('sw129-row')||
+     el.classList.contains('sw182-avail-chip')||
      el.classList.contains('sw150-row')||
      el.classList.contains('sw150-section')))return false;
   /* v177: children of a modifier row are core truth too. The row was
@@ -21304,8 +21307,9 @@ function viewOrders(){
     var _search=(i.name+' '+(i.name_ar||'')+' '+(i.description||'')+' '+
       (i.tags||'')+' '+(i.sku||'')+' '+(_cn.name||'')+' '+
       (_cn.name_ar||'')).toLowerCase();
-    return head+'<button type="button" class="sw-pos-item sw47-item sw129-item'+(i.is_available?'':' unavail')+
+    return head+'<button type="button" class="sw-pos-item sw47-item sw129-item sw182-tile'+(i.is_available?'':' unavail')+
       '" data-item-id="'+i.id+'" data-cat="'+(i.category_id||0)+
+      '" data-available="'+(i.is_available?'1':'0')+
       '" data-search="'+E(_search)+'" '+
       (i.is_available?'':'disabled aria-disabled="true" ')+
       'title="'+E(i.name)+'" onclick="__swPos.addItem('+i.id+')">'+
@@ -21314,7 +21318,7 @@ function viewOrders(){
         '<div class="sw-pos-thumb sw129-thumb">'+E(i.name.split(/\s+/).slice(0,2).map(function(w){return w[0]||'';}).join('').toUpperCase())+'</div>')+
       '<b class="sw129-name">'+E(i.name)+'</b>'+
       (i.name_ar?'<span class="sw129-ar" dir="rtl" lang="ar">'+E(i.name_ar)+'</span>':'')+
-      '<span class="sw129-foot"><span class="pr">'+E(i.price_fmt)+'</span>'+
+      '<span class="sw129-foot sw182-tile-foot"><span class="pr sw182-tile-price">'+E(i.price_fmt)+'</span>'+
       (_modCount[i.id]?'<span class="sw129-opt">options</span>':'')+
       (i.is_available?'':'<span class="sw129-unavail">Unavailable</span>')+'</span>'+
       (i.stock_qty!=null?'<small class="sw129-stock">Stock: '+i.stock_qty+'</small>':'')+'</button>';
@@ -21706,6 +21710,32 @@ function viewMenu(){
   if(sel!=='all'&&!groups.some(function(g){return String(g.id)===sel;}))
     sel=groups.length?String(groups[0].id):'all';
   if(window.__sw129)__sw129.cat=sel;
+  /* v182: availability filter All / Available / Unavailable,
+     combined with category + search. Unavailable items stay grouped
+     under their category panels. State lives on __sw129 so it
+     survives re-renders (available toggle, realtime repaint). */
+  var avail=(window.__sw129&&__sw129.avail)||'all';
+  if(['all','available','unavailable'].indexOf(avail)<0)avail='all';
+  if(window.__sw129)__sw129.avail=avail;
+  var menuQ=(window.__sw129&&__sw129.q)||'';
+  var menuToks=String(menuQ).trim().toLowerCase().split(/\s+/)
+    .filter(Boolean);
+  var filtering=menuToks.length>0||avail!=='all';
+  function itemSearch(i,g){
+    return (i.name+' '+(i.name_ar||'')+' '+(i.sku||'')+' '+
+      (i.tags||'')+' '+(i.description||'')+' '+(g.cat.name||'')+' '+
+      (g.cat.name_ar||'')).toLowerCase();}
+  function itemMatches(i,g,ignoreAvail){
+    if(sel!=='all'&&String(g.id)!==sel)return false;
+    if(!ignoreAvail&&avail==='available'&&!i.is_available)return false;
+    if(!ignoreAvail&&avail==='unavailable'&&i.is_available)return false;
+    var hay=itemSearch(i,g);
+    return menuToks.every(function(t){return hay.indexOf(t)>=0;});}
+  var availCounts={all:0,available:0,unavailable:0},visibleItems=0;
+  groups.forEach(function(g){g.items.forEach(function(i){
+    if(itemMatches(i,g,true)){availCounts.all++;
+      availCounts[i.is_available?'available':'unavailable']++;}
+    if(itemMatches(i,g,false))visibleItems++;});});
   var modsByItem={};(S.modifiers||[]).forEach(function(m){
     var _ids=m.applies_none?[]:(m.applies_all?null:((m.item_ids&&m.item_ids.length)?
       m.item_ids:(m.item_id?[m.item_id]:null)));
@@ -21718,11 +21748,11 @@ function viewMenu(){
         (m.price_fils?' +'+money(m.price_fils):'')+'</span>';}).join('');
     var extra=(modsByItem[i.id]||[]).length>6?
       '<span class="sw129-chip">+'+((modsByItem[i.id].length)-6)+' more</span>':'';
-    var search=(i.name+' '+(i.name_ar||'')+' '+(i.sku||'')+' '+(i.tags||'')+
-      ' '+(i.description||'')+' '+(g.cat.name||'')+' '+
-      (g.cat.name_ar||'')).toLowerCase();
+    var search=itemSearch(i,g);
+    var hit=itemMatches(i,g,false);
     return '<div class="sw129-row'+(i.is_available?'':' off')+'" data-sw129-row '+
-      'data-item-id="'+i.id+'" data-search="'+E(search)+'">'+
+      'data-item-id="'+i.id+'" data-available="'+(i.is_available?'1':'0')+'" '+
+      'data-search="'+E(search)+'"'+(hit?'':' hidden style="display:none!important"')+'>'+
       (i.image?'<img class="sw129-img" src="'+E(i.image)+'" alt="">':
         '<div class="sw129-img sw129-initials">'+E(i.name.split(/\s+/).slice(0,2).map(function(w){return w[0]||'';}).join('').toUpperCase())+'</div>')+
       '<div class="sw129-main"><b>'+E(i.name)+'</b>'+
@@ -21754,12 +21784,16 @@ function viewMenu(){
         '</span><span class="sw129-n">'+g.items.length+'</span></button>';
     }).join('');
   var panels=groups.map(function(g){
-    var show=(sel==='all'||String(g.id)===sel);
+    var inCat=(sel==='all'||String(g.id)===sel);
+    var shownCount=g.items.filter(function(i){
+      return itemMatches(i,g,false);}).length;
+    var show=inCat&&(!filtering||shownCount>0);
     return '<section class="card sw129-panel" data-sw129-panel="'+g.id+'"'+
-      (show?'':' style="display:none"')+'>'+
+      (show?'':' hidden style="display:none!important"')+'>'+
       '<div class="sw129-panelhead"><h3>'+E(g.cat.name)+
       (g.cat.name_ar?' <small dir="rtl" lang="ar">'+E(g.cat.name_ar)+'</small>':'')+
-      ' <span class="sw129-n">'+g.items.length+'</span></h3><span>'+
+      ' <span class="sw129-n sw182-panel-n">'+
+      (filtering&&inCat?shownCount:g.items.length)+'</span></h3><span>'+
       '<button class="btn sm" onclick="__sw129.addItem('+(g.id||'null')+')">+ Add item</button> '+
       (g.id?'<button class="btn ghost sm" onclick="__swPos.catEdit('+g.id+')">Edit category</button> '+
       '<button class="btn ghost sm" onclick="__swPos.catDelete('+g.id+')">Delete</button>':'')+
@@ -21775,7 +21809,11 @@ function viewMenu(){
      Extra / Other sections, fixed aligned columns
      Option | Applies to | Price | Actions, all modifiers, with
      search + group filter chips (__sw150). */
-  var modState=(window.__sw150||{q:'',group:'all'});
+  var modState=(window.__sw150||{q:'',group:'all',scope:'all'});
+  if(['all','none','attached'].indexOf(modState.scope)<0)
+    modState.scope='all';
+  var modToks=String(modState.q||'').trim().toLowerCase()
+    .split(/\s+/).filter(Boolean);
   function modBucket(m){
     var g=String(m.group_name||'').toLowerCase();
     return g.indexOf('variant')>=0?'Variants':'Add-ons';
@@ -21790,6 +21828,29 @@ function viewMenu(){
     return String(a.name).localeCompare(String(b.name));});
   var modCounts={all:allMods.length,Variants:0,'Add-ons':0};
   allMods.forEach(function(m){modCounts[modBucket(m)]++;});
+  function modInfo(m){
+    var bucket=modBucket(m);
+    var _ids=m.applies_none?[]:(m.applies_all?null:((m.item_ids&&m.item_ids.length)?
+      m.item_ids:(m.item_id?[m.item_id]:null)));
+    var _names=_ids?_ids.map(function(x){return itemById[x];})
+      .filter(Boolean):[];
+    var search=(bucket+' '+(bucket==='Variants'?'variant size type':'addons add-ons extra extras spice')+' '+(m.name||'')+' '+
+      (m.name_ar||'')+' '+(m.applies_none?'no item unattached':
+        (!_ids?'all items':
+        _names.map(function(i){return i.name+' '+(i.name_ar||'');}).join(' ')))
+      ).toLowerCase();
+    return {bucket:bucket,ids:_ids,names:_names,search:search,
+      scope:m.applies_none?'none':(!_ids?'all':'items')};
+  }
+  function modMatches(m,ignore){
+    var inf=modInfo(m);
+    if(ignore!=='group'&&modState.group!=='all'&&
+       inf.bucket!==modState.group)return false;
+    if(ignore!=='scope'&&modState.scope!=='all'&&
+       (modState.scope==='none')!==(inf.scope==='none'))return false;
+    return modToks.every(function(t){
+      return inf.search.indexOf(t)>=0;});
+  }
   function modRow(m){
     var bucket=modBucket(m);
     var _ids=m.applies_none?[]:(m.applies_all?null:((m.item_ids&&m.item_ids.length)?
@@ -21808,9 +21869,12 @@ function viewMenu(){
         (!_ids?'all items':
         _names.map(function(i){return i.name+' '+(i.name_ar||'');}).join(' ')))
       ).toLowerCase();
+    var scopeVal=m.applies_none?'none':(!_ids?'all':'items');
+    var hit=modMatches(m,null);
     return '<div class="sw150-row" data-sw150-row data-group="'+bucket+
-      '" data-scope="'+(m.applies_none?'none':(!_ids?'all':'items'))+
-      '" data-search="'+E(search)+'">'+
+      '" data-scope="'+scopeVal+
+      '" data-search="'+E(search)+'"'+
+      (hit?'':' hidden style="display:none!important"')+'>'+
       '<div class="sw150-opt"><b>'+E(m.name)+'</b>'+
       (m.name_ar?' <span class="sw150-ar" dir="rtl" lang="ar">'+
         E(m.name_ar)+'</span>':'')+
@@ -21828,13 +21892,25 @@ function viewMenu(){
       '<button type="button" class="btn ghost sm sw150-del" '+
       'onclick="__swPos.modDelete('+m.id+')">Delete</button></div></div>';
   }
+  var modVisible=allMods.filter(function(m){
+    return modMatches(m,null);}).length;
+  var modTypeCounts={all:0,Variants:0,'Add-ons':0};
+  var modScopeCounts={all:0,none:0,attached:0};
+  allMods.forEach(function(m){
+    if(modMatches(m,'group')){modTypeCounts.all++;
+      modTypeCounts[modBucket(m)]++;}
+    if(modMatches(m,'scope')){modScopeCounts.all++;
+      modScopeCounts[m.applies_none?'none':'attached']++;}});
   var modSections=['Variants','Add-ons'].map(function(bucket){
     var rows=allMods.filter(function(m){return modBucket(m)===bucket;});
     if(!rows.length)return '';
-    return '<section class="sw150-section" data-sw150-section="'+bucket+'">'+
+    var shownRows=rows.filter(function(m){
+      return modMatches(m,null);}).length;
+    return '<section class="sw150-section" data-sw150-section="'+bucket+'"'+
+      (shownRows?'':' hidden style="display:none!important"')+'>'+
       '<div class="sw150-sechead"><h4>'+bucket+
       (bucket==='Variants'?' <small>(choose 1)</small>':' <small>(choose many)</small>')+'</h4>'+
-      '<span class="sw150-n">'+rows.length+'</span></div>'+
+      '<span class="sw150-n sw182-modsec-n">'+shownRows+'</span></div>'+
       '<div class="sw150-colhead" aria-hidden="true"><span>Option</span>'+
       '<span>Applies to</span><span class="sw150-r">Price</span>'+
       '<span class="sw150-r">Actions</span></div>'+
@@ -21845,8 +21921,21 @@ function viewMenu(){
       return c[0]==='all'||modCounts[c[0]]>0;}).map(function(c){
     return '<button type="button" class="sw150-chip'+
       (modState.group===c[0]?' active':'')+'" data-sw150-chip="'+c[0]+
+      '" aria-pressed="'+(modState.group===c[0])+
       '" onclick="__sw150.setGroup(\''+c[0]+'\')">'+c[1]+
-      ' <span class="sw150-n">'+modCounts[c[0]]+'</span></button>';
+      ' <span class="sw150-n" data-sw182-type-count="'+c[0]+'">'+
+      modTypeCounts[c[0]]+'</span></button>';
+  }).join('');
+  /* v182: scope filter — No item · unattached (and Attached),
+     combined with All/Variants/Add-ons + search. */
+  var modScopeChips=[['all','All scopes'],['attached','Attached'],
+    ['none','No item · unattached']].map(function(c){
+    return '<button type="button" class="sw150-chip sw182-scope-chip'+
+      (modState.scope===c[0]?' active':'')+'" data-sw182-scope="'+c[0]+
+      '" aria-pressed="'+(modState.scope===c[0])+
+      '" onclick="__sw150.setScope(\''+c[0]+'\')">'+c[1]+
+      ' <span class="sw150-n" data-sw182-scope-count="'+c[0]+'">'+
+      modScopeCounts[c[0]]+'</span></button>';
   }).join('');
   var mods=allMods.length?
     '<div class="sw150-tools">'+
@@ -21855,10 +21944,16 @@ function viewMenu(){
     E(modState.q||'')+'" oninput="__sw150.filter(this.value)">'+
     '<div class="sw150-chips" role="group" aria-label="Variants / Add-ons">'+
     modChips+'</div>'+
-    '<span id="sw150ModCount" class="sw150-count"></span></div>'+
+    '<div class="sw150-chips sw182-scope-chips" role="group" '+
+    'aria-label="Attachment filter">'+modScopeChips+'</div>'+
+    '<span id="sw150ModCount" class="sw150-count">'+
+    modVisible+' of '+allMods.length+' shown</span></div>'+
     modSections+
-    '<div id="sw150ModEmpty" class="empty" style="display:none">'+
-    'No variants / add-ons match this search.</div>'
+    '<div id="sw150ModEmpty" class="empty"'+
+    (modVisible?' style="display:none"':'')+'>'+
+    (modState.scope==='none'&&!modToks.length?
+      'No unattached variants / add-ons found.':
+      'No variants / add-ons match this filter.')+'</div>'
     :'<div class="empty">No variants / add-ons yet. Example: Large variant, Extra cheese add-on +AED 5.</div>';
   return '<div class="sw-pos-bar"><button class="btn" onclick="__sw129.addItem('+
     (sel!=='all'&&sel!=='0'?sel:'null')+')">+ Add item</button>'+
@@ -21874,11 +21969,27 @@ function viewMenu(){
     'onclick="__swPos.catEdit()">+ New category</button></aside>'+
     '<div class="sw129-content"><div class="sw129-searchbar">'+
     '<input id="sw129MenuSearch" placeholder="🔍 Search items, Arabic, SKU…" value="'+
-    E((window.__sw129&&__sw129.q)||'')+'" oninput="__sw129.filter(this.value)">'+
-    '<span id="sw129Count" class="sw129-count"></span></div>'+
+    E(menuQ)+'" oninput="__sw129.filter(this.value)">'+
+    '<div class="sw182-avail" role="group" aria-label="Availability filter">'+
+    [['all','All'],['available','Available'],['unavailable','Unavailable']]
+      .map(function(c){
+        return '<button type="button" class="sw182-avail-chip'+
+          (avail===c[0]?' active':'')+'" data-sw182-avail="'+c[0]+
+          '" aria-pressed="'+(avail===c[0])+
+          '" onclick="__sw129.setAvail(\''+c[0]+'\')">'+c[1]+
+          ' <span class="sw182-n" data-sw182-count="'+c[0]+'">'+
+          availCounts[c[0]]+'</span></button>';}).join('')+'</div>'+
+    '<span id="sw129Count" class="sw129-count">'+
+    (filtering?visibleItems+' item(s) found':'')+'</span></div>'+
     (panels||'<div class="card empty">No categories yet. Tap + Category to start your menu.</div>')+
-    '<div id="sw129NoMatch" class="card empty sw179-nomatch" hidden>'+
-    'No items found — try another search or category.</div>'+
+    '<div id="sw129NoMatch" class="card empty sw179-nomatch"'+
+    (filtering&&visibleItems===0&&groups.length?'':' hidden')+'>'+
+    (avail==='unavailable'&&!menuToks.length?
+      'No unavailable items found in this category.':
+      avail==='available'&&!menuToks.length?
+      'No available items found in this category.':
+      'No items found — try another search, category or availability filter.')+
+    '</div>'+
     '<div class="card sw150-mods-card"><div class="sw150-head">'+
     '<h3>Variants &amp; Add-ons</h3>'+
     '<span class="sw150-total">'+allMods.length+' option(s)</span></div>'+
@@ -23127,8 +23238,18 @@ window.__swPos={
         if(oc.indexOf('addItem('+id+')')<0)return;
         tile.classList.toggle('unavail',!val);
         tile.disabled=!val;
+        tile.setAttribute('data-available',val?'1':'0');
         if(val)tile.removeAttribute('aria-disabled');
         else tile.setAttribute('aria-disabled','true');
+        var foot=tile.querySelector('.sw182-tile-foot,.sw129-foot');
+        if(foot){
+          var tag=foot.querySelector('.sw129-unavail');
+          if(!val&&!tag){
+            var b=document.createElement('span');
+            b.className='sw129-unavail';b.textContent='Unavailable';
+            foot.appendChild(b);
+          }else if(val&&tag)tag.remove();
+        }
       });
     }
     if(cb)cb.disabled=true;
@@ -52593,35 +52714,71 @@ function applyCatTabs(){
     t.classList.toggle('active',t.getAttribute('data-sw129-tab')===sel);});
 }
 function filter(q){
-  /* v179: search + selected category combined, token match over
-     item/Arabic/SKU/category, [hidden]+!important so no grid/flex
-     !important rule can resurrect filtered rows, clear no-match. */
+  /* v179+v182: search + selected category + availability combined,
+     token match over item/Arabic/SKU/category, [hidden]+!important
+     so no grid/flex !important rule can resurrect filtered rows,
+     unavailable items grouped under their category panels, clear
+     no-match. Chip counts reflect category+search (before the
+     availability choice) so All = Available + Unavailable. */
   window.__sw129.q=q||'';
   var toks=String(q||'').trim().toLowerCase().split(/\s+/)
     .filter(Boolean);
-  var sel=String(window.__sw129.cat||'all'),visible=0;
+  var sel=String(window.__sw129.cat||'all');
+  var avail=window.__sw129.avail||'all';
+  if(['all','available','unavailable'].indexOf(avail)<0)avail='all';
+  window.__sw129.avail=avail;
+  var filtering=toks.length>0||avail!=='all';
+  var counts={all:0,available:0,unavailable:0},visible=0;
   panels().forEach(function(pn){
     var inCat=(sel==='all'||
       pn.getAttribute('data-sw129-panel')===sel);
     var shown=0;
     pn.querySelectorAll('[data-sw129-row]').forEach(function(r){
       var hay=(r.getAttribute('data-search')||'').toLowerCase();
-      var hit=inCat&&toks.every(function(t){
+      var isAvail=r.getAttribute('data-available')==='1'||
+        (r.getAttribute('data-available')==null&&
+         !r.classList.contains('off'));
+      var base=inCat&&toks.every(function(t){
         return hay.indexOf(t)>=0;});
+      if(base){counts.all++;
+        counts[isAvail?'available':'unavailable']++;}
+      var hit=base&&(avail==='all'||
+        (avail==='available')===isAvail);
       setDisp(r,hit);if(hit){shown++;visible++;}});
-    setDisp(pn,inCat&&shown>0);
+    setDisp(pn,inCat&&(!filtering||shown>0));
+    var pn2=pn.querySelector('.sw182-panel-n');
+    if(pn2&&inCat)pn2.textContent=String(filtering?shown:
+      pn.querySelectorAll('[data-sw129-row]').length);
   });
+  document.querySelectorAll('[data-sw182-avail]').forEach(function(b){
+    var on=b.getAttribute('data-sw182-avail')===avail;
+    b.classList.toggle('active',on);
+    b.setAttribute('aria-pressed',String(on));});
+  document.querySelectorAll('[data-sw182-count]').forEach(function(el){
+    var k=el.getAttribute('data-sw182-count');
+    if(counts[k]!=null)el.textContent=String(counts[k]);});
   var nm=document.getElementById('sw129NoMatch');
-  if(nm)nm.hidden=visible>0||panels().length===0;
+  if(nm){nm.hidden=visible>0||panels().length===0||!filtering;
+    if(!nm.hidden)nm.textContent=
+      avail==='unavailable'&&!toks.length?
+        'No unavailable items found in this category.':
+      avail==='available'&&!toks.length?
+        'No available items found in this category.':
+        'No items found — try another search, category or availability filter.';}
   var c=document.getElementById('sw129Count');
-  if(c)c.textContent=toks.length?(visible+' item(s) found'):'';
+  if(c)c.textContent=filtering?(visible+' item(s) found'):'';
   return visible;
 }
-window.__sw129={version:'129.0',cat:null,q:'',
+window.__sw129={version:'182.0',cat:null,q:'',avail:'all',
   setCat:function(id){window.__sw129.cat=String(id);
     /* v179: keep the typed search — category + search combined */
     var inp=document.getElementById('sw129MenuSearch');
     filter(inp?inp.value:(window.__sw129.q||''));applyCatTabs();},
+  setAvail:function(v){
+    window.__sw129.avail=
+      ['available','unavailable'].indexOf(v)>=0?v:'all';
+    var inp=document.getElementById('sw129MenuSearch');
+    return filter(inp?inp.value:(window.__sw129.q||''));},
   filter:filter,applyCat:applyCat,
   addItem:function(catId){
     if(!window.__swPos||!__swPos.itemEdit)return;
@@ -52699,7 +52856,8 @@ railEnhance(); /* v154: no rail interval repaint */
    stealing focus: only touches row/panel display when it differs */
 setInterval(function(){
   try{
-    if(!panels().length||!window.__sw129.q)return;
+    if(!panels().length||(!window.__sw129.q&&
+       (!window.__sw129.avail||window.__sw129.avail==='all')))return;
     var inp=document.getElementById('sw129MenuSearch');
     if(inp&&document.activeElement===inp)return;
     filter(window.__sw129.q);
@@ -57610,18 +57768,34 @@ html[data-theme="light"] .sw150-actions .sw150-del{color:#b91c1c}
    search focus and scroll are never stolen). ===== */
 (function(){
 "use strict";
-var state={q:'',group:'all'};
+var state={q:'',group:'all',scope:'all'};
 function apply(){
+  /* v182: type (All/Variants/Add-ons) + scope (All scopes /
+     Attached / No item unattached) + search combined. Type counts
+     reflect scope+search, scope counts reflect type+search, so
+     each chip count is what tapping it would show. */
   var toks=String(state.q||'').trim().toLowerCase().split(/\s+/)
     .filter(Boolean),visible=0,total=0;
+  var typeCounts={all:0,Variants:0,'Add-ons':0};
+  var scopeCounts={all:0,none:0,attached:0};
   document.querySelectorAll('[data-sw150-section]').forEach(function(sec){
     var shown=0;
     sec.querySelectorAll('[data-sw150-row]').forEach(function(r){
       total++;
       var hay=(r.getAttribute('data-search')||'').toLowerCase();
-      var hit=(state.group==='all'||
-        r.getAttribute('data-group')===state.group)&&
-        toks.every(function(t){return hay.indexOf(t)>=0;});
+      var isNone=r.getAttribute('data-scope')==='none';
+      var searchHit=toks.every(function(t){
+        return hay.indexOf(t)>=0;});
+      var groupHit=state.group==='all'||
+        r.getAttribute('data-group')===state.group;
+      var scopeHit=state.scope==='all'||
+        (state.scope==='none')===isNone;
+      if(searchHit&&scopeHit){typeCounts.all++;
+        if(typeCounts[r.getAttribute('data-group')]!=null)
+          typeCounts[r.getAttribute('data-group')]++;}
+      if(searchHit&&groupHit){scopeCounts.all++;
+        scopeCounts[isNone?'none':'attached']++;}
+      var hit=searchHit&&groupHit&&scopeHit;
       r.hidden=!hit;
       if(hit)r.style.removeProperty('display');
       else r.style.setProperty('display','none','important');
@@ -57630,12 +57804,29 @@ function apply(){
     sec.hidden=!shown;
     if(shown)sec.style.removeProperty('display');
     else sec.style.setProperty('display','none','important');
+    var sn=sec.querySelector('.sw182-modsec-n');
+    if(sn)sn.textContent=String(shown);
   });
   document.querySelectorAll('[data-sw150-chip]').forEach(function(c){
-    c.classList.toggle('active',
-      c.getAttribute('data-sw150-chip')===state.group);});
+    var on=c.getAttribute('data-sw150-chip')===state.group;
+    c.classList.toggle('active',on);
+    c.setAttribute('aria-pressed',String(on));});
+  document.querySelectorAll('[data-sw182-scope]').forEach(function(c){
+    var on=c.getAttribute('data-sw182-scope')===state.scope;
+    c.classList.toggle('active',on);
+    c.setAttribute('aria-pressed',String(on));});
+  document.querySelectorAll('[data-sw182-type-count]').forEach(
+    function(el){var k=el.getAttribute('data-sw182-type-count');
+      if(typeCounts[k]!=null)el.textContent=String(typeCounts[k]);});
+  document.querySelectorAll('[data-sw182-scope-count]').forEach(
+    function(el){var k=el.getAttribute('data-sw182-scope-count');
+      if(scopeCounts[k]!=null)el.textContent=String(scopeCounts[k]);});
   var empty=document.getElementById('sw150ModEmpty');
-  if(empty)empty.style.display=(total&&!visible)?'':'none';
+  if(empty){empty.style.display=(total&&!visible)?'':'none';
+    if(total&&!visible)empty.textContent=
+      state.scope==='none'&&!toks.length?
+        'No unattached variants / add-ons found.':
+        'No variants / add-ons match this filter.';}
   var cnt=document.getElementById('sw150ModCount');
   if(cnt)cnt.textContent=total?
     (visible+' of '+total+' shown'):'';
@@ -57654,10 +57845,14 @@ function wrapDelete(){
     }
   }catch(_){}
 }
-window.__sw150={version:'150.0',q:'',group:'all',
+window.__sw150={version:'182.0',q:'',group:'all',scope:'all',
   filter:function(q){state.q=q||'';window.__sw150.q=state.q;return apply();},
-  setGroup:function(g){state.group=g||'all';
+  setGroup:function(g){state.group=
+      ['Variants','Add-ons'].indexOf(g)>=0?g:'all';
     window.__sw150.group=state.group;return apply();},
+  setScope:function(v){state.scope=
+      ['none','attached'].indexOf(v)>=0?v:'all';
+    window.__sw150.scope=state.scope;return apply();},
   apply:apply};
 wrapDelete();
 try{
@@ -61800,6 +61995,184 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V181_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V181_OVERLAY + "</body>"
 APP_VERSION = "181.0"
 
+# ------------------------------------------------------------ v182
+# POS Menu availability + Variants/Add-ons No-item scope filters.
+# Availability: All / Available / Unavailable chips
+# with counts beside search, combined with category + search.
+# Unavailable items show grouped under their category panels
+# (All items category = every category panel; a selected category
+# narrows to that category). Filtering logic lives in viewMenu +
+# __sw129.filter/setAvail above; this overlay styles the chips and
+# exposes verify().
+V182_OVERLAY = r"""<style>
+/* ===== v182 availability filter chips ===== */
+.sw129-searchbar{flex-wrap:wrap!important}
+.sw129-searchbar input{flex:1 1 220px!important;min-width:0}
+.sw182-avail{display:inline-flex;flex-wrap:wrap;gap:7px;align-items:center}
+.sw182-avail-chip{min-height:44px;padding:8px 15px;border-radius:999px;
+  border:1.5px solid var(--line);background:transparent;color:var(--text);
+  font-size:14.5px;font-weight:800;cursor:pointer;white-space:nowrap;
+  display:inline-flex;align-items:center;gap:7px;
+  touch-action:manipulation}
+.sw182-avail-chip:hover{border-color:var(--brand-button,var(--accent,#14d3a2))}
+.sw182-avail-chip.active{background:var(--brand-button,var(--accent,#14d3a2));
+  border-color:transparent;color:var(--brand-on-button,#04241a)}
+.sw182-avail-chip[data-sw182-avail="unavailable"].active{
+  background:#c0392b;color:#fff}
+.sw182-n{font-size:12.5px;font-weight:900;border-radius:999px;
+  padding:1px 8px;background:rgba(127,150,190,.22);
+  font-variant-numeric:tabular-nums}
+.sw182-avail-chip.active .sw182-n{background:rgba(0,0,0,.20)}
+/* ===== v182 Orders item tile containment =====
+   Foot was a nowrap flex row: price + options pill + Unavailable
+   exceeded narrow (140-160px) tiles and spilled/clipped outside
+   the card. Tile is a contained column; every child can shrink
+   and wrap; footer wraps price/options/Unavailable inside. */
+.sw47-menu .sw182-tile,.sw-pos-menu .sw182-tile{
+  display:flex!important;flex-direction:column!important;
+  align-items:stretch!important;min-width:0!important;
+  max-width:100%!important;width:100%!important;
+  box-sizing:border-box!important;overflow:hidden!important;
+  text-align:left}
+.sw182-tile>*{min-width:0!important;max-width:100%!important;
+  box-sizing:border-box!important}
+.sw182-tile img,.sw182-tile .sw129-thumb,.sw182-tile .sw-pos-thumb{
+  width:100%!important;max-width:100%!important;
+  object-fit:cover!important}
+.sw182-tile .sw129-name,.sw182-tile .sw129-ar,
+.sw182-tile .sw129-stock{display:block;min-width:0;
+  overflow-wrap:anywhere!important;word-break:normal!important;
+  white-space:normal!important;line-height:1.35}
+.sw182-tile-foot{display:flex!important;flex-wrap:wrap!important;
+  align-items:center!important;gap:5px 7px!important;
+  width:100%!important;min-width:0!important;margin-top:auto;
+  padding-top:7px}
+.sw182-tile-price{flex:1 1 auto!important;min-width:0!important;
+  white-space:normal!important;overflow-wrap:anywhere!important;
+  font-variant-numeric:tabular-nums;line-height:1.3}
+.sw182-tile-foot .sw129-opt,.sw182-tile-foot .sw129-unavail{
+  flex:0 1 auto!important;min-width:0!important;max-width:100%!important;
+  white-space:normal!important;overflow-wrap:anywhere!important;
+  text-align:center;line-height:1.3}
+.sw182-tile-foot .sw129-unavail{font-size:11.5px;font-weight:900;
+  padding:2px 8px;border-radius:999px;
+  background:rgba(192,57,43,.16);color:#e74c3c}
+html[data-theme="light"] .sw182-tile-foot .sw129-unavail{color:#b42318}
+@media(max-width:480px){
+  .sw47-menu .sw182-tile,.sw-pos-menu .sw182-tile{padding:10px!important}
+  .sw182-tile-foot{gap:4px 5px!important}
+  .sw182-tile-price{font-size:15px!important}}
+.sw182-scope-chips{margin-top:2px}
+.sw182-scope-chip[data-sw182-scope="none"].active{
+  background:#c0392b!important;color:#fff!important}
+.sw182-scope-chip.active .sw150-n{background:rgba(0,0,0,.20)!important}
+@media(max-width:640px){
+  .sw182-avail{flex:1 1 100%}
+  .sw182-avail-chip{flex:1 1 auto;justify-content:center;
+    padding:8px 8px;font-size:13.5px}}
+</style>
+<script>
+/* ===== ServeWisely v182: availability filter verify ===== */
+(function(){
+"use strict";
+if(window.__sw182)return;
+window.__sw182={version:'182.0',verify:function(){
+  var avail=(window.__sw129&&__sw129.avail)||'all';
+  var chips=Array.prototype.slice.call(
+    document.querySelectorAll('[data-sw182-avail]'));
+  var panelsShown=Array.prototype.slice.call(
+    document.querySelectorAll('[data-sw129-panel]')).filter(
+      function(pn){return !pn.hidden;});
+  var rowsShown=Array.prototype.slice.call(
+    document.querySelectorAll('[data-sw129-row]')).filter(
+      function(r){return !r.hidden;});
+  var nm=document.getElementById('sw129NoMatch');
+  var counts={};
+  document.querySelectorAll('[data-sw182-count]').forEach(function(el){
+    counts[el.getAttribute('data-sw182-count')]=
+      Number(el.textContent)||0;});
+  var flagsOk=rowsShown.every(function(r){
+    var a=r.getAttribute('data-available')==='1';
+    return avail==='all'||(avail==='available')===a;});
+  return {version:'182.0',avail:avail,
+    cat:(window.__sw129&&__sw129.cat)||null,
+    query:(window.__sw129&&__sw129.q)||'',
+    chips:chips.map(function(b){
+      return b.getAttribute('data-sw182-avail');}),
+    activeChip:(chips.filter(function(b){
+      return b.classList.contains('active');})[0]||{}).dataset?
+      chips.filter(function(b){
+        return b.classList.contains('active');})[0]
+        .getAttribute('data-sw182-avail'):null,
+    counts:counts,
+    countsAddUp:counts.all===(counts.available||0)+
+      (counts.unavailable||0),
+    panelsShown:panelsShown.map(function(pn){
+      var h=pn.querySelector('.sw129-panelhead h3');
+      return h?h.textContent.trim():'';
+    }),
+    rowsShown:rowsShown.length,
+    shownNames:rowsShown.map(function(r){
+      var b=r.querySelector('.sw129-main b');
+      return b?b.textContent.trim():'';}),
+    shownAvailable:rowsShown.map(function(r){
+      return r.getAttribute('data-available')==='1';}),
+    noMatch:!!(nm&&!nm.hidden),
+    noMatchText:nm?nm.textContent.trim():'',
+    modScope:(window.__sw150&&__sw150.scope)||'all',
+    modGroup:(window.__sw150&&__sw150.group)||'all',
+    modQuery:(window.__sw150&&__sw150.q)||'',
+    scopeChips:Array.prototype.map.call(
+      document.querySelectorAll('[data-sw182-scope]'),
+      function(b){return b.getAttribute('data-sw182-scope');}),
+    scopeCounts:(function(){var o={};
+      document.querySelectorAll('[data-sw182-scope-count]')
+        .forEach(function(el){
+          o[el.getAttribute('data-sw182-scope-count')]=
+            Number(el.textContent)||0;});return o;})(),
+    modRowsShown:Array.prototype.filter.call(
+      document.querySelectorAll('[data-sw150-row]'),
+      function(r){return !r.hidden;}).length,
+    modShownScopes:Array.prototype.filter.call(
+      document.querySelectorAll('[data-sw150-row]'),
+      function(r){return !r.hidden;}).map(function(r){
+        return r.getAttribute('data-scope');}),
+    modShownGroups:Array.prototype.filter.call(
+      document.querySelectorAll('[data-sw150-row]'),
+      function(r){return !r.hidden;}).map(function(r){
+        return r.getAttribute('data-group');}),
+    modEmpty:!!(function(){var e=document.getElementById(
+      'sw150ModEmpty');return e&&e.style.display!=='none';})(),
+    tiles:(function(){
+      var ts=Array.prototype.slice.call(document.querySelectorAll(
+        '.sw47-menu .sw182-tile,.sw-pos-menu .sw182-tile'));
+      var bad=ts.filter(function(t){
+        if(t.scrollWidth>t.clientWidth+1)return true;
+        var tr=t.getBoundingClientRect();
+        return Array.prototype.some.call(
+          t.querySelectorAll('.sw182-tile-foot>*'),function(el){
+            var r=el.getBoundingClientRect();
+            return r.left<tr.left-1||r.right>tr.right+1;});});
+      return {count:ts.length,overflow:bad.length,
+        unavailable:ts.filter(function(t){
+          return t.getAttribute('data-available')==='0';}).length,
+        withOptions:ts.filter(function(t){
+          return !!t.querySelector('.sw129-opt');}).length};})(),
+    ok:chips.length===3&&flagsOk&&
+      (rowsShown.length>0||!!(nm&&!nm.hidden)||
+       document.querySelectorAll('[data-sw129-row]').length===0)&&
+      (function(){var ts=document.querySelectorAll(
+        '.sw47-menu .sw182-tile,.sw-pos-menu .sw182-tile');
+        return Array.prototype.every.call(ts,function(t){
+          return t.scrollWidth<=t.clientWidth+1;});})()};
+}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V182_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V182_OVERLAY + "</body>"
+APP_VERSION = "182.0"
+
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
         data = data.encode()
@@ -64818,7 +65191,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v181';"
+    "const C='servewisely-v182';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -67766,9 +68139,9 @@ def init_db():
     except Exception as exc:
         print("v178 init skipped:", repr(exc), flush=True)
 
-APP_VERSION = "181.0"
+APP_VERSION = "182.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (cart layout) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (unavailable filter) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
