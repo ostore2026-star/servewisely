@@ -41499,6 +41499,16 @@ function closedKpis(v){
         :'cash matched at close')
         :'count it in Step 1 below')+'</div>';
 }
+function expensesStep165(){
+  /* v165: Expenses step always exists so Today/History search &
+     date filters are reachable even when the day is closed; the
+     v89 module replaces this shell in place. */
+  return '<div class="sw88-step" data-sw92-panel="expenses">'+
+  '<h3><span class="sw88-num done">2</span>Expenses / payouts</h3>'+
+  '<p class="sw88-help">Day is closed — adding is locked, but old '+
+  'expenses can be searched by date in History / filter below.</p>'+
+  '</div>';
+}
 function closedHtml(v){
   var same=v.closed_same_date;
   var floatVal=F.useOpenDenoms?denomTotal(F.openDenoms)
@@ -41541,7 +41551,7 @@ function closedHtml(v){
     '<button type="button" class="btn ghost" '+
     'onclick="if(window.__sw92day)__sw92day.setTab(\'history\')">'+
     '🗂 View in History</button>'+
-    '</div></div>'+historyHtml(v);
+    '</div></div>'+expensesStep165()+historyHtml(v);
   }
   return banner(v)+closedKpis(v)+
   '<div class="sw88-step" data-sw92-panel="open">'+
@@ -41572,7 +41582,7 @@ function closedHtml(v){
   '<button type="button" class="btn" '+(F.busy?'disabled':'')+
   ' data-sw88-busy="1" onclick="__sw88.openDay()">☀ Open day '+
   E(dmy(v.business_date))+'</button>'+
-  '</div></div>'+historyHtml(v);
+  '</div></div>'+expensesStep165()+historyHtml(v);
 }
 function dashboardHtml(v){
   var d=v.dashboard||{},c=d.collection||{},cash=d.cash||{};
@@ -42889,30 +42899,36 @@ function filtersHtml(d){
     return '<button type="button" class="btn ghost sm sw159-scope'+
       (F.scope===k?' sw159-on':'')+'" data-sw159scope="'+k+
       '" aria-pressed="'+(F.scope===k)+'">'+label+'</button>';}
-  return '<div class="sw159-scopebar" role="group" '+
+  function fld(label,inner){
+    return '<label class="sw165-fld"><span>'+label+'</span>'+inner+
+      '</label>';}
+  return '<div class="sw165-filterpanel" data-sw165-filters="expenses">'+
+    '<div class="sw165-filterhead"><b>🔎 Search &amp; filter expenses</b>'+
+    '<span>See old expenses by date — pick History, then search or '+
+    'set From / To date, year or month.</span></div>'+
+    '<div class="sw159-scopebar" role="group" '+
     'aria-label="Expense period">'+
     scopeBtn('current','📅 Today · '+dmy89(cur))+
-    scopeBtn('history','🗂 History / filter')+
-    (filterActive89()||F.scope==='history'
-      ?'<button type="button" class="btn ghost sm" '+
-       'data-sw159clear="1">✕ Clear filters</button>':'')+
+    scopeBtn('history','🗂 History — old expenses')+
+    '<button type="button" class="btn ghost sm sw165-clear" '+
+    'data-sw159clear="1">✕ Clear filters</button>'+
     '<span class="sw89-sub">'+(F.scope==='history'
       ?'Showing history matching the filters below.'
-      :'Only today\'s expenses. Use History / filter for old days.')+
+      :'Only today\'s expenses. Use History for old days.')+
     '</span></div>'+
-    '<div class="sw89-filters sw159-filters">'+
-    '<input id="sw89Search" placeholder="🔎 Search label, vendor, reference, amount…" value="'+E(F.search)+'">'+
-    '<select id="sw89Cat">'+opts(Object.keys(cats).sort(),F.category,'All categories')+'</select>'+
-    '<select id="sw89Method">'+opts(METHODS,F.method,'All methods')+'</select>'+
-    '<select id="sw89Status">'+opts(['active','cancelled'],F.status,'All status')+'</select>'+
-    '<input type="date" id="sw89From" value="'+E(F.from)+'" title="From date" aria-label="From date">'+
-    '<input type="date" id="sw89To" value="'+E(F.to)+'" title="To date" aria-label="To date">'+
-    '<select id="sw89Year" aria-label="Year">'+
-      opts(years,F.year,'All years')+'</select>'+
-    '<select id="sw89Month" aria-label="Month"><option value="">All months</option>'+
+    '<div class="sw89-filters sw159-filters sw165-filters">'+
+    fld('Search','<input id="sw89Search" placeholder="Label, vendor, reference, amount…" value="'+E(F.search)+'">')+
+    fld('Category','<select id="sw89Cat">'+opts(Object.keys(cats).sort(),F.category,'All categories')+'</select>')+
+    fld('Method','<select id="sw89Method">'+opts(METHODS,F.method,'All methods')+'</select>')+
+    fld('Status','<select id="sw89Status">'+opts(['active','cancelled'],F.status,'All status')+'</select>')+
+    fld('From date','<input type="date" id="sw89From" value="'+E(F.from)+'" aria-label="From date">')+
+    fld('To date','<input type="date" id="sw89To" value="'+E(F.to)+'" aria-label="To date">')+
+    fld('Year','<select id="sw89Year" aria-label="Year">'+
+      opts(years,F.year,'All years')+'</select>')+
+    fld('Month','<select id="sw89Month" aria-label="Month"><option value="">All months</option>'+
       months.map(function(mo,i){return '<option value="'+mo+'"'+
         (F.month===mo?' selected':'')+'>'+monNames[i]+'</option>';}).join('')+
-    '</select></div>';
+    '</select>')+'</div></div>';
 }
 function rowHtml(e,d){
   var cancelled=e.status==='cancelled';
@@ -42969,7 +42985,7 @@ function bodyHtml(d){
     (d.day_open?'':'disabled title="Open the day first"')+
     '>+ Add expense</button>'+
     '<button type="button" class="btn ghost" data-sw89="refresh">↻ Refresh</button>'+
-    '<span class="sw89-sub">'+(F.scope==='history'?'History':'Today')+
+    '<span class="sw89-sub sw165-totals">'+(F.scope==='history'?'History':'Today')+
     ' · Showing '+(d.filtered_count||0)+
     ' · active total '+money(d.filtered_total_fils)+
     ((d.filtered_cancelled_count||0)
@@ -43417,7 +43433,8 @@ function layoutDay(){
   steps.forEach(function(step){
     var h=step.querySelector('h3');
     var t=h?h.textContent:'';
-    if(/Expenses \/ payouts|Day history/.test(t))side.appendChild(step);
+    if(/Expenses \/ payouts|Money paid out|Day history/.test(t)||
+       step.dataset.sw92Panel==='expenses')side.appendChild(step);
     else main.appendChild(step);
   });
 }
@@ -43427,7 +43444,13 @@ function inject(force){
   var steps=day.querySelectorAll('.sw88-step');
   for(var i=0;i<steps.length;i++){
     var h=steps[i].querySelector('h3');
-    if(h&&/Expenses \/ payouts/.test(h.textContent)){
+    /* v165: v92 renames the heading to "Money paid out" — matching
+       only "Expenses / payouts" left the legacy simple form (no
+       search/filter/history) on screen. Match panel tag, either
+       heading, or the legacy form fields. */
+    if(steps[i].dataset.sw92Panel==='expenses'||
+       (h&&/Expenses \/ payouts|Money paid out/.test(h.textContent))||
+       steps[i].querySelector('#sw88ExpLabel')){
       if(steps[i].dataset.sw89&&!force)return;
       if(steps[i].dataset.sw89&&force&&$('sw89Body')){load();return;}
       steps[i].dataset.sw89='1';
@@ -44297,7 +44320,7 @@ function classify(step,dayOpen){
   var h=step.querySelector('h3'),t=h?h.textContent:'';
   if(/Day history/.test(t)||step.querySelector('.sw91-historybox'))
     return 'history';
-  if(/Expenses/.test(t))return 'expenses';
+  if(/Expenses|Money paid out/.test(t))return 'expenses';
   if(!dayOpen&&/Count the cash in the drawer|Check and open|is already closed/.test(t))
     return 'open';
   return 'close'; /* finish bills / count cash / Z report */
@@ -46835,33 +46858,37 @@ function filtersHtml98(){
     return '<button type="button" class="btn ghost sm sw159-scope'+
       (CF.scope===k?' sw159-on':'')+'" data-sw159cscope="'+k+
       '" aria-pressed="'+(CF.scope===k)+'">'+label+'</button>';}
-  return '<div class="sw159-scopebar" role="group" '+
+  function fld98(label,inner){
+    return '<label class="sw165-fld"><span>'+label+'</span>'+inner+
+      '</label>';}
+  return '<div class="sw165-filterpanel" data-sw165-filters="cash">'+
+    '<div class="sw165-filterhead"><b>🔎 Search &amp; filter cash '+
+    'in / out</b><span>See old cash entries by date — pick History, '+
+    'then search or set From / To date, year or month.</span></div>'+
+    '<div class="sw159-scopebar" role="group" '+
     'aria-label="Cash period">'+
     scopeBtn('current','📅 Today · '+dmy98(cur))+
-    scopeBtn('history','🗂 History / filter')+
-    (cfActive()||CF.scope==='history'
-      ?'<button type="button" class="btn ghost sm" '+
-       'data-sw159cclear="1">✕ Clear filters</button>':'')+
+    scopeBtn('history','🗂 History — old entries')+
+    '<button type="button" class="btn ghost sm sw165-clear" '+
+    'data-sw159cclear="1">✕ Clear filters</button>'+
     '<span class="sw89-sub">'+(CF.scope==='history'
       ?'Showing history matching the filters below.'
-      :'Only today\'s cash entries. Use History / filter for old days.')+
+      :'Only today\'s cash entries. Use History for old days.')+
     '</span></div>'+
-    '<details class="sw91-filters" open><summary>🔎 Search &amp; filter'+
-    (cfActive()?' · active':'')+'</summary>'+
-    '<div class="sw89-filters sw159-filters">'+
-    '<input id="sw98Search" placeholder="🔎 Search reason, note, reference, amount…" value="'+E(CF.search)+'">'+
-    '<select id="sw98Cat">'+opts(Object.keys(reasons),CF.category,'All reasons',reasons)+'</select>'+
-    '<select id="sw98Method"><option value="">All methods</option>'+
+    '<div class="sw89-filters sw159-filters sw165-filters">'+
+    fld98('Search','<input id="sw98Search" placeholder="Reason, note, reference, amount…" value="'+E(CF.search)+'">')+
+    fld98('Reason','<select id="sw98Cat">'+opts(Object.keys(reasons),CF.category,'All reasons',reasons)+'</select>')+
+    fld98('Method','<select id="sw98Method"><option value="">All methods</option>'+
       '<option value="cash"'+(CF.method==='cash'?' selected':'')+'>Drawer cash</option>'+
-      '<option value="bank"'+(CF.method==='bank'?' selected':'')+'>Bank</option></select>'+
-    '<select id="sw98Status">'+opts(['active','cancelled'],CF.status,'All status')+'</select>'+
-    '<input type="date" id="sw98From" value="'+E(CF.from)+'" aria-label="From date">'+
-    '<input type="date" id="sw98To" value="'+E(CF.to)+'" aria-label="To date">'+
-    '<select id="sw98Year" aria-label="Year">'+opts(years,CF.year,'All years')+'</select>'+
-    '<select id="sw98Month" aria-label="Month"><option value="">All months</option>'+
+      '<option value="bank"'+(CF.method==='bank'?' selected':'')+'>Bank</option></select>')+
+    fld98('Status','<select id="sw98Status">'+opts(['active','cancelled'],CF.status,'All status')+'</select>')+
+    fld98('From date','<input type="date" id="sw98From" value="'+E(CF.from)+'" aria-label="From date">')+
+    fld98('To date','<input type="date" id="sw98To" value="'+E(CF.to)+'" aria-label="To date">')+
+    fld98('Year','<select id="sw98Year" aria-label="Year">'+opts(years,CF.year,'All years')+'</select>')+
+    fld98('Month','<select id="sw98Month" aria-label="Month"><option value="">All months</option>'+
       months.map(function(mo,i){return '<option value="'+mo+'"'+
         (CF.month===mo?' selected':'')+'>'+monNames[i]+'</option>';}).join('')+
-    '</select></div></details>';
+    '</select>')+'</div></div>';
 }
 function bindFilters98(){
   var map={sw98Search:'search',sw98From:'from',sw98To:'to',
@@ -59416,8 +59443,329 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V163_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V163_OVERLAY + "</body>"
 APP_VERSION = "163.0"
 
+# ------------------------------------------------------------ v164 emoji + chat space
+# Screenshot: emoji picker transparent (emojis floating over thread/
+# search/quick replies, no panel) and chat thread too short to read.
+# Picker gets explicit opaque colours per theme (never a CSS var that
+# a brand palette can turn transparent), solid border/shadow, and is
+# re-anchored clear above the composer, clamped to the viewport.
+# Inbox chrome compacted (topbar/inbox head/thread header/search bar/
+# quick replies/composer/hint) so the thread flexes to fill the
+# viewport; guest/details columns balanced narrower. Portal + Admin,
+# fullscreen and mobile included.
+V164_OVERLAY = r"""<style>
+/* ===== v164 solid emoji picker ===== */
+#swEmojiPicker{position:fixed!important;z-index:100070!important;
+  display:grid!important;grid-template-columns:repeat(5,44px)!important;
+  gap:4px!important;opacity:1!important;backdrop-filter:none!important;
+  -webkit-backdrop-filter:none!important;background-image:none!important;
+  background-color:#111c30!important;color:#e8eefc!important;
+  border:1px solid #33507e!important;border-radius:16px!important;
+  padding:10px!important;box-shadow:0 24px 60px rgba(0,0,0,.65),
+  0 0 0 1px rgba(0,0,0,.35)!important;max-width:calc(100vw - 16px)!important;
+  max-height:calc(100dvh - 24px)!important;overflow-y:auto!important}
+html[data-theme="light"] #swEmojiPicker{
+  background-color:#ffffff!important;color:#12233d!important;
+  border:1px solid #b9cbe4!important;
+  box-shadow:0 24px 60px rgba(15,35,70,.35),
+  0 0 0 1px rgba(15,35,70,.08)!important}
+#swEmojiPicker button{opacity:1!important;background-color:transparent!important;
+  background-image:none!important;border:0!important;border-radius:10px!important}
+#swEmojiPicker button:hover{background-color:#1d2f52!important}
+html[data-theme="light"] #swEmojiPicker button:hover{
+  background-color:#e3edf9!important}
+/* ===== v164 bigger chat thread: compact inbox chrome ===== */
+@media(min-width:821px){
+  body.sw-inbox #shell>main{padding:10px 16px 8px!important}
+  body.sw-inbox main>.topbar{margin:0 0 4px!important;min-height:44px!important;
+    align-items:center!important;gap:8px!important}
+  body.sw-inbox main>.topbar h1{font-size:21px!important;line-height:1.15!important;
+    margin:0!important}
+  body.sw-inbox main>.topbar .sub{display:none!important}
+  body.sw-inbox main>.topbar .search input,
+  body.sw-inbox main>.topbar select{height:38px!important;min-height:38px!important}
+  body.sw-inbox #swInboxHead{margin:0 0 6px!important;min-height:36px!important;
+    gap:6px!important}
+  body.sw-inbox #swInboxHead button{height:36px!important;min-height:36px!important;
+    padding:0 12px!important}
+  body.sw-inbox .chat-layout,body.sw-inbox .chatwrap{gap:10px!important;
+    grid-template-columns:330px minmax(0,1fr) 272px!important}
+  body.sw-inbox .chat-layout.no-details,body.sw-inbox .chatwrap.no-details{
+    grid-template-columns:330px minmax(0,1fr)!important}
+  body.sw-inbox #threadCard{display:flex!important;flex-direction:column!important;
+    height:100%!important;min-height:0!important;overflow:hidden!important}
+  body.sw-inbox #threadWrap{flex:1 1 auto!important;min-height:0!important;
+    display:flex!important;flex-direction:column!important}
+  body.sw-inbox #threadCard>.row:first-child,
+  body.sw-inbox #threadWrap>.row:first-child{padding:6px 12px!important;
+    min-height:52px!important;flex:0 0 auto!important}
+  body.sw-inbox #threadCard .thread{flex:1 1 auto!important;
+    min-height:300px!important;max-height:none!important;
+    overflow-y:auto!important;padding:12px 16px!important}
+  body.sw-inbox #threadCard .bubble{font-size:15.5px!important;
+    line-height:1.45!important;max-width:78%!important}
+  body.sw-inbox #threadCard .v13-bar{height:36px!important;max-height:36px!important;
+    margin:0!important;padding:3px 10px!important;flex:0 0 auto!important}
+  body.sw-inbox #threadCard .v13-bar input{height:30px!important;
+    min-height:30px!important;padding:4px 10px!important}
+  body.sw-inbox #threadCard .v13-bar button{height:30px!important;
+    min-height:30px!important;padding:0 10px!important}
+  body.sw-inbox #threadCard .quick{height:36px!important;max-height:36px!important;
+    margin:0!important;padding:3px 10px!important;flex:0 0 auto!important;
+    overflow-x:auto!important;overflow-y:hidden!important}
+  body.sw-inbox #threadCard .quick button{height:30px!important;
+    min-height:30px!important;padding:0 12px!important;font-size:13px!important}
+  body.sw-inbox #threadCard textarea#replyText,
+  body.sw-inbox #threadCard textarea#manualText{height:46px!important;
+    min-height:46px!important;max-height:96px!important;padding:10px 12px!important}
+  body.sw-inbox #threadCard .row:has(>textarea),
+  body.sw-inbox #threadCard .sw135-composer{padding:6px 10px!important;
+    flex:0 0 auto!important}
+  body.sw-inbox #threadCard>p{margin:0!important;padding:2px 12px 6px!important;
+    font-size:11.5px!important;line-height:1.3!important;white-space:nowrap!important;
+    overflow:hidden!important;text-overflow:ellipsis!important;flex:0 0 auto!important}
+}
+@media(min-width:821px) and (max-width:1400px){
+  body.sw-inbox .chat-layout,body.sw-inbox .chatwrap{
+    grid-template-columns:310px minmax(0,1fr) 258px!important}
+  body.sw-inbox .chat-layout.no-details,body.sw-inbox .chatwrap.no-details{
+    grid-template-columns:310px minmax(0,1fr)!important}
+}
+@media(min-width:821px) and (max-width:1180px){
+  body.sw-inbox .chat-layout,body.sw-inbox .chatwrap{
+    grid-template-columns:292px minmax(0,1fr)!important}
+  body.sw-inbox .chat-layout.no-details,body.sw-inbox .chatwrap.no-details{
+    grid-template-columns:292px minmax(0,1fr)!important}
+}
+/* fullscreen: same compact chrome, thread fills the screen */
+body.sw162-chat-fs main{padding:6px!important}
+body.sw162-chat-fs #swInboxHead{margin:0 0 6px!important;min-height:36px!important}
+body.sw162-chat-fs #swInboxHead button{height:36px!important;min-height:36px!important}
+body.sw162-chat-fs .chat-layout,body.sw162-chat-fs .chatwrap{gap:10px!important;
+  grid-template-columns:330px minmax(0,1fr) 272px!important}
+body.sw162-chat-fs .chat-layout.no-details,
+body.sw162-chat-fs .chatwrap.no-details{
+  grid-template-columns:330px minmax(0,1fr)!important}
+body.sw162-chat-fs #threadCard>.row:first-child,
+body.sw162-chat-fs #threadWrap>.row:first-child{padding:6px 12px!important;
+  min-height:52px!important}
+body.sw162-chat-fs #threadCard .thread{flex:1 1 auto!important;
+  min-height:0!important;padding:12px 16px!important}
+body.sw162-chat-fs #threadCard .bubble{font-size:15.5px!important;
+  line-height:1.45!important;max-width:78%!important}
+body.sw162-chat-fs #threadCard .v13-bar,
+body.sw162-chat-fs #threadCard .quick{height:36px!important;max-height:36px!important;
+  margin:0!important;padding:3px 10px!important}
+body.sw162-chat-fs #threadCard textarea#replyText,
+body.sw162-chat-fs #threadCard textarea#manualText{height:46px!important;
+  min-height:46px!important;max-height:96px!important}
+body.sw162-chat-fs #threadCard>p{margin:0!important;padding:2px 12px 6px!important;
+  font-size:11.5px!important;white-space:nowrap!important;overflow:hidden!important;
+  text-overflow:ellipsis!important}
+@media(max-width:1400px){
+  body.sw162-chat-fs .chat-layout,body.sw162-chat-fs .chatwrap{
+    grid-template-columns:310px minmax(0,1fr) 258px!important}
+  body.sw162-chat-fs .chat-layout.no-details,
+  body.sw162-chat-fs .chatwrap.no-details{
+    grid-template-columns:310px minmax(0,1fr)!important}}
+@media(max-width:1180px){
+  body.sw162-chat-fs .chat-layout,body.sw162-chat-fs .chatwrap{
+    grid-template-columns:292px minmax(0,1fr)!important}}
+@media(max-width:820px){
+  body.sw-inbox main>.topbar .sub{display:none!important}
+  body.sw-inbox #swInboxHead{margin:0 0 6px!important;min-height:36px!important}
+  body.sw-inbox .chat-layout>.card:first-child,
+  body.sw-inbox .chatwrap>.card:first-child{max-height:28dvh!important}
+  body.sw-inbox #threadCard{flex:1 1 auto!important;min-height:0!important;
+    display:flex!important;flex-direction:column!important}
+  body.sw-inbox #threadWrap{flex:1 1 auto!important;min-height:0!important;
+    display:flex!important;flex-direction:column!important}
+  body.sw-inbox #threadCard .thread{flex:1 1 auto!important;
+    min-height:220px!important;max-height:none!important;padding:10px 12px!important}
+  body.sw-inbox #threadCard .bubble{font-size:15px!important;
+    line-height:1.45!important;max-width:88%!important}
+  body.sw-inbox #threadCard>.row:first-child,
+  body.sw-inbox #threadWrap>.row:first-child{padding:6px 10px!important;
+    min-height:50px!important}
+  body.sw-inbox #threadCard .v13-bar,body.sw-inbox #threadCard .quick{
+    height:34px!important;max-height:34px!important;margin:0!important;
+    padding:2px 8px!important}
+  body.sw-inbox #threadCard textarea#replyText,
+  body.sw-inbox #threadCard textarea#manualText{height:44px!important;
+    min-height:44px!important;max-height:88px!important}
+  body.sw-inbox #threadCard>p{display:none!important}
+  body.sw162-chat-fs .chat-layout,body.sw162-chat-fs .chatwrap{
+    display:flex!important;flex-direction:column!important}
+  body.sw162-chat-fs #threadCard .thread{min-height:220px!important}
+  body.sw162-chat-fs #threadCard>p{display:none!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v164: solid emoji picker + chat space verify ===== */
+(function(){
+"use strict";
+if(window.__sw164)return;
+var stats={pickerFixes:0,repositions:0};
+function $(id){return document.getElementById(id);}
+function isLight(){return document.documentElement.dataset.theme==='light';}
+function fixPicker(){
+  var d=$('swEmojiPicker');if(!d)return false;
+  /* explicit opaque inline paint: wins over any var/brand transparency */
+  d.style.setProperty('background-color',isLight()?'#ffffff':'#111c30',
+    'important');
+  d.style.setProperty('background-image','none','important');
+  d.style.setProperty('opacity','1','important');
+  d.style.setProperty('border','1px solid '+(isLight()?'#b9cbe4':'#33507e'),
+    'important');
+  d.style.setProperty('box-shadow',isLight()
+    ?'0 24px 60px rgba(15,35,70,.35)':'0 24px 60px rgba(0,0,0,.65)',
+    'important');
+  d.style.setProperty('z-index','100070','important');
+  /* anchor clear above the composer emoji button, clamped on screen */
+  var btn=$('swEmojiBtn')||
+    document.querySelector('[data-sw158-emoji-btn]');
+  var w=d.offsetWidth||260,h=d.offsetHeight||220;
+  var vw=window.innerWidth||w,vh=window.innerHeight||h;
+  if(btn&&btn.getBoundingClientRect){
+    var r=btn.getBoundingClientRect();
+    var left=Math.max(8,Math.min(r.left,vw-w-8));
+    var top=r.top-h-10;
+    if(top<8)top=Math.min(vh-h-8,r.bottom+10); /* no room above: below */
+    top=Math.max(8,Math.min(top,Math.max(8,vh-h-8)));
+    d.style.setProperty('left',left+'px','important');
+    d.style.setProperty('top',top+'px','important');
+    d.style.setProperty('right','auto','important');
+    d.style.setProperty('bottom','auto','important');
+    stats.repositions++;
+  }
+  if(!d.dataset.sw164){d.dataset.sw164='1';stats.pickerFixes++;}
+  return true;
+}
+try{new MutationObserver(function(){
+    if($('swEmojiPicker'))fixPicker();
+  }).observe(document.body,{childList:true,subtree:true});}catch(_){}
+window.addEventListener('resize',function(){
+  if($('swEmojiPicker'))fixPicker();});
+function h(el){return el?Math.round(el.getBoundingClientRect().height):0;}
+function verify(){
+  var d=$('swEmojiPicker'),th=document.querySelector('#threadCard .thread');
+  var bg='';
+  if(d&&window.getComputedStyle)bg=window.getComputedStyle(d).backgroundColor;
+  return {version:'164.0',pickerOpen:!!d,pickerBg:bg,
+    pickerOpaque:!!d&&bg!==''&&bg!=='transparent'&&
+      bg.indexOf('rgba(0, 0, 0, 0)')<0,
+    threadH:h(th),viewportH:window.innerHeight||0,
+    threadShare:(window.innerHeight&&th)
+      ?Math.round(h(th)/window.innerHeight*100):0,
+    inboxHeadH:h($('swInboxHead')),
+    quickH:h(document.querySelector('#threadCard .quick')),
+    searchBarH:h(document.querySelector('#threadCard .v13-bar')),
+    composerH:h($('replyText')||$('manualText')),stats:stats};
+}
+window.__sw164={version:'164.0',fixPicker:fixPicker,verify:verify,
+  stats:stats};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V164_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V164_OVERLAY + "</body>"
+APP_VERSION = "165.0"
 
 
+
+
+
+# ------------------------------------------------------------ v165 expense filter visible
+# Screenshot Day > Expenses: "Money paid out" card with only the legacy
+# simple add form — no search/filter/history date controls. Root cause:
+# v92 renames the step heading "Expenses / payouts" -> "Money paid out",
+# and the v89 module injector matched only the old heading, so it never
+# replaced the legacy v88 form (filters live in the v89 module). Cash
+# In/Out depends on the same module. Fixed at source above: injector
+# matches panel tag / either heading / legacy fields, closed day always
+# has an Expenses step, filters are a prominent labeled panel (Today /
+# History, search, category/reason, method, status, From-To date, year,
+# month, Clear always visible, totals line) for Expenses AND Cash.
+# This overlay styles the panel and repairs any legacy duplicate left
+# in cached DOM.
+V165_OVERLAY = r"""<style>
+/* ===== v165 prominent expense/cash search & filter panel ===== */
+.sw165-filterpanel{border:2px solid var(--accent,#14d3a2);
+  border-radius:16px;padding:14px 14px 10px;margin:12px 0;
+  background:rgba(20,211,162,.07)}
+.sw165-filterhead{display:flex;flex-direction:column;gap:2px;margin-bottom:6px}
+.sw165-filterhead b{font-size:17px}
+.sw165-filterhead span{font-size:13.5px;color:var(--muted,#93a4c4);
+  line-height:1.45}
+.sw165-filterpanel .sw159-scope{min-height:48px;font-size:15px;
+  padding:0 20px!important}
+.sw165-filterpanel .sw165-clear{min-height:48px;font-weight:800}
+.sw165-filters{grid-template-columns:repeat(4,minmax(0,1fr))!important;
+  gap:10px!important}
+.sw165-fld{display:flex;flex-direction:column;gap:4px;min-width:0;
+  font-size:13px;font-weight:800;color:var(--muted,#93a4c4)}
+.sw165-fld input,.sw165-fld select{width:100%;box-sizing:border-box;
+  min-height:48px;font-size:15px}
+.sw165-totals{font-size:15px!important;font-weight:800;
+  color:var(--text,#e8eefc)!important}
+@media(max-width:980px){
+  .sw165-filters{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+@media(max-width:520px){
+  .sw165-filters{grid-template-columns:minmax(0,1fr)!important}
+  .sw165-filterpanel .sw159-scope{flex:1 1 100%}}
+</style>
+<script>
+/* ===== ServeWisely v165: expense filter visible, legacy repair =====
+   If cached DOM still shows the legacy simple expense form (no
+   search/filter), re-run the v89 module injector; if the real
+   module exists, remove any legacy duplicate step. */
+(function(){
+"use strict";
+function repair165(){
+  try{
+    var legacy=document.getElementById('sw88ExpLabel');
+    var body=document.getElementById('sw89Body');
+    if(legacy&&!body&&window.__sw89&&__sw89.render){
+      __sw89.render();
+      body=document.getElementById('sw89Body');
+      legacy=document.getElementById('sw88ExpLabel');
+    }
+    if(legacy&&body){
+      var step=legacy.closest&&legacy.closest('.sw88-step');
+      if(step&&!step.contains(body))step.remove();
+    }
+  }catch(_){}
+}
+repair165();
+var queued=false;
+try{new MutationObserver(function(){
+  if(queued||!document.getElementById('sw88ExpLabel'))return;
+  queued=true;
+  requestAnimationFrame(function(){queued=false;repair165();});
+}).observe(document.documentElement,{childList:true,subtree:true});}catch(_){}
+document.addEventListener('click',function(){
+  setTimeout(repair165,80);setTimeout(repair165,400);},true);
+window.__sw165={version:'165.0',repair:repair165,
+  verify:function(){
+    return {version:'165.0',
+      expenseFilters:!!document.querySelector(
+        '[data-sw165-filters="expenses"]'),
+      cashFilters:!!document.querySelector(
+        '[data-sw165-filters="cash"]'),
+      search:!!document.getElementById('sw89Search'),
+      fromDate:!!document.getElementById('sw89From'),
+      toDate:!!document.getElementById('sw89To'),
+      year:!!document.getElementById('sw89Year'),
+      month:!!document.getElementById('sw89Month'),
+      historyBtn:!!document.querySelector(
+        '[data-sw159scope="history"]'),
+      legacyForm:!!document.getElementById('sw88ExpLabel')};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V165_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V165_OVERLAY + "</body>"
+APP_VERSION = "165.0"
 
 
 def _v46_entry(data, ctype, cache):
@@ -64613,9 +64961,9 @@ def init_db():
     except Exception as exc:
         print("v161 init skipped:", repr(exc), flush=True)
 
-APP_VERSION = "163.0"
+APP_VERSION = "165.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Collapsed Sidebar Switching; Emoji/Pin/Fullscreen; Templates + Broadcast) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Expense Filter Visible; Solid Emoji + Bigger Chat; Templates + Broadcast) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
