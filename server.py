@@ -381,6 +381,15 @@ def normalize_phone(raw):
         return ""
     return d
 
+def phone_key(raw):
+    """v191: any number can save. Canonical key for customer/order
+    storage: valid international/UAE numbers normalize as before
+    (+971 58... and 058... are the same customer); anything else
+    with digits (short 123, leading zeros, very long) is kept as
+    its digits. No length/format rejection. WhatsApp sending still
+    validates at send time via normalize_phone."""
+    return normalize_phone(raw) or re.sub(r"\D", "", str(raw or ""))[:40]
+
 def norm_guest(raw):
     """Canonical guest key everywhere: international digits only.
     +971 58..., 97158..., 058... all map to the same thread/customer."""
@@ -655,12 +664,12 @@ def import_customers(business_id, rows):
     created = updated = skipped = 0
     errors = []
     for i, r in enumerate(rows[:5000]):
-        phone = normalize_phone(r.get("phone") or r.get("mobile") or
-                                r.get("whatsapp") or r.get("number") or "")
+        phone = phone_key(r.get("phone") or r.get("mobile") or
+                          r.get("whatsapp") or r.get("number") or "")
         if not phone:
             skipped += 1
             if len(errors) < 20:
-                errors.append({"row": i + 2, "error": "Invalid phone (use country code, e.g. 9715…)"})
+                errors.append({"row": i + 2, "error": "Missing phone number"})
             continue
         vip_raw = str(r.get("vip") or "").strip().lower()
         opt_raw = str(r.get("opt_in") or r.get("opt-in") or "").strip().lower()
@@ -2164,9 +2173,9 @@ def customer_post(business_id, path, data, actor=None):
         return 404, {"error": "business not found"}
     biz = dict(biz_row)
     if path.endswith("/customers/create") or path.endswith("/customers/update"):
-        phone = normalize_phone(data.get("phone") or data.get("guest") or "")
+        phone = phone_key(data.get("phone") or data.get("guest") or "")
         if not phone:
-            return 400, {"error": "Enter a valid WhatsApp number with country code, e.g. 9715… (UAE numbers starting 05… also work)"}
+            return 400, {"error": "Enter a customer number — any number can save"}
         email = str(data.get("email") or "").strip()
         if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
             return 400, {"error": "Email address looks invalid"}
@@ -19649,7 +19658,7 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
             (bid, day["id"], nxt, bill_no, kot, token, otype, table["id"] if table else None,
              table["name"] if table else str(data.get("table_name") or "")[:40],
              str(data.get("guest_name") or "")[:80],
-             _digits(data.get("guest_phone") or "")[:20],
+             phone_key(data.get("guest_phone") or ""),
              int(data.get("guest_count") or (table["guest_count"] if table else 0)),
              str(data.get("waiter") or (table["waiter"] if table else ""))[:60],
              str(data.get("notes") or "")[:300],
@@ -19714,7 +19723,7 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
             "delivery_fee_fils=?,rider=?,promised_at=?,pickup_at=?,channel=?,"
             "saved_at=?,updated_at=? WHERE id=?",
             (str(data.get("guest_name", order["guest_name"]) or "")[:80],
-             _digits(data.get("guest_phone", order["guest_phone"]) or "")[:20],
+             phone_key(data.get("guest_phone", order["guest_phone"]) or ""),
              int(data.get("guest_count", order["guest_count"]) or 0),
              str(data.get("waiter", order["waiter"]) or "")[:60],
              str(data.get("notes", order["notes"]) or "")[:300],
@@ -21556,22 +21565,25 @@ function cartHtml(){
       ' <span>✎ Edit</span></button>';
   }else{
     var _addr190=CART.order_type!=='dine_in';
-    custFields='<div class="sw189-cust" id="sw189Cust">'+
-      '<div class="sw189-row"><div class="sw189-f grow"><label>Name'+
+    /* v191: Name/Number grid (side by side only when the cart is
+       wide enough, stacked full-width when narrow/zoomed); Save
+       customer always on its own row below, never squeezing fields */
+    custFields='<div class="sw189-cust sw191-cust" id="sw189Cust">'+
+      '<div class="sw189-row sw191-cust-row"><div class="sw189-f sw191-f"><label>Name'+
       (CART.order_type==='delivery'?'':' (optional)')+'</label>'+
       '<input id="posGuest" autocomplete="off" value="'+E(CART.guest_name||'')+'" '+
       'placeholder="Customer name" oninput="__sw189.field(\'guest_name\',this.value)"></div>'+
-      '<div class="sw189-f grow"><label>Number'+
+      '<div class="sw189-f sw191-f"><label>Number'+
       (CART.order_type==='delivery'?'':' (optional)')+'</label>'+
       '<input id="posPhone" autocomplete="off" inputmode="tel" value="'+E(CART.guest_phone||'')+'" '+
-      'placeholder="Phone / WhatsApp" oninput="__sw189.field(\'guest_phone\',this.value)"></div>'+
-      (_addr190?'':'<button type="button" class="btn sm sw189-save" '+
-        'onclick="__sw189.save()">✓ Save customer</button>')+'</div>'+
-      (_addr190?'<div class="sw189-row"><div class="sw189-f grow"><label>Address'+
+      'placeholder="Phone / WhatsApp" oninput="__sw189.field(\'guest_phone\',this.value)"></div></div>'+
+      (_addr190?'<div class="sw189-row sw191-addr-row"><div class="sw189-f sw191-f"><label>Address'+
         (CART.order_type==='delivery'?'':' (optional)')+'</label>'+
         '<input id="posAddress" autocomplete="off" value="'+E(CART.customer_address||'')+'" '+
-        'placeholder="Building, street, landmark" oninput="__sw189.field(\'customer_address\',this.value)"></div>'+
-        '<button type="button" class="btn sm sw189-save" onclick="__sw189.save()">✓ Save customer</button></div>':'')+
+        'placeholder="Building, street, landmark" oninput="__sw189.field(\'customer_address\',this.value)"></div></div>':'')+
+      '<div class="sw191-save-row"><button type="button" '+
+      'class="btn sm sw189-save sw191-save" '+
+      'onclick="__sw189.save()">✓ Save customer</button></div>'+
       '<div id="sw189Drop"></div>'+
       '<p class="sw189-hint">'+(CART.order_type==='delivery'
         ?'Delivery: number + address needed. Saved customers appear as you type.'
@@ -21581,7 +21593,7 @@ function cartHtml(){
   var typeFields='';
   if(CART.order_type==='dine_in'){
     typeFields='<div class="sw190-fields" id="sw190Fields">'+
-      '<div class="sw189-row"><div class="sw189-f grow"><label>Table</label>'+
+      '<div class="sw189-row sw191-type-row"><div class="sw189-f grow"><label>Table</label>'+
       '<select id="posTable" onchange="__swPos.cartTable(this.value)">'+
       tables+'</select></div>'+
       '<div class="sw189-f"><label>Guests</label>'+
@@ -21592,7 +21604,7 @@ function cartHtml(){
         '</b> (logged-in user)</p>':'')+'</div>';
   }else if(CART.order_type==='takeaway'){
     typeFields='<div class="sw190-fields" id="sw190Fields">'+
-      '<div class="sw189-row"><div class="sw189-f grow">'+
+      '<div class="sw189-row sw191-addr-row"><div class="sw189-f grow">'+
       '<label>Pickup time (optional)</label>'+
       '<input value="'+E(CART.pickup_at||'')+'" '+
       'onchange="__swPos.cartField(\'pickup_at\',this.value)" '+
@@ -21600,16 +21612,15 @@ function cartHtml(){
   }
   var delExtras='';
   if(CART.order_type==='delivery'){
-    delExtras='<div class="sw189-del" id="sw189Del">'+
-      '<div class="sw189-row"><div class="sw189-f"><label>Area</label>'+
-      '<input value="'+E(CART.area||'')+'" onchange="__swPos.cartField(\'area\',this.value)"></div>'+
-      '<div class="sw189-f"><label>Rider</label><input list="posRiders" value="'+E(CART.rider||'')+'" '+
-      'onchange="__swPos.cartField(\'rider\',this.value)">'+
-      '<datalist id="posRiders">'+(S.settings.riders||[]).map(function(r){return '<option value="'+E(r)+'">';}).join('')+'</datalist></div></div>'+
-      '<div class="sw189-row"><div class="sw189-f"><label>Delivery fee (AED)</label>'+
-      '<input type="number" step="0.01" value="'+(CART.delivery_fee||0)+'" onchange="__swPos.cartFee(this.value)"></div>'+
-      '<div class="sw189-f"><label>Promised time</label><input value="'+E(CART.promised_at||'')+'" '+
-      'onchange="__swPos.cartField(\'promised_at\',this.value)" placeholder="19:45"></div></div></div>';
+    /* v191: delivery extras = Delivery fee only. Area/Rider/
+       Promised time removed from cart UI; old orders keep their
+       saved values (payload omits them, update preserves them). */
+    delExtras='<div class="sw189-del sw191-del" id="sw189Del">'+
+      '<div class="sw189-row sw191-fee-row"><div class="sw189-f sw191-f">'+
+      '<label>Delivery fee (AED)</label>'+
+      '<input id="posDeliveryFee" type="number" step="0.01" min="0" '+
+      'value="'+(CART.delivery_fee||0)+'" '+
+      'onchange="__swPos.cartFee(this.value)"></div></div></div>';
   }
   var _linesN=(CART.items||[]).length;
   var _pct=!_linesN?8:(CART.id?72:42);
@@ -22856,9 +22867,8 @@ window.__swPos={
       guest_name:val('posGuest')||CART.guest_name||'',
       guest_phone:val('posPhone')||CART.guest_phone||'',
       guest_count:CART.guest_count||0,waiter:CART.waiter||(S&&S.actor_name)||'',
-      customer_address:CART.customer_address||'',area:CART.area||'',
+      customer_address:CART.customer_address||'',
       delivery_fee:CART.order_type==='delivery'?(CART.delivery_fee||0):0,
-      rider:CART.rider||'',promised_at:CART.promised_at||'',
       pickup_at:CART.pickup_at||'',
       discount_pct:CART.discount_pct||0,
       discount:CART.discount_pct?0:(CART.discount_fils||0)/100,
@@ -25657,9 +25667,10 @@ def _p43_save_customer(conn, bid, data, actor, actor_name):
             (cid, bid)).fetchone()
         if not existing:
             return _pos_err("Customer not found", 404)
-    phone = normalize_phone(data.get("phone") or data.get("guest_phone"))
+    phone = phone_key(data.get("phone") or data.get("guest_phone"))
     if not phone:
-        return _pos_err("Enter a valid customer phone (e.g. 0581234567).")
+        return _pos_err("Add a customer number to save — any number "
+                        "can save (short, local or international).")
     name = str(data.get("name") or data.get("guest_name") or "").strip()[:80]
     # Editing an existing customer needs customers.edit; a cashier with
     # pos.order may quick-add a brand-new customer from the order.
@@ -27307,8 +27318,8 @@ def _pos44_dispatch(bid, actor, data):
                 data["order_type"] = "takeaway"
             else:  # delivery + aggregators ride the Delivery board
                 data["order_type"] = "delivery"
-        phone = normalize_phone(data.get("guest_phone")
-                                or data.get("phone") or "")
+        phone = phone_key(data.get("guest_phone")
+                          or data.get("phone") or "")
         if phone:
             data["guest_phone"] = phone
     if action in ("order_pay", "order_settle"):
@@ -27360,7 +27371,7 @@ def _pos44_dispatch(bid, actor, data):
                             f"UPDATE pos_orders SET {','.join(sets)} "
                             "WHERE id=?", (*vals, oid))
                     # Save bill -> customer list (CRM), linked to order.
-                    phone = normalize_phone(
+                    phone = phone_key(
                         data.get("guest_phone") or o["guest_phone"] or "")
                     cust_id = data.get("customer_id") or o["customer_id"]
                     if data.get("save_customer", True) and phone:
@@ -30623,8 +30634,7 @@ async function saveCustomer51(useInOrder,merge){
   function fail(msg){if(err){err.textContent=msg;err.style.display='block';}
     toast51(msg,true);}
   if(!data.name&&!data.phone)return fail('Add customer name or phone first.');
-  if(data.phone&&data.phone.replace(/\D/g,'').length<7)
-    return fail('Phone number looks too short — add country code, e.g. +971…');
+  /* v191: any number can save — no length/format check */
   if(data.email&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.email))
     return fail('Email address does not look correct.');
   if(err)err.style.display='none';
@@ -63415,7 +63425,7 @@ window.__sw187={version:'187.0',verify:function(){
     noHScroll:noHScroll,
     ok:(!menu)||(cols(menu)===wantCols&&overflow===0&&noHScroll&&
       catOverflow===0&&!catsHScroll&&
-      (vw<=640||(cr&&cr.width<=176&&mr&&cr.right<=mr.left+2))&&
+      (vw<=640||(cr&&cr.width<=196&&mr&&cr.right<=mr.left+2))&& /* v191 wider rail */
       (vw<=820||(kr&&mr&&kr.left>=mr.right-2)))};
 }};
 })();
@@ -63822,7 +63832,7 @@ function field(key,value){
   if(key==='customer_address')return;
   var q=String(value||'').trim(),digits=q.replace(/\D/g,'');
   var isPhone=(key==='guest_phone');
-  if((isPhone&&digits.length<5)||(!isPhone&&q.length<3)){
+  if((isPhone&&digits.length<3)||(!isPhone&&q.length<3)){
     closeDrop();return;}
   clearTimeout(timer);
   timer=setTimeout(function(){
@@ -63844,8 +63854,10 @@ function save(merge){
     say('Add customer name or number first — or leave blank, '+
       'it is optional for dine-in/takeaway',true);
     return Promise.resolve(false);}
-  if(phone&&phone.replace(/\D/g,'').length<7){
-    say('Number looks too short — add country code, e.g. +971…',true);
+  /* v191: any number can save — no length/format check */
+  if(!phone){
+    say('Add any number to save the customer — name alone can '+
+      'stay on the order without saving',true);
     return Promise.resolve(false);}
   return post({action:'customer_save_order',merge:!!merge,
     quick_add:!selId,customer_id:selId||undefined,
@@ -64084,6 +64096,164 @@ window.__sw190={version:'190.0',stats:stats,setType:setType,
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V190_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V190_OVERLAY + "</body>"
 APP_VERSION = "190.0"
+
+# ------------------------------------------------------------ v191
+# 1) Dine-in (and takeaway/delivery) customer detail responsive:
+#    Name/Number were squeezed in one flex row with Save customer
+#    crowding them (labels wrapping, placeholders clipped). Now a
+#    grid keyed to CART width (not just viewport, so zoom/sidebar
+#    count): side by side only when each field gets >=160px,
+#    otherwise stacked full-width; Save on its own row below.
+# 2) Delivery cart extras = Delivery fee only (Area/Rider/Promised
+#    removed from UI in cartHtml; old order values preserved).
+# 3) Any number can save (phone_key; client checks removed).
+# 4) Orders categories sidebar a little wider at every width
+#    (168->188, 152->170, 136->152, 128->144), English/Arabic/
+#    count inside, no horizontal scroll; items still exactly 3
+#    per row (2 on small phones), cart right untouched.
+V191_OVERLAY = r"""<style>
+/* ===== v191 responsive customer fields + wider categories ===== */
+.sw191-cust,.sw191-del{box-sizing:border-box;max-width:100%;
+  overflow:hidden}
+.sw191-cust-row{display:grid!important;
+  grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));
+  gap:8px!important;align-items:end;margin:0 0 8px!important}
+.sw191-addr-row,.sw191-fee-row{display:grid!important;
+  grid-template-columns:minmax(0,1fr);gap:8px!important;
+  margin:0 0 8px!important}
+.sw191-type-row{display:grid!important;
+  grid-template-columns:minmax(0,1fr) 92px;gap:8px!important;
+  align-items:end;margin:0 0 8px!important}
+.sw191-f{min-width:0!important;max-width:100%}
+.sw191-f label{white-space:nowrap!important;overflow:hidden;
+  text-overflow:ellipsis}
+.sw191-f input,.sw191-type-row select,.sw191-type-row input{
+  width:100%!important;max-width:100%!important;min-width:0!important;
+  box-sizing:border-box!important;min-height:44px!important;
+  font-size:15px!important}
+.sw191-save-row{display:block;margin:2px 0 0}
+.sw191-save{display:block;width:100%!important;box-sizing:border-box;
+  min-height:44px!important;white-space:nowrap;font-weight:800}
+.sw191-cust .sw189-hint{overflow-wrap:break-word}
+/* categories sidebar: a little bigger, content inside */
+@media screen{
+.sw186-menucol.sw47-menucol{
+  grid-template-columns:188px minmax(0,1fr)!important}
+.sw186-cats.sw47-cats{overflow-x:hidden!important;
+  box-sizing:border-box!important}
+.sw186-cats button{box-sizing:border-box!important;max-width:100%!important;
+  overflow:hidden!important}
+.sw186-cats .sw187-catlabel{min-width:0!important;flex:1 1 auto!important}
+.sw186-cats .sw187-catname{font-size:14px!important;
+  white-space:normal!important;overflow:visible!important;
+  text-overflow:clip!important;overflow-wrap:break-word!important;
+  line-height:1.3!important}
+.sw186-cats .sw187-catar{font-size:12.5px!important;
+  white-space:normal!important;overflow:visible!important;
+  text-overflow:clip!important;overflow-wrap:break-word!important;
+  line-height:1.35!important}
+.sw186-cats button .sw129-n{flex:none!important;margin-left:auto!important}
+.sw186-menu.sw47-menu{
+  grid-template-columns:repeat(3,minmax(0,1fr))!important}
+@media(min-width:1025px) and (max-width:1200px){
+  .sw186-menucol.sw47-menucol{
+    grid-template-columns:170px minmax(0,1fr)!important}}
+@media(min-width:821px) and (max-width:1024px){
+  .sw186-menucol.sw47-menucol{
+    grid-template-columns:152px minmax(0,1fr)!important}
+  .sw186-cats .sw187-catname{font-size:13.5px!important}
+  .sw186-cats .sw187-catar{font-size:12px!important}}
+@media(min-width:641px) and (max-width:820px){
+  .sw186-menucol.sw47-menucol{
+    grid-template-columns:144px minmax(0,1fr)!important}
+  .sw186-cats .sw187-catname{font-size:13.5px!important}
+  .sw186-cats .sw187-catar{font-size:12px!important}}
+@media(max-width:640px){
+  /* mobile: category chips wrap, never horizontal-scroll */
+  .sw186-menucol.sw47-menucol{
+    grid-template-columns:minmax(0,1fr)!important}
+  .sw186-cats.sw47-cats{flex-direction:row!important;
+    flex-wrap:wrap!important;overflow-x:hidden!important;
+    overflow-y:visible!important}
+  .sw186-cats button{width:auto!important;flex:1 1 auto!important;
+    max-width:100%!important}
+  .sw186-cats .sw187-catlabel{flex-direction:row!important;
+    align-items:baseline!important;gap:6px!important;flex-wrap:wrap!important}
+  .sw186-menu.sw47-menu{
+    grid-template-columns:repeat(3,minmax(0,1fr))!important}}
+@media(max-width:480px){
+  .sw186-menu.sw47-menu{
+    grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  .sw191-type-row{grid-template-columns:minmax(0,1fr) 84px!important}}
+}
+</style>
+<script>
+/* ===== ServeWisely v191: verify layout/delivery/categories ===== */
+(function(){
+"use strict";
+if(window.__sw191)return;
+function $(id){return document.getElementById(id);}
+function cols(el){
+  if(!el||!window.getComputedStyle)return null;
+  var v=getComputedStyle(el).gridTemplateColumns||'';
+  return v&&v!=='none'?v.trim().split(/\s+/).length:null;}
+window.__sw191={version:'191.0',verify:function(){
+  var cust=$('sw189Cust'),name=$('posGuest'),num=$('posPhone');
+  var save=cust?cust.querySelector('.sw191-save'):null;
+  var del=$('sw189Del'),fee=$('posDeliveryFee');
+  var cats=document.querySelector('.sw186-cats');
+  var menu=document.querySelector('.sw186-menu');
+  var cart=document.getElementById('swPosCart');
+  var vw=window.innerWidth;
+  var cr=cats?cats.getBoundingClientRect():null;
+  var mr=menu?menu.getBoundingClientRect():null;
+  var kr=cart?cart.getBoundingClientRect():null;
+  var nr=name?name.getBoundingClientRect():null;
+  var pr=num?num.getBoundingClientRect():null;
+  var sr=save?save.getBoundingClientRect():null;
+  var delLabels=del?Array.prototype.slice.call(
+    del.querySelectorAll('label')).map(function(l){
+      return l.textContent.trim();}):[];
+  var catBtns=cats?Array.prototype.slice.call(
+    cats.querySelectorAll('button')):[];
+  var catOverflow=catBtns.filter(function(b){
+    return b.scrollWidth>b.clientWidth+2;}).length;
+  var doc=document.documentElement;
+  var wantCols=vw<=480?2:3;
+  return {version:'191.0',viewport:vw,
+    custFields:!!cust,nameField:!!name,numberField:!!num,
+    nameWidth:nr?Math.round(nr.width):null,
+    numberWidth:pr?Math.round(pr.width):null,
+    fieldsStacked:!!(nr&&pr&&pr.top>=nr.bottom-2),
+    saveBelowFields:!!(sr&&nr&&pr&&
+      sr.top>=Math.max(nr.bottom,pr.bottom)-2),
+    custOverflow:!!(cust&&cust.scrollWidth>cust.clientWidth+2),
+    deliveryExtras:!!del,deliveryFeeField:!!fee,
+    deliveryLabels:delLabels,
+    catsWidth:cr?Math.round(cr.width):null,
+    catsLeft:!!(cr&&mr&&vw>640&&cr.right<=mr.left+2),
+    catsHScroll:!!(cats&&cats.scrollWidth>cats.clientWidth+2),
+    catOverflow:catOverflow,
+    itemColumns:cols(menu),wantColumns:wantCols,
+    cartRight:!!(kr&&mr&&vw>820&&kr.left>=mr.right-2),
+    noHScroll:!doc||doc.scrollWidth<=vw+2,
+    ok:(!cust||(name&&num&&save&&
+        !(cust.scrollWidth>cust.clientWidth+2)&&
+        sr.top>=Math.max(nr.bottom,pr.bottom)-2))&&
+      (!del||(fee&&delLabels.length===1&&
+        /Delivery fee/.test(delLabels[0])))&&
+      (!menu||(cols(menu)===wantCols&&catOverflow===0&&
+        !(cats&&cats.scrollWidth>cats.clientWidth+2)&&
+        (!doc||doc.scrollWidth<=vw+2)&&
+        (vw<=640||(cr&&mr&&cr.right<=mr.left+2))&&
+        (vw<=820||(kr&&mr&&kr.left>=mr.right-2))))};
+}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V191_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V191_OVERLAY + "</body>"
+APP_VERSION = "191.0"
 
 
 def _v46_entry(data, ctype, cache):
@@ -67104,7 +67274,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v190';"
+    "const C='servewisely-v191';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -70305,9 +70475,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "190.0"
+APP_VERSION = "191.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (cart type tabs) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (responsive customer fields, simple delivery, any number, wider categories) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
