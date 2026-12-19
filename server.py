@@ -21354,9 +21354,25 @@ function viewOrders(){
       'try another search or category.</div>')+'</div>'+
     (_allItems.length>MENU_LIMIT?'<button class="btn ghost" style="margin-top:10px" onclick="__swPos.moreMenu()">Show more items ('+(_allItems.length-MENU_LIMIT)+' more)</button>':'')+'</div>'+
     '<div class="card sw-pos-cart sw47-cart" id="swPosCart">'+cartHtml()+'</div></div>'+
-    '<div class="card" style="margin-top:14px"><h3>🧾 Today order history</h3>'+
+    /* v196: Today order history is a tab/collapsible, closed by
+       default; tap the tab to open, tap again to close. Morph
+       preserves an opened <details> across poll/action repaints
+       (morphAttrs115 keeps open), tab change repaints closed. */
+    '<details class="card sw196-history" id="sw196History" '+
+    'style="margin-top:14px">'+
+    '<summary class="sw196-history-tab" '+
+    'aria-label="Today order history — tap to open or close">'+
+    '<span class="sw196-history-title">🧾 Today order history</span>'+
+    '<span class="sw196-history-count">'+(S.history||[]).length+
+    ' bill'+((S.history||[]).length===1?'':'s')+'</span>'+
+    '<span class="sw196-history-hint">'+
+    '<span class="sw196-when-closed">Tap to open</span>'+
+    '<span class="sw196-when-open">Tap to close</span></span>'+
+    '<span class="sw196-history-chevron" aria-hidden="true">▾</span>'+
+    '</summary><div class="sw196-history-body">'+
     '<p style="color:var(--muted);margin:0 0 8px">Newest Bill first. Bill numbers '+
-    'continue from the last bill next day — they do not reset.</p>'+historyHtml()+'</div>';
+    'continue from the last bill next day — they do not reset.</p>'+
+    historyHtml()+'</div></details>';
 }
 function historyRows(){
   return (S.history||[]).slice().sort(function(a,b){
@@ -64989,6 +65005,75 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V195_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V195_OVERLAY + "</body>"
 APP_VERSION = "195.0"
 
+# ------------------------------------------------------------ v196
+# Today order history tab (Usama: "today order history in
+# orders/billing should be tab like click then open otherwise
+# default close"). Source markup in viewOrders() is now a native
+# <details class="sw196-history"> with no open attribute = closed
+# by default on entering Orders/Billing; summary tab shows title,
+# bill count, Tap to open/close hint and chevron. Native toggle =
+# keyboard/touch accessible, no JS handler to race. Morph repaint
+# preserves open state (morphAttrs115 never removes open from an
+# opened details), so searching/filtering/poll while open does not
+# slam it shut; leaving and returning to the tab repaints closed.
+V196_OVERLAY = r"""<style>
+/* ===== v196 Today order history collapsible tab ===== */
+.sw196-history{padding:0!important;overflow:hidden}
+.sw196-history-tab{display:flex;align-items:center;gap:10px;
+  min-height:56px;padding:14px 18px;cursor:pointer;list-style:none;
+  user-select:none;-webkit-tap-highlight-color:transparent}
+.sw196-history-tab::-webkit-details-marker{display:none}
+.sw196-history-tab:focus-visible{outline:2px solid var(--accent,#14d3a2);
+  outline-offset:-2px}
+.sw196-history-title{font-size:16px;font-weight:800;line-height:1.3}
+.sw196-history-count{flex:none;padding:3px 10px;border-radius:999px;
+  border:1px solid var(--line,#24344f);color:var(--muted);
+  font-size:12.5px;font-weight:700;white-space:nowrap}
+.sw196-history-hint{margin-left:auto;color:var(--muted);
+  font-size:12.5px;font-weight:700;white-space:nowrap}
+.sw196-history .sw196-when-open{display:none}
+.sw196-history[open] .sw196-when-open{display:inline}
+.sw196-history[open] .sw196-when-closed{display:none}
+.sw196-history-chevron{flex:none;font-size:18px;line-height:1;
+  color:var(--accent,#14d3a2);transition:transform .15s ease}
+.sw196-history[open] .sw196-history-chevron{transform:rotate(180deg)}
+.sw196-history-body{padding:14px 18px 18px;
+  border-top:1px solid var(--line,#24344f)}
+@media screen and (max-width:560px){
+  .sw196-history-tab{flex-wrap:wrap;padding:12px 14px;gap:8px}
+  .sw196-history-hint{margin-left:0}
+  .sw196-history-chevron{margin-left:auto}
+  .sw196-history-body{padding:12px 14px 14px}}
+</style>
+<script>
+/* ===== ServeWisely v196: history tab verify ===== */
+(function(){
+"use strict";
+if(window.__sw196)return;
+window.__sw196={version:'196.0',verify:function(){
+  var d=document.getElementById('sw196History');
+  var tab=d?d.querySelector('.sw196-history-tab'):null;
+  var body=d?d.querySelector('.sw196-history-body'):null;
+  return {version:'196.0',present:!!d,
+    tag:d?d.tagName:null,open:!!(d&&d.hasAttribute('open')),
+    defaultClosed:!!(d&&!d.hasAttribute('open')),
+    title:tab?(tab.textContent||'').replace(/\s+/g,' ').trim():null,
+    countText:d&&d.querySelector('.sw196-history-count')
+      ?d.querySelector('.sw196-history-count').textContent.trim():null,
+    hintClosed:!!(d&&d.querySelector('.sw196-when-closed')),
+    hintOpen:!!(d&&d.querySelector('.sw196-when-open')),
+    chevron:!!(d&&d.querySelector('.sw196-history-chevron')),
+    bodyPresent:!!body,
+    historyRows:document.querySelectorAll('.sw186-hist-row').length,
+    ok:!d||(d.tagName==='DETAILS'&&!!tab&&!!body)};
+}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V196_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V196_OVERLAY + "</body>"
+APP_VERSION = "196.0"
+
 
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
@@ -68008,7 +68093,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v195';"
+    "const C='servewisely-v196';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -71209,9 +71294,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "195.0"
+APP_VERSION = "196.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (expand fix; no KDS full screen; auto table; customer details bottom) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (history tab default closed; expand fix; auto table; customer details bottom) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
