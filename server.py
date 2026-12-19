@@ -20546,6 +20546,16 @@ function morphKeep115(el){
      inserted the unattached badge beside the kept old "All items"
      wording. Exactly one Applies-to label must survive a repaint. */
   if(el.closest&&el.closest('[data-sw150-row]'))return false;
+  /* v179: Orders/Billing menu tiles + group heads are core truth.
+     Tiles carry sw129-item (keep-list match) and had no data-item-id,
+     so searching "lebanese" morph-kept Personal/Sandwiches tiles the
+     filtered body had removed. Anything inside the POS menu grid
+     must follow the filtered body exactly. */
+  if(el.classList&&(el.classList.contains('sw129-item')||
+     el.classList.contains('sw129-grouphead')||
+     el.classList.contains('sw-pos-item')||
+     el.classList.contains('sw179-nomatch')))return false;
+  if(el.closest&&el.closest('.sw-pos-menu,.sw47-menu'))return false;
   if(el.classList&&(el.classList.contains('sw-pos-line')||
      el.classList.contains('sw67-line')))return false;
   if(el.closest&&el.closest('#swCartLines,#swCartTotals,'+
@@ -20950,8 +20960,16 @@ function menuItems(){
       String(a.name).localeCompare(String(b.name));
   }).filter(function(i){
     if(CAT!=='all'&&String(i.category_id)!==String(CAT))return false;
-    if(SEARCH&&(i.name+' '+(i.name_ar||'')+' '+(i.description||'')+' '+(i.tags||'')+
-        ' '+(i.sku||'')).toLowerCase().indexOf(SEARCH)<0)return false;
+    if(SEARCH){
+      var _c=(S.categories||[]).filter(function(x){
+        return String(x.id)===String(i.category_id);})[0]||{};
+      var hay=(i.name+' '+(i.name_ar||'')+' '+(i.description||'')+' '+
+        (i.tags||'')+' '+(i.sku||'')+' '+(_c.name||'')+' '+
+        (_c.name_ar||'')).toLowerCase().replace(/\s+/g,' ');
+      var toks=String(SEARCH).trim().toLowerCase().split(/\s+/)
+        .filter(Boolean);
+      if(!toks.every(function(t){return hay.indexOf(t)>=0;}))return false;
+    }
     return true;
   });
 }
@@ -21026,8 +21044,14 @@ function viewOrders(){
         (_c&&_c.name_ar?' <small dir="rtl" lang="ar">'+E(_c.name_ar)+'</small>':'')+
         '<span>'+(_catCount[i.category_id]||0)+' items</span></div>';
     }
+    var _cn=_catName[i.category_id]||{};
+    var _search=(i.name+' '+(i.name_ar||'')+' '+(i.description||'')+' '+
+      (i.tags||'')+' '+(i.sku||'')+' '+(_cn.name||'')+' '+
+      (_cn.name_ar||'')).toLowerCase();
     return head+'<button type="button" class="sw-pos-item sw47-item sw129-item'+(i.is_available?'':' unavail')+
-      '" '+(i.is_available?'':'disabled aria-disabled="true" ')+
+      '" data-item-id="'+i.id+'" data-cat="'+(i.category_id||0)+
+      '" data-search="'+E(_search)+'" '+
+      (i.is_available?'':'disabled aria-disabled="true" ')+
       'title="'+E(i.name)+'" onclick="__swPos.addItem('+i.id+')">'+
       (i.is_favorite?'<span class="sw47-fav">⭐</span>':'')+
       (i.image?'<img src="'+E(i.image)+'" alt="">':
@@ -21052,10 +21076,12 @@ function viewOrders(){
       '<p class="sw78-open-empty">No open orders. Tap a table on T/D/T or '+
       'start a new order, add items, then Save.</p>')+'</div>'+
     '<div class="sw-pos-layout sw47-layout"><div class="sw47-menucol"><div class="sw-pos-bar sw47-searchbar">'+
-    '<input placeholder="🔍 Search menu…" value="'+E(SEARCH)+'" oninput="__swPos.search(this.value)" style="flex:1;min-width:180px">'+
+    '<input id="sw179MenuSearch" type="search" autocomplete="off" placeholder="🔍 Search menu, Arabic, category…" value="'+E(SEARCH)+'" oninput="__swPos.search(this.value)" style="flex:1;min-width:180px">'+
     '<button class="btn sw47-newbtn" onclick="__swPos.newOrder()">+ New order</button></div>'+
     '<div class="sw-pos-cats sw47-cats">'+cats+'</div>'+
-    '<div class="sw-pos-menu sw47-menu">'+(items||'<div class="card empty">No menu items match.</div>')+'</div>'+
+    '<div class="sw-pos-menu sw47-menu">'+(items||
+      '<div class="card empty sw179-nomatch">No items found — '+
+      'try another search or category.</div>')+'</div>'+
     (_allItems.length>MENU_LIMIT?'<button class="btn ghost" style="margin-top:10px" onclick="__swPos.moreMenu()">Show more items ('+(_allItems.length-MENU_LIMIT)+' more)</button>':'')+'</div>'+
     '<div class="card sw-pos-cart sw47-cart" id="swPosCart">'+cartHtml()+'</div></div>'+
     '<div class="card" style="margin-top:14px"><h3>🧾 Today order history</h3>'+
@@ -21431,7 +21457,8 @@ function viewMenu(){
     var extra=(modsByItem[i.id]||[]).length>6?
       '<span class="sw129-chip">+'+((modsByItem[i.id].length)-6)+' more</span>':'';
     var search=(i.name+' '+(i.name_ar||'')+' '+(i.sku||'')+' '+(i.tags||'')+
-      ' '+(g.cat.name||'')).toLowerCase();
+      ' '+(i.description||'')+' '+(g.cat.name||'')+' '+
+      (g.cat.name_ar||'')).toLowerCase();
     return '<div class="sw129-row'+(i.is_available?'':' off')+'" data-sw129-row '+
       'data-item-id="'+i.id+'" data-search="'+E(search)+'">'+
       (i.image?'<img class="sw129-img" src="'+E(i.image)+'" alt="">':
@@ -21587,6 +21614,8 @@ function viewMenu(){
     E((window.__sw129&&__sw129.q)||'')+'" oninput="__sw129.filter(this.value)">'+
     '<span id="sw129Count" class="sw129-count"></span></div>'+
     (panels||'<div class="card empty">No categories yet. Tap + Category to start your menu.</div>')+
+    '<div id="sw129NoMatch" class="card empty sw179-nomatch" hidden>'+
+    'No items found — try another search or category.</div>'+
     '<div class="card sw150-mods-card"><div class="sw150-head">'+
     '<h3>Variants &amp; Add-ons</h3>'+
     '<span class="sw150-total">'+allMods.length+' option(s)</span></div>'+
@@ -22009,14 +22038,18 @@ window.__swPos={
   moreMenu:function(){MENU_LIMIT+=60;BODY_SIG='';render();},
   moreHistory:function(){HIST_LIMIT+=50;BODY_SIG='';render();},
   cat:function(c){CAT=c;MENU_LIMIT=30;render();},
-  search:function(v){SEARCH=String(v||'').toLowerCase();MENU_LIMIT=30;
-    clearTimeout(SEARCH_TIMER);
-    SEARCH_TIMER=setTimeout(function(){
-      var menu=document.querySelector('.sw-pos-menu');
-      if(menu){var tmp=document.createElement('div');tmp.innerHTML=viewOrders();
-        var nm=tmp.querySelector('.sw-pos-menu');
-        if(nm)morphKids115(menu,nm);}
-      else render();},120);},
+  search:function(v){
+    /* v179: live filter, category stays combined (CAT untouched).
+       Morph only the menu grid in place: search input is outside it,
+       so focus/caret/scroll never move and nothing blinks. */
+    SEARCH=String(v||'').trim().toLowerCase().replace(/\s+/g,' ');
+    MENU_LIMIT=30;clearTimeout(SEARCH_TIMER);
+    var menu=document.querySelector('.sw-pos-menu');
+    if(menu){var tmp=document.createElement('div');
+      tmp.innerHTML=viewOrders();
+      var nm=tmp.querySelector('.sw-pos-menu');
+      if(nm)morphKids115(menu,nm);}
+    else render();},
   newOrder:function(type){setOpenIntent(null);CART={order_type:type||'dine_in',items:[],guest_count:0,
       delivery_fee:(type==='delivery'?(S.settings.delivery_fee||0):0)};TAB='orders';render();},
   board:function(b){BOARD=b;render();},
@@ -22903,6 +22936,8 @@ window.__swPos={
           E(i.name_ar||'—')+'</span>'+
           '<span class="sw175-cat">'+E(cn)+'</span></label>';
       }).join(''):'<div class="empty">No menu items yet.</div>')+
+      '<div id="mdNoMatch" class="sw179-nomatch" hidden>'+
+      'No items found — try another search or category.</div>'+
       '</div></div></div>'+
       '<div class="row" style="gap:8px;margin-top:14px"><button class="btn" onclick="__swPos.saveMod('+(id||0)+')">Save</button>'+
       '<button class="btn ghost" onclick="__swPos.closeModal()">Cancel</button></div>');
@@ -33688,17 +33723,7 @@ function itemMods(itemId){
     if(seen[k])return false;seen[k]=1;return true;});
 }
 var modCtx=null;
-function recentCombos(itemId){
-  try{return JSON.parse(localStorage.getItem(
-    'sw60_mod_combos_'+itemId)||'[]');}catch(_){return[];}}
-function saveCombo(itemId,names){
-  try{
-    var list=recentCombos(itemId).filter(function(c){
-      return c.join('|')!==names.join('|');});
-    list.unshift(names);list=list.slice(0,4);
-    localStorage.setItem('sw60_mod_combos_'+itemId,JSON.stringify(list));
-  }catch(_){}
-}
+/* v179: Recent combos row removed from item options popup */
 function openModifierPopup(itemId,editIdx){
   var S=posState60();if(!S)return false;
   var item=(S.items||[]).filter(function(i){
@@ -33732,7 +33757,6 @@ function openModifierPopup(itemId,editIdx){
   modCtx={item:item,mods:mods,groups:groups,single:single,
     selected:selected,qty:line?line.qty:1,
     note:line?(line.notes||''):'',editIdx:editIdx};
-  var combos=recentCombos(itemId);
   var back=document.createElement('div');back.className='sw60-dlg-back';
   back.id='sw60ModBack';back.setAttribute('role','dialog');
   back.setAttribute('aria-modal','true');
@@ -33742,12 +33766,6 @@ function openModifierPopup(itemId,editIdx){
     ' · choose options</p>'+
     '<input id="sw60ModSearch" placeholder="🔍 Search options…" '+
     'oninput="__sw60.modSearch(this.value)" autocomplete="off">'+
-    (combos.length?'<div class="row" style="gap:7px;flex-wrap:wrap;margin-bottom:6px">'+
-      '<small style="font-weight:800">Recent:</small>'+
-      combos.map(function(c,i){
-        return '<button type="button" class="btn ghost sm" '+
-          'onclick="__sw60.applyCombo('+i+')">'+E(c.join(' + '))+'</button>';
-      }).join('')+'</div>':'')+
     '<div class="sw60-mod-groups" id="sw60ModGroups"></div>'+
     '<label style="font-weight:700">Item note</label>'+
     '<input id="sw60ModNote" placeholder="Less spicy, no onion…" value="'+
@@ -33829,7 +33847,6 @@ async function addMod(saveBill){
   if(!cart)return;
   var note=($('sw60ModNote')||{}).value||'';
   var mods=chosenMods();
-  saveCombo(modCtx.item.id,mods.map(function(m){return m.name;}));
   if(modCtx.editIdx!=null&&cart.items[modCtx.editIdx]){
     var l=cart.items[modCtx.editIdx];
     l.modifiers=mods;l.qty=modCtx.qty;l.notes=note;
@@ -33941,13 +33958,6 @@ window.__sw60={version:'60.0',
   modQty:function(d){
     if(!modCtx)return;
     modCtx.qty=Math.max(1,Math.min(99,modCtx.qty+d));updateModTotal();},
-  applyCombo:function(i){
-    if(!modCtx)return;
-    var names=recentCombos(modCtx.item.id)[i]||[];
-    modCtx.selected={};
-    modCtx.mods.forEach(function(m){
-      if(names.indexOf(m.name)>=0)modCtx.selected[m.id]=1;});
-    renderModGroups('');updateModTotal();},
   addMod:addMod,closeMod:closeMod,
   openModifiers:openModifierPopup,
   contrast:contrast,onColor:onColor,applyPalette:applyPalette};
@@ -52251,34 +52261,54 @@ var SAMPLE_JSON=JSON.stringify({categories:[
 ]},null,2);
 function panels(){return Array.prototype.slice.call(
   document.querySelectorAll('[data-sw129-panel]'));}
+function setDisp(el,show){
+  el.hidden=!show;
+  if(show)el.style.removeProperty('display');
+  else el.style.setProperty('display','none','important');
+}
 function applyCat(){
   var sel=String(window.__sw129.cat||'all');
   document.querySelectorAll('[data-sw129-tab]').forEach(function(t){
     t.classList.toggle('active',t.getAttribute('data-sw129-tab')===sel);});
   panels().forEach(function(pn){
-    pn.style.display=(sel==='all'||
-      pn.getAttribute('data-sw129-panel')===sel)?'':'none';});
+    setDisp(pn,sel==='all'||
+      pn.getAttribute('data-sw129-panel')===sel);});
+}
+function applyCatTabs(){
+  var sel=String(window.__sw129.cat||'all');
+  document.querySelectorAll('[data-sw129-tab]').forEach(function(t){
+    t.classList.toggle('active',t.getAttribute('data-sw129-tab')===sel);});
 }
 function filter(q){
+  /* v179: search + selected category combined, token match over
+     item/Arabic/SKU/category, [hidden]+!important so no grid/flex
+     !important rule can resurrect filtered rows, clear no-match. */
   window.__sw129.q=q||'';
-  var needle=String(q||'').trim().toLowerCase(),visible=0;
+  var toks=String(q||'').trim().toLowerCase().split(/\s+/)
+    .filter(Boolean);
+  var sel=String(window.__sw129.cat||'all'),visible=0;
   panels().forEach(function(pn){
+    var inCat=(sel==='all'||
+      pn.getAttribute('data-sw129-panel')===sel);
     var shown=0;
     pn.querySelectorAll('[data-sw129-row]').forEach(function(r){
-      var hit=!needle||(r.getAttribute('data-search')||'').indexOf(needle)>=0;
-      r.style.display=hit?'':'none';if(hit){shown++;visible++;}});
-    pn.style.display=needle?(shown?'':'none'):'';
+      var hay=(r.getAttribute('data-search')||'').toLowerCase();
+      var hit=inCat&&toks.every(function(t){
+        return hay.indexOf(t)>=0;});
+      setDisp(r,hit);if(hit){shown++;visible++;}});
+    setDisp(pn,inCat&&shown>0);
   });
-  if(!needle)applyCat();
+  var nm=document.getElementById('sw129NoMatch');
+  if(nm)nm.hidden=visible>0||panels().length===0;
   var c=document.getElementById('sw129Count');
-  if(c)c.textContent=needle?(visible+' item(s) found'):'';
+  if(c)c.textContent=toks.length?(visible+' item(s) found'):'';
   return visible;
 }
 window.__sw129={version:'129.0',cat:null,q:'',
   setCat:function(id){window.__sw129.cat=String(id);
+    /* v179: keep the typed search — category + search combined */
     var inp=document.getElementById('sw129MenuSearch');
-    if(inp&&inp.value){inp.value='';window.__sw129.q='';}
-    filter('');applyCat();},
+    filter(inp?inp.value:(window.__sw129.q||''));applyCatTabs();},
   filter:filter,applyCat:applyCat,
   addItem:function(catId){
     if(!window.__swPos||!__swPos.itemEdit)return;
@@ -57269,20 +57299,24 @@ html[data-theme="light"] .sw150-actions .sw150-del{color:#b91c1c}
 "use strict";
 var state={q:'',group:'all'};
 function apply(){
-  var needle=String(state.q||'').trim().toLowerCase(),visible=0,total=0;
+  var toks=String(state.q||'').trim().toLowerCase().split(/\s+/)
+    .filter(Boolean),visible=0,total=0;
   document.querySelectorAll('[data-sw150-section]').forEach(function(sec){
     var shown=0;
     sec.querySelectorAll('[data-sw150-row]').forEach(function(r){
       total++;
+      var hay=(r.getAttribute('data-search')||'').toLowerCase();
       var hit=(state.group==='all'||
         r.getAttribute('data-group')===state.group)&&
-        (!needle||(r.getAttribute('data-search')||'').indexOf(needle)>=0);
-      var disp=hit?'':'none';
-      if(r.style.display!==disp)r.style.display=disp;
+        toks.every(function(t){return hay.indexOf(t)>=0;});
+      r.hidden=!hit;
+      if(hit)r.style.removeProperty('display');
+      else r.style.setProperty('display','none','important');
       if(hit){shown++;visible++;}
     });
-    var sdisp=shown?'':'none';
-    if(sec.style.display!==sdisp)sec.style.display=sdisp;
+    sec.hidden=!shown;
+    if(shown)sec.style.removeProperty('display');
+    else sec.style.setProperty('display','none','important');
   });
   document.querySelectorAll('[data-sw150-chip]').forEach(function(c){
     c.classList.toggle('active',
@@ -57375,9 +57409,24 @@ function applies(m,itemId){
   var ids=idsOf(m);
   return !ids||ids.indexOf(String(itemId))>=0;
 }
+function norm(v){
+  return String(v||'').trim().toLowerCase().replace(/\s+/g,' ');
+}
 function rowHit(search,cat,q,catSel){
-  return (catSel==='all'||String(cat)===String(catSel))&&
-    (!q||String(search||'').indexOf(q)>=0);
+  if(!(catSel==='all'||String(cat)===String(catSel)))return false;
+  var hay=norm(search),tokens=norm(q).split(' ').filter(Boolean);
+  return tokens.every(function(t){return hay.indexOf(t)>=0;});
+}
+function noMatchEl(){
+  var el=document.getElementById('mdNoMatch');
+  var list=document.getElementById('mdItemList');
+  if(!el&&list){
+    el=document.createElement('div');
+    el.id='mdNoMatch';el.className='sw179-nomatch';el.hidden=true;
+    el.textContent='No items found — try another search or category.';
+    list.appendChild(el);
+  }
+  return el;
 }
 function rows(){
   return Array.prototype.slice.call(
@@ -57386,28 +57435,42 @@ function rows(){
 function count(){
   var boxes=document.querySelectorAll('.mdItemCb:checked');
   var el=document.getElementById('mdSelCount');
-  if(el)el.textContent=boxes.length?
-    (boxes.length+' item(s) selected — this one modifier will show '+
-     'on all of them'):'No items selected yet';
+  if(el){
+    var qEl=document.getElementById('mdItemSearch');
+    var cEl=document.getElementById('mdCat');
+    var filtering=!!(norm(qEl?qEl.value:'')||
+      (cEl&&cEl.value!=='all'));
+    var shown=rows().filter(function(r){return !r.hidden;}).length;
+    el.textContent=(boxes.length?
+      (boxes.length+' item(s) selected — this one modifier will show '+
+       'on all of them'):'No items selected yet')+
+      (filtering?' · '+shown+' shown':'');
+  }
   return boxes.length;
 }
 function filter(){
+  /* v179: v175 grid !important beat inline display:none, so rows
+     never hid. Use [hidden] + inline !important; never re-render,
+     so search focus/caret and scroll stay exactly where they are. */
   var qEl=document.getElementById('mdItemSearch');
   var cEl=document.getElementById('mdCat');
-  var q=String(qEl?qEl.value:'').trim().toLowerCase();
+  var q=norm(qEl?qEl.value:'');
   var cat=cEl?cEl.value:'all',shown=0;
   rows().forEach(function(r){
     var hit=rowHit(r.getAttribute('data-search'),
       r.getAttribute('data-cat'),q,cat);
-    r.style.display=hit?'':'none';
-    if(hit)shown++;
+    r.hidden=!hit;
+    if(hit){r.style.removeProperty('display');shown++;}
+    else r.style.setProperty('display','none','important');
   });
+  var nm=noMatchEl();
+  if(nm)nm.hidden=shown>0||rows().length===0;
   count();
   return shown;
 }
 function selectVisible(on){
   rows().forEach(function(r){
-    if(r.style.display==='none')return;
+    if(r.hidden||r.style.display==='none')return;
     var cb=r.querySelector('.mdItemCb');
     if(cb)cb.checked=!!on;
   });
@@ -57418,7 +57481,7 @@ function allToggle(cb){
   if(wrap)wrap.style.display=cb&&cb.checked?'none':'';
   count();
 }
-window.__sw151={version:'151.0',idsOf:idsOf,applies:applies,
+window.__sw151={version:'179.0',idsOf:idsOf,applies:applies,norm:norm,
   rowHit:rowHit,filter:filter,selectVisible:selectVisible,
   allToggle:allToggle,count:count};
 })();
@@ -61171,6 +61234,126 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V178_OVERLAY + "</body>"
 APP_VERSION = "178.0"
 
 
+# ------------------------------------------------------------ v179
+# Item-picker + Orders/Menu search + cart controls. v175
+# display:grid!important overrode the
+# filter's inline display:none, so searching "usama" still showed
+# every Addons item. Core filter now uses [hidden] + !important,
+# token search over item/Arabic/category, combined category filter,
+# Select/Clear shown only touch filtered rows, and a clear
+# "No items found" state replaces the list on no match. Filtering
+# only toggles row visibility in place: no re-render, no blink,
+# search focus/caret/scroll preserved.
+V179_OVERLAY = r"""<style>
+/* ===== v179 item picker search ===== */
+#mdItemList .sw151-itemrow[hidden],
+.sw129-row[hidden],.sw129-panel[hidden],
+[data-sw150-row][hidden],[data-sw150-section][hidden],
+.sw-pos-menu .sw129-item[hidden]{display:none!important}
+.sw179-nomatch{padding:22px 14px;text-align:center;color:var(--muted);
+  font-weight:800;font-size:14.5px;line-height:1.5}
+.sw179-nomatch[hidden]{display:none!important}
+/* ===== v179 cart controls: qty / cross / price never overlap =====
+   Meta row was flex-nowrap: unit + Note + Add-ons + cross overflowed
+   the main column and slid under the AED price, so the cross was
+   visible but unclickable. Meta wraps inside its own column, every
+   control is a 44px touch target in normal flow, and the price
+   never intercepts clicks. Saved-order guard logic untouched. */
+#swPosCart .sw67-line{grid-template-columns:minmax(0,1fr) 118px!important;
+  gap:12px!important;align-items:start!important}
+#swPosCart .sw67-line-main{min-width:0!important;overflow:visible}
+#swPosCart .sw67-line-meta{display:flex!important;flex-wrap:wrap!important;
+  gap:8px!important;align-items:center!important;max-width:100%}
+#swPosCart .sw67-line-meta .btn{min-height:44px!important;
+  flex:0 1 auto!important;white-space:nowrap!important}
+#swPosCart .sw67-unit{flex:1 1 auto;min-width:0;white-space:normal!important}
+#swPosCart .sw50-remove{position:relative!important;z-index:2;
+  flex:0 0 44px!important;width:44px!important;height:44px!important;
+  min-width:44px!important;min-height:44px!important;margin:0!important;
+  display:inline-flex!important;align-items:center;justify-content:center;
+  font-size:17px!important;cursor:pointer;pointer-events:auto!important;
+  touch-action:manipulation}
+#swPosCart .sw67-line-side{width:118px!important;min-width:118px!important;
+  display:flex!important;flex-direction:column!important;gap:8px!important;
+  align-items:flex-end!important;position:relative}
+#swPosCart .sw-pos-qty{display:flex!important;align-items:center!important;
+  gap:6px!important;flex-wrap:nowrap!important;position:relative;z-index:2}
+#swPosCart .sw-pos-qty button{width:44px!important;height:44px!important;
+  min-width:44px!important;min-height:44px!important;flex:0 0 44px!important;
+  display:inline-flex!important;align-items:center;justify-content:center;
+  font-size:19px!important;cursor:pointer;pointer-events:auto!important;
+  touch-action:manipulation}
+#swPosCart .sw-pos-qty b{min-width:24px;text-align:center}
+#swPosCart .sw67-line-total{white-space:nowrap!important;text-align:right;
+  pointer-events:none!important;position:relative;z-index:1}
+@media(max-width:640px){
+  #swPosCart .sw67-line{grid-template-columns:minmax(0,1fr)!important}
+  #swPosCart .sw67-line-side{width:100%!important;min-width:0!important;
+    flex-direction:row!important;justify-content:space-between!important;
+    align-items:center!important}}
+</style>
+<script>
+/* ===== ServeWisely v179: item picker live search ===== */
+(function(){
+"use strict";
+if(window.__sw179)return;
+function refilter(e){
+  var t=e&&e.target;
+  if(!t||(t.id!=='mdItemSearch'&&t.id!=='mdCat'))return;
+  if(window.__sw151&&__sw151.filter)__sw151.filter();
+}
+document.addEventListener('input',refilter,true);
+document.addEventListener('change',refilter,true);
+document.addEventListener('search',refilter,true);
+window.__sw179={version:'179.0',filter:function(){
+    return window.__sw151?__sw151.filter():0;},
+  verify:function(){
+    var rows=Array.prototype.slice.call(document.querySelectorAll(
+      '#mdItemList .sw151-itemrow'));
+    var shown=rows.filter(function(r){
+      return !r.hidden&&getComputedStyle(r).display!=='none';});
+    var nm=document.getElementById('mdNoMatch');
+    var q=document.getElementById('mdItemSearch');
+    return {version:'179.0',pickerOpen:!!q,
+      query:q?q.value:'',rows:rows.length,shown:shown.length,
+      shownNames:shown.map(function(r){
+        var n=r.querySelector('.sw175-name');
+        return n?n.textContent.trim():r.textContent.trim().slice(0,40);}),
+      noMatch:!!(nm&&!nm.hidden),
+      noMatchText:nm?nm.textContent.trim():'',
+      ordersTiles:document.querySelectorAll(
+        '.sw-pos-menu .sw129-item').length,
+      ordersNames:Array.prototype.map.call(document.querySelectorAll(
+        '.sw-pos-menu .sw129-item .sw129-name'),
+        function(n){return n.textContent.trim();}),
+      ordersNoMatch:!!document.querySelector(
+        '.sw-pos-menu .sw179-nomatch'),
+      cartLines:Array.prototype.map.call(document.querySelectorAll(
+        '#swPosCart .sw67-line'),function(line){
+          function box(sel){var el=line.querySelector(sel);
+            if(!el)return null;var r=el.getBoundingClientRect();
+            return {x:r.x,y:r.y,w:r.width,h:r.height};}
+          function overlap(a,b){return !!(a&&b&&
+            a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h);}
+          var rm=box('.sw50-remove'),pr=box('.sw67-line-total'),
+              qt=box('.sw-pos-qty');
+          return {remove:rm,price:pr,qty:qt,
+            removeOverlapsPrice:overlap(rm,pr),
+            qtyOverlapsPrice:overlap(qt,pr),
+            removeTouch:!!(rm&&rm.w>=44&&rm.h>=44)};}),
+      menuRowsShown:Array.prototype.filter.call(
+        document.querySelectorAll('[data-sw129-row]'),
+        function(r){return !r.hidden;}).length,
+      ok:shown.length>0||!!(nm&&!nm.hidden)||rows.length===0};
+  }};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V179_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V179_OVERLAY + "</body>"
+APP_VERSION = "179.0"
+
+
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
         data = data.encode()
@@ -64189,7 +64372,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v178';"
+    "const C='servewisely-v179';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -67137,9 +67320,9 @@ def init_db():
     except Exception as exc:
         print("v178 init skipped:", repr(exc), flush=True)
 
-APP_VERSION = "178.0"
+APP_VERSION = "179.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Variants & Add-ons) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (item picker search) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
