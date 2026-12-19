@@ -17775,17 +17775,27 @@ def _menu_parse(data):
     def _variants(v, where):
         out = []
         if isinstance(v, str):
-            for part in v.split(";"):
-                part = part.strip()
-                if not part:
+            # v173: accept Small:10;Regular:15 AND the common Excel
+            # typing Small:10,Regular 15 (comma separator, space price).
+            text = v.strip()
+            if not text:
+                return out
+            found = list(re.finditer(
+                r"([^;,:]+?)\s*(?::|\s)\s*(-?\d+(?:\.\d+)?)"
+                r"\s*(?=$|[;,])", text))
+            covered = re.sub(
+                r"[^;,:]+?\s*(?::|\s)\s*-?\d+(?:\.\d+)?\s*(?=$|[;,])",
+                "", text).strip(" ;,")
+            if not found or covered:
+                errors.append(f"{where}: variants '{v}' must be "
+                              "Name:Price;Name:Price (0 or more)")
+            for mm in found:
+                nm, pr = mm.group(1).strip(), _num(mm.group(2))
+                if not nm or pr is None or pr < 0:
+                    errors.append(f"{where}: variant '{mm.group(0)}' must be Name:Price (0 or more)")
                     continue
-                bits = [b.strip() for b in part.rsplit(":", 1)]
-                if len(bits) != 2 or not bits[0] or _num(bits[1]) is None \
-                        or _num(bits[1]) < 0:
-                    errors.append(f"{where}: variant '{part}' must be Name:Price (0 or more)")
-                    continue
-                out.append({"name": bits[0][:80], "name_ar": "",
-                            "price": _num(bits[1]), "price_fils": None})
+                out.append({"name": nm[:80], "name_ar": "",
+                            "price": pr, "price_fils": None})
             return out
         for x in v or []:
             if isinstance(x, dict) and str(x.get("name") or "").strip():
@@ -17798,18 +17808,24 @@ def _menu_parse(data):
     def _modifiers(v, where):
         out = []
         if isinstance(v, str):
-            for part in v.split(";"):
-                part = part.strip()
-                if not part:
+            # v173: semicolon or comma between Group:Name:Price entries.
+            text = v.strip()
+            if not text:
+                return out
+            pat = r"([^;,:]+?)\s*:\s*([^;,:]+?)\s*:\s*(-?\d+(?:\.\d+)?)\s*(?=$|[;,])"
+            found = list(re.finditer(pat, text))
+            covered = re.sub(pat, "", text).strip(" ;,")
+            if not found or covered:
+                errors.append(f"{where}: modifiers '{v}' must be "
+                              "Group:Name:Price;Group:Name:Price (0 or more)")
+            for mm in found:
+                pr = _num(mm.group(3))
+                if pr is None or pr < 0:
+                    errors.append(f"{where}: modifier '{mm.group(0)}' must be Group:Name:Price (0 or more)")
                     continue
-                bits = [b.strip() for b in part.split(":")]
-                if len(bits) != 3 or not bits[0] or not bits[1] \
-                        or _num(bits[2]) is None or _num(bits[2]) < 0:
-                    errors.append(
-                        f"{where}: modifier '{part}' must be Group:Name:Price (0 or more)")
-                    continue
-                out.append({"group_name": bits[0][:60], "name": bits[1][:80],
-                            "name_ar": "", "price": _num(bits[2])})
+                out.append({"group_name": mm.group(1).strip()[:60],
+                            "name": mm.group(2).strip()[:80],
+                            "name_ar": "", "price": pr})
             return out
         for x in v or []:
             if isinstance(x, dict) and str(x.get("name") or "").strip():
@@ -17830,16 +17846,43 @@ def _menu_parse(data):
             except Exception as exc:
                 raise ValueError(f"Invalid JSON: {exc}")
         else:
-            reader = _csv.DictReader(_io.StringIO(text))
-            fields = [(f or "").strip().lower() for f in (reader.fieldnames or [])]
-            if not ({"item", "name"} & set(fields)):
+            first = text.splitlines()[0] if text.splitlines() else ""
+            delim = max([",", ";", "\t"], key=lambda d: first.count(d))
+            reader = _csv.DictReader(_io.StringIO(text), delimiter=delim)
+            _alias = {"category name": "category", "cat": "category",
+                      "item name": "item", "product": "item",
+                      "product name": "item", "name": "item",
+                      "rate": "price", "amount": "price",
+                      "selling price": "price", "desc": "description",
+                      "availability": "available", "is available": "available",
+                      "prep time": "prep", "prep minutes": "prep",
+                      "variant": "variants", "options": "variants",
+                      "sizes": "variants", "modifier": "modifiers",
+                      "add ons": "modifiers", "addons": "modifiers",
+                      "add-ons": "modifiers", "tag": "tags",
+                      "cost price": "cost", "arabic": "name_ar",
+                      "arabic name": "name_ar", "category arabic": "category_ar"}
+            def _hdr(f):
+                h = re.sub(r"[_-]+", " ", (f or "").strip().lower())
+                h = " ".join(h.split())
+                return _alias.get(h, h.replace(" ", "_"))
+            fields = [_hdr(f) for f in (reader.fieldnames or [])]
+            if "item" not in fields or "price" not in fields:
                 raise ValueError(
                     "CSV header must include at least: category,item,price "
-                    "(download the sample CSV).")
+                    f"(found: {', '.join(fields) or 'none'}; download the sample CSV).")
             cats = {}
-            for rn, r in enumerate(reader, start=2):
-                r = {(k or "").strip().lower(): (v or "").strip()
-                     for k, v in r.items() if k}
+            for rn, r0 in enumerate(reader, start=2):
+                extra = [str(x).strip() for x in (r0.get(None) or [])
+                         if str(x).strip()]
+                if extra:
+                    errors.append(
+                        f"Row {rn}: too many columns ({', '.join(extra[:3])}) — "
+                        "put variants/modifiers in quotes, e.g. \"XL:10;XXL:25\"")
+                r = {}
+                for k, v in r0.items():
+                    if k:
+                        r.setdefault(_hdr(k), (v or "").strip())
                 if not any(r.values()):
                     continue
                 name = r.get("item") or r.get("name") or ""
@@ -17980,7 +18023,9 @@ def pos_import_menu(conn, bid, data, mode="import", replace_example=False):
                            "available": it["is_available"],
                            "prep_minutes": it["prep_minutes"], "sku": it["sku"],
                            "variants": len(it["variants"]),
-                           "modifiers": len(it["modifiers"])}
+                           "variant_names": [v["name"] for v in it["variants"]],
+                           "modifiers": len(it["modifiers"]),
+                           "modifier_names": [m["name"] for m in it["modifiers"]]}
                           for c in cats for it in c["items"]][:12],
                "category_names": [c["name"] for c in cats]}
     if mode == "preview":
@@ -20434,6 +20479,16 @@ function morphKeep115(el){
   var d117=el.dataset||{};
   if(d117.cartLine!=null||d117.openOrder||d117.billNo||d117.tableCard)
     return false;
+  /* v173: menu categories/items/modifiers are core truth. Their
+     sw129/sw150 classes matched the enhancer keep-list, so a deleted
+     category panel/tab survived morph repaint until page reload. */
+  if(d117.sw129Panel!=null||d117.sw129Tab!=null||d117.sw129Row!=null||
+     d117.itemId||d117.modifierId||d117.sw150Row!=null||
+     d117.sw150Section!=null)return false;
+  if(el.classList&&(el.classList.contains('sw129-panel')||
+     el.classList.contains('sw129-tab')||el.classList.contains('sw129-row')||
+     el.classList.contains('sw150-row')||
+     el.classList.contains('sw150-section')))return false;
   if(el.classList&&(el.classList.contains('sw-pos-line')||
      el.classList.contains('sw67-line')))return false;
   if(el.closest&&el.closest('#swCartLines,#swCartTotals,'+
@@ -22627,8 +22682,16 @@ window.__swPos={
   },
   saveCat:async function(id){try{await act({action:'category_save',id:id||null,
     name:val('catName'),name_ar:val('catNameAr'),sort_order:num('catSort')},true);closeModal();render();}catch(e){}},
-  catDelete:async function(id){if(!await __swConfirm('Delete category? Items become uncategorised.'))return;
-    try{await act({action:'category_delete',id:id},true);render();}catch(e){}},
+  catDelete:async function(id){
+    if(!await __swConfirm('Delete category? Items become uncategorised.'))return;
+    /* v173: remove tab+panel immediately (no reload), then confirm
+       with server state; items stay as Uncategorised. */
+    document.querySelectorAll('[data-sw129-tab="'+id+'"],'+
+      '[data-sw129-panel="'+id+'"]').forEach(function(el){el.remove();});
+    if(window.__sw129&&String(__sw129.cat)===String(id))__sw129.cat='all';
+    try{await act({action:'category_delete',id:id},true);render();
+      toast('Category deleted — its items are now Uncategorised');}
+    catch(e){try{await load(true);}catch(_){}render();}},
   itemEdit:function(id){
     var i=(S.items||[]).filter(function(x){return x.id===id;})[0]||{};
     this._itemImage=i.image||'';
@@ -22898,9 +22961,9 @@ window.__swPos={
       'modifiers example: <code>Extra:Extra cheese:5;Spice:Spicy:0</code> '+
       '(group:name:extra price)</small></div>'+
       '<div class="sw-pos-form"><label>Menu file (.csv / .json)</label>'+
-      '<input type="file" accept=".json,.csv,.txt" onchange="__swPos.importFile(this)">'+
+      '<input id="impFile" type="file" accept=".json,.csv,.txt" onclick="this.value=\'\'" onchange="__swPos.importFile(this)" oninput="__swPos.importFile(this)"><div id="impSource" style="font-size:13px;color:var(--muted);margin:6px 0">No file loaded yet — choose your edited CSV, or paste below. Preview updates automatically.</div>'+
       '<label>Or paste menu CSV / JSON</label>'+
-      '<textarea id="impText" rows="8" placeholder="category,item,price&#10;Shawarma,Chicken Saj Shawarma,12"></textarea>'+
+      '<textarea id="impText" rows="8" oninput="__swPos.importTyped()" placeholder="category,item,price&#10;Shawarma,Chicken Saj Shawarma,12"></textarea>'+
       '<label style="display:flex;gap:8px;align-items:center">'+
       '<input type="checkbox" id="impReplace" style="width:auto"> '+
       'Replace example menu (only if menu is still the example)</label></div>'+
@@ -22910,12 +22973,31 @@ window.__swPos={
       '<button class="btn" onclick="__swPos.doImport()">Import menu</button>'+
       '<button class="btn ghost" onclick="__swPos.closeModal()">Cancel</button></div>');
   },
-  importFile:function(input){
+  _impSeq:0,_impTimer:null,
+  importTyped:function(){
+    var src=$('impSource');if(src)src.textContent=
+      'Pasted/edited text below — preview updates automatically.';
+    clearTimeout(this._impTimer);
+    var self=this;this._impTimer=setTimeout(function(){
+      if($('impText')&&$('impText').value.trim())self.previewImport();},450);
+  },
+  importFile:async function(input){
     var f=input.files&&input.files[0];if(!f)return;
-    var rd=new FileReader();
-    rd.onload=function(){$('impText').value=String(rd.result||'');
-      if(window.__swPos&&__swPos.previewImport)__swPos.previewImport();};
-    rd.readAsText(f);
+    var seq=++this._impSeq,src=$('impSource');
+    if(src)src.textContent='Loading '+f.name+' …';
+    try{
+      var text=f.text?await f.text():await new Promise(function(res,rej){
+        var rd=new FileReader();rd.onload=function(){res(rd.result);};
+        rd.onerror=rej;rd.readAsText(f);});
+      if(seq!==this._impSeq)return;
+      var ta=$('impText');if(!ta)return;
+      ta.value=String(text||'');
+      ta.dispatchEvent(new Event('input',{bubbles:true}));
+      var lines=ta.value.split(/\r?\n/).filter(function(x){return x.trim();});
+      if(src)src.innerHTML='Loaded file: <b>'+E(f.name)+'</b> · '+
+        Math.max(0,lines.length-1)+' data row(s). Preview below is from THIS file.';
+      await this.previewImport();
+    }catch(e){if(src)src.textContent='Could not read '+f.name+': '+(e.message||e);}
   },
   _importCall:async function(mode){
     var payload={action:'menu_import',mode:mode,text:val('impText'),
@@ -22930,7 +23012,10 @@ window.__swPos={
   },
   previewImport:async function(){
     var box=$('impPreview');if(box)box.innerHTML='<div class="card">Checking…</div>';
-    try{var r=await this._importCall('preview');var p=r.result||{};
+    var seq=++this._impSeq,sentText=val('impText');
+    try{var r=await this._importCall('preview');
+      if(seq!==this._impSeq||val('impText')!==sentText)return; /* stale */
+      var p=r.result||{};
       var errs=p.errors||[];
       $('impPreview').innerHTML='<div class="card"><b>'+p.categories+
         ' categories · '+p.items+' items</b> — '+p.new_items+' new · '+
@@ -22943,8 +23028,8 @@ window.__swPos={
           return '<div class="sw-pos-total"><span>'+E(x.category)+' · '+E(x.name)+
             (x.name_ar?' <span dir="rtl" lang="ar">'+E(x.name_ar)+'</span>':'')+
             (x.available===false?' · unavailable':'')+
-            (x.variants?' · '+x.variants+' variants':'')+
-            (x.modifiers?' · '+x.modifiers+' modifiers':'')+
+            (x.variants?' · '+x.variants+' variants ('+E((x.variant_names||[]).join(', '))+')':'')+
+            (x.modifiers?' · '+x.modifiers+' modifiers ('+E((x.modifier_names||[]).join(', '))+')':'')+
             '</span><b>AED '+E(x.price)+'</b></div>';}).join('')+'</div>';
     }catch(e){if(box)box.innerHTML='<div class="card sw129-errors">⚠ '+
       E(e.message||'Could not read this menu file.')+'</div>';}
@@ -60732,6 +60817,41 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V172_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V172_OVERLAY + "</body>"
 APP_VERSION = "172.0"
 
+# ------------------------------------------------------------ v173
+# Menu import preview + category delete. File input value is cleared
+# on click so re-selecting the same edited CSV fires change again;
+# paste/file auto-preview with stale-response guard (core above).
+# Deleted category tab/panel removed immediately; morph keep-list no
+# longer preserves sw129/sw150 core menu nodes.
+V173_OVERLAY = r"""<style>
+/* ===== v173 menu import source ===== */
+#impSource{line-height:1.5}
+#impPreview .sw-pos-total{align-items:flex-start;gap:12px}
+</style>
+<script>
+/* ===== ServeWisely v173: menu import/category verify ===== */
+(function(){
+"use strict";
+if(window.__sw173)return;
+window.__sw173={version:'173.0',verify:function(){
+  var ta=document.getElementById('impText'),
+      src=document.getElementById('impSource'),
+      prev=document.getElementById('impPreview');
+  return {version:'173.0',importOpen:!!ta,
+    source:src?src.textContent:'',
+    textRows:ta?ta.value.split(/\r?\n/).filter(function(x){
+      return x.trim();}).length:0,
+    preview:prev?prev.textContent.trim().slice(0,240):'',
+    categoryTabs:document.querySelectorAll('[data-sw129-tab]').length,
+    categoryPanels:document.querySelectorAll('[data-sw129-panel]').length};
+}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V173_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V173_OVERLAY + "</body>"
+APP_VERSION = "173.0"
+
 
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
@@ -63753,7 +63873,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v172';"
+    "const C='servewisely-v173';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -66676,9 +66796,9 @@ def _v169_do_head(self):
 Handler.do_HEAD = _v169_do_head
 
 
-APP_VERSION = "172.0"
+APP_VERSION = "173.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Topbar Controls) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Menu Import + Category Delete) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
