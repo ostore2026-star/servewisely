@@ -68163,7 +68163,237 @@ window.__sw211={version:'211.0',stats:stats,enforce:enforce,
 """
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V211_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V211_OVERLAY + "</body>"
-APP_VERSION = "211.0"
+APP_VERSION = "212.0"
+
+
+# ------------------------------------------------------------ v212
+# Mobile chat proper. Screenshot: huge wrapped header (avatar alone,
+# name/badges, tall Unassigned/Details row, full-width Pause), grey
+# skeleton bars stuck in thread (0-message chat: v29 skeleton replaced
+# thread HTML but rtRenderThread sig early-return never repainted),
+# write textarea squeezed to a sliver by emoji/attach/mic/Send/
+# Templates in v211's nowrap composer row. v212: compact one-block
+# header with 38px action row + short Pause label, skeleton bars
+# removed/repainted (compact loading line, immediate "No messages
+# yet" for 0-message chats), simple composer (write box + Send on
+# first row, tools second row), search-in-chat row hidden on phones.
+# System touch keyboard disabled on mobile/tablet (<=1180px): native
+# phone/tablet keyboard only; desktop touch POS keeps it.
+V212_OVERLAY = r"""<style>
+/* ===== v212 mobile chat proper: compact head, clear write box ===== */
+@media(max-width:1180px){
+  /* native mobile/tablet keyboard only, no system touch keyboard */
+  #sw125kb,#sw125fab{display:none!important}
+}
+@media(max-width:820px){
+  /* compact header: avatar + name/badges/info, one 38px action row */
+  body.sw-chat-open .sw135-th-head,
+  body.sw-chat-open #threadWrap>.row:first-child{
+    display:flex!important;flex-wrap:wrap!important;
+    align-items:center!important;gap:4px 8px!important;
+    max-height:none!important;overflow:visible!important;
+    padding:6px 10px!important;margin:0!important}
+  body.sw-chat-open .sw135-th-head .avatar,
+  body.sw-chat-open #sw135ThAvatar{
+    width:40px!important;height:40px!important;flex:0 0 40px!important;
+    font-size:15px!important}
+  body.sw-chat-open .sw135-th-meta{flex:1 1 0!important;min-width:0!important}
+  body.sw-chat-open #threadTitle{font-size:15px!important;
+    white-space:nowrap!important;overflow:hidden!important;
+    text-overflow:ellipsis!important;display:block!important;
+    max-width:100%!important}
+  body.sw-chat-open #threadTitle .sw168-phone{font-size:15px!important}
+  body.sw-chat-open .sw135-th-meta .badge{
+    font-size:11px!important;padding:2px 7px!important;white-space:nowrap!important}
+  body.sw-chat-open #guestInfo{font-size:11.5px!important;
+    white-space:nowrap!important;overflow:hidden!important;
+    text-overflow:ellipsis!important;margin-top:1px!important}
+  body.sw-chat-open .sw135-th-head>span.row,
+  body.sw-chat-open #threadWrap>.row:first-child>span.row{
+    flex:1 1 100%!important;display:flex!important;flex-wrap:nowrap!important;
+    gap:6px!important;margin:2px 0 0!important;justify-content:flex-start!important}
+  body.sw-chat-open .sw135-th-head>span.row .btn,
+  body.sw-chat-open #threadWrap>.row:first-child>span.row .btn{
+    flex:1 1 auto!important;height:38px!important;min-height:38px!important;
+    max-height:38px!important;font-size:13px!important;padding:0 8px!important;
+    white-space:nowrap!important}
+  body.sw-chat-open #pauseBtn,body.sw-chat-open #pauseBtnP{flex:1.5 1 auto!important}
+  /* thread: no grey skeleton bars, compact loading line only */
+  body.sw-chat-open #thread .sw-skel{display:none!important}
+  .sw212-loading{text-align:center;color:var(--muted,#93a4c4);
+    font-size:13px;padding:18px 10px}
+  /* simple: search-in-chat row off phones, quick replies one row */
+  body.sw-chat-open #v13ComposerBar,
+  body.sw-chat-open #threadCard .v13-bar{display:none!important}
+  body.sw-chat-open #threadCard .quick{
+    height:40px!important;min-height:40px!important;max-height:40px!important}
+  body.sw-chat-open #threadCard .quick button{
+    height:32px!important;min-height:32px!important;max-height:32px!important;
+    font-size:12.5px!important}
+  /* composer: write box + Send first row, tools second row */
+  body.sw-chat-open .sw135-composer,
+  body.sw-chat-open #threadWrap>.row:has(>textarea){
+    flex-wrap:wrap!important;align-items:center!important;gap:6px!important;
+    padding:6px 8px calc(6px + env(safe-area-inset-bottom))!important}
+  body.sw-chat-open #replyText,body.sw-chat-open #manualText{
+    order:1!important;flex:1 1 calc(100% - 96px)!important;
+    min-width:170px!important;width:auto!important;
+    height:46px!important;min-height:46px!important;max-height:92px!important;
+    font-size:16px!important;border-radius:12px!important;
+    padding:11px 12px!important;visibility:visible!important}
+  body.sw-chat-open .sw212-send{order:2!important;flex:0 0 84px!important;
+    height:46px!important;min-height:46px!important;font-size:15px!important}
+  body.sw-chat-open .sw212-tool,body.sw-chat-open .sw212-templates{
+    order:3!important;height:40px!important;min-height:40px!important;
+    min-width:44px!important;padding:0 10px!important;font-size:13px!important}
+  body.sw-chat-open .sw212-templates{flex:1 1 auto!important}
+  body.sw-chat-open .sw135-hint{display:none!important}
+}
+@media(min-width:821px) and (max-width:1180px){
+  body.sw-chat-open .sw135-composer{flex-wrap:wrap!important}
+  body.sw-chat-open #replyText,body.sw-chat-open #manualText{
+    flex:1 1 240px!important;min-width:220px!important}
+  body.sw-chat-open .sw135-th-head{flex-wrap:wrap!important}
+  body.sw-chat-open .sw135-th-head>span.row .btn{
+    height:40px!important;min-height:40px!important;white-space:nowrap!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v212: mobile chat proper authority ===== */
+(function(){
+"use strict";
+if(window.__sw212)return;
+var stats={checks:0,skelRemoved:0,kbDisabled:0,composerTags:0};
+var prevKbMode=null;
+function $(id){return document.getElementById(id);}
+function visible(el){
+  if(!el)return false;
+  try{for(var n=el;n&&n!==document.body;n=n.parentElement){
+      if(n.style&&n.style.display==='none')return false;
+      var cs=getComputedStyle(n);
+      if(cs.display==='none'||cs.visibility==='hidden')return false;}
+    return true;}
+  catch(_){return !el.classList.contains('hidden');}}
+/* native keyboard only on mobile/tablet: system touch keyboard off */
+function kbGuard(){
+  var kb=$('sw125kb'),fab=$('sw125fab');
+  if(window.innerWidth<=1180){
+    if(kb)kb.style.setProperty('display','none','important');
+    if(fab)fab.style.setProperty('display','none','important');
+    try{
+      if(window.__sw125&&__sw125.getMode&&__sw125.getMode()!=='off'){
+        prevKbMode=__sw125.getMode();
+        __sw125.setMode('off');
+        stats.kbDisabled++;
+      }
+    }catch(_){}
+  }else if(prevKbMode){
+    try{if(window.__sw125&&__sw125.setMode)__sw125.setMode(prevKbMode);}
+    catch(_){}
+    prevKbMode=null;
+    if(fab)fab.style.removeProperty('display');
+  }
+}
+/* stuck skeleton: repaint known messages, else compact state line */
+function skeletonFix(){
+  var th=$('thread');if(!th)return;
+  var skel=th.querySelector?th.querySelector('.sw-skel'):null;
+  if(!skel)return;
+  try{
+    if(window.RT){RT.renderSig='';}
+    if(typeof rtRenderThread==='function')rtRenderThread();
+  }catch(_){}
+  skel=th.querySelector?th.querySelector('.sw-skel'):null;
+  if(!skel)return;
+  var count=null;
+  try{count=(typeof current!=='undefined'&&current)?
+    current.count:null;}catch(_){}
+  var hasBubble=th.querySelector&&th.querySelector('.bubble');
+  if(hasBubble){skel.remove();stats.skelRemoved++;return;}
+  th.innerHTML=(count===0)
+    ?'<div class="empty" data-rt-empty>No messages yet.</div>'
+    :'<div class="sw212-loading" role="status">Loading messages…</div>';
+  stats.skelRemoved++;
+}
+function composerTag(){
+  var box=$('replyText')||$('manualText');if(!box)return;
+  if(box.placeholder&&!/^Write a message/.test(box.placeholder))
+    box.placeholder='Write a message…';
+  box.removeAttribute('readonly');
+  var comp=box.closest?box.closest('.sw135-composer')||box.parentElement
+    :box.parentElement;
+  if(!comp)return;
+  comp.classList.add('sw212-composer');
+  var kids=comp.children||[];
+  for(var i=0;i<kids.length;i++){
+    var el=kids[i];
+    if(!el||el===box||!el.tagName)continue;
+    if(el.tagName.toLowerCase()!=='button')continue;
+    var t=(el.textContent||'').trim();
+    if(/^Send\b/.test(t))el.classList.add('sw212-send');
+    else if(/Templates/.test(t))el.classList.add('sw212-templates');
+    else el.classList.add('sw212-tool');
+  }
+  stats.composerTags++;
+}
+function headerTag(){
+  if(window.innerWidth>820)return;
+  ['pauseBtn','pauseBtnP'].forEach(function(id){
+    var b=$(id);if(!b)return;
+    var t=(b.textContent||'').trim();
+    if(/Pause AI & take over/.test(t))b.textContent='⏸ Pause AI';
+    else if(/Pause AI 24h/.test(t))b.textContent='⏸ Pause AI';
+  });
+}
+function enforce(){
+  stats.checks++;
+  kbGuard();
+  if(window.innerWidth>1180)return;
+  skeletonFix();
+  composerTag();
+  headerTag();
+}
+var queued=false;
+function queue(){if(queued)return;queued=true;
+  setTimeout(function(){queued=false;enforce();},60);}
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+window.addEventListener('resize',queue);
+setInterval(enforce,900);
+enforce();
+window.__sw212={version:'212.0',stats:stats,enforce:enforce,
+  verify:function(){
+    var box=$('replyText')||$('manualText');
+    var th=$('thread');
+    var fab=$('sw125fab');
+    function rect(el){try{return el?el.getBoundingClientRect():null;}
+      catch(_){return null;}}
+    var br=rect(box);
+    var kbMode=null;
+    try{kbMode=window.__sw125&&__sw125.getMode?__sw125.getMode():null;}
+    catch(_){}
+    var open=document.body.classList.contains('sw-chat-open');
+    var boxVisible=!open||(!!br&&br.width>=150&&br.height>=40&&
+      visible(box));
+    return{version:'212.0',viewport:window.innerWidth,chatOpen:open,
+      boxWidth:br?Math.round(br.width):null,
+      boxHeight:br?Math.round(br.height):null,
+      boxVisible:boxVisible,
+      skeleton:!!(th&&th.querySelector&&th.querySelector('.sw-skel')),
+      kbMode:kbMode,fabVisible:visible(fab),
+      nativeKeyboardOnly:window.innerWidth>1180||
+        (kbMode==='off'||kbMode===null)&&!visible(fab),
+      ok:window.innerWidth>1180||
+        (boxVisible&&!(th&&th.querySelector&&
+          th.querySelector('.sw-skel'))&&
+         (kbMode==='off'||kbMode===null)&&!visible(fab))};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V212_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V212_OVERLAY + "</body>"
+APP_VERSION = "212.0"
+
 
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
@@ -71154,7 +71384,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v211';"
+    "const C='servewisely-v212';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -74358,7 +74588,7 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "211.0"
+APP_VERSION = "212.0"
 
 if __name__ == "__main__":
     init_db()
