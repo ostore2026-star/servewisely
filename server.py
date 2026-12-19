@@ -69829,6 +69829,186 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V219_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V219_OVERLAY + "</body>"
 APP_VERSION = "219.0"
 
+# ------------------------------------------------------------ v220
+# Fullscreen max chat (Usama: clicking Fullscreen should give the
+# chat panel much more space; no top and bottom spaces/bars needed).
+# v219 made fullscreen flush/opaque but kept the compact inbox head
+# bar (Live/refresh/Fullscreen row) plus sync/token banners above
+# the chat, and a 10px grid gap around the cards - that bar is the
+# top space he still sees. v220: in fullscreen the inbox head and
+# banners are hidden completely, card gap/margins/radius removed,
+# list/thread/details fill the whole viewport edge to edge, the
+# composer hint line is hidden, and the only chrome left is one
+# small floating Exit pill (top-right, safe-area aware, follows the
+# visual viewport when the keyboard is open). Mobile keyboard mode
+# now glues the chat card to the full visual viewport (no head
+# offset). Admin + Portal (same overlay both).
+V220_OVERLAY = r"""<style>
+/* ===== v220 fullscreen max chat: no top/bottom bars ===== */
+body.sw162-chat-fs #swInboxHead,body.sw162-chat-fs #swSyncBanner,
+body.sw162-chat-fs #tokenBanner,body.sw162-chat-fs main>.topbar,
+body.sw162-chat-fs #swMobileTop,body.sw162-chat-fs #swBottomNav{
+  display:none!important}
+body.sw162-chat-fs main{padding:0!important;gap:0!important}
+body.sw162-chat-fs #page,body.sw162-chat-fs #view-conversations{
+  flex:1 1 auto!important;min-height:0!important;height:100%!important;
+  width:100%!important;margin:0!important;padding:0!important}
+body.sw162-chat-fs .chat-layout,body.sw162-chat-fs .chatwrap{
+  flex:1 1 auto!important;min-height:0!important;height:100%!important;
+  width:100%!important;max-width:none!important;max-height:none!important;
+  margin:0!important;padding:0!important;gap:0!important;
+  align-items:stretch!important}
+body.sw162-chat-fs .chat-layout>.card,body.sw162-chat-fs .chatwrap>.card{
+  min-height:0!important;height:100%!important;max-height:none!important;
+  margin:0!important;border-radius:0!important;
+  border-top:0!important;border-bottom:0!important}
+body.sw162-chat-fs .chat-layout>.card:first-child,
+body.sw162-chat-fs .chatwrap>.card:first-child,
+body.sw162-chat-fs #threadCard,body.sw162-chat-fs #guestDetailsCard{
+  height:100%!important;max-height:none!important}
+body.sw162-chat-fs #convList,body.sw162-chat-fs #thread{
+  flex:1 1 auto!important;min-height:0!important;overflow-y:auto!important}
+body.sw162-chat-fs #threadCard .thread{min-height:0!important}
+body.sw162-chat-fs #threadCard>p{display:none!important}
+body.sw162-chat-fs #threadCard .composer,
+body.sw162-chat-fs #threadCard .sw135-composer{
+  flex:0 0 auto!important;margin-bottom:0!important;
+  padding-bottom:calc(6px + env(safe-area-inset-bottom))!important}
+/* room for the floating Exit pill, no overlap with head actions */
+body.sw162-chat-fs .sw135-th-head,
+body.sw162-chat-fs #threadCard>.row:first-child,
+body.sw162-chat-fs #threadWrap>.row:first-child{
+  padding-right:56px!important}
+body.sw162-chat-fs .chat-layout>.card:first-child>*:first-child,
+body.sw162-chat-fs .chatwrap>.card:first-child>*:first-child{
+  padding-right:56px!important}
+/* details sheet covers the Exit pill while open (its own X closes) */
+body.sw162-chat-fs #guestDetailsCard{z-index:960!important}
+/* the one small floating Exit */
+#sw220Exit{display:none!important}
+body.sw162-chat-fs #sw220Exit{display:inline-flex!important;
+  position:fixed!important;z-index:950!important;
+  top:calc(var(--sw216-vvtop,0px) + 8px +
+    env(safe-area-inset-top))!important;
+  right:calc(8px + env(safe-area-inset-right))!important;
+  height:34px!important;min-height:34px!important;width:auto!important;
+  align-items:center!important;justify-content:center!important;
+  padding:0 12px!important;margin:0!important;border-radius:999px!important;
+  font-size:13px!important;font-weight:700!important;line-height:1!important;
+  cursor:pointer!important;opacity:1!important;
+  background:var(--brand,#f97316)!important;color:#fff!important;
+  border:1px solid rgba(255,255,255,.35)!important;
+  box-shadow:0 6px 18px rgba(0,0,0,.35)!important}
+@media(max-width:820px){
+  body.sw162-chat-fs .chat-layout,body.sw162-chat-fs .chatwrap{
+    display:flex!important;flex-direction:column!important;gap:0!important}
+  body.sw162-chat-fs.sw-chat-open #threadCard{
+    position:static!important;flex:1 1 auto!important;width:100%!important;
+    height:100%!important;min-height:0!important;max-height:none!important;
+    margin:0!important;padding:0!important;border-radius:0!important}
+  /* keyboard open: card fills the visible viewport, no head offset */
+  body.sw162-chat-fs.sw-kb.sw-chat-open #threadCard{
+    position:fixed!important;z-index:944!important;left:0!important;
+    right:0!important;bottom:auto!important;
+    top:var(--sw216-vvtop,0px)!important;
+    height:var(--sw216-vvh,100dvh)!important;
+    max-height:var(--sw216-vvh,100dvh)!important}
+  body.sw162-chat-fs #guestDetailsCard{top:0!important;bottom:0!important;
+    height:100dvh!important;max-height:100dvh!important}}
+</style>
+<script>
+/* ===== ServeWisely v220: fullscreen max chat, floating Exit only ===== */
+(function(){
+"use strict";
+if(window.__sw220)return;
+var stats={exitCreated:0,exitClicks:0,dupesRemoved:0,enforceRuns:0};
+function $(id){return document.getElementById(id);}
+function fsOn(){return !!(document.body&&
+  document.body.classList.contains('sw162-chat-fs'));}
+function exitFs(){
+  stats.exitClicks++;
+  if(window.__sw162&&__sw162.exitFs){__sw162.exitFs();return true;}
+  var b=$('swFsBtn')||$('swFullscreen');
+  if(b){b.click();return true;}
+  document.body.classList.remove('sw162-chat-fs','sw-fullscreen');
+  if(document.fullscreenElement&&document.exitFullscreen){
+    try{var p=document.exitFullscreen();
+      if(p&&p.catch)p.catch(function(){});}catch(_){}}
+  return true;}
+function ensureExit(){
+  var els=document.querySelectorAll('#sw220Exit');
+  for(var i=1;i<els.length;i++){
+    if(els[i].remove){els[i].remove();stats.dupesRemoved++;}}
+  var b=els[0]||null;
+  if(!b&&document.body&&document.createElement){
+    b=document.createElement('button');
+    b.id='sw220Exit';b.type='button';
+    b.textContent='⛶ Exit';
+    b.title='Exit fullscreen';
+    b.setAttribute('aria-label','Exit fullscreen');
+    b.addEventListener('click',function(e){
+      if(e&&e.preventDefault)e.preventDefault();
+      if(e&&e.stopPropagation)e.stopPropagation();
+      exitFs();});
+    document.body.appendChild(b);
+    stats.exitCreated++;}
+  return b;}
+function enforce(){
+  stats.enforceRuns++;
+  ensureExit();
+  return fsOn();}
+try{new MutationObserver(function(){enforce();})
+  .observe(document.body,{attributes:true,attributeFilter:['class']});
+}catch(_){}
+document.addEventListener('fullscreenchange',function(){
+  setTimeout(enforce,0);});
+enforce();
+window.__sw220={version:'220.0',stats:stats,enforce:enforce,fsOn:fsOn,
+  exitFs:exitFs,ensureExit:ensureExit,
+  verify:function(){
+    function rect(el){try{return el?el.getBoundingClientRect():null;}
+      catch(_){return null;}}
+    function disp(el){try{return el?getComputedStyle(el).display:null;}
+      catch(_){return null;}}
+    var on=fsOn(),vw=window.innerWidth,vh=window.innerHeight;
+    var main=document.querySelector('main'),mr=rect(main);
+    var wrap=document.querySelector('.chatwrap')||
+      document.querySelector('.chat-layout');
+    var wr=rect(wrap),card=rect($('threadCard')),ex=rect($('sw220Exit'));
+    var headHidden=!on||disp($('swInboxHead'))==='none'||!$('swInboxHead');
+    var barsHidden=!on||
+      ((disp($('swMobileTop'))==='none'||!$('swMobileTop'))&&
+       (disp($('swBottomNav'))==='none'||!$('swBottomNav')));
+    var exitVisible=!on||(!!ex&&disp($('sw220Exit'))!=='none');
+    var exitSmall=!ex||(ex.height<=40&&ex.width<=110);
+    var panelFill=!on||(!!wr&&wr.top<=1&&wr.left<=1&&
+      wr.right>=vw-1&&wr.bottom>=vh-1);
+    var mainFlush=!on||(!!mr&&mr.top<=0&&mr.left<=0&&
+      mr.right>=vw-1&&mr.bottom>=vh-1);
+    var chatFill=true;
+    if(on&&card&&disp($('threadCard'))!=='none'&&
+       !document.body.classList.contains('sw-kb')&&
+       (vw>820||document.body.classList.contains('sw-chat-open')))
+      chatFill=card.top<=1&&card.bottom>=vh-1;
+    return{version:'220.0',fsOn:on,viewport:[vw,vh],
+      headHidden:headHidden,barsHidden:barsHidden,
+      exitVisible:exitVisible,exitSmall:exitSmall,
+      exitRect:ex?[Math.round(ex.left),Math.round(ex.top),
+        Math.round(ex.right),Math.round(ex.bottom)]:null,
+      panelFill:panelFill,mainFlush:mainFlush,chatFill:chatFill,
+      wrapRect:wr?[Math.round(wr.left),Math.round(wr.top),
+        Math.round(wr.right),Math.round(wr.bottom)]:null,
+      stats:stats,
+      ok:headHidden&&barsHidden&&exitVisible&&exitSmall&&
+        panelFill&&mainFlush&&chatFill};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V220_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V220_OVERLAY + "</body>"
+APP_VERSION = "220.0"
+
+
 
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
@@ -72812,7 +72992,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v219';"
+    "const C='servewisely-v220';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -76016,9 +76196,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "219.0"
+APP_VERSION = "220.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (True fullscreen chat) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Fullscreen max chat) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
