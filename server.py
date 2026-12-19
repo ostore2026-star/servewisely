@@ -70375,6 +70375,244 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V221_OVERLAY + "</body>"
 APP_VERSION = "221.0"
 
 
+# ------------------------------------------------------------ v222
+# Portal amazing, no ghost (Usama video: Portal Overview/Inbox/chat/
+# POS/T-D-T/Customers/More ghost duplicate overlap during scroll and
+# page change, cards overlap, avatar clipped, tabs/search clipped;
+# "Correct this all. Make it amazing"). Root causes: ~200 stacked
+# overlays leave view/card entrance animations (fade-slide/pop),
+# :active scale, skeleton shimmer, sticky translucent tab/search/cart
+# bars and backdrop-blur layers competing during scroll/page change,
+# so two paints show at once; grid/flex children without min-width:0
+# squeeze avatars and clip tabs/search. v222 is the single mobile
+# paint authority for Admin + Portal: no view/card animation,
+# transform, transition, filter or backdrop-blur on mobile; one
+# opaque paint layer; sticky bars either static or solid opaque;
+# avatars never shrink/clip; tab/chip rows scroll inside themselves;
+# search/inputs/grids/tables/media always fit. Signature-guarded JS
+# removes duplicate-id ghosts, keeps exactly the current view
+# visible and strips inline animation/transform leftovers; idle =
+# zero DOM work.
+V222_OVERLAY = r"""<style>
+/* ===== v222 portal/admin amazing: single opaque paint, no ghost ===== */
+@media(max-width:820px){
+  html,body{background:var(--bg,#0b1424)!important;overflow-x:clip!important;
+    max-width:100vw}
+  main,#page{background:var(--bg,#0b1424)!important;opacity:1!important;
+    isolation:isolate;max-width:100vw!important;box-sizing:border-box!important}
+  /* one paint: no entrance animation/transform/transition/filter on
+     views, cards or rows while scrolling or changing page */
+  #page,section[id^="view-"],#page .card,#page .kpi,#page .bubble,
+  #page .guest,#page .sw47-open-card,#page .sw44-tabpane,
+  #page .sw92-panel,#page .sw66-line-in,#sw44Body,.toast,#toasts>*{
+    animation:none!important;transition:none!important;
+    transform:none!important;filter:none!important;
+    backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+    will-change:auto!important}
+  section[id^="view-"]{position:static!important;opacity:1!important;
+    visibility:visible!important;max-width:100%!important;
+    min-width:0!important;box-sizing:border-box!important}
+  section[id^="view-"].hidden{display:none!important}
+  #page .card:not(#threadCard):not(#guestDetailsCard),#page .kpi{
+    position:static!important;opacity:1!important;
+    max-width:100%!important;min-width:0!important;
+    box-sizing:border-box!important;overflow:visible!important}
+  button:not(:disabled):active,.btn:not(:disabled):active{
+    transform:none!important}
+  .skel,.sw-skel,.sw-skel div,.sw66-skel-bars i{
+    animation:none!important;opacity:.5}
+  /* sticky bars: static on mobile, or solid opaque where they must
+     stay (cart foot / composer) so nothing ghosts through */
+  .sw44-main-tabs,.sw49-tabs,.sw92-tabs,.sw47-searchbar,
+  .sw50-cart-head,.date-sep{position:static!important}
+  .sw47-cart,.sw50-cart-foot{
+    background:var(--panel,#101a2e)!important;opacity:1!important;
+    backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+    isolation:isolate;box-sizing:border-box!important;
+    max-width:100%!important}
+  /* exact fit: grids/flex children can always shrink */
+  #page .kpis,#page .grid,#page .cols{display:grid!important;
+    grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:10px!important}
+  #page .kpis>*,#page .grid>*,#page .cols>*,#page .row>*{
+    min-width:0!important;max-width:100%!important;box-sizing:border-box!important}
+  #page img,#page video,#page canvas,#page svg{max-width:100%!important}
+  #page img{height:auto}
+  #page .tblwrap,#page .tablewrap{max-width:100%!important;
+    overflow-x:auto!important;-webkit-overflow-scrolling:touch}
+  #page table{max-width:100%!important}
+  #page input,#page select,#page textarea{max-width:100%!important;
+    min-width:0!important;box-sizing:border-box!important;font-size:16px}
+  #page h1,#page h2,#page h3{overflow-wrap:break-word}
+  /* avatars never shrink or clip */
+  .avatar,.ava,.sw-ava,.sw-m-ava,.sw50-avatar,.sw128-ava{
+    flex:0 0 auto!important;flex-shrink:0!important;aspect-ratio:1;
+    margin:0!important;position:static!important;transform:none!important}
+  .avatar img,.ava img,.sw-ava img,.sw-m-ava img,.sw50-avatar img,
+  .sw128-ava img{width:100%!important;height:100%!important;
+    object-fit:cover!important;display:block}
+  /* tab/chip rows scroll inside themselves, never clip the page */
+  .tabs,.sw-pos-tabs,.sw49-tabs,.sw92-tabs,.sw128-tabs,.sw-notif-tabs,
+  .sw67-chips,.sw150-chips,.sw129-chips,.sw117-statuschips{
+    display:flex!important;flex-wrap:nowrap!important;overflow-x:auto!important;
+    overflow-y:hidden!important;max-width:100%!important;min-width:0!important;
+    box-sizing:border-box!important;scrollbar-width:none;
+    -webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+  .tabs::-webkit-scrollbar,.sw-pos-tabs::-webkit-scrollbar,
+  .sw49-tabs::-webkit-scrollbar,.sw92-tabs::-webkit-scrollbar,
+  .sw128-tabs::-webkit-scrollbar,.sw-notif-tabs::-webkit-scrollbar,
+  .sw67-chips::-webkit-scrollbar,.sw150-chips::-webkit-scrollbar,
+  .sw129-chips::-webkit-scrollbar,.sw117-statuschips::-webkit-scrollbar{
+    display:none}
+  .tabs>*,.sw-pos-tabs>*,.sw49-tabs>*,.sw92-tabs>*,.sw128-tabs>*,
+  .sw-notif-tabs>*,.sw67-chips>*,.sw150-chips>*,.sw129-chips>*,
+  .sw117-statuschips>*{flex:0 0 auto!important;white-space:nowrap!important}
+  /* More sheet / modals: instant, opaque, no mid-transition ghost */
+  #swMoreSheet{transition:none!important}
+  #swMoreSheet:not(.open){visibility:hidden!important;
+    pointer-events:none!important;transform:translateY(105%)!important}
+  #swMoreSheet.open{visibility:visible!important;transform:none!important}
+  .sw-pos-modal,.sw50-confirm,.sw60-dialog-backdrop,.sw-pos-sheet,
+  .sw50-confirm-box,.sw60-dialog{animation:none!important;
+    transition:none!important;transform:none!important}
+}
+@media(max-width:480px){
+  #page .kpis,#page .grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  #page .cols{grid-template-columns:minmax(0,1fr)!important}
+}
+@media(max-width:360px){
+  #page .kpis,#page .grid{grid-template-columns:minmax(0,1fr)!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v222: single-paint mobile authority ===== */
+(function(){
+"use strict";
+if(window.__sw222)return;
+var stats={checks:0,enforceRuns:0,idleNoops:0,dupIdsRemoved:0,
+  viewsHidden:0,inlineStripped:0};
+var lastSig=null;
+function $(id){return document.getElementById(id);}
+function all(sel,root){
+  return Array.prototype.slice.call(
+    (root||document).querySelectorAll(sel));}
+function curPage(){
+  var b=document.querySelector('#shell>aside nav button.active')||
+    document.querySelector('nav button.active');
+  if(b&&b.dataset&&(b.dataset.page||b.dataset.view))
+    return b.dataset.page||b.dataset.view;
+  if(window.__sw221&&__sw221.curPage)return __sw221.curPage();
+  return 'overview';}
+function viewIdFor(cur){
+  if(cur==='templates'||cur==='broadcast')return 'view-sw161';
+  if(cur==='conversations')return 'view-conversations';
+  return 'view-'+cur;}
+function inlineBad(el){
+  if(!el.style||!el.style.getPropertyValue)return false;
+  return !!(el.style.getPropertyValue('transform')||
+    el.style.getPropertyValue('animation')||
+    el.style.getPropertyValue('transition')||
+    el.style.getPropertyValue('filter'));}
+function stripInline(){
+  all('#page .card,#page .kpi,section[id^="view-"],#page .bubble,'+
+      '#page .guest').forEach(function(el){
+    if(!inlineBad(el))return;
+    ['transform','animation','transition','filter'].forEach(
+      function(p){try{el.style.removeProperty(p);}catch(_){}});
+    stats.inlineStripped++;});}
+function dedupeIds(){
+  var seen={};
+  all('#page [id],#swMobileTop,#swBottomNav,#swMoreSheet,'+
+      '#swMoreBackdrop').forEach(function(el){
+    if(!el.id)return;
+    if(seen[el.id]){
+      if(el.remove){el.remove();stats.dupIdsRemoved++;}
+      return;}
+    seen[el.id]=el;});}
+function fixViews(){
+  var secs=all('section[id^="view-"]');
+  if(!secs.length)return [];
+  var want=viewIdFor(curPage());
+  var keep=null;
+  secs.forEach(function(s){if(s.id===want)keep=s;});
+  if(!keep){
+    var vis=secs.filter(function(s){
+      return !s.classList.contains('hidden');});
+    keep=vis[0]||secs[0];}
+  secs.forEach(function(s){
+    if(s===keep){
+      if(s.classList.contains('hidden'))
+        s.classList.remove('hidden');
+    }else if(!s.classList.contains('hidden')){
+      s.classList.add('hidden');stats.viewsHidden++;}});
+  return [keep.id];}
+function signature(){
+  return [curPage(),
+    all('section[id^="view-"]').map(function(s){
+      return s.id+(s.classList.contains('hidden')?'':'*');}).join(','),
+    all('#page [id]').length,
+    all('#page .card,#page .kpi').filter(inlineBad).length,
+    all('#swBottomNav').length,all('#swMoreSheet').length,
+    document.body.className||''
+  ].join('|');}
+function enforce(force){
+  stats.checks++;
+  var sig=signature();
+  if(!force&&sig===lastSig){stats.idleNoops++;return false;}
+  try{dedupeIds();}catch(_){}
+  try{fixViews();}catch(_){}
+  try{stripInline();}catch(_){}
+  stats.enforceRuns++;
+  lastSig=signature();
+  return true;}
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  setTimeout(function(){queued=false;enforce();},40);}
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true,attributes:true,
+   attributeFilter:['class','style']});}catch(_){}
+window.addEventListener('resize',queue);
+window.addEventListener('hashchange',queue);
+enforce(true);
+window.__sw222={version:'222.0',stats:stats,enforce:enforce,
+  curPage:curPage,signature:signature,
+  verify:function(){
+    var vis=all('section[id^="view-"]').filter(function(s){
+      return !s.classList.contains('hidden');})
+      .map(function(s){return s.id;});
+    var ids={},dupIds=0;
+    all('#page [id]').forEach(function(el){
+      if(ids[el.id])dupIds++;ids[el.id]=1;});
+    var vw=window.innerWidth||0;
+    var hOverflow=false;
+    try{hOverflow=document.documentElement.scrollWidth>vw+1||
+      document.body.scrollWidth>vw+1;}catch(_){}
+    var tabsFit=true;
+    all('.tabs,.sw-pos-tabs,.sw49-tabs,.sw92-tabs,.sw128-tabs,'+
+        '.sw-notif-tabs').forEach(function(t){
+      try{var r=t.getBoundingClientRect();
+        if(r.right>vw+1||r.left<-1)tabsFit=false;}catch(_){}});
+    var avatarClipped=false;
+    all('.avatar,.ava,.sw-ava,.sw-m-ava').forEach(function(a){
+      try{var r=a.getBoundingClientRect();
+        if(r.width>0&&(r.left<-1||r.right>vw+1))
+          avatarClipped=true;}catch(_){}});
+    var inlineLeft=all('#page .card,#page .kpi').filter(inlineBad).length;
+    return {version:'222.0',page:curPage(),viewport:vw,
+      visibleViews:vis,dupIds:dupIds,hOverflow:hOverflow,
+      tabsFit:tabsFit,avatarClipped:avatarClipped,
+      inlineLeft:inlineLeft,stats:stats,
+      ok:vis.length<=1&&dupIds===0&&!hOverflow&&tabsFit&&
+        !avatarClipped&&inlineLeft===0};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V222_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V222_OVERLAY + "</body>"
+APP_VERSION = "222.0"
+
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -73357,7 +73595,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v221';"
+    "const C='servewisely-v222';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -76561,9 +76799,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "221.0"
+APP_VERSION = "222.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Portal exact accurate) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Portal amazing no ghost) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
