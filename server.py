@@ -4336,7 +4336,7 @@ class Handler(BaseHTTPRequestHandler):
 
 ADMIN_HTML = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#0b1220">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -6551,7 +6551,7 @@ function crmApplyBrand(){
 
 PORTAL_HTML = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#0b1220">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -69164,6 +69164,198 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V215_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V215_OVERLAY + "</body>"
 APP_VERSION = "215.0"
 
+# ------------------------------------------------------------ v216
+# Mobile keyboard composer (iOS screenshot): tapping the write box
+# opened the keyboard OVER the composer, with a blank strip above
+# the chat header and the whole screen disturbed. Causes: (1) the
+# v211-v214 keyboard rule offset only the chat card by
+# visualViewport.offsetTop, while the fixed mobile top bar stayed
+# in layout-viewport coordinates -- iOS scrolls the visual
+# viewport up for the keyboard, so the top bar slid out of the
+# visible area leaving blank space; (2) viewport vars were updated
+# through a 60ms queue, so during the keyboard animation the card
+# height lagged the real visual viewport and the composer ended
+# up behind the keyboard; (3) the v32 vp() toggle could drop
+# body.sw-kb. v216: ONE synchronous visualViewport driver pins
+# BOTH the mobile top bar and the chat card to the visible
+# viewport (top = offsetTop, card top = offsetTop + 48px, card
+# height = visualViewport.height - 48px - reserve). Header stays
+# complete and in the same place, composer sits directly above
+# the keyboard, ONLY the thread shrinks. Vars update immediately
+# on visualViewport resize/scroll (no queue), plus a short poll
+# while the composer is focused (keyboard animation), and are
+# only written when they actually change (no blink). Bottom-nav
+# reserve is 58px with no keyboard, 0 with keyboard. CSS
+# :focus-within variants keep the keyboard layout even if some
+# other code toggles body.sw-kb. Android: interactive-widget=
+# resizes-content added to the viewport meta. Portal + Admin.
+V216_OVERLAY = r"""<style>
+/* ===== v216 mobile keyboard composer: above keyboard, top stays ===== */
+@media(max-width:820px){
+  /* mobile top bar glued to the VISIBLE viewport top: no blank strip */
+  body.sw-chat-open #swMobileTop{
+    top:var(--sw216-vvtop,0px)!important}
+  /* chat card fills the visible viewport below the top bar;
+     reserve = bottom nav (58px) normally, 0 while keyboard open */
+  body.sw-chat-open #threadCard{
+    top:calc(var(--sw216-vvtop,0px) + 48px +
+      env(safe-area-inset-top))!important;
+    bottom:auto!important;
+    height:calc(var(--sw216-vvh,100dvh) - 48px -
+      env(safe-area-inset-top) -
+      var(--sw216-reserve,58px))!important;
+    max-height:none!important;min-height:0!important}
+  /* only the thread shrinks: head + composer never compress */
+  body.sw-chat-open .sw135-th-head,
+  body.sw-chat-open #threadWrap>.row:first-child,
+  body.sw-chat-open #threadCard>.row:first-child{
+    flex:0 0 auto!important}
+  body.sw-chat-open #thread{
+    flex:1 1 0!important;min-height:0!important}
+  body.sw-chat-open .sw135-composer,
+  body.sw-chat-open #threadWrap>.row:has(>textarea){
+    flex:0 0 auto!important}
+  /* keyboard open (class OR real focus): bottom nav + quick replies
+     out of the way, composer flush above the keyboard */
+  body.sw-kb.sw-chat-open #swBottomNav,
+  body.sw-chat-open:focus-within #swBottomNav{display:none!important}
+  body.sw-kb.sw-chat-open #threadCard .quick,
+  body.sw-chat-open:focus-within #threadCard .quick{display:none!important}
+  body.sw-kb.sw-chat-open .sw135-composer,
+  body.sw-chat-open:focus-within .sw135-composer{
+    padding-bottom:6px!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v216: visualViewport keyboard composer driver ===== */
+(function(){
+"use strict";
+if(window.__sw216)return;
+var stats={updates:0,varWrites:0,kbOpens:0,kbCloses:0,polls:0};
+var last={h:-1,top:-1,reserve:-1,kb:null};
+var pollTimer=null;
+function $(id){return document.getElementById(id);}
+function composerFocused(){
+  var a=document.activeElement;
+  return !!(a&&/^(replyText|manualText)$/.test(a.id||''));
+}
+function chatOpen(){
+  return !!(document.body&&
+    document.body.classList.contains('sw-chat-open'));
+}
+function update(){
+  stats.updates++;
+  var vv=window.visualViewport;
+  var h=vv?vv.height:window.innerHeight;
+  var top=vv?vv.offsetTop:0;
+  var focused=composerFocused();
+  /* keyboard open: composer focused, or visual viewport shrank */
+  var kb=focused||(window.innerHeight-h>120);
+  var reserve=kb?0:58;
+  var root=document.documentElement;
+  /* write vars only on real change: no layout blink while idle */
+  if(Math.abs(h-last.h)>=1){
+    root.style.setProperty('--sw216-vvh',Math.round(h)+'px');
+    /* keep v211 vars in sync for any legacy rule still reading them */
+    root.style.setProperty('--sw211-vvh',Math.round(h)+'px');
+    last.h=h;stats.varWrites++;}
+  if(Math.abs(top-last.top)>=1){
+    root.style.setProperty('--sw216-vvtop',Math.round(top)+'px');
+    root.style.setProperty('--sw211-vvtop',Math.round(top)+'px');
+    last.top=top;stats.varWrites++;}
+  if(reserve!==last.reserve){
+    root.style.setProperty('--sw216-reserve',reserve+'px');
+    last.reserve=reserve;stats.varWrites++;}
+  if(document.body){
+    if(kb&&chatOpen()){
+      if(!document.body.classList.contains('sw-kb'))
+        document.body.classList.add('sw-kb');
+    }else if(!focused&&document.body.classList.contains('sw-kb')&&
+             window.innerHeight-h<=120){
+      document.body.classList.remove('sw-kb');
+    }
+  }
+  if(kb!==last.kb){
+    if(kb)stats.kbOpens++;else if(last.kb)stats.kbCloses++;
+    last.kb=kb;
+    /* thread keeps latest message visible above the composer */
+    if(kb){var th=$('thread');
+      if(th)th.scrollTop=th.scrollHeight;}
+  }
+  return{height:h,offsetTop:top,kb:kb,reserve:reserve,focused:focused};
+}
+/* synchronous on every visualViewport change: card never lags the
+   keyboard animation, header never leaves a blank strip */
+if(window.visualViewport){
+  window.visualViewport.addEventListener('resize',update);
+  window.visualViewport.addEventListener('scroll',update);
+}
+window.addEventListener('resize',update);
+window.addEventListener('orientationchange',function(){
+  update();setTimeout(update,150);setTimeout(update,400);});
+/* while the composer is focused, poll briefly through the keyboard
+   animation (some browsers fire few viewport events); stops on blur */
+function startPoll(){
+  stopPoll();
+  var n=0;
+  pollTimer=setInterval(function(){
+    stats.polls++;update();
+    if(!composerFocused()||++n>40)stopPoll();
+  },50);
+}
+function stopPoll(){
+  if(pollTimer){clearInterval(pollTimer);pollTimer=null;}
+}
+document.addEventListener('focusin',function(e){
+  if(e.target&&/^(replyText|manualText)$/.test(e.target.id||'')){
+    update();startPoll();
+    setTimeout(update,120);setTimeout(update,350);
+  }},true);
+document.addEventListener('focusout',function(e){
+  if(e.target&&/^(replyText|manualText)$/.test(e.target.id||'')){
+    setTimeout(function(){stopPoll();update();},80);
+    setTimeout(update,350);
+  }},true);
+update();
+window.__sw216={version:'216.0',stats:stats,update:update,
+  verify:function(){
+    var vv=window.visualViewport;
+    var vh=vv?vv.height:window.innerHeight;
+    var vt=vv?vv.offsetTop:0;
+    var box=$('replyText')||$('manualText');
+    var comp=box&&box.closest?
+      box.closest('.sw135-composer')||box.parentElement:null;
+    var card=$('threadCard'),mt=$('swMobileTop'),th=$('thread');
+    function rect(el){try{return el?el.getBoundingClientRect():null;}
+      catch(_){return null;}}
+    var cr=rect(comp),kr=rect(card),mr=rect(mt),hr=rect(th);
+    var kb=last.kb===true;
+    /* visible viewport bottom in layout coordinates */
+    var visBottom=vt+vh;
+    var composerAboveKeyboard=!kb||!cr||
+      cr.bottom<=visBottom+2;
+    var headerStays=!kr||Math.abs(kr.top-(vt+48))<=3;
+    var topBarStays=!mr||Math.abs(mr.top-vt)<=3;
+    return{version:'216.0',viewport:window.innerWidth,
+      chatOpen:chatOpen(),kbOpen:kb,focused:composerFocused(),
+      vvHeight:Math.round(vh),vvOffsetTop:Math.round(vt),
+      reserve:last.reserve,
+      cardTop:kr?Math.round(kr.top):null,
+      cardBottom:kr?Math.round(kr.bottom):null,
+      composerBottom:cr?Math.round(cr.bottom):null,
+      visibleBottom:Math.round(visBottom),
+      threadHeight:hr?Math.round(hr.height):null,
+      composerAboveKeyboard:composerAboveKeyboard,
+      headerStays:headerStays,topBarStays:topBarStays,
+      ok:window.innerWidth>820||!chatOpen()||
+        (composerAboveKeyboard&&headerStays&&topBarStays)};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V216_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V216_OVERLAY + "</body>"
+APP_VERSION = "216.0"
+
 
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
@@ -72147,7 +72339,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v215';"
+    "const C='servewisely-v216';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -75351,9 +75543,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "215.0"
+APP_VERSION = "216.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Chat no blink ghost) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Mobile keyboard composer) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
