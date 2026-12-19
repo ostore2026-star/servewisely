@@ -4893,7 +4893,7 @@ function renderConversations(){
     <div class="guest ${current&&current.bid===c.business_id&&current.guest===c.guest_number?'sel':''}" tabindex="0" data-bid="${c.business_id}" data-guest="${c.guest_number}"
       onclick="openThread(${c.business_id},'${c.guest_number}')" onkeydown="if(event.key==='Enter')openThread(${c.business_id},'${c.guest_number}')">
       <div class="avatar">${esc(String(c.guest_number||'').slice(-2))}${c.needs_attention?'<span class="unread"></span>':''}</div>
-      <div class="meta"><div class="name"><span class="sw138-who">${c.vip?'⭐ ':''}${c.guest_name?esc(c.guest_name):'+'+esc(c.guest_number)}</span><span class="sw138-sub">${c.guest_name?'<span class="sw138-phone">+'+esc(c.guest_number)+'</span>':''}${riskBadge(c.latest_risk)}${c.unread?`<span class="badge red">${c.unread} new</span>`:''}${c.paused?'<span class="badge off">AI paused</span>':''}</span></div>
+      <div class="meta"><div class="name"><span class="sw138-who">${c.vip?'⭐ ':''}${c.guest_name?esc(c.guest_name):'+'+esc(c.guest_number)}</span><span class="sw138-sub">${c.guest_name?'<span class="sw138-phone">+'+esc(c.guest_number)+'</span>':''}${riskBadge(c.latest_risk)}${c.pinned?'<span class="pin-chip" title="Pinned chat">📌</span>':''}${c.unread?`<span class="badge red">${c.unread} new</span>`:''}${c.paused?'<span class="badge off">AI paused</span>':''}</span></div>
       <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':esc(c.business_name||'')+' · '+(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(String(c.last_text||'').replace(/^\[Template sent: (.+)\]$/,'Template: $1'))}</div><div class="assign-tag" data-sig="${esc((c.assigned_key||'')+'|'+(c.chat_status||c.status||'open')+'|'+(c.priority||'normal')+'|'+(c.last_actor_name||''))}">${c.assigned_name?'<span class="tagchip">'+esc(c.assigned_name)+'</span>':'<span class="tagchip" style="opacity:.65">Unassigned</span>'}${(c.chat_status||c.status)==='resolved'?'<span class="tagchip resolved">✅ Resolved</span>':''}${(c.priority==='urgent'||c.priority==='high')?'<span class="tagchip pri-'+esc(c.priority)+'">'+esc(c.priority)+'</span>':''}${c.last_actor_name?'<span class="tagchip">↩️ '+esc(c.last_actor_name)+'</span>':''}</div></div>
       <span class="when" data-time="${c.last_at}">${fmtTime(c.last_at)}</span></div>`).join('')
     :(convs.length?'<div class="empty"><div class="big">💬</div>No chats available for these filters.<br><button class="btn ghost sm" style="margin-top:10px" onclick="var b=document.getElementById(\'v16Clear\');if(b)b.click();">Clear filters</button></div>'
@@ -6901,7 +6901,7 @@ function renderConvList(){
     <div class="guest ${current&&current.guest===c.guest_number?'sel':''}" tabindex="0" data-bid="${c.business_id||''}" data-guest="${c.guest_number}"
       onclick="openGuest('${c.guest_number}')" onkeydown="if(event.key==='Enter')openGuest('${c.guest_number}')">
       <div class="avatar">${esc(c.guest_number.slice(-2))}${c.needs_attention?'<span class="unread"></span>':''}</div>
-      <div class="meta"><div class="name"><span class="sw138-who">${c.vip?'⭐ ':''}${c.guest_name?esc(c.guest_name):'+'+esc(c.guest_number)}</span><span class="sw138-sub">${c.guest_name?'<span class="sw138-phone">+'+esc(c.guest_number)+'</span>':''}${riskBadge(c.latest_risk)}${c.unread?`<span class="badge red">${c.unread} new</span>`:''}${c.paused?'<span class="badge off">AI paused</span>':''}</span></div>
+      <div class="meta"><div class="name"><span class="sw138-who">${c.vip?'⭐ ':''}${c.guest_name?esc(c.guest_name):'+'+esc(c.guest_number)}</span><span class="sw138-sub">${c.guest_name?'<span class="sw138-phone">+'+esc(c.guest_number)+'</span>':''}${riskBadge(c.latest_risk)}${c.pinned?'<span class="pin-chip" title="Pinned chat">📌</span>':''}${c.unread?`<span class="badge red">${c.unread} new</span>`:''}${c.paused?'<span class="badge off">AI paused</span>':''}</span></div>
       <div class="last">${window.RT&&RT.typingFor===c.guest_number?'<span class="typingDots"><i></i><i></i><i></i></span>AI typing…':(c.last_role==='user'?'':c.last_role==='manual'?'You: ':'AI: ')+esc(String(c.last_text||'').replace(/^\[Template sent: (.+)\]$/,'Template: $1'))}</div><div class="assign-tag" data-sig="${esc((c.assigned_key||'')+'|'+(c.chat_status||c.status||'open')+'|'+(c.priority||'normal')+'|'+(c.last_actor_name||''))}">${c.assigned_name?'<span class="tagchip">'+esc(c.assigned_name)+'</span>':'<span class="tagchip" style="opacity:.65">Unassigned</span>'}${(c.chat_status||c.status)==='resolved'?'<span class="tagchip resolved">✅ Resolved</span>':''}${(c.priority==='urgent'||c.priority==='high')?'<span class="tagchip pri-'+esc(c.priority)+'">'+esc(c.priority)+'</span>':''}${c.last_actor_name?'<span class="tagchip">↩️ '+esc(c.last_actor_name)+'</span>':''}</div></div>
       <span class="when" data-time="${c.last_at}">${fmtTime(c.last_at)}</span></div>`).join('')
     :(convs.length?'<div class="empty"><div class="big">💬</div>No chats available for these filters.<br><button class="btn ghost sm" style="margin-top:10px" onclick="var b=document.getElementById(\'v16Clear\');if(b)b.click();">Clear filters</button></div>'
@@ -9245,7 +9245,7 @@ function openGuestNum(){
     if(!current||!current.guest)return null;
     return{guest:current.guest,bid:current.bid};} }catch(_){}
   return null;}
-function convOf(guest){try{return (typeof convs!=='undefined'?convs:[]).find(function(c){return c.guest_number===guest;})||{};}catch(_){return{};}}
+function convOf(guest,bid){try{return (typeof convs!=='undefined'?convs:[]).find(function(c){return c.guest_number===guest&&(bid==null||c.business_id===bid);})||{};}catch(_){return{};}}
 function decorateComposer(){
   var box=$(IS_ADMIN?'manualText':'replyText'); if(!box)return;
   var existing=$('v13ComposerBar');
@@ -9306,11 +9306,15 @@ function decorateComposer(){
   if(search)search.addEventListener('input',applyThreadSearch);
   function chatToggle(kind){
     var g=openGuestNum(); if(!g||!g.guest)return;
-    var c=convOf(g.guest); var cur=kind==='pin'?!!c.pinned:!!c.archived;
+    var c=convOf(g.guest,g.bid); var cur=kind==='pin'?!!c.pinned:!!c.archived;
     var body={guest:g.guest,value:!cur}; if(IS_ADMIN)body.business_id=g.bid||c.business_id;
     api(API+'/chat/'+kind,{method:'POST',body:JSON.stringify(body)}).then(function(r){
       var a=(r&&r.assignment)||{};
       c[kind==='pin'?'pinned':'archived']=!!a[kind==='pin'?'pinned':'archived'];
+      /* v162: core rows carry the pin chip in first paint; repaint core
+         immediately so the icon is stable, not decorator-added later. */
+      try{if(typeof renderConversations==='function')renderConversations();}catch(_){}
+      try{if(typeof renderConvList==='function')renderConvList();}catch(_){}
       lastListSig='';decorateList(true);
       if(window.__swFilters)window.__swFilters.refresh(true);
       if(window.toast)toast(!cur?(kind==='pin'?'Chat pinned 📌':'Chat archived 🗄️'):(kind==='pin'?'Chat unpinned':'Chat unarchived'));
@@ -9332,7 +9336,7 @@ function tickWindow(){
   }
   if(el.textContent!==txt)el.textContent=txt;
   var g=openGuestNum(); var pin=$('v13Pin'),arc=$('v13Archive');
-  if(g&&g.guest){var c=convOf(g.guest);
+  if(g&&g.guest){var c=convOf(g.guest,g.bid);
     if(pin){var pt=c.pinned?'📌 Unpin':'📌 Pin';if(pin.textContent!==pt)pin.textContent=pt;}
     if(arc){var at=c.archived?'🗄️ Unarchive':'🗄️ Archive';if(arc.textContent!==at)arc.textContent=at;}}
 }
@@ -9345,15 +9349,13 @@ function decorateList(force){
   /* v20: legacy Active/Pinned/Archived/All chips retired — the unified
      filter bar's View dropdown owns pin/archive filtering. */
   var legacy=$('v13Filters');if(legacy)legacy.remove();
+  /* v162: pin chip owned by row renderers (core + v28) in first paint.
+     This decorator used to append/remove it on a 1s timer while core
+     repaints (chat switch) wiped it — the blinking pin icon. Only
+     dedupe stray duplicate chips here, never add/remove the real one. */
   items.forEach(function(el){
-    var m=el.textContent.match(/\+?(\d{9,15})/); if(!m)return;
-    var c=convOf(m[1]);
-    /* v20: visibility owned by unified filters only. */
-    var _chip=el.querySelector('.pin-chip');
-    if(c.pinned&&!_chip){
-      var s=document.createElement('span');s.className='pin-chip';s.textContent=' 📌';
-      var name=el.querySelector('.name')||el; name.appendChild(s);}
-    else if(!c.pinned&&_chip){_chip.remove();} /* unpin must remove the icon */
+    var chips=el.querySelectorAll('.pin-chip');
+    for(var i=1;i<chips.length;i++)chips[i].remove();
   });
 }
 window.__swV13Decorate=decorateComposer;
@@ -9660,11 +9662,13 @@ function refresh(force){
   var seen2={},shown2=0,matched=0;
   items.forEach(function(el){
     var c=convForItem(el);
-    var chip=el.querySelector('.pin-chip');
+    var chips=el.querySelectorAll('.pin-chip');
+    for(var ci=1;ci<chips.length;ci++)chips[ci].remove();
+    var chip=chips[0]||null;
     if(c&&c.pinned&&!chip){
-      chip=document.createElement('span');chip.className='pin-chip';chip.textContent=' 📌';
+      chip=document.createElement('span');chip.className='pin-chip';chip.textContent='📌';
       chip.title='Pinned chat';
-      (el.querySelector('.name')||el).appendChild(chip);}
+      (el.querySelector('.sw138-sub')||el.querySelector('.name')||el).appendChild(chip);}
     else if((!c||!c.pinned)&&chip){chip.remove();}
     /* stale/duplicate DOM items never bypass the filter */
     var show=false;
@@ -10780,7 +10784,7 @@ function ensureEmoji(){
   else row.insertBefore(btn,box);
   /* v158: picker click/insert owned by __sw158 (window-capture,
      survives composer clone/morph); v21 only creates the button. */
-  btn.dataset.sw158Emoji='1';
+  btn.dataset.sw158EmojiBtn='1'; /* v162: data-sw158-emoji is the OPTION value; marking the button with it made the handler insert '1' */
 }
 /* v158: outside-click close owned by __sw158 */
 document.addEventListener('keydown',function(e){
@@ -30056,9 +30060,9 @@ document.addEventListener('touchmove',onScroll,{passive:true});
 
 /* ---------- route state ---------- */
 var PAGES=IS_ADMIN?['overview','businesses','conversations','customers',
-  'alerts','settings','team','billing','pos'] /* v156 admin has no Backend page */
+  'alerts','settings','team','billing','pos','templates','broadcast'] /* v156 admin has no Backend page */
   :['overview','inbox','customers','alerts','profile','team','billing',
-    'password','pos','posbackend'];
+    'password','pos','posbackend','templates','broadcast'];
 var POS_TABS=['overview','tables','orders','menu','day','reports','kds',
   'reportcenter','advanced'];
 var BOARDS=['table','delivery','takeaway'];
@@ -30449,9 +30453,9 @@ var BACKEND_ALIAS={report:'reportcenter',reports:'reportcenter','report-center':
   center:'reportcenter',centre:'reportcenter',adv:'advanced'};
 var RANGES=['today','yesterday','week','month','custom'];
 var PAGES=IS_ADMIN?['overview','businesses','conversations','customers',
-  'alerts','settings','team','billing','pos'] /* v156 admin has no Backend page */
+  'alerts','settings','team','billing','pos','templates','broadcast'] /* v156 admin has no Backend page */
   :['overview','inbox','customers','alerts','profile','team','billing',
-    'password','pos','posbackend'];
+    'password','pos','posbackend','templates','broadcast'];
 var POS_TABS=['overview','tables','orders','menu','day','reports','kds',
   'reportcenter','advanced'];
 var BOARDS=['table','delivery','takeaway'];
@@ -31030,9 +31034,9 @@ var TAB_ALIAS={order:'orders',billing:'orders',table:'tables',
   tdt:'tables',report:'reports',kitchen:'kds','day-open':'day',
   'report-center':'reportcenter',adv:'advanced'};
 var PAGES=IS_ADMIN?['overview','businesses','conversations','customers',
-  'alerts','settings','team','billing','pos'] /* v156 admin has no Backend page */
+  'alerts','settings','team','billing','pos','templates','broadcast'] /* v156 admin has no Backend page */
   :['overview','inbox','customers','alerts','profile','team','billing',
-    'password','pos','posbackend'];
+    'password','pos','posbackend','templates','broadcast'];
 var POS_TABS=['overview','tables','orders','menu','day','reports','kds'];
 var BOARDS=['table','delivery','takeaway'];
 var RANGES=['today','yesterday','week','month','custom'];
@@ -36085,9 +36089,9 @@ window.__sw70stats=stats;
 
 /* ---------------- 1. route authority ---------------- */
 var PAGES=IS_ADMIN?['overview','businesses','conversations','customers',
-  'alerts','settings','team','billing','pos'] /* v156 admin has no Backend page */
+  'alerts','settings','team','billing','pos','templates','broadcast'] /* v156 admin has no Backend page */
   :['overview','inbox','customers','alerts','profile','team','billing',
-    'password','pos','posbackend'];
+    'password','pos','posbackend','templates','broadcast'];
 var POS_TABS=['overview','tables','orders','menu','day','reports','kds'];
 var BOARDS=['table','delivery','takeaway'];
 var RANGES=['today','yesterday','week','month','custom'];
@@ -44621,7 +44625,9 @@ function watchdog(){
       if(act){
         document.querySelectorAll('main section[id^="view-"]').forEach(
           function(sec){
-            var want='view-'+act.dataset.view;
+            var want=(act.dataset.view==='templates'||
+              act.dataset.view==='broadcast')?'view-sw161':
+              'view-'+act.dataset.view; /* v163 */
             if(sec.id!==want&&!sec.classList.contains('hidden')){
               sec.classList.add('hidden');stats.staleRemoved++;}
             if(sec.id===want&&sec.classList.contains('hidden'))
@@ -58564,12 +58570,17 @@ function openPicker(btn){
 window.addEventListener('click',function(e){
   var t=e.target;
   if(!t||!t.closest)return;
-  var em=t.closest('[data-sw158-emoji]');
-  if(em){e.preventDefault();e.stopPropagation();
-    insertEmoji(em.getAttribute('data-sw158-emoji'));closePicker();return;}
+  /* v162: button FIRST. The button once carried data-sw158-emoji="1"
+     (dataset marker) and the option branch inserted that "1" on every
+     click instead of opening the picker. Options are picker-scoped. */
   var btn=t.closest('#swEmojiBtn,[data-sw158-emoji-btn]');
   if(btn){e.preventDefault();e.stopPropagation();
     if($('swEmojiPicker'))closePicker();else openPicker(btn);return;}
+  var em=t.closest('#swEmojiPicker [data-sw158-emoji]');
+  if(em){e.preventDefault();e.stopPropagation();
+    var val=em.getAttribute('data-sw158-emoji');
+    if(val&&val!=='1')insertEmoji(val);
+    closePicker();return;}
   if($('swEmojiPicker')&&!t.closest('#swEmojiPicker'))closePicker();
 },true);
 document.addEventListener('keydown',function(e){
@@ -58953,10 +58964,459 @@ APP_VERSION = "160.0"
 # Templates + Broadcast sidebar sections (Portal + Admin), related to
 # Chat/Inbox + Radar. Overlay inserted before the v46 static split so
 # it ships in the hashed bundles. Backend is appended at end of file.
-V161_OVERLAY = '<style>\n/* ===== v161 Templates + Broadcast ===== */\n@media screen{html,body{width:100%!important;max-width:100%!important}}\n.sw161-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));gap:14px}\n.sw161-card{border:1px solid var(--line,#24344f);border-radius:16px;padding:16px;background:var(--surface,transparent);min-width:0}\n.sw161-card h3{margin:0 0 6px;overflow-wrap:break-word}\n.sw161-meta{color:var(--muted,#93a4c4);font-size:13px;margin:2px 0 8px}\n.sw161-body{white-space:pre-wrap;overflow-wrap:break-word;line-height:1.55;background:rgba(37,211,102,.07);border:1px solid rgba(37,211,102,.25);border-radius:12px;padding:12px;margin:8px 0}\n.sw161-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}\n.sw161-badge{display:inline-block;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:800;border:1px solid var(--line,#24344f)}\n.sw161-badge.approved{background:#14532d;color:#bbf7d0}.sw161-badge.pending{background:#713f12;color:#fde68a}\n.sw161-badge.rejected{background:#7f1d1d;color:#fecaca}.sw161-badge.draft{background:#334155;color:#e2e8f0}\n.sw161-badge.sending{background:#1e3a8a;color:#bfdbfe}.sw161-badge.completed{background:#14532d;color:#bbf7d0}\n.sw161-badge.paused{background:#713f12;color:#fde68a}.sw161-badge.cancelled,.sw161-badge.failed{background:#7f1d1d;color:#fecaca}\n.sw161-badge.scheduled{background:#4c1d95;color:#ddd6fe}\n.sw161-toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 14px}\n.sw161-toolbar .sp{flex:1}\n.sw161-note{border:1px solid var(--line,#24344f);border-radius:14px;padding:12px 14px;margin:0 0 14px;line-height:1.55}\n.sw161-note.warn{border-color:#713f12;background:rgba(245,158,11,.08)}\n.sw161-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}\n.sw161-form .full{grid-column:1/-1}\n.sw161-form label{display:block;font-weight:700;margin:0 0 5px;font-size:13.5px}\n.sw161-form input,.sw161-form select,.sw161-form textarea{width:100%;box-sizing:border-box}\n.sw161-modal{position:fixed;inset:0;background:rgba(2,6,17,.72);z-index:10060;display:flex;align-items:center;justify-content:center;padding:14px}\n.sw161-sheet{background:var(--bg,#0b1220);color:var(--text,#e8eefc);border:1px solid var(--line,#24344f);border-radius:18px;max-width:860px;width:100%;max-height:calc(100dvh - 28px);overflow:auto;padding:20px;box-sizing:border-box}\n.sw161-preview{background:#0b141a;border-radius:16px;padding:16px}\n.sw161-bubble{background:#005c4b;color:#e7ffdb;border-radius:12px;padding:12px 14px;max-width:92%;white-space:pre-wrap;overflow-wrap:break-word;line-height:1.55}\n.sw161-bubble .hdr{font-weight:800;margin-bottom:6px}\n.sw161-bubble .ftr{opacity:.75;font-size:12.5px;margin-top:8px}\n.sw161-bubble .btns{margin-top:10px;display:grid;gap:6px}\n.sw161-bubble .btns span{border-top:1px solid rgba(255,255,255,.25);padding-top:7px;text-align:center;color:#7dd3fc;font-weight:700}\n.sw161-progress{height:10px;border-radius:999px;background:rgba(148,163,184,.25);overflow:hidden;margin:8px 0}\n.sw161-progress i{display:block;height:100%;background:#25d366;border-radius:999px}\n.sw161-stats{display:flex;gap:14px;flex-wrap:wrap;font-size:13.5px;margin:6px 0}\n.sw161-table{width:100%;border-collapse:collapse;font-size:13.5px}\n.sw161-table th,.sw161-table td{padding:8px;border-bottom:1px solid var(--line,#24344f);text-align:left;overflow-wrap:break-word}\n@media(max-width:820px){.sw161-form{grid-template-columns:minmax(0,1fr)}.sw161-sheet{padding:14px}}\n</style>\n<script>\n/* ===== ServeWisely v161: Templates + Broadcast ===== */\n(function(){\n"use strict";\nif(window.__sw161)return;\nvar IS_ADMIN=!!document.querySelector(\'nav button[data-view]\');\nvar PAGE=null, STATE=null, BUSY=false, POLL=null, DETAIL=null;\nvar COMPOSER=null; /* broadcast draft being edited */\nfunction $(id){return document.getElementById(id);}\nfunction E(s){return String(s==null?\'\':s).replace(/[&<>"\']/g,function(c){\n  return {\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\',"\'":\'&#39;\'}[c];});}\nfunction toast161(m,err){if(window.toast)toast(m,err);else alert(m);}\nfunction base(){return IS_ADMIN?\'/admin/api/wa\':\'/portal/api/wa\';}\nfunction bizId(){\n  if(!IS_ADMIN)return null;\n  var sel=$(\'sw161Biz\');\n  if(sel&&sel.value)return parseInt(sel.value,10);\n  var f=$(\'bizFilter\');\n  if(f&&f.value)return parseInt(f.value,10);\n  return STATE&&STATE.business?STATE.business.id:null;\n}\nasync function loadState(){\n  var q=IS_ADMIN&&bizId()?(\'?business_id=\'+bizId()):\'\';\n  STATE=await api(base()+\'/state\'+q);\n  return STATE;\n}\nasync function act(data){\n  if(BUSY)return null;\n  BUSY=true;\n  try{\n    if(IS_ADMIN&&bizId())data.business_id=bizId();\n    var r=await api(base()+\'/action\',{method:\'POST\',\n      body:JSON.stringify(data)});\n    if(r&&r.state)STATE=r.state;\n    return r;\n  }finally{BUSY=false;}\n}\nfunction host(){\n  if(!IS_ADMIN)return $(\'page\');\n  var main=document.querySelector(\'#shell>main\');\n  if(!main)return null;\n  var sec=$(\'view-sw161\');\n  if(!sec){sec=document.createElement(\'section\');sec.id=\'view-sw161\';\n    main.appendChild(sec);}\n  return sec;\n}\nfunction setTitle(t,sub){\n  var a=$(\'pageTitle\'),b=$(\'pageSub\');\n  if(a)a.textContent=t; if(b)b.textContent=sub;\n  document.querySelectorAll(\'#nav button\').forEach(function(x){\n    var p=x.dataset.page||x.dataset.view;\n    x.classList.toggle(\'active\',p===PAGE);});\n}\nfunction bizPicker(){\n  if(!IS_ADMIN||!STATE||!(STATE.businesses||[]).length)return \'\';\n  var cur=STATE.business?STATE.business.id:\'\';\n  return \'<label style="font-weight:700">Business <select id="sw161Biz" \'+\n    \'onchange="__sw161.switchBiz(this.value)">\'+\n    STATE.businesses.map(function(b){\n      return \'<option value="\'+b.id+\'"\'+(b.id===cur?\' selected\':\'\')+\'>\'+\n        E(b.name)+\'</option>\';}).join(\'\')+\'</select></label>\';\n}\nfunction lockedNote(){\n  if(!STATE||!STATE.feature_locked)return \'\';\n  return \'<div class="sw161-note warn">🔒 \'+E(STATE.feature_message)+\n    \' You can prepare templates and drafts; sending unlocks with the \'+\n    \'WhatsApp templates plan feature.</div>\';\n}\nfunction statusBadge(s){\n  return \'<span class="sw161-badge \'+E(s)+\'">\'+E(s)+\'</span>\';\n}\nfunction varsOf(body){\n  var seen={},out=[],m,re=/\\{\\{\\s*(\\d+)\\s*\\}\\}/g;\n  while((m=re.exec(body||\'\'))){var n=parseInt(m[1],10);\n    if(!seen[n]){seen[n]=1;out.push(n);}}\n  return out.sort(function(a,b){return a-b;});\n}\nfunction renderPreview(t,values,custName){\n  var body=String(t.body||\'\').replace(/\\{\\{\\s*(\\d+)\\s*\\}\\}/g,function(_,n){\n    var v=(values||[])[parseInt(n,10)-1];\n    if(!v)return \'{{\'+n+\'}}\';\n    if(typeof v===\'string\')return v;\n    if(v.source===\'customer_name\')return custName||\'Guest\';\n    if(v.source===\'business_name\')\n      return STATE&&STATE.business?STATE.business.name:\'Business\';\n    if(v.source===\'phone\')return \'+9715…\';\n    return v.value||(\'{{\'+n+\'}}\');});\n  return \'<div class="sw161-preview"><div class="sw161-bubble">\'+\n    (t.header_text?\'<div class="hdr">\'+E(t.header_text)+\'</div>\':\'\')+\n    E(body)+\n    (t.footer_text?\'<div class="ftr">\'+E(t.footer_text)+\'</div>\':\'\')+\n    ((t.buttons||[]).length?\'<div class="btns">\'+t.buttons.map(function(b){\n      return \'<span>\'+E(b.text)+\'</span>\';}).join(\'\')+\'</div>\':\'\')+\n    \'</div></div>\';\n}\n\n/* ---------------- Templates page ---------------- */\nfunction templatesHtml(){\n  var tpls=(STATE&&STATE.templates)||[];\n  var h=\'<div class="sw161-toolbar">\'+bizPicker()+\n    \'<span class="sp"></span>\'+\n    \'<label style="font-weight:700">WABA ID <input id="sw161Waba" \'+\n    \'placeholder="WhatsApp Business Account ID" value="\'+\n    E(STATE?STATE.waba_id:\'\')+\'" style="width:210px"></label>\'+\n    \'<button type="button" class="btn ghost" onclick="__sw161.saveWaba()">Save WABA</button>\'+\n    \'<button type="button" class="btn" onclick="__sw161.editTemplate()">＋ New template</button></div>\';\n  h+=lockedNote();\n  h+=\'<div class="sw161-note">🧾 Templates are pre-approved WhatsApp \'+\n    \'messages. <b>Draft → Submit to Meta → Approved</b>, then use them \'+\n    \'in <b>Broadcast</b> or test-send to a guest. Marketing templates \'+\n    \'need customer opt-in. Replies land in Inbox and Radar scores them \'+\n    \'like normal chats.</div>\';\n  if(!tpls.length)\n    return h+\'<div class="card empty">No templates yet. Create your first template.</div>\';\n  h+=\'<div class="sw161-grid">\'+tpls.map(function(t){\n    return \'<div class="sw161-card"><h3>\'+E(t.name)+\' \'+statusBadge(t.status)+\'</h3>\'+\n      \'<div class="sw161-meta">\'+E(t.category)+\' · \'+E(t.language)+\n      (t.variables&&t.variables.length?\' · variables {{\'+\n        t.variables.join(\'}}, {{\')+\'}}\':\'\')+\n      (t.rejection_reason?\'<br>⚠ \'+E(t.rejection_reason):\'\')+\'</div>\'+\n      renderPreview(t,[],\'Guest\')+\n      \'<div class="sw161-actions">\'+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.editTemplate(\'+t.id+\')">Edit</button>\'+\n      (t.status!==\'approved\'\n        ?\'<button type="button" class="btn sm" onclick="__sw161.submitTemplate(\'+t.id+\')">Submit to Meta</button>\':\'\')+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.syncTemplate(\'+t.id+\')">Sync status</button>\'+\n      (t.status!==\'approved\'\n        ?\'<button type="button" class="btn ghost sm" onclick="__sw161.markTemplate(\'+t.id+\',\\\'approved\\\')">Mark approved</button>\':\'\')+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.testTemplate(\'+t.id+\')">Test send</button>\'+\n      \'<button type="button" class="btn sm" onclick="__sw161.useInBroadcast(\'+t.id+\')">📣 Use in broadcast</button>\'+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.deleteTemplate(\'+t.id+\')">Delete</button>\'+\n      \'</div></div>\';}).join(\'\')+\'</div>\';\n  return h;\n}\nfunction closeModal(){var m=$(\'sw161Modal\');if(m)m.remove();}\nfunction openModal(html){\n  closeModal();\n  var d=document.createElement(\'div\');\n  d.id=\'sw161Modal\';d.className=\'sw161-modal\';\n  d.innerHTML=\'<div class="sw161-sheet">\'+html+\'</div>\';\n  d.addEventListener(\'click\',function(e){if(e.target===d)closeModal();});\n  document.body.appendChild(d);\n  return d;\n}\nvar EDIT_TPL=null;\nfunction editTemplate(id){\n  var t={name:\'\',language:\'en\',category:\'utility\',header_text:\'\',\n         body:\'Hello {{1}}, \',footer_text:\'\',buttons:[]};\n  if(id){var found=((STATE&&STATE.templates)||[]).filter(function(x){\n    return x.id===id;})[0]; if(found)t=JSON.parse(JSON.stringify(found));}\n  EDIT_TPL=t;\n  var btns=(t.buttons||[]).concat([{},{},{}]).slice(0,3);\n  openModal(\'<h2 style="margin-top:0">\'+(id?\'Edit\':\'New\')+\' template</h2>\'+\n    \'<div class="sw161-form">\'+\n    \'<div><label>Name (lowercase_underscore)</label><input id="tName" value="\'+E(t.name)+\'"></div>\'+\n    \'<div><label>Language</label><select id="tLang">\'+\n      [\'en\',\'en_US\',\'ar\',\'ur\',\'hi\'].map(function(l){\n        return \'<option\'+(t.language===l?\' selected\':\'\')+\'>\'+l+\'</option>\';\n      }).join(\'\')+\'</select></div>\'+\n    \'<div><label>Category</label><select id="tCat">\'+\n      [\'utility\',\'marketing\',\'authentication\'].map(function(c){\n        return \'<option\'+(t.category===c?\' selected\':\'\')+\'>\'+c+\'</option>\';\n      }).join(\'\')+\'</select></div>\'+\n    \'<div><label>Header (optional, max 60)</label><input id="tHeader" maxlength="60" value="\'+E(t.header_text)+\'"></div>\'+\n    \'<div class="full"><label>Body — use {{1}}, {{2}} for variables \'+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.insertVar()">Insert variable</button></label>\'+\n      \'<textarea id="tBody" rows="4" maxlength="1024">\'+E(t.body)+\'</textarea></div>\'+\n    \'<div><label>Footer (optional, max 60)</label><input id="tFooter" maxlength="60" value="\'+E(t.footer_text)+\'"></div>\'+\n    \'<div></div>\'+\n    btns.map(function(b,i){\n      return \'<div><label>Button \'+(i+1)+\'</label><select id="tBtnType\'+i+\'">\'+\n        [\'\',\'quick_reply\',\'url\',\'phone\'].map(function(x){\n          return \'<option value="\'+x+\'"\'+((b.type||\'\')===x?\' selected\':\'\')+\'>\'+\n            (x||\'— none —\')+\'</option>\';}).join(\'\')+\'</select>\'+\n        \'<input id="tBtnText\'+i+\'" placeholder="Button text" value="\'+E(b.text||\'\')+\'" style="margin-top:6px">\'+\n        \'<input id="tBtnVal\'+i+\'" placeholder="URL or phone (if needed)" value="\'+\n        E(b.url||b.phone||\'\')+\'" style="margin-top:6px"></div>\';}).join(\'\')+\n    \'<div class="full"><label>WhatsApp preview</label><div id="tPreview"></div></div>\'+\n    \'</div>\'+\n    \'<div class="sw161-actions">\'+\n    \'<button type="button" class="btn" onclick="__sw161.saveTemplate()">Save draft</button>\'+\n    \'<button type="button" class="btn ghost" onclick="__sw161.closeModal()">Cancel</button></div>\'+\n    \'<p class="sw161-meta">Editing an approved template returns it to draft — Meta approval is for the exact submitted text.</p>\');\n  [\'tName\',\'tHeader\',\'tBody\',\'tFooter\'].forEach(function(i){\n    $(i).addEventListener(\'input\',previewEdit);});\n  previewEdit();\n}\nfunction readEdit(){\n  var buttons=[];\n  for(var i=0;i<3;i++){\n    var type=$(\'tBtnType\'+i).value,text=$(\'tBtnText\'+i).value.trim(),\n        val=$(\'tBtnVal\'+i).value.trim();\n    if(type&&text)buttons.push({type:type,text:text,\n      url:type===\'url\'?val:\'\',phone:type===\'phone\'?val:\'\'});\n  }\n  return {id:EDIT_TPL&&EDIT_TPL.id||null,\n    name:$(\'tName\').value,language:$(\'tLang\').value,\n    category:$(\'tCat\').value,header_text:$(\'tHeader\').value,\n    body:$(\'tBody\').value,footer_text:$(\'tFooter\').value,buttons:buttons};\n}\nfunction previewEdit(){\n  var p=$(\'tPreview\'); if(p)p.innerHTML=renderPreview(readEdit(),[],\'Ahmed\');\n}\nfunction insertVar(){\n  var ta=$(\'tBody\'),n=varsOf(ta.value).length+1;\n  var s=ta.selectionStart||ta.value.length;\n  ta.value=ta.value.slice(0,s)+\'{{\'+n+\'}}\'+ta.value.slice(s);\n  ta.focus();previewEdit();\n}\nasync function saveTemplate(){\n  try{await act(Object.assign({action:\'template_save\'},readEdit()));\n    closeModal();toast161(\'Template saved ✅\');render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function deleteTemplate(id){\n  if(window.__swConfirm&&!await __swConfirm(\'Delete this template?\'))return;\n  try{await act({action:\'template_delete\',id:id});\n    toast161(\'Template deleted\');render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function submitTemplate(id){\n  try{var r=await act({action:\'template_submit\',id:id,\n      waba_id:($(\'sw161Waba\')||{}).value||\'\'});\n    toast161(\'Submitted to Meta — status: pending approval ⏳\');render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function syncTemplate(id){\n  try{var r=await act({action:\'template_sync\',id:id,\n      waba_id:($(\'sw161Waba\')||{}).value||\'\'});\n    toast161(\'Meta status: \'+(r&&r.status));render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function markTemplate(id,status){\n  if(window.__swConfirm&&!await __swConfirm(\n    \'Mark approved only if this exact template is already approved in Meta. Continue?\'))return;\n  try{await act({action:\'template_mark\',id:id,status:status});\n    toast161(\'Template marked \'+status);render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function testTemplate(id){\n  var t=((STATE&&STATE.templates)||[]).filter(function(x){\n    return x.id===id;})[0]; if(!t)return;\n  var phone=window.__swPrompt?await __swPrompt(\n    \'Test WhatsApp number (with country code):\',\'+971\'):prompt(\n    \'Test WhatsApp number (with country code):\',\'+971\');\n  if(!phone)return;\n  var values=varsOf(t.body).map(function(n){\n    return {source:n===1?\'customer_name\':\'text\',\n            value:n===1?\'\':\'test\'};});\n  try{await act({action:\'template_test_send\',id:id,phone:phone,\n      variable_values:values});\n    toast161(\'Test message sent 📲 — check Inbox thread\');\n  }catch(e){toast161(e.message,true);}\n}\nasync function saveWaba(){\n  try{await act({action:\'waba_save\',\n      waba_id:($(\'sw161Waba\')||{}).value||\'\'});\n    toast161(\'WABA ID saved ✅\');\n  }catch(e){toast161(e.message,true);}\n}\n\n/* ---------------- Broadcast page ---------------- */\nfunction statsLine(s){\n  s=s||{};\n  return \'<div class="sw161-stats"><span>👥 <b>\'+(s.total||0)+\'</b> recipients</span>\'+\n    \'<span>📤 sent <b>\'+(s.reached||0)+\'</b></span>\'+\n    \'<span>✓✓ delivered <b>\'+(s.delivery_rate||0)+\'%</b></span>\'+\n    \'<span>👀 read <b>\'+(s.read_rate||0)+\'%</b></span>\'+\n    \'<span>💬 replies <b>\'+(s.replied||0)+\'</b> (\'+(s.reply_rate||0)+\'%)</span>\'+\n    \'<span>⚠ failed <b>\'+(s.failed||0)+\'</b></span>\'+\n    \'<span>⏭ skipped <b>\'+(s.skipped||0)+\'</b></span></div>\';\n}\nfunction broadcastsHtml(){\n  var list=(STATE&&STATE.broadcasts)||[];\n  var cc=(STATE&&STATE.customer_counts)||{};\n  var h=\'<div class="sw161-toolbar">\'+bizPicker()+\n    \'<span class="sw161-meta">Customers \'+(cc.total||0)+\n    \' · opted in \'+(cc.opted_in||0)+\' · opted out \'+(cc.opted_out||0)+\n    \' · VIP \'+(cc.vip||0)+\'</span><span class="sp"></span>\'+\n    \'<button type="button" class="btn ghost" onclick="__sw161.refresh()">↻ Refresh</button>\'+\n    \'<button type="button" class="btn" onclick="__sw161.editBroadcast()">＋ New broadcast</button></div>\';\n  h+=lockedNote();\n  h+=\'<div class="sw161-note">📣 <b>Template mode</b> uses an approved \'+\n    \'template and works anytime (marketing = opted-in only). \'+\n    \'<b>Session mode</b> sends free text only to guests who messaged \'+\n    \'in the last 24 hours. Replies appear in Inbox; STOP opts a guest \'+\n    \'out automatically.</div>\';\n  if(DETAIL)h+=detailHtml();\n  if(!list.length)\n    return h+\'<div class="card empty">No broadcasts yet. Create one from an approved template.</div>\';\n  h+=\'<div class="sw161-grid">\'+list.map(function(b){\n    var s=b.stats||{},pct=s.total?Math.round(100*(s.reached+(s.failed||0)+\n      (s.skipped||0)+(s.cancelled||0))/s.total):0;\n    return \'<div class="sw161-card"><h3>\'+E(b.name)+\' \'+statusBadge(b.status)+\'</h3>\'+\n      \'<div class="sw161-meta">\'+E(b.mode)+\' mode\'+\n      (b.template?\' · template \'+E(b.template.name)+\' (\'+\n        E(b.template.category)+\')\':\'\')+\n      (b.scheduled_at?\' · scheduled \'+E(String(b.scheduled_at).slice(0,16).replace(\'T\',\' \')):\'\')+\n      \' · \'+E(b.rate_per_min)+\'/min</div>\'+\n      \'<div class="sw161-progress"><i style="width:\'+pct+\'%"></i></div>\'+\n      statsLine(s)+\n      \'<div class="sw161-actions">\'+\n      (b.status===\'draft\'||b.status===\'scheduled\'\n        ?\'<button type="button" class="btn ghost sm" onclick="__sw161.editBroadcast(\'+b.id+\')">Edit</button>\'+\n         \'<button type="button" class="btn sm" onclick="__sw161.sendBroadcast(\'+b.id+\')">Send now</button>\':\'\')+\n      (b.status===\'sending\'\n        ?\'<button type="button" class="btn ghost sm" onclick="__sw161.bcAction(\\\'broadcast_pause\\\',\'+b.id+\')">⏸ Pause</button>\':\'\')+\n      (b.status===\'paused\'\n        ?\'<button type="button" class="btn sm" onclick="__sw161.bcAction(\\\'broadcast_resume\\\',\'+b.id+\')">▶ Resume</button>\':\'\')+\n      ([\'draft\',\'scheduled\',\'sending\',\'paused\'].indexOf(b.status)>=0\n        ?\'<button type="button" class="btn ghost sm" onclick="__sw161.bcAction(\\\'broadcast_cancel\\\',\'+b.id+\')">Cancel</button>\':\'\')+\n      ((s.failed||0)>0\n        ?\'<button type="button" class="btn ghost sm" onclick="__sw161.bcAction(\\\'broadcast_retry\\\',\'+b.id+\')">↻ Retry failed (\'+s.failed+\')</button>\':\'\')+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.detailBroadcast(\'+b.id+\')">Recipients</button>\'+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.exportBroadcast(\'+b.id+\')">⬇ CSV</button>\'+\n      (b.status!==\'sending\'\n        ?\'<button type="button" class="btn ghost sm" onclick="__sw161.bcAction(\\\'broadcast_delete\\\',\'+b.id+\')">Delete</button>\':\'\')+\n      \'</div></div>\';}).join(\'\')+\'</div>\';\n  return h;\n}\nfunction detailHtml(){\n  var b=DETAIL.broadcast,recips=DETAIL.recipients||[];\n  return \'<div class="sw161-card" style="margin-bottom:14px"><h3>📋 \'+\n    E(b.name)+\' — recipients \'+statusBadge(b.status)+\'</h3>\'+statsLine(b.stats)+\n    \'<div style="overflow-x:auto"><table class="sw161-table"><thead><tr>\'+\n    \'<th>Guest</th><th>Status</th><th>Sent</th><th>Reply</th><th>Error</th><th></th>\'+\n    \'</tr></thead><tbody>\'+\n    recips.map(function(r){\n      return \'<tr><td>\'+E(r.name||\'\')+\'<br>\'+E(r.phone)+\'</td><td>\'+\n        statusBadge(r.status)+\'</td><td>\'+E(String(r.sent_at||\'\').slice(0,16).replace(\'T\',\' \'))+\n        \'</td><td>\'+E(r.reply_text||\'\')+\'</td><td>\'+E(r.error_message||\'\')+\n        \'</td><td><button type="button" class="btn ghost sm" \'+\n        \'onclick="__sw161.openChat(\\\'\'+E(r.phone)+\'\\\')">Open chat</button></td></tr>\';\n    }).join(\'\')+\'</tbody></table></div>\'+\n    \'<div class="sw161-actions"><button type="button" class="btn ghost sm" \'+\n    \'onclick="__sw161.closeDetail()">Close recipients</button></div></div>\';\n}\nfunction composerDefaults(tplId){\n  return {id:null,name:\'\',mode:\'template\',template_id:tplId||null,\n    message_text:\'\',audience:{tags:\'\',vip:false,optin:\'\',search:\'\',\n    manual_phones:\'\'},variable_values:[],rate_per_min:30,\n    scheduled_at:\'\'};\n}\nfunction editBroadcast(id,tplId){\n  var b=composerDefaults(tplId);\n  if(id){var found=((STATE&&STATE.broadcasts)||[]).filter(function(x){\n    return x.id===id;})[0];\n    if(found)b=JSON.parse(JSON.stringify(found));}\n  COMPOSER=b;\n  var tpls=(STATE&&STATE.templates)||[];\n  var tags=(STATE&&STATE.tags)||[];\n  openModal(\'<h2 style="margin-top:0">\'+(id?\'Edit\':\'New\')+\' broadcast</h2>\'+\n    \'<div class="sw161-form">\'+\n    \'<div><label>Broadcast name</label><input id="bName" value="\'+E(b.name)+\'"></div>\'+\n    \'<div><label>Mode</label><select id="bMode" onchange="__sw161.composerVars()">\'+\n      \'<option value="template"\'+(b.mode===\'template\'?\' selected\':\'\')+\'>Template (approved, anytime)</option>\'+\n      \'<option value="session"\'+(b.mode===\'session\'?\' selected\':\'\')+\'>Session text (24h window only)</option>\'+\n      \'</select></div>\'+\n    \'<div><label>Template</label><select id="bTpl" onchange="__sw161.composerVars()">\'+\n      \'<option value="">— choose —</option>\'+\n      tpls.map(function(t){\n        return \'<option value="\'+t.id+\'"\'+\n          (String(b.template_id)===String(t.id)?\' selected\':\'\')+\'>\'+\n          E(t.name)+\' · \'+E(t.category)+\' · \'+E(t.status)+\'</option>\';\n      }).join(\'\')+\'</select></div>\'+\n    \'<div><label>Send speed (per minute)</label><input id="bRate" type="number" min="1" max="1000" value="\'+E(b.rate_per_min||30)+\'"></div>\'+\n    \'<div class="full"><label>Session message (session mode, or leave template body)</label>\'+\n      \'<textarea id="bText" rows="3">\'+E(b.message_text||\'\')+\'</textarea></div>\'+\n    \'<div class="full" id="bVars"></div>\'+\n    \'<div><label>Audience tags (comma, any match)</label>\'+\n      \'<input id="bTags" list="sw161Tags" value="\'+E((b.audience||{}).tags||\'\')+\'">\'+\n      \'<datalist id="sw161Tags">\'+tags.map(function(t){\n        return \'<option value="\'+E(t)+\'">\';}).join(\'\')+\'</datalist></div>\'+\n    \'<div><label>Opt-in rule</label><select id="bOptin">\'+\n      \'<option value="">Auto (marketing=opted-in, utility=not opted-out)</option>\'+\n      \'<option value="yes"\'+(((b.audience||{}).optin)===\'yes\'?\' selected\':\'\')+\'>Opted-in only</option>\'+\n      \'<option value="not_no"\'+(((b.audience||{}).optin)===\'not_no\'?\' selected\':\'\')+\'>Exclude opted-out</option>\'+\n      \'</select></div>\'+\n    \'<div><label>Search customers</label><input id="bSearch" value="\'+E((b.audience||{}).search||\'\')+\'"></div>\'+\n    \'<div><label><input type="checkbox" id="bVip" style="width:auto" \'+\n      ((b.audience||{}).vip?\'checked\':\'\')+\'> VIP only</label></div>\'+\n    \'<div class="full"><label>Manual numbers (one per line; added to audience)</label>\'+\n      \'<textarea id="bManual" rows="2">\'+E((b.audience||{}).manual_phones||\'\')+\'</textarea></div>\'+\n    \'<div><label>Schedule (optional)</label><input id="bWhen" type="datetime-local"></div>\'+\n    \'<div><label>&nbsp;</label><button type="button" class="btn ghost" onclick="__sw161.previewAudience()">👥 Preview audience</button></div>\'+\n    \'<div class="full" id="bPreview"></div>\'+\n    \'</div>\'+\n    \'<div class="sw161-actions">\'+\n    \'<button type="button" class="btn ghost" onclick="__sw161.saveBroadcast(false)">Save draft</button>\'+\n    \'<button type="button" class="btn ghost" onclick="__sw161.saveBroadcast(true)">🕐 Schedule</button>\'+\n    \'<button type="button" class="btn" onclick="__sw161.saveAndSend()">📣 Save &amp; send now</button>\'+\n    \'<button type="button" class="btn ghost" onclick="__sw161.closeModal()">Cancel</button></div>\');\n  composerVars();\n}\nfunction composerTemplate(){\n  var id=$(\'bTpl\')&&$(\'bTpl\').value;\n  return ((STATE&&STATE.templates)||[]).filter(function(t){\n    return String(t.id)===String(id);})[0]||null;\n}\nfunction composerVars(){\n  var hostEl=$(\'bVars\'); if(!hostEl)return;\n  var t=composerTemplate();\n  var body=t?t.body:($(\'bText\')?$(\'bText\').value:\'\');\n  var vs=varsOf(body);\n  var old=(COMPOSER&&COMPOSER.variable_values)||[];\n  hostEl.innerHTML=(t?renderPreview(t,old,\'Ahmed\'):\'\')+\n    vs.map(function(n,i){\n      var v=old[i]||{source:n===1?\'customer_name\':\'text\',value:\'\'};\n      return \'<div style="margin-top:8px"><label>Variable {{\'+n+\'}}</label>\'+\n        \'<select id="bVarSrc\'+i+\'">\'+\n        [[\'customer_name\',\'Customer name\'],[\'business_name\',\'Business name\'],\n         [\'phone\',\'Customer phone\'],[\'text\',\'Fixed text\']].map(function(o){\n          return \'<option value="\'+o[0]+\'"\'+(v.source===o[0]?\' selected\':\'\')+\'>\'+o[1]+\'</option>\';\n        }).join(\'\')+\'</select>\'+\n        \'<input id="bVarVal\'+i+\'" placeholder="Fixed text value" value="\'+\n        E(v.value||\'\')+\'" style="margin-top:6px"></div>\';}).join(\'\');\n}\nfunction readComposer(){\n  var t=composerTemplate();\n  var vs=varsOf(t?t.body:$(\'bText\').value);\n  return {id:COMPOSER&&COMPOSER.id||null,name:$(\'bName\').value,\n    mode:$(\'bMode\').value,\n    template_id:$(\'bTpl\').value?parseInt($(\'bTpl\').value,10):null,\n    message_text:$(\'bText\').value,rate_per_min:parseInt($(\'bRate\').value,10)||30,\n    audience:{tags:$(\'bTags\').value,optin:$(\'bOptin\').value,\n      search:$(\'bSearch\').value,vip:$(\'bVip\').checked,\n      manual_phones:$(\'bManual\').value},\n    variable_values:vs.map(function(n,i){\n      return {source:($(\'bVarSrc\'+i)||{}).value||\'text\',\n              value:($(\'bVarVal\'+i)||{}).value||\'\'};})};\n}\nasync function previewAudience(){\n  try{var c=readComposer();\n    var r=await act({action:\'audience_preview\',mode:c.mode,\n      template_id:c.template_id,audience:c.audience});\n    var ex=r.excluded||{};\n    $(\'bPreview\').innerHTML=\'<div class="sw161-note">👥 <b>\'+r.eligible+\n      \' eligible</b> · excluded: opted-out \'+(ex.opt_out||0)+\n      \', not opted-in \'+(ex.not_opted_in||0)+\', outside 24h \'+\n      (ex.outside_24h||0)+\', filtered \'+(ex.filtered||0)+\n      ((r.sample||[]).length?\'<br>Sample: \'+r.sample.map(function(s){\n        return E(s.name||s.phone);}).join(\', \'):\'\')+\'</div>\';\n  }catch(e){toast161(e.message,true);}\n}\nasync function saveBroadcast(schedule){\n  try{var c=readComposer();\n    var r=await act(Object.assign({action:\'broadcast_save\'},c));\n    COMPOSER.id=r.id;\n    if(schedule){\n      var when=$(\'bWhen\').value;\n      if(!when){toast161(\'Choose schedule date/time first\',true);return;}\n      var r2=await act({action:\'broadcast_schedule\',id:r.id,\n        scheduled_at:new Date(when).toISOString()});\n      toast161(\'Scheduled for \'+r2.recipients+\' recipients 🕐\');\n    }else toast161(\'Broadcast draft saved ✅\');\n    closeModal();render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function saveAndSend(){\n  try{var c=readComposer();\n    var prev=await act({action:\'audience_preview\',mode:c.mode,\n      template_id:c.template_id,audience:c.audience});\n    if(window.__swConfirm&&!await __swConfirm(\n      \'Send to \'+prev.eligible+\' eligible recipients now?\'))return;\n    var r=await act(Object.assign({action:\'broadcast_save\'},c));\n    var r2=await act({action:\'broadcast_send_now\',id:r.id});\n    toast161(\'Broadcast sending to \'+r2.recipients+\' recipients 📣\');\n    closeModal();render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function sendBroadcast(id){\n  if(window.__swConfirm&&!await __swConfirm(\'Send this broadcast now?\'))return;\n  try{var r=await act({action:\'broadcast_send_now\',id:id});\n    toast161(\'Sending to \'+r.recipients+\' recipients 📣\');render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function bcAction(action,id){\n  if(action===\'broadcast_delete\'&&window.__swConfirm&&\n     !await __swConfirm(\'Delete this broadcast and its recipient report?\'))return;\n  if(action===\'broadcast_cancel\'&&window.__swConfirm&&\n     !await __swConfirm(\'Cancel broadcast? Queued messages will not send.\'))return;\n  try{await act({action:action,id:id});toast161(\'Done ✅\');\n    if(action===\'broadcast_delete\')DETAIL=null;\n    render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function detailBroadcast(id){\n  try{DETAIL=await act({action:\'broadcast_detail\',id:id});render();\n    window.scrollTo({top:0,behavior:\'smooth\'});\n  }catch(e){toast161(e.message,true);}\n}\nfunction closeDetail(){DETAIL=null;render();}\nfunction exportBroadcast(id){\n  var q=\'?broadcast_id=\'+id+(IS_ADMIN&&bizId()?\'&business_id=\'+bizId():\'\');\n  var headers={};\n  try{\n    if(IS_ADMIN){\n      if(typeof PW!==\'undefined\'&&PW)headers[\'X-Admin-Password\']=PW;\n      if(typeof ADMIN_TOKEN!==\'undefined\'&&ADMIN_TOKEN)\n        headers[\'Authorization\']=\'Bearer \'+ADMIN_TOKEN;\n    }else if(typeof TOKEN!==\'undefined\'&&TOKEN)\n      headers[\'Authorization\']=\'Bearer \'+TOKEN;\n  }catch(_){}\n  fetch(base()+\'/export\'+q,{headers:headers}).then(function(r){\n    if(!r.ok)throw new Error(\'HTTP \'+r.status);return r.blob();\n  }).then(function(blob){\n    var a=document.createElement(\'a\');\n    a.href=URL.createObjectURL(blob);\n    a.download=\'broadcast-\'+id+\'-recipients.csv\';a.click();\n    setTimeout(function(){URL.revokeObjectURL(a.href);},4000);\n    toast161(\'CSV downloaded ⬇\');\n  }).catch(function(e){toast161(\'CSV failed: \'+e.message,true);});\n}\nfunction openChat(phone){\n  try{\n    if(IS_ADMIN){show(\'conversations\');\n      setTimeout(function(){if(window.openThread)\n        openThread(bizId(),phone);},350);\n    }else{show(\'inbox\');\n      setTimeout(function(){if(window.openGuest)openGuest(phone);},350);}\n  }catch(e){toast161(\'Open Inbox and select +\'+phone);}\n}\nfunction useInBroadcast(tplId){\n  PAGE=\'broadcast\';setTitle(\'Broadcast\',\'Bulk WhatsApp to opted-in guests\');\n  render().then(function(){editBroadcast(null,tplId);});\n}\n\n/* ---------------- page shell ---------------- */\nasync function render(){\n  var h=host(); if(!h)return;\n  if(!STATE){h.innerHTML=\'<div class="card empty">Loading…</div>\';\n    try{await loadState();}catch(e){\n      h.innerHTML=\'<div class="card empty">Could not load: \'+E(e.message)+\'</div>\';\n      return;}}\n  if(IS_ADMIN){\n    document.querySelectorAll(\'#shell>main>section\').forEach(function(s){\n      s.classList.toggle(\'hidden\',s.id!==\'view-sw161\');});\n  }\n  h.innerHTML=PAGE===\'templates\'?templatesHtml():broadcastsHtml();\n  startPoll();\n}\nfunction startPoll(){\n  if(POLL)clearInterval(POLL);\n  POLL=setInterval(async function(){\n    if(!PAGE)return;\n    var anySending=((STATE&&STATE.broadcasts)||[]).some(function(b){\n      return b.status===\'sending\';});\n    if(PAGE===\'broadcast\'&&anySending&&!$(\'sw161Modal\')){\n      try{await loadState();render();}catch(_){}\n    }\n  },4000);\n}\nasync function showPage(page){\n  PAGE=page;DETAIL=null;\n  setTitle(page===\'templates\'?\'Templates\':\'Broadcast\',\n    page===\'templates\'\n      ?\'WhatsApp message templates — draft, Meta approval, test send\'\n      :\'Bulk WhatsApp to opted-in guests — schedule, track, replies in Inbox\');\n  try{history.replaceState(null,\'\',\'#/\'+page);}catch(_){}\n  var h=host();\n  if(h)h.innerHTML=\'<div class="card empty">Loading…</div>\';\n  try{await loadState();}catch(e){toast161(e.message,true);}\n  render();\n}\nasync function refresh(){\n  try{await loadState();render();toast161(\'Refreshed ↻\');}\n  catch(e){toast161(e.message,true);}\n}\nasync function switchBiz(id){\n  STATE=null;DETAIL=null;\n  try{await loadState();render();}catch(e){toast161(e.message,true);}\n}\nfunction ensureNav(){\n  var nav=$(\'nav\'); if(!nav)return;\n  [[\'templates\',\'🧾 Templates\'],[\'broadcast\',\'📣 Broadcast\']].forEach(\n    function(item){\n      var page=item[0];\n      if(nav.querySelector(\'[data-page="\'+page+\'"],[data-view="\'+page+\'"]\'))\n        return;\n      var b=document.createElement(\'button\');b.type=\'button\';\n      if(IS_ADMIN)b.dataset.view=page;else b.dataset.page=page;\n      b.textContent=item[1];\n      b.onclick=function(){showPage(page);};\n      var anchor=nav.querySelector(\n        \'[data-page="customers"],[data-view="customers"]\');\n      if(anchor&&anchor.nextSibling)nav.insertBefore(b,anchor.nextSibling);\n      else nav.appendChild(b);\n    });\n  var sheet=$(\'swMoreSheet\');\n  if(sheet&&!IS_ADMIN){\n    [[\'templates\',\'🧾 Templates\'],[\'broadcast\',\'📣 Broadcast\']].forEach(\n      function(item){\n        if(sheet.querySelector(\'[data-more="\'+item[0]+\'"]\'))return;\n        var mb=document.createElement(\'button\');mb.type=\'button\';\n        mb.dataset.more=item[0];mb.textContent=item[1];\n        mb.onclick=function(){if(window.__swV32)__swV32.closeMore();\n          showPage(item[0]);};\n        sheet.appendChild(mb);});\n  }\n}\n/* leaving via core nav clears our page + poll */\ndocument.addEventListener(\'click\',function(e){\n  var b=e.target.closest&&e.target.closest(\n    \'#nav button[data-page],#nav button[data-view],\'+\n    \'#swBottomNav button[data-mpage],[data-more]\');\n  if(!b)return;\n  var p=b.dataset.page||b.dataset.view||b.dataset.mpage||b.dataset.more;\n  if(p&&p!==\'templates\'&&p!==\'broadcast\'&&p!==\'__more\'){\n    PAGE=null;if(POLL)clearInterval(POLL);\n    if(IS_ADMIN){var sec=$(\'view-sw161\');\n      if(sec)sec.classList.add(\'hidden\');}\n  }\n},true);\nfunction boot(){\n  ensureNav();\n  var h=(location.hash||\'\').toLowerCase();\n  if(h.indexOf(\'templates\')>=0)showPage(\'templates\');\n  else if(h.indexOf(\'broadcast\')>=0)showPage(\'broadcast\');\n}\nboot();\nsetInterval(ensureNav,3000);\nwindow.__sw161={version:\'161.0\',showPage:showPage,render:render,\n  refresh:refresh,switchBiz:switchBiz,editTemplate:editTemplate,\n  saveTemplate:saveTemplate,deleteTemplate:deleteTemplate,\n  submitTemplate:submitTemplate,syncTemplate:syncTemplate,\n  markTemplate:markTemplate,testTemplate:testTemplate,\n  saveWaba:saveWaba,insertVar:insertVar,closeModal:closeModal,\n  editBroadcast:editBroadcast,composerVars:composerVars,\n  previewAudience:previewAudience,saveBroadcast:saveBroadcast,\n  saveAndSend:saveAndSend,sendBroadcast:sendBroadcast,\n  bcAction:bcAction,detailBroadcast:detailBroadcast,\n  closeDetail:closeDetail,exportBroadcast:exportBroadcast,\n  openChat:openChat,useInBroadcast:useInBroadcast,\n  state:function(){return STATE;}};\n})();\n</script>\n'
+V161_OVERLAY = '<style>\n/* ===== v161 Templates + Broadcast ===== */\n@media screen{html,body{width:100%!important;max-width:100%!important}}\n.sw161-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));gap:14px}\n.sw161-card{border:1px solid var(--line,#24344f);border-radius:16px;padding:16px;background:var(--surface,transparent);min-width:0}\n.sw161-card h3{margin:0 0 6px;overflow-wrap:break-word}\n.sw161-meta{color:var(--muted,#93a4c4);font-size:13px;margin:2px 0 8px}\n.sw161-body{white-space:pre-wrap;overflow-wrap:break-word;line-height:1.55;background:rgba(37,211,102,.07);border:1px solid rgba(37,211,102,.25);border-radius:12px;padding:12px;margin:8px 0}\n.sw161-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}\n.sw161-badge{display:inline-block;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:800;border:1px solid var(--line,#24344f)}\n.sw161-badge.approved{background:#14532d;color:#bbf7d0}.sw161-badge.pending{background:#713f12;color:#fde68a}\n.sw161-badge.rejected{background:#7f1d1d;color:#fecaca}.sw161-badge.draft{background:#334155;color:#e2e8f0}\n.sw161-badge.sending{background:#1e3a8a;color:#bfdbfe}.sw161-badge.completed{background:#14532d;color:#bbf7d0}\n.sw161-badge.paused{background:#713f12;color:#fde68a}.sw161-badge.cancelled,.sw161-badge.failed{background:#7f1d1d;color:#fecaca}\n.sw161-badge.scheduled{background:#4c1d95;color:#ddd6fe}\n.sw161-toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 14px}\n.sw161-toolbar .sp{flex:1}\n.sw161-note{border:1px solid var(--line,#24344f);border-radius:14px;padding:12px 14px;margin:0 0 14px;line-height:1.55}\n.sw161-note.warn{border-color:#713f12;background:rgba(245,158,11,.08)}\n.sw161-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}\n.sw161-form .full{grid-column:1/-1}\n.sw161-form label{display:block;font-weight:700;margin:0 0 5px;font-size:13.5px}\n.sw161-form input,.sw161-form select,.sw161-form textarea{width:100%;box-sizing:border-box}\n.sw161-modal{position:fixed;inset:0;background:rgba(2,6,17,.72);z-index:10060;display:flex;align-items:center;justify-content:center;padding:14px}\n.sw161-sheet{background:var(--bg,#0b1220);color:var(--text,#e8eefc);border:1px solid var(--line,#24344f);border-radius:18px;max-width:860px;width:100%;max-height:calc(100dvh - 28px);overflow:auto;padding:20px;box-sizing:border-box}\n.sw161-preview{background:#0b141a;border-radius:16px;padding:16px}\n.sw161-bubble{background:#005c4b;color:#e7ffdb;border-radius:12px;padding:12px 14px;max-width:92%;white-space:pre-wrap;overflow-wrap:break-word;line-height:1.55}\n.sw161-bubble .hdr{font-weight:800;margin-bottom:6px}\n.sw161-bubble .ftr{opacity:.75;font-size:12.5px;margin-top:8px}\n.sw161-bubble .btns{margin-top:10px;display:grid;gap:6px}\n.sw161-bubble .btns span{border-top:1px solid rgba(255,255,255,.25);padding-top:7px;text-align:center;color:#7dd3fc;font-weight:700}\n.sw161-progress{height:10px;border-radius:999px;background:rgba(148,163,184,.25);overflow:hidden;margin:8px 0}\n.sw161-progress i{display:block;height:100%;background:#25d366;border-radius:999px}\n.sw161-stats{display:flex;gap:14px;flex-wrap:wrap;font-size:13.5px;margin:6px 0}\n.sw161-table{width:100%;border-collapse:collapse;font-size:13.5px}\n.sw161-table th,.sw161-table td{padding:8px;border-bottom:1px solid var(--line,#24344f);text-align:left;overflow-wrap:break-word}\n@media(max-width:820px){.sw161-form{grid-template-columns:minmax(0,1fr)}.sw161-sheet{padding:14px}}\n</style>\n<script>\n/* ===== ServeWisely v161: Templates + Broadcast ===== */\n(function(){\n"use strict";\nif(window.__sw161)return;\nvar IS_ADMIN=!!document.querySelector(\'nav button[data-view]\');\nvar PAGE=null, STATE=null, BUSY=false, POLL=null, DETAIL=null, SEQ=0; /* v163 stale guard */\ntry{if(window.TITLES){TITLES.templates=[\'Templates\',\'WhatsApp message templates — draft, Meta approval, test send\'];TITLES.broadcast=[\'Broadcast\',\'Bulk WhatsApp to opted-in guests — schedule, track, replies in Inbox\'];}}catch(_){}\nvar COMPOSER=null; /* broadcast draft being edited */\nfunction $(id){return document.getElementById(id);}\nfunction E(s){return String(s==null?\'\':s).replace(/[&<>"\']/g,function(c){\n  return {\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\',"\'":\'&#39;\'}[c];});}\nfunction toast161(m,err){if(window.toast)toast(m,err);else alert(m);}\nfunction base(){return IS_ADMIN?\'/admin/api/wa\':\'/portal/api/wa\';}\nfunction bizId(){\n  if(!IS_ADMIN)return null;\n  var sel=$(\'sw161Biz\');\n  if(sel&&sel.value)return parseInt(sel.value,10);\n  var f=$(\'bizFilter\');\n  if(f&&f.value)return parseInt(f.value,10);\n  return STATE&&STATE.business?STATE.business.id:null;\n}\nasync function loadState(){\n  var q=IS_ADMIN&&bizId()?(\'?business_id=\'+bizId()):\'\';\n  STATE=await api(base()+\'/state\'+q);\n  return STATE;\n}\nasync function act(data){\n  if(BUSY)return null;\n  BUSY=true;\n  try{\n    if(IS_ADMIN&&bizId())data.business_id=bizId();\n    var r=await api(base()+\'/action\',{method:\'POST\',\n      body:JSON.stringify(data)});\n    if(r&&r.state)STATE=r.state;\n    return r;\n  }finally{BUSY=false;}\n}\nfunction host(){\n  if(!IS_ADMIN)return $(\'page\');\n  var main=document.querySelector(\'#shell>main\');\n  if(!main)return null;\n  var sec=$(\'view-sw161\');\n  if(!sec){sec=document.createElement(\'section\');sec.id=\'view-sw161\';\n    main.appendChild(sec);}\n  return sec;\n}\nfunction setTitle(t,sub){\n  var a=$(\'pageTitle\'),b=$(\'pageSub\');\n  if(a)a.textContent=t; if(b)b.textContent=sub;\n  document.querySelectorAll(\'#nav button\').forEach(function(x){\n    var p=x.dataset.page||x.dataset.view;\n    x.classList.toggle(\'active\',p===PAGE);});\n}\nfunction bizPicker(){\n  if(!IS_ADMIN||!STATE||!(STATE.businesses||[]).length)return \'\';\n  var cur=STATE.business?STATE.business.id:\'\';\n  return \'<label style="font-weight:700">Business <select id="sw161Biz" \'+\n    \'onchange="__sw161.switchBiz(this.value)">\'+\n    STATE.businesses.map(function(b){\n      return \'<option value="\'+b.id+\'"\'+(b.id===cur?\' selected\':\'\')+\'>\'+\n        E(b.name)+\'</option>\';}).join(\'\')+\'</select></label>\';\n}\nfunction lockedNote(){\n  if(!STATE||!STATE.feature_locked)return \'\';\n  return \'<div class="sw161-note warn">🔒 \'+E(STATE.feature_message)+\n    \' You can prepare templates and drafts; sending unlocks with the \'+\n    \'WhatsApp templates plan feature.</div>\';\n}\nfunction statusBadge(s){\n  return \'<span class="sw161-badge \'+E(s)+\'">\'+E(s)+\'</span>\';\n}\nfunction varsOf(body){\n  var seen={},out=[],m,re=/\\{\\{\\s*(\\d+)\\s*\\}\\}/g;\n  while((m=re.exec(body||\'\'))){var n=parseInt(m[1],10);\n    if(!seen[n]){seen[n]=1;out.push(n);}}\n  return out.sort(function(a,b){return a-b;});\n}\nfunction renderPreview(t,values,custName){\n  var body=String(t.body||\'\').replace(/\\{\\{\\s*(\\d+)\\s*\\}\\}/g,function(_,n){\n    var v=(values||[])[parseInt(n,10)-1];\n    if(!v)return \'{{\'+n+\'}}\';\n    if(typeof v===\'string\')return v;\n    if(v.source===\'customer_name\')return custName||\'Guest\';\n    if(v.source===\'business_name\')\n      return STATE&&STATE.business?STATE.business.name:\'Business\';\n    if(v.source===\'phone\')return \'+9715…\';\n    return v.value||(\'{{\'+n+\'}}\');});\n  return \'<div class="sw161-preview"><div class="sw161-bubble">\'+\n    (t.header_text?\'<div class="hdr">\'+E(t.header_text)+\'</div>\':\'\')+\n    E(body)+\n    (t.footer_text?\'<div class="ftr">\'+E(t.footer_text)+\'</div>\':\'\')+\n    ((t.buttons||[]).length?\'<div class="btns">\'+t.buttons.map(function(b){\n      return \'<span>\'+E(b.text)+\'</span>\';}).join(\'\')+\'</div>\':\'\')+\n    \'</div></div>\';\n}\n\n/* ---------------- Templates page ---------------- */\nfunction templatesHtml(){\n  var tpls=(STATE&&STATE.templates)||[];\n  var h=\'<div class="sw161-toolbar">\'+bizPicker()+\n    \'<span class="sp"></span>\'+\n    \'<label style="font-weight:700">WABA ID <input id="sw161Waba" \'+\n    \'placeholder="WhatsApp Business Account ID" value="\'+\n    E(STATE?STATE.waba_id:\'\')+\'" style="width:210px"></label>\'+\n    \'<button type="button" class="btn ghost" onclick="__sw161.saveWaba()">Save WABA</button>\'+\n    \'<button type="button" class="btn" onclick="__sw161.editTemplate()">＋ New template</button></div>\';\n  h+=lockedNote();\n  h+=\'<div class="sw161-note">🧾 Templates are pre-approved WhatsApp \'+\n    \'messages. <b>Draft → Submit to Meta → Approved</b>, then use them \'+\n    \'in <b>Broadcast</b> or test-send to a guest. Marketing templates \'+\n    \'need customer opt-in. Replies land in Inbox and Radar scores them \'+\n    \'like normal chats.</div>\';\n  if(!tpls.length)\n    return h+\'<div class="card empty">No templates yet. Create your first template.</div>\';\n  h+=\'<div class="sw161-grid">\'+tpls.map(function(t){\n    return \'<div class="sw161-card"><h3>\'+E(t.name)+\' \'+statusBadge(t.status)+\'</h3>\'+\n      \'<div class="sw161-meta">\'+E(t.category)+\' · \'+E(t.language)+\n      (t.variables&&t.variables.length?\' · variables {{\'+\n        t.variables.join(\'}}, {{\')+\'}}\':\'\')+\n      (t.rejection_reason?\'<br>⚠ \'+E(t.rejection_reason):\'\')+\'</div>\'+\n      renderPreview(t,[],\'Guest\')+\n      \'<div class="sw161-actions">\'+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.editTemplate(\'+t.id+\')">Edit</button>\'+\n      (t.status!==\'approved\'\n        ?\'<button type="button" class="btn sm" onclick="__sw161.submitTemplate(\'+t.id+\')">Submit to Meta</button>\':\'\')+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.syncTemplate(\'+t.id+\')">Sync status</button>\'+\n      (t.status!==\'approved\'\n        ?\'<button type="button" class="btn ghost sm" onclick="__sw161.markTemplate(\'+t.id+\',\\\'approved\\\')">Mark approved</button>\':\'\')+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.testTemplate(\'+t.id+\')">Test send</button>\'+\n      \'<button type="button" class="btn sm" onclick="__sw161.useInBroadcast(\'+t.id+\')">📣 Use in broadcast</button>\'+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.deleteTemplate(\'+t.id+\')">Delete</button>\'+\n      \'</div></div>\';}).join(\'\')+\'</div>\';\n  return h;\n}\nfunction closeModal(){var m=$(\'sw161Modal\');if(m)m.remove();}\nfunction openModal(html){\n  closeModal();\n  var d=document.createElement(\'div\');\n  d.id=\'sw161Modal\';d.className=\'sw161-modal\';\n  d.innerHTML=\'<div class="sw161-sheet">\'+html+\'</div>\';\n  d.addEventListener(\'click\',function(e){if(e.target===d)closeModal();});\n  document.body.appendChild(d);\n  return d;\n}\nvar EDIT_TPL=null;\nfunction editTemplate(id){\n  var t={name:\'\',language:\'en\',category:\'utility\',header_text:\'\',\n         body:\'Hello {{1}}, \',footer_text:\'\',buttons:[]};\n  if(id){var found=((STATE&&STATE.templates)||[]).filter(function(x){\n    return x.id===id;})[0]; if(found)t=JSON.parse(JSON.stringify(found));}\n  EDIT_TPL=t;\n  var btns=(t.buttons||[]).concat([{},{},{}]).slice(0,3);\n  openModal(\'<h2 style="margin-top:0">\'+(id?\'Edit\':\'New\')+\' template</h2>\'+\n    \'<div class="sw161-form">\'+\n    \'<div><label>Name (lowercase_underscore)</label><input id="tName" value="\'+E(t.name)+\'"></div>\'+\n    \'<div><label>Language</label><select id="tLang">\'+\n      [\'en\',\'en_US\',\'ar\',\'ur\',\'hi\'].map(function(l){\n        return \'<option\'+(t.language===l?\' selected\':\'\')+\'>\'+l+\'</option>\';\n      }).join(\'\')+\'</select></div>\'+\n    \'<div><label>Category</label><select id="tCat">\'+\n      [\'utility\',\'marketing\',\'authentication\'].map(function(c){\n        return \'<option\'+(t.category===c?\' selected\':\'\')+\'>\'+c+\'</option>\';\n      }).join(\'\')+\'</select></div>\'+\n    \'<div><label>Header (optional, max 60)</label><input id="tHeader" maxlength="60" value="\'+E(t.header_text)+\'"></div>\'+\n    \'<div class="full"><label>Body — use {{1}}, {{2}} for variables \'+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.insertVar()">Insert variable</button></label>\'+\n      \'<textarea id="tBody" rows="4" maxlength="1024">\'+E(t.body)+\'</textarea></div>\'+\n    \'<div><label>Footer (optional, max 60)</label><input id="tFooter" maxlength="60" value="\'+E(t.footer_text)+\'"></div>\'+\n    \'<div></div>\'+\n    btns.map(function(b,i){\n      return \'<div><label>Button \'+(i+1)+\'</label><select id="tBtnType\'+i+\'">\'+\n        [\'\',\'quick_reply\',\'url\',\'phone\'].map(function(x){\n          return \'<option value="\'+x+\'"\'+((b.type||\'\')===x?\' selected\':\'\')+\'>\'+\n            (x||\'— none —\')+\'</option>\';}).join(\'\')+\'</select>\'+\n        \'<input id="tBtnText\'+i+\'" placeholder="Button text" value="\'+E(b.text||\'\')+\'" style="margin-top:6px">\'+\n        \'<input id="tBtnVal\'+i+\'" placeholder="URL or phone (if needed)" value="\'+\n        E(b.url||b.phone||\'\')+\'" style="margin-top:6px"></div>\';}).join(\'\')+\n    \'<div class="full"><label>WhatsApp preview</label><div id="tPreview"></div></div>\'+\n    \'</div>\'+\n    \'<div class="sw161-actions">\'+\n    \'<button type="button" class="btn" onclick="__sw161.saveTemplate()">Save draft</button>\'+\n    \'<button type="button" class="btn ghost" onclick="__sw161.closeModal()">Cancel</button></div>\'+\n    \'<p class="sw161-meta">Editing an approved template returns it to draft — Meta approval is for the exact submitted text.</p>\');\n  [\'tName\',\'tHeader\',\'tBody\',\'tFooter\'].forEach(function(i){\n    $(i).addEventListener(\'input\',previewEdit);});\n  previewEdit();\n}\nfunction readEdit(){\n  var buttons=[];\n  for(var i=0;i<3;i++){\n    var type=$(\'tBtnType\'+i).value,text=$(\'tBtnText\'+i).value.trim(),\n        val=$(\'tBtnVal\'+i).value.trim();\n    if(type&&text)buttons.push({type:type,text:text,\n      url:type===\'url\'?val:\'\',phone:type===\'phone\'?val:\'\'});\n  }\n  return {id:EDIT_TPL&&EDIT_TPL.id||null,\n    name:$(\'tName\').value,language:$(\'tLang\').value,\n    category:$(\'tCat\').value,header_text:$(\'tHeader\').value,\n    body:$(\'tBody\').value,footer_text:$(\'tFooter\').value,buttons:buttons};\n}\nfunction previewEdit(){\n  var p=$(\'tPreview\'); if(p)p.innerHTML=renderPreview(readEdit(),[],\'Ahmed\');\n}\nfunction insertVar(){\n  var ta=$(\'tBody\'),n=varsOf(ta.value).length+1;\n  var s=ta.selectionStart||ta.value.length;\n  ta.value=ta.value.slice(0,s)+\'{{\'+n+\'}}\'+ta.value.slice(s);\n  ta.focus();previewEdit();\n}\nasync function saveTemplate(){\n  try{await act(Object.assign({action:\'template_save\'},readEdit()));\n    closeModal();toast161(\'Template saved ✅\');render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function deleteTemplate(id){\n  if(window.__swConfirm&&!await __swConfirm(\'Delete this template?\'))return;\n  try{await act({action:\'template_delete\',id:id});\n    toast161(\'Template deleted\');render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function submitTemplate(id){\n  try{var r=await act({action:\'template_submit\',id:id,\n      waba_id:($(\'sw161Waba\')||{}).value||\'\'});\n    toast161(\'Submitted to Meta — status: pending approval ⏳\');render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function syncTemplate(id){\n  try{var r=await act({action:\'template_sync\',id:id,\n      waba_id:($(\'sw161Waba\')||{}).value||\'\'});\n    toast161(\'Meta status: \'+(r&&r.status));render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function markTemplate(id,status){\n  if(window.__swConfirm&&!await __swConfirm(\n    \'Mark approved only if this exact template is already approved in Meta. Continue?\'))return;\n  try{await act({action:\'template_mark\',id:id,status:status});\n    toast161(\'Template marked \'+status);render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function testTemplate(id){\n  var t=((STATE&&STATE.templates)||[]).filter(function(x){\n    return x.id===id;})[0]; if(!t)return;\n  var phone=window.__swPrompt?await __swPrompt(\n    \'Test WhatsApp number (with country code):\',\'+971\'):prompt(\n    \'Test WhatsApp number (with country code):\',\'+971\');\n  if(!phone)return;\n  var values=varsOf(t.body).map(function(n){\n    return {source:n===1?\'customer_name\':\'text\',\n            value:n===1?\'\':\'test\'};});\n  try{await act({action:\'template_test_send\',id:id,phone:phone,\n      variable_values:values});\n    toast161(\'Test message sent 📲 — check Inbox thread\');\n  }catch(e){toast161(e.message,true);}\n}\nasync function saveWaba(){\n  try{await act({action:\'waba_save\',\n      waba_id:($(\'sw161Waba\')||{}).value||\'\'});\n    toast161(\'WABA ID saved ✅\');\n  }catch(e){toast161(e.message,true);}\n}\n\n/* ---------------- Broadcast page ---------------- */\nfunction statsLine(s){\n  s=s||{};\n  return \'<div class="sw161-stats"><span>👥 <b>\'+(s.total||0)+\'</b> recipients</span>\'+\n    \'<span>📤 sent <b>\'+(s.reached||0)+\'</b></span>\'+\n    \'<span>✓✓ delivered <b>\'+(s.delivery_rate||0)+\'%</b></span>\'+\n    \'<span>👀 read <b>\'+(s.read_rate||0)+\'%</b></span>\'+\n    \'<span>💬 replies <b>\'+(s.replied||0)+\'</b> (\'+(s.reply_rate||0)+\'%)</span>\'+\n    \'<span>⚠ failed <b>\'+(s.failed||0)+\'</b></span>\'+\n    \'<span>⏭ skipped <b>\'+(s.skipped||0)+\'</b></span></div>\';\n}\nfunction broadcastsHtml(){\n  var list=(STATE&&STATE.broadcasts)||[];\n  var cc=(STATE&&STATE.customer_counts)||{};\n  var h=\'<div class="sw161-toolbar">\'+bizPicker()+\n    \'<span class="sw161-meta">Customers \'+(cc.total||0)+\n    \' · opted in \'+(cc.opted_in||0)+\' · opted out \'+(cc.opted_out||0)+\n    \' · VIP \'+(cc.vip||0)+\'</span><span class="sp"></span>\'+\n    \'<button type="button" class="btn ghost" onclick="__sw161.refresh()">↻ Refresh</button>\'+\n    \'<button type="button" class="btn" onclick="__sw161.editBroadcast()">＋ New broadcast</button></div>\';\n  h+=lockedNote();\n  h+=\'<div class="sw161-note">📣 <b>Template mode</b> uses an approved \'+\n    \'template and works anytime (marketing = opted-in only). \'+\n    \'<b>Session mode</b> sends free text only to guests who messaged \'+\n    \'in the last 24 hours. Replies appear in Inbox; STOP opts a guest \'+\n    \'out automatically.</div>\';\n  if(DETAIL)h+=detailHtml();\n  if(!list.length)\n    return h+\'<div class="card empty">No broadcasts yet. Create one from an approved template.</div>\';\n  h+=\'<div class="sw161-grid">\'+list.map(function(b){\n    var s=b.stats||{},pct=s.total?Math.round(100*(s.reached+(s.failed||0)+\n      (s.skipped||0)+(s.cancelled||0))/s.total):0;\n    return \'<div class="sw161-card"><h3>\'+E(b.name)+\' \'+statusBadge(b.status)+\'</h3>\'+\n      \'<div class="sw161-meta">\'+E(b.mode)+\' mode\'+\n      (b.template?\' · template \'+E(b.template.name)+\' (\'+\n        E(b.template.category)+\')\':\'\')+\n      (b.scheduled_at?\' · scheduled \'+E(String(b.scheduled_at).slice(0,16).replace(\'T\',\' \')):\'\')+\n      \' · \'+E(b.rate_per_min)+\'/min</div>\'+\n      \'<div class="sw161-progress"><i style="width:\'+pct+\'%"></i></div>\'+\n      statsLine(s)+\n      \'<div class="sw161-actions">\'+\n      (b.status===\'draft\'||b.status===\'scheduled\'\n        ?\'<button type="button" class="btn ghost sm" onclick="__sw161.editBroadcast(\'+b.id+\')">Edit</button>\'+\n         \'<button type="button" class="btn sm" onclick="__sw161.sendBroadcast(\'+b.id+\')">Send now</button>\':\'\')+\n      (b.status===\'sending\'\n        ?\'<button type="button" class="btn ghost sm" onclick="__sw161.bcAction(\\\'broadcast_pause\\\',\'+b.id+\')">⏸ Pause</button>\':\'\')+\n      (b.status===\'paused\'\n        ?\'<button type="button" class="btn sm" onclick="__sw161.bcAction(\\\'broadcast_resume\\\',\'+b.id+\')">▶ Resume</button>\':\'\')+\n      ([\'draft\',\'scheduled\',\'sending\',\'paused\'].indexOf(b.status)>=0\n        ?\'<button type="button" class="btn ghost sm" onclick="__sw161.bcAction(\\\'broadcast_cancel\\\',\'+b.id+\')">Cancel</button>\':\'\')+\n      ((s.failed||0)>0\n        ?\'<button type="button" class="btn ghost sm" onclick="__sw161.bcAction(\\\'broadcast_retry\\\',\'+b.id+\')">↻ Retry failed (\'+s.failed+\')</button>\':\'\')+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.detailBroadcast(\'+b.id+\')">Recipients</button>\'+\n      \'<button type="button" class="btn ghost sm" onclick="__sw161.exportBroadcast(\'+b.id+\')">⬇ CSV</button>\'+\n      (b.status!==\'sending\'\n        ?\'<button type="button" class="btn ghost sm" onclick="__sw161.bcAction(\\\'broadcast_delete\\\',\'+b.id+\')">Delete</button>\':\'\')+\n      \'</div></div>\';}).join(\'\')+\'</div>\';\n  return h;\n}\nfunction detailHtml(){\n  var b=DETAIL.broadcast,recips=DETAIL.recipients||[];\n  return \'<div class="sw161-card" style="margin-bottom:14px"><h3>📋 \'+\n    E(b.name)+\' — recipients \'+statusBadge(b.status)+\'</h3>\'+statsLine(b.stats)+\n    \'<div style="overflow-x:auto"><table class="sw161-table"><thead><tr>\'+\n    \'<th>Guest</th><th>Status</th><th>Sent</th><th>Reply</th><th>Error</th><th></th>\'+\n    \'</tr></thead><tbody>\'+\n    recips.map(function(r){\n      return \'<tr><td>\'+E(r.name||\'\')+\'<br>\'+E(r.phone)+\'</td><td>\'+\n        statusBadge(r.status)+\'</td><td>\'+E(String(r.sent_at||\'\').slice(0,16).replace(\'T\',\' \'))+\n        \'</td><td>\'+E(r.reply_text||\'\')+\'</td><td>\'+E(r.error_message||\'\')+\n        \'</td><td><button type="button" class="btn ghost sm" \'+\n        \'onclick="__sw161.openChat(\\\'\'+E(r.phone)+\'\\\')">Open chat</button></td></tr>\';\n    }).join(\'\')+\'</tbody></table></div>\'+\n    \'<div class="sw161-actions"><button type="button" class="btn ghost sm" \'+\n    \'onclick="__sw161.closeDetail()">Close recipients</button></div></div>\';\n}\nfunction composerDefaults(tplId){\n  return {id:null,name:\'\',mode:\'template\',template_id:tplId||null,\n    message_text:\'\',audience:{tags:\'\',vip:false,optin:\'\',search:\'\',\n    manual_phones:\'\'},variable_values:[],rate_per_min:30,\n    scheduled_at:\'\'};\n}\nfunction editBroadcast(id,tplId){\n  var b=composerDefaults(tplId);\n  if(id){var found=((STATE&&STATE.broadcasts)||[]).filter(function(x){\n    return x.id===id;})[0];\n    if(found)b=JSON.parse(JSON.stringify(found));}\n  COMPOSER=b;\n  var tpls=(STATE&&STATE.templates)||[];\n  var tags=(STATE&&STATE.tags)||[];\n  openModal(\'<h2 style="margin-top:0">\'+(id?\'Edit\':\'New\')+\' broadcast</h2>\'+\n    \'<div class="sw161-form">\'+\n    \'<div><label>Broadcast name</label><input id="bName" value="\'+E(b.name)+\'"></div>\'+\n    \'<div><label>Mode</label><select id="bMode" onchange="__sw161.composerVars()">\'+\n      \'<option value="template"\'+(b.mode===\'template\'?\' selected\':\'\')+\'>Template (approved, anytime)</option>\'+\n      \'<option value="session"\'+(b.mode===\'session\'?\' selected\':\'\')+\'>Session text (24h window only)</option>\'+\n      \'</select></div>\'+\n    \'<div><label>Template</label><select id="bTpl" onchange="__sw161.composerVars()">\'+\n      \'<option value="">— choose —</option>\'+\n      tpls.map(function(t){\n        return \'<option value="\'+t.id+\'"\'+\n          (String(b.template_id)===String(t.id)?\' selected\':\'\')+\'>\'+\n          E(t.name)+\' · \'+E(t.category)+\' · \'+E(t.status)+\'</option>\';\n      }).join(\'\')+\'</select></div>\'+\n    \'<div><label>Send speed (per minute)</label><input id="bRate" type="number" min="1" max="1000" value="\'+E(b.rate_per_min||30)+\'"></div>\'+\n    \'<div class="full"><label>Session message (session mode, or leave template body)</label>\'+\n      \'<textarea id="bText" rows="3">\'+E(b.message_text||\'\')+\'</textarea></div>\'+\n    \'<div class="full" id="bVars"></div>\'+\n    \'<div><label>Audience tags (comma, any match)</label>\'+\n      \'<input id="bTags" list="sw161Tags" value="\'+E((b.audience||{}).tags||\'\')+\'">\'+\n      \'<datalist id="sw161Tags">\'+tags.map(function(t){\n        return \'<option value="\'+E(t)+\'">\';}).join(\'\')+\'</datalist></div>\'+\n    \'<div><label>Opt-in rule</label><select id="bOptin">\'+\n      \'<option value="">Auto (marketing=opted-in, utility=not opted-out)</option>\'+\n      \'<option value="yes"\'+(((b.audience||{}).optin)===\'yes\'?\' selected\':\'\')+\'>Opted-in only</option>\'+\n      \'<option value="not_no"\'+(((b.audience||{}).optin)===\'not_no\'?\' selected\':\'\')+\'>Exclude opted-out</option>\'+\n      \'</select></div>\'+\n    \'<div><label>Search customers</label><input id="bSearch" value="\'+E((b.audience||{}).search||\'\')+\'"></div>\'+\n    \'<div><label><input type="checkbox" id="bVip" style="width:auto" \'+\n      ((b.audience||{}).vip?\'checked\':\'\')+\'> VIP only</label></div>\'+\n    \'<div class="full"><label>Manual numbers (one per line; added to audience)</label>\'+\n      \'<textarea id="bManual" rows="2">\'+E((b.audience||{}).manual_phones||\'\')+\'</textarea></div>\'+\n    \'<div><label>Schedule (optional)</label><input id="bWhen" type="datetime-local"></div>\'+\n    \'<div><label>&nbsp;</label><button type="button" class="btn ghost" onclick="__sw161.previewAudience()">👥 Preview audience</button></div>\'+\n    \'<div class="full" id="bPreview"></div>\'+\n    \'</div>\'+\n    \'<div class="sw161-actions">\'+\n    \'<button type="button" class="btn ghost" onclick="__sw161.saveBroadcast(false)">Save draft</button>\'+\n    \'<button type="button" class="btn ghost" onclick="__sw161.saveBroadcast(true)">🕐 Schedule</button>\'+\n    \'<button type="button" class="btn" onclick="__sw161.saveAndSend()">📣 Save &amp; send now</button>\'+\n    \'<button type="button" class="btn ghost" onclick="__sw161.closeModal()">Cancel</button></div>\');\n  composerVars();\n}\nfunction composerTemplate(){\n  var id=$(\'bTpl\')&&$(\'bTpl\').value;\n  return ((STATE&&STATE.templates)||[]).filter(function(t){\n    return String(t.id)===String(id);})[0]||null;\n}\nfunction composerVars(){\n  var hostEl=$(\'bVars\'); if(!hostEl)return;\n  var t=composerTemplate();\n  var body=t?t.body:($(\'bText\')?$(\'bText\').value:\'\');\n  var vs=varsOf(body);\n  var old=(COMPOSER&&COMPOSER.variable_values)||[];\n  hostEl.innerHTML=(t?renderPreview(t,old,\'Ahmed\'):\'\')+\n    vs.map(function(n,i){\n      var v=old[i]||{source:n===1?\'customer_name\':\'text\',value:\'\'};\n      return \'<div style="margin-top:8px"><label>Variable {{\'+n+\'}}</label>\'+\n        \'<select id="bVarSrc\'+i+\'">\'+\n        [[\'customer_name\',\'Customer name\'],[\'business_name\',\'Business name\'],\n         [\'phone\',\'Customer phone\'],[\'text\',\'Fixed text\']].map(function(o){\n          return \'<option value="\'+o[0]+\'"\'+(v.source===o[0]?\' selected\':\'\')+\'>\'+o[1]+\'</option>\';\n        }).join(\'\')+\'</select>\'+\n        \'<input id="bVarVal\'+i+\'" placeholder="Fixed text value" value="\'+\n        E(v.value||\'\')+\'" style="margin-top:6px"></div>\';}).join(\'\');\n}\nfunction readComposer(){\n  var t=composerTemplate();\n  var vs=varsOf(t?t.body:$(\'bText\').value);\n  return {id:COMPOSER&&COMPOSER.id||null,name:$(\'bName\').value,\n    mode:$(\'bMode\').value,\n    template_id:$(\'bTpl\').value?parseInt($(\'bTpl\').value,10):null,\n    message_text:$(\'bText\').value,rate_per_min:parseInt($(\'bRate\').value,10)||30,\n    audience:{tags:$(\'bTags\').value,optin:$(\'bOptin\').value,\n      search:$(\'bSearch\').value,vip:$(\'bVip\').checked,\n      manual_phones:$(\'bManual\').value},\n    variable_values:vs.map(function(n,i){\n      return {source:($(\'bVarSrc\'+i)||{}).value||\'text\',\n              value:($(\'bVarVal\'+i)||{}).value||\'\'};})};\n}\nasync function previewAudience(){\n  try{var c=readComposer();\n    var r=await act({action:\'audience_preview\',mode:c.mode,\n      template_id:c.template_id,audience:c.audience});\n    var ex=r.excluded||{};\n    $(\'bPreview\').innerHTML=\'<div class="sw161-note">👥 <b>\'+r.eligible+\n      \' eligible</b> · excluded: opted-out \'+(ex.opt_out||0)+\n      \', not opted-in \'+(ex.not_opted_in||0)+\', outside 24h \'+\n      (ex.outside_24h||0)+\', filtered \'+(ex.filtered||0)+\n      ((r.sample||[]).length?\'<br>Sample: \'+r.sample.map(function(s){\n        return E(s.name||s.phone);}).join(\', \'):\'\')+\'</div>\';\n  }catch(e){toast161(e.message,true);}\n}\nasync function saveBroadcast(schedule){\n  try{var c=readComposer();\n    var r=await act(Object.assign({action:\'broadcast_save\'},c));\n    COMPOSER.id=r.id;\n    if(schedule){\n      var when=$(\'bWhen\').value;\n      if(!when){toast161(\'Choose schedule date/time first\',true);return;}\n      var r2=await act({action:\'broadcast_schedule\',id:r.id,\n        scheduled_at:new Date(when).toISOString()});\n      toast161(\'Scheduled for \'+r2.recipients+\' recipients 🕐\');\n    }else toast161(\'Broadcast draft saved ✅\');\n    closeModal();render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function saveAndSend(){\n  try{var c=readComposer();\n    var prev=await act({action:\'audience_preview\',mode:c.mode,\n      template_id:c.template_id,audience:c.audience});\n    if(window.__swConfirm&&!await __swConfirm(\n      \'Send to \'+prev.eligible+\' eligible recipients now?\'))return;\n    var r=await act(Object.assign({action:\'broadcast_save\'},c));\n    var r2=await act({action:\'broadcast_send_now\',id:r.id});\n    toast161(\'Broadcast sending to \'+r2.recipients+\' recipients 📣\');\n    closeModal();render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function sendBroadcast(id){\n  if(window.__swConfirm&&!await __swConfirm(\'Send this broadcast now?\'))return;\n  try{var r=await act({action:\'broadcast_send_now\',id:id});\n    toast161(\'Sending to \'+r.recipients+\' recipients 📣\');render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function bcAction(action,id){\n  if(action===\'broadcast_delete\'&&window.__swConfirm&&\n     !await __swConfirm(\'Delete this broadcast and its recipient report?\'))return;\n  if(action===\'broadcast_cancel\'&&window.__swConfirm&&\n     !await __swConfirm(\'Cancel broadcast? Queued messages will not send.\'))return;\n  try{await act({action:action,id:id});toast161(\'Done ✅\');\n    if(action===\'broadcast_delete\')DETAIL=null;\n    render();\n  }catch(e){toast161(e.message,true);}\n}\nasync function detailBroadcast(id){\n  try{DETAIL=await act({action:\'broadcast_detail\',id:id});render();\n    window.scrollTo({top:0,behavior:\'smooth\'});\n  }catch(e){toast161(e.message,true);}\n}\nfunction closeDetail(){DETAIL=null;render();}\nfunction exportBroadcast(id){\n  var q=\'?broadcast_id=\'+id+(IS_ADMIN&&bizId()?\'&business_id=\'+bizId():\'\');\n  var headers={};\n  try{\n    if(IS_ADMIN){\n      if(typeof PW!==\'undefined\'&&PW)headers[\'X-Admin-Password\']=PW;\n      if(typeof ADMIN_TOKEN!==\'undefined\'&&ADMIN_TOKEN)\n        headers[\'Authorization\']=\'Bearer \'+ADMIN_TOKEN;\n    }else if(typeof TOKEN!==\'undefined\'&&TOKEN)\n      headers[\'Authorization\']=\'Bearer \'+TOKEN;\n  }catch(_){}\n  fetch(base()+\'/export\'+q,{headers:headers}).then(function(r){\n    if(!r.ok)throw new Error(\'HTTP \'+r.status);return r.blob();\n  }).then(function(blob){\n    var a=document.createElement(\'a\');\n    a.href=URL.createObjectURL(blob);\n    a.download=\'broadcast-\'+id+\'-recipients.csv\';a.click();\n    setTimeout(function(){URL.revokeObjectURL(a.href);},4000);\n    toast161(\'CSV downloaded ⬇\');\n  }).catch(function(e){toast161(\'CSV failed: \'+e.message,true);});\n}\nfunction openChat(phone){\n  try{\n    if(IS_ADMIN){show(\'conversations\');\n      setTimeout(function(){if(window.openThread)\n        openThread(bizId(),phone);},350);\n    }else{show(\'inbox\');\n      setTimeout(function(){if(window.openGuest)openGuest(phone);},350);}\n  }catch(e){toast161(\'Open Inbox and select +\'+phone);}\n}\nfunction useInBroadcast(tplId){\n  PAGE=\'broadcast\';setTitle(\'Broadcast\',\'Bulk WhatsApp to opted-in guests\');\n  render().then(function(){editBroadcast(null,tplId);});\n}\n\n/* ---------------- page shell ---------------- */\nasync function render(seq){\n  if(!PAGE)return; /* v163: left the page, never repaint over it */\n  if(seq&&seq!==SEQ)return;\n  var h=host(); if(!h)return;\n  if(!STATE){h.innerHTML=\'<div class="card empty">Loading…</div>\';\n    try{await loadState();}catch(e){\n      if(seq&&seq!==SEQ)return;\n      h.innerHTML=\'<div class="card empty">Could not load: \'+E(e.message)+\'</div>\';\n      return;}}\n  if(IS_ADMIN){\n    document.querySelectorAll(\'#shell>main>section\').forEach(function(s){\n      s.classList.toggle(\'hidden\',s.id!==\'view-sw161\');});\n  }\n  h.innerHTML=PAGE===\'templates\'?templatesHtml():broadcastsHtml();\n  startPoll();\n}\nfunction startPoll(){\n  if(POLL)clearInterval(POLL);\n  POLL=setInterval(async function(){\n    if(!PAGE)return;\n    var anySending=((STATE&&STATE.broadcasts)||[]).some(function(b){\n      return b.status===\'sending\';});\n    if(PAGE===\'broadcast\'&&anySending&&!$(\'sw161Modal\')){\n      try{await loadState();render();}catch(_){}\n    }\n  },4000);\n}\nasync function showPage(page){\n  PAGE=page;DETAIL=null;var mySeq=++SEQ;\n  /* v163: register with core router first so renderPage()/route\n     enforcers know this page and cannot repaint over it */\n  try{if(typeof show===\'function\')show(page);}catch(_){}\n  if(mySeq!==SEQ)return;\n  setTitle(page===\'templates\'?\'Templates\':\'Broadcast\',\n    page===\'templates\'\n      ?\'WhatsApp message templates — draft, Meta approval, test send\'\n      :\'Bulk WhatsApp to opted-in guests — schedule, track, replies in Inbox\');\n  try{history.replaceState(null,\'\',\'#/\'+page);}catch(_){}\n  var h=host();\n  /* v163: keep previous content while loading, never blank-flash */\n  if(h&&!(h.textContent||\'\').trim())\n    h.innerHTML=\'<div class="card empty">Loading…</div>\';\n  try{await loadState();}catch(e){\n    if(mySeq===SEQ)toast161(e.message,true);}\n  if(mySeq!==SEQ||PAGE!==page)return; /* stale: newest nav wins */\n  render(mySeq);\n}\nasync function refresh(){\n  var mySeq=SEQ;\n  try{await loadState();if(mySeq!==SEQ)return;render(mySeq);toast161(\'Refreshed ↻\');}\n  catch(e){toast161(e.message,true);}\n}\nasync function switchBiz(id){\n  STATE=null;DETAIL=null;var mySeq=SEQ;\n  try{await loadState();if(mySeq!==SEQ)return;render(mySeq);}catch(e){toast161(e.message,true);}\n}\nfunction ensureNav(){\n  var nav=$(\'nav\'); if(!nav)return;\n  [[\'templates\',\'🧾 Templates\'],[\'broadcast\',\'📣 Broadcast\']].forEach(\n    function(item){\n      var page=item[0];\n      if(nav.querySelector(\'[data-page="\'+page+\'"],[data-view="\'+page+\'"]\'))\n        return;\n      var b=document.createElement(\'button\');b.type=\'button\';\n      if(IS_ADMIN)b.dataset.view=page;else b.dataset.page=page;\n      b.textContent=item[1];\n      b.onclick=function(){showPage(page);};\n      var anchor=nav.querySelector(\n        \'[data-page="customers"],[data-view="customers"]\');\n      if(anchor&&anchor.nextSibling)nav.insertBefore(b,anchor.nextSibling);\n      else nav.appendChild(b);\n    });\n  var sheet=$(\'swMoreSheet\');\n  if(sheet&&!IS_ADMIN){\n    [[\'templates\',\'🧾 Templates\'],[\'broadcast\',\'📣 Broadcast\']].forEach(\n      function(item){\n        if(sheet.querySelector(\'[data-more="\'+item[0]+\'"]\'))return;\n        var mb=document.createElement(\'button\');mb.type=\'button\';\n        mb.dataset.more=item[0];mb.textContent=item[1];\n        mb.onclick=function(){if(window.__swV32)__swV32.closeMore();\n          showPage(item[0]);};\n        sheet.appendChild(mb);});\n  }\n}\n/* leaving via core nav clears our page + poll */\ndocument.addEventListener(\'click\',function(e){\n  var b=e.target.closest&&e.target.closest(\n    \'#nav button[data-page],#nav button[data-view],\'+\n    \'#swBottomNav button[data-mpage],[data-more]\');\n  if(!b)return;\n  var p=b.dataset.page||b.dataset.view||b.dataset.mpage||b.dataset.more;\n  if(p&&p!==\'templates\'&&p!==\'broadcast\'&&p!==\'__more\'){\n    PAGE=null;SEQ++;if(POLL)clearInterval(POLL); /* v163 invalidate async */\n    if(IS_ADMIN){var sec=$(\'view-sw161\');\n      if(sec)sec.classList.add(\'hidden\');}\n  }\n},true);\nfunction boot(){\n  ensureNav();\n  var h=(location.hash||\'\').toLowerCase();\n  if(h.indexOf(\'templates\')>=0)showPage(\'templates\');\n  else if(h.indexOf(\'broadcast\')>=0)showPage(\'broadcast\');\n}\nboot();\nsetInterval(ensureNav,3000);\nwindow.__sw161={version:\'161.0\',showPage:showPage,render:render,\n  refresh:refresh,switchBiz:switchBiz,editTemplate:editTemplate,\n  saveTemplate:saveTemplate,deleteTemplate:deleteTemplate,\n  submitTemplate:submitTemplate,syncTemplate:syncTemplate,\n  markTemplate:markTemplate,testTemplate:testTemplate,\n  saveWaba:saveWaba,insertVar:insertVar,closeModal:closeModal,\n  editBroadcast:editBroadcast,composerVars:composerVars,\n  previewAudience:previewAudience,saveBroadcast:saveBroadcast,\n  saveAndSend:saveAndSend,sendBroadcast:sendBroadcast,\n  bcAction:bcAction,detailBroadcast:detailBroadcast,\n  closeDetail:closeDetail,exportBroadcast:exportBroadcast,\n  openChat:openChat,useInBroadcast:useInBroadcast,\n  state:function(){return STATE;}};\n})();\n</script>\n'
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V161_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V161_OVERLAY + "</body>"
 APP_VERSION = "161.0"
+
+
+# ------------------------------------------------------------ v162 emoji + pin + true fullscreen chat
+# Emoji click typed "1": button marker collided with option attribute
+# (fixed at source above). Pin icon blinked: core rows omitted the chip
+# while v28 rows included it and a 1s decorator re-added it (fixed at
+# source above). Fullscreen chat only toggled a CSS class hiding the
+# sidebar — never called requestFullscreen. __sw162 owns chat
+# fullscreen: native browser fullscreen on documentElement (modals/
+# picker/toasts stay visible), guest/chat/details fill the screen,
+# Exit button + Esc restore, class fallback if native is denied.
+V162_OVERLAY = r"""<style>
+/* ===== v162 true fullscreen chat: guest/chat/details fill screen ===== */
+body.sw162-chat-fs aside,body.sw162-chat-fs #swMobileTop,
+body.sw162-chat-fs #swBottomNav,body.sw162-chat-fs #swMoreSheet,
+body.sw162-chat-fs #swMoreBackdrop,body.sw162-chat-fs #sw102SideToggle,
+body.sw162-chat-fs main>.topbar{display:none!important}
+body.sw162-chat-fs #shell{height:100dvh!important;min-height:0!important}
+body.sw162-chat-fs main{position:fixed!important;inset:0!important;
+  z-index:90!important;width:100%!important;max-width:none!important;
+  height:100dvh!important;margin:0!important;padding:8px!important;
+  box-sizing:border-box!important;overflow:hidden!important;
+  display:flex!important;flex-direction:column!important;
+  background:var(--bg,#0b1220)!important}
+html[data-theme="light"] body.sw162-chat-fs main{background:#f4f7fb!important}
+body.sw162-chat-fs #swInboxHead,body.sw162-chat-fs #swSyncBanner,
+body.sw162-chat-fs #tokenBanner{flex:0 0 auto!important}
+body.sw162-chat-fs #page,body.sw162-chat-fs #view-conversations{
+  flex:1 1 auto!important;min-height:0!important;display:flex!important;
+  flex-direction:column!important}
+body.sw162-chat-fs .chat-layout,body.sw162-chat-fs .chatwrap{
+  flex:1 1 auto!important;height:auto!important;min-height:0!important;
+  max-height:100%!important;align-items:stretch!important;
+  grid-template-columns:368px minmax(0,1fr) 320px!important}
+body.sw162-chat-fs .chat-layout.no-details,
+body.sw162-chat-fs .chatwrap.no-details{
+  grid-template-columns:368px minmax(0,1fr)!important}
+body.sw162-chat-fs .chat-layout>.card,body.sw162-chat-fs .chatwrap>.card{
+  min-height:0!important;height:auto!important;max-height:100%!important;
+  margin-bottom:0!important}
+body.sw162-chat-fs .chat-layout>.card:first-child,
+body.sw162-chat-fs .chatwrap>.card:first-child{
+  display:flex!important;flex-direction:column!important;
+  overflow:hidden!important}
+body.sw162-chat-fs #convList{flex:1 1 auto!important;min-height:0!important;
+  overflow-y:auto!important;overscroll-behavior:contain!important}
+body.sw162-chat-fs #threadCard{display:flex!important;
+  flex-direction:column!important;overflow:hidden!important;
+  min-height:0!important}
+body.sw162-chat-fs #threadWrap{flex:1 1 auto!important;min-height:0!important;
+  display:flex!important;flex-direction:column!important}
+body.sw162-chat-fs #threadCard .thread{flex:1 1 auto!important;
+  min-height:0!important;overflow-y:auto!important;
+  overscroll-behavior:contain!important}
+body.sw162-chat-fs #guestDetailsCard{overflow-y:auto!important;
+  min-height:0!important;overscroll-behavior:contain!important}
+@media(max-width:1320px){
+  body.sw162-chat-fs .chat-layout,body.sw162-chat-fs .chatwrap{
+    grid-template-columns:340px minmax(0,1fr) 300px!important}}
+@media(max-width:1180px){
+  body.sw162-chat-fs .chat-layout,body.sw162-chat-fs .chatwrap{
+    grid-template-columns:320px minmax(0,1fr)!important}
+  body.sw162-chat-fs #guestDetailsCard{position:fixed!important;top:0;
+    right:0;bottom:0;width:min(360px,92vw);height:100dvh!important;
+    z-index:120!important}}
+@media(max-width:820px){
+  body.sw162-chat-fs main{padding:6px!important}
+  body.sw162-chat-fs .chat-layout,body.sw162-chat-fs .chatwrap{
+    display:flex!important;flex-direction:column!important;gap:8px!important}
+  body.sw162-chat-fs .chat-layout>.card:first-child,
+  body.sw162-chat-fs .chatwrap>.card:first-child{
+    flex:0 1 auto!important;max-height:34dvh!important}
+  body.sw162-chat-fs #threadCard{flex:1 1 auto!important}}
+/* pin chip: stable inline badge, no animation */
+#convList .pin-chip{animation:none!important;transition:none!important}
+</style>
+<script>
+/* ===== ServeWisely v162: emoji guard + pin dedupe + true fullscreen ===== */
+(function(){
+"use strict";
+if(window.__sw162)return;
+var stats={fsEnters:0,fsExits:0,fsNative:0,fsFallback:0,
+  emojiBtnFixed:0,pinDupesRemoved:0};
+function $(id){return document.getElementById(id);}
+/* repair any live/cloned emoji button still carrying the bad marker */
+function fixEmojiBtn(){
+  document.querySelectorAll('#swEmojiBtn[data-sw158-emoji]').forEach(
+    function(b){b.removeAttribute('data-sw158-emoji');
+      b.setAttribute('data-sw158-emoji-btn','1');stats.emojiBtnFixed++;});
+}
+function dedupePins(){
+  var list=$('convList');if(!list)return;
+  list.querySelectorAll(':scope > .guest').forEach(function(el){
+    var chips=el.querySelectorAll('.pin-chip');
+    for(var i=1;i<chips.length;i++){chips[i].remove();
+      stats.pinDupesRemoved++;}
+  });
+}
+/* ---------- true fullscreen chat ---------- */
+var nativeFs=false;
+function fsOn(){
+  return document.body.classList.contains('sw162-chat-fs')||
+    !!document.fullscreenElement;
+}
+function paintFs(){
+  var on=fsOn();
+  document.querySelectorAll('#swFsBtn,#swFullscreen').forEach(
+    function(b){
+      var t=on?'⛶ Exit fullscreen':'⛶ Fullscreen chat';
+      if(b.textContent!==t)b.textContent=t;
+      b.setAttribute('aria-pressed',on?'true':'false');
+    });
+  return on;
+}
+function enterFs(){
+  document.body.classList.add('sw162-chat-fs','sw-fullscreen');
+  stats.fsEnters++;paintFs();
+  var el=document.documentElement;
+  var req=el.requestFullscreen||el.webkitRequestFullscreen;
+  if(req&&!document.fullscreenElement){
+    try{
+      var p=req.call(el,{navigationUI:'hide'});
+      if(p&&p.then)p.then(function(){nativeFs=true;stats.fsNative++;
+        paintFs();}).catch(function(){
+          try{var p2=req.call(el);
+            if(p2&&p2.then)p2.then(function(){nativeFs=true;
+              stats.fsNative++;paintFs();}).catch(function(){
+              stats.fsFallback++;paintFs();});
+          }catch(_){stats.fsFallback++;paintFs();}
+        });
+      else{nativeFs=true;stats.fsNative++;}
+    }catch(_){stats.fsFallback++;}
+  }else if(document.fullscreenElement){nativeFs=true;stats.fsNative++;}
+  else stats.fsFallback++;
+  paintFs();return true;
+}
+function exitFs(){
+  document.body.classList.remove('sw162-chat-fs','sw-fullscreen');
+  stats.fsExits++;nativeFs=false;paintFs();
+  if(document.fullscreenElement&&document.exitFullscreen){
+    try{var p=document.exitFullscreen();
+      if(p&&p.catch)p.catch(function(){});}catch(_){}
+  }
+  return true;
+}
+function toggleFs(){return fsOn()?exitFs():enterFs();}
+/* capture: legacy class-only onclick never runs */
+window.addEventListener('click',function(e){
+  var t=e.target;if(!t||!t.closest)return;
+  var b=t.closest('#swFsBtn,#swFullscreen');
+  if(!b)return;
+  e.preventDefault();e.stopPropagation();toggleFs();
+},true);
+document.addEventListener('fullscreenchange',function(){
+  if(!document.fullscreenElement&&nativeFs){
+    /* Esc / browser exit: restore layout + button */
+    nativeFs=false;
+    document.body.classList.remove('sw162-chat-fs','sw-fullscreen');
+    stats.fsExits++;
+  }
+  paintFs();
+});
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape'&&document.body.classList.contains('sw162-chat-fs')
+     &&!document.fullscreenElement){
+    exitFs(); /* fallback-mode Esc restore (native Esc handled above) */
+  }
+},true);
+fixEmojiBtn();dedupePins();paintFs();
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;
+    try{fixEmojiBtn();dedupePins();paintFs();}catch(_){}});
+}
+try{new MutationObserver(function(muts){
+  for(var i=0;i<muts.length;i++){
+    var t=muts[i].target;
+    if(t&&t.closest&&(t.closest('#convList')||t.closest('#rtBar')||
+       t.closest('#swInboxHead'))){queue();return;}
+  }
+}).observe(document.body,{childList:true,subtree:true});}catch(_){}
+window.__sw162={version:'162.0',stats:stats,toggleFs:toggleFs,
+  enterFs:enterFs,exitFs:exitFs,fsOn:fsOn,paintFs:paintFs,
+  fixEmojiBtn:fixEmojiBtn,dedupePins:dedupePins,
+  verify:function(){
+    var wrap=document.querySelector('.chat-layout,.chatwrap');
+    var r=wrap?wrap.getBoundingClientRect():null;
+    return {version:'162.0',fsOn:fsOn(),
+      native:!!document.fullscreenElement,
+      bodyClass:document.body.classList.contains('sw162-chat-fs'),
+      wrapW:r?Math.round(r.width):null,wrapH:r?Math.round(r.height):null,
+      viewW:window.innerWidth,viewH:window.innerHeight,
+      emojiBadBtn:document.querySelectorAll(
+        '#swEmojiBtn[data-sw158-emoji]').length,
+      pinChips:document.querySelectorAll('#convList .pin-chip').length,
+      stats:stats};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V162_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V162_OVERLAY + "</body>"
+APP_VERSION = "163.0"
+
+
+# ------------------------------------------------- v163 collapsed sidebar switching
+# Video (collapsed Admin): hover/active green stuck on several icons;
+# switching Billing/Radar/Broadcast/Customers/Templates, page showed
+# for a second then blank/hidden. Root causes: (1) Templates/Broadcast
+# were not registered in TITLES or the route PAGES lists, so core
+# show()/renderPage() and route enforcers treated them as unknown and
+# repainted/reverted over them; (2) the v93 Admin watchdog expected
+# section view-templates/view-broadcast and hid the real view-sw161
+# section ~1.5s after it painted; (3) each overlay toggled .active on
+# only its own buttons and clicked buttons kept :focus green in the
+# rail, so several icons looked active; (4) v161 async loadState had
+# no sequence guard, so a slow load painted after switching away.
+# Source fixes: PAGES+TITLES registration, watchdog section map,
+# v161 seq guards + core show() first. v163 below is the single nav
+# authority: exactly one active, hover/focus clears, correct section
+# visible, blank page repaints once, newest nav always wins.
+V163_OVERLAY = r"""<style>
+/* ===== v163 collapsed rail: one active, hover/focus never stuck ===== */
+aside nav button:not(.active){box-shadow:none}
+body.sw102-side-hidden #shell>aside nav button:not(.active):not(:hover){
+  background:transparent!important;box-shadow:none!important}
+body.sw102-side-hidden #shell>aside nav button:focus:not(.active){
+  background:transparent!important;box-shadow:none!important}
+#shell>aside nav button:focus:not(:focus-visible){outline:none}
+#shell>aside nav button.active{
+  background:linear-gradient(90deg,rgba(20,211,162,.28),rgba(20,211,162,.10))!important;
+  box-shadow:inset 3px 0 0 var(--teal,#14d3a2)!important}
+@media(hover:none){
+  #shell>aside nav button:not(.active):hover{
+    background:transparent!important;box-shadow:none!important}}
+</style>
+<script>
+/* ===== ServeWisely v163: single nav authority ===== */
+(function(){
+"use strict";
+if(window.__sw163)return;
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+function $(id){return document.getElementById(id);}
+try{
+  if(window.TITLES){
+    window.TITLES.templates=['Templates',
+      'WhatsApp message templates — draft, Meta approval, test send'];
+    window.TITLES.broadcast=['Broadcast',
+      'Bulk WhatsApp to opted-in guests — schedule, track, replies in Inbox'];
+  }
+}catch(_){}
+var stats={navs:0,enforced:0,hoverCleared:0,blankRepaints:0,
+  staleIgnored:0,sectionsFixed:0};
+var current=null,seq=0,applying=false,lastRepaintSeq=-1,lastRepaintAt=0;
+
+function pageOf(b){
+  if(!b||!b.dataset)return null;
+  return b.dataset.page||b.dataset.view||b.dataset.mpage||
+    b.dataset.more||null;
+}
+function navButtons(){
+  return Array.prototype.slice.call(document.querySelectorAll(
+    '#nav button[data-page],#nav button[data-view],' +
+    '#swBottomNav button[data-mpage]'));
+}
+function activePages(){
+  var out=[];
+  navButtons().forEach(function(b){
+    if(b.classList.contains('active'))out.push(pageOf(b));});
+  return out;
+}
+function enforceActive(page){
+  if(!page)return;
+  applying=true;
+  try{
+    navButtons().forEach(function(b){
+      var on=pageOf(b)===page;
+      if(b.classList.contains('active')!==on){
+        b.classList.toggle('active',on);stats.enforced++;}
+      if(on)b.setAttribute('aria-current','page');
+      else{
+        b.removeAttribute('aria-current');
+        if(b.style&&(b.style.background||b.style.boxShadow)){
+          b.style.background='';b.style.boxShadow='';}
+        if(document.activeElement===b&&b.blur)b.blur();
+      }
+    });
+  }finally{applying=false;}
+}
+function sectionFor(page){
+  if(page==='templates'||page==='broadcast')return 'view-sw161';
+  return 'view-'+page;
+}
+function fixAdminSections(page){
+  if(!IS_ADMIN||!page)return;
+  var want=sectionFor(page),seen=false;
+  document.querySelectorAll('#shell>main>section').forEach(function(sec){
+    var on=sec.id===want;
+    if(on)seen=true;
+    if(sec.classList.contains('hidden')===on){
+      sec.classList.toggle('hidden',!on);stats.sectionsFixed++;}
+  });
+  return seen;
+}
+function pageBlank(){
+  var host=$('page');
+  if(!host)return false;
+  var txt=(host.textContent||'').replace(/\s+/g,' ').trim();
+  return !host.children.length||!txt; /* Loading card is not blank */
+}
+function verify(page,mySeq,allowRepaint){
+  if(mySeq!==seq){stats.staleIgnored++;return false;}
+  if(!page)return false;
+  enforceActive(page);
+  if(IS_ADMIN){fixAdminSections(page);return true;}
+  if(pageBlank()&&allowRepaint&&lastRepaintSeq!==mySeq&&
+     Date.now()-lastRepaintAt>3000){
+    lastRepaintSeq=mySeq;lastRepaintAt=Date.now();stats.blankRepaints++;
+    if((page==='templates'||page==='broadcast')&&window.__sw161){
+      window.__sw161.showPage(page);
+    }else if(typeof window.show==='function'){
+      window.show(page);
+    }
+  }
+  return true;
+}
+function scheduleVerify(page,mySeq){
+  [0,180,800].forEach(function(ms){
+    setTimeout(function(){verify(page,mySeq,ms===800);},ms);});
+}
+function noteNav(page){
+  if(!page||page==='__more')return seq;
+  current=page;seq++;stats.navs++;
+  enforceActive(page);
+  if(IS_ADMIN)fixAdminSections(page);
+  scheduleVerify(page,seq);
+  return seq;
+}
+
+/* wrap core show(): every navigation updates the one authority */
+try{
+  if(typeof window.show==='function'&&!window.show.__sw163){
+    var origShow=window.show;
+    var wrappedShow=function(p){
+      var mySeq=noteNav(p);
+      var r=origShow.apply(this,arguments);
+      enforceActive(p);
+      if(IS_ADMIN)fixAdminSections(p);
+      scheduleVerify(p,mySeq);
+      return r;
+    };
+    wrappedShow.__sw163=true;
+    window.show=wrappedShow;
+    try{show=wrappedShow;}catch(_){}
+  }
+}catch(e){console.error('[ServeWisely v163] show wrap',e);}
+
+/* wrap Templates/Broadcast entry the same way */
+try{
+  if(window.__sw161&&window.__sw161.showPage&&!window.__sw161.showPage.__sw163){
+    var orig161=window.__sw161.showPage;
+    var wrapped161=function(page){
+      var mySeq=noteNav(page);
+      var r=orig161.apply(this,arguments);
+      if(r&&r.then)r.then(function(){verify(page,mySeq,true);});
+      scheduleVerify(page,mySeq);
+      return r;
+    };
+    wrapped161.__sw163=true;
+    window.__sw161.showPage=wrapped161;
+  }
+}catch(e){console.error('[ServeWisely v163] sw161 wrap',e);}
+
+/* capture nav clicks before legacy handlers: newest click wins,
+   pointer-clicked button is blurred so :focus green cannot stick */
+document.addEventListener('click',function(e){
+  var b=e.target&&e.target.closest&&e.target.closest(
+    '#nav button[data-page],#nav button[data-view],' +
+    '#swBottomNav button[data-mpage],[data-more]');
+  if(!b)return;
+  var page=pageOf(b);
+  if(!page||page==='__more')return;
+  noteNav(page);
+  if(e.detail>0)setTimeout(function(){
+    if(document.activeElement===b&&b.blur){b.blur();
+      stats.hoverCleared++;}
+    enforceActive(current);
+  },0);
+},true);
+
+/* leaving the rail clears any stuck hover/focus paint */
+document.addEventListener('pointerleave',function(e){
+  var aside=document.querySelector('#shell>aside');
+  if(!aside||e.target!==aside)return;
+  var act=document.activeElement;
+  if(act&&aside.contains(act)&&!act.classList.contains('active')&&
+     act.blur){act.blur();stats.hoverCleared++;}
+  if(current)enforceActive(current);
+},true);
+
+/* if another layer adds a second .active, collapse back to one */
+try{
+  var asideEl=document.querySelector('#shell>aside');
+  if(asideEl&&window.MutationObserver){
+    var queued=false;
+    new MutationObserver(function(){
+      if(applying||queued)return;
+      if(activePages().length<=1)return;
+      queued=true;
+      requestAnimationFrame(function(){
+        queued=false;
+        if(current)enforceActive(current);
+      });
+    }).observe(asideEl,{attributes:true,attributeFilter:['class'],
+      subtree:true});
+  }
+}catch(_){}
+
+window.addEventListener('hashchange',function(){
+  var h=(location.hash||'').replace(/^#\/?/,'').split('/')[0]
+    .toLowerCase();
+  if((h==='templates'||h==='broadcast')&&h!==current&&window.__sw161){
+    window.__sw161.showPage(h);
+  }else if(h&&h!==current){
+    current=h;seq++;enforceActive(h);
+    if(IS_ADMIN)fixAdminSections(h);
+  }
+});
+
+window.__sw163={version:'163.0',stats:stats,
+  current:function(){return current;},
+  seq:function(){return seq;},
+  enforce:function(p){noteNav(p||current);},
+  verify:function(){
+    return {current:current,seq:seq,active:activePages(),
+      admin:IS_ADMIN,
+      sectionVisible:IS_ADMIN?Array.prototype.slice.call(
+        document.querySelectorAll('#shell>main>section:not(.hidden)'))
+        .map(function(s){return s.id;}):null,
+      pageBlank:IS_ADMIN?null:pageBlank(),stats:stats};
+  }};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V163_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V163_OVERLAY + "</body>"
+APP_VERSION = "163.0"
+
+
 
 
 
@@ -64153,9 +64613,9 @@ def init_db():
     except Exception as exc:
         print("v161 init skipped:", repr(exc), flush=True)
 
-APP_VERSION = "161.0"
+APP_VERSION = "163.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Templates + Broadcast: Meta templates, bulk WhatsApp, opt-in/opt-out, delivery/read/reply reports) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Collapsed Sidebar Switching; Emoji/Pin/Fullscreen; Templates + Broadcast) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
