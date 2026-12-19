@@ -9777,7 +9777,7 @@ main{padding-top:12px!important}
 .chat-layout,.chatwrap{height:calc(100dvh - 112px)!important;min-height:520px}
 body.sw-fullscreen main{position:fixed;inset:0;z-index:90;background:var(--bg,#0b1220);max-width:none!important;padding:8px!important;overflow:auto}
 body.sw-fullscreen .chat-layout,body.sw-fullscreen .chatwrap{height:calc(100dvh - 64px)!important}
-body.sw-fullscreen aside{display:none}
+body.sw-fullscreen #shell>aside{display:none}
 #v16Filters.sw-collapsed .row2{display:none}
 .thread{padding:10px 14px!important}
 #threadCard textarea,#manualText{max-height:72px!important}
@@ -21749,7 +21749,7 @@ function cartHtml(){
     ['preparing','ready','served','billing','held'].map(function(s){
       return '<button class="btn ghost sm" onclick="__swPos.status(\''+s+'\')">'+s+'</button>';
     }).join('')+'</div>':'')+
-    (CART.id?'<details style="margin-top:8px"><summary style="cursor:pointer;color:var(--muted)">More actions</summary>'+
+    (CART.id?'<details class="sw117-moreactions" style="margin-top:8px"><summary style="cursor:pointer;color:var(--muted)">More actions</summary>'+
       '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">'+
       '<button class="btn ghost sm" onclick="__swPos.transfer()">Transfer table</button>'+
       '<button class="btn ghost sm" onclick="__swPos.merge()">Merge bill</button>'+
@@ -21783,8 +21783,16 @@ function reconcileCart117(){
   if(!items.length||!CART.id){
     var cart=document.getElementById('swPosCart');
     if(cart){
-      if(!CART.id)cart.querySelectorAll('.sw117-statuschips,details')
-        .forEach(function(el){el.remove();removed++;});
+      /* v200: scope stale-control removal to status chips + the
+         saved-bill More-actions details ONLY. The old bare 'details'
+         selector also deleted the v197 closed Customer details bar
+         (#sw197Cust) on every new dine-in/takeaway order, so the
+         bar never showed between items and totals. */
+      if(!CART.id)cart.querySelectorAll(
+        '.sw117-statuschips,details.sw117-moreactions')
+        .forEach(function(el){
+          if(el.id==='sw197Cust')return;
+          el.remove();removed++;});
       if(!items.length){
         cart.querySelectorAll('.sw50-clear').forEach(function(el){
           el.remove();removed++;});
@@ -31914,7 +31922,7 @@ V54_OVERLAY = r"""
 /* v54: fallback expand is body-level so settle/KOT/receipt/customer
    modals (appended to body) stay visible and clickable */
 body.sw54-fs{overflow:auto!important}
-body.sw54-fs aside,body.sw54-fs #nav{display:none!important}
+body.sw54-fs #shell>aside,body.sw54-fs #nav{display:none!important}
 body.sw54-fs main{max-width:none!important;width:100%!important;
   padding:10px!important;box-sizing:border-box}
 :fullscreen .sw-bill-modal,:fullscreen .sw51-modal,
@@ -48778,7 +48786,7 @@ function applyPerms(){
  if(search)hideEl(search.closest('.search')||search,
   !(can('inbox.view')||can('customers.view')));
  /* POS head Open-day shortcut needs day permission */
- document.querySelectorAll('#sw44Head button').forEach(function(b){
+ document.querySelectorAll('#sw44Head button,#sw199PosHead button').forEach(function(b){
   if(/Open day/.test(b.textContent||''))hideEl(b,!can('pos.day_close'));});
  paintIdentity();
 }
@@ -49185,11 +49193,11 @@ body.sw102-side-hidden #sw102SideToggle{left:80px}
  body.sw102-side-hidden main{max-width:none!important;width:100%!important}}
 @media(max-width:820px){#sw102SideToggle{display:none!important}}
 /* ===== v102: true fullscreen — no sidebar, no top chrome ===== */
-body.sw102-fullscreen aside,body.sw102-fullscreen #swMobileTop,
+body.sw102-fullscreen #shell>aside,body.sw102-fullscreen #swMobileTop,
 body.sw102-fullscreen #swBottomNav,body.sw102-fullscreen #swMoreSheet,
 body.sw102-fullscreen #swMoreBackdrop,body.sw102-fullscreen #sw102SideToggle,
 body.sw-fullscreen #sw102SideToggle,
-:root:fullscreen aside,:root:fullscreen #swMobileTop,
+:root:fullscreen #shell>aside,:root:fullscreen #swMobileTop,
 :root:fullscreen #swBottomNav,:root:fullscreen #sw102SideToggle{
  display:none!important}
 body.sw102-fullscreen main,:root:fullscreen main{
@@ -54655,8 +54663,21 @@ function ensure(){
     btn.addEventListener('click',function(){refreshPage();});
   }
   var bell=top.querySelector('.sw-notif-wrap');
-  var want=[title,search,sel,btn,bell].filter(Boolean);
+  /* v199: POS top header is compact - no guest search, no section
+     dropdown (tabs below already do that job); the Day/business/
+     Expand slot (#sw199PosHead, owned by v199) sits in their place.
+     Search/filter stay in the DOM hidden so other pages restore
+     instantly; ordering ignores them while POS is active so the
+     two owners never fight/reorder-loop. */
+  var posTop=currentPage()==='pos';
+  if(search)search.style.display=posTop?'none':'';
+  if(sel)sel.style.display=posTop?'none':'';
+  var slot=$('sw199PosHead');
+  var want=(posTop?[title,slot,btn,bell]
+    :[title,search,sel,btn,bell]).filter(Boolean);
   var kids=Array.prototype.slice.call(top.children);
+  if(posTop)kids=kids.filter(function(el){
+    return el!==search&&el!==sel;});
   var ordered=want.every(function(el,i){return kids[i]===el;})&&
     kids.length===want.length;
   if(!ordered){
@@ -65305,6 +65326,599 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V198_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V198_OVERLAY + "</body>"
 APP_VERSION = "198.0"
 
+# ------------------------------------------------------------ v199
+# POS top cleanup (Usama screenshot, circled: "this no need. So take
+# this Expand and left details above. So below thing will come up.
+# Will get more space. Unnecessary things no need"). The POS page
+# carried THREE header rows: (1) title + guest search + Orders/
+# Billing section dropdown + Refresh + bell, (2) Day-open pill +
+# business/plan + a wide Expand bar, (3) POS tabs + breadcrumb.
+# Search duplicates the Orders menu search and the dropdown
+# duplicates the tabs directly below it. v199: on the POS page
+# only, search + dropdown are removed (hidden in DOM, restored on
+# other pages; v135 ensure() patched at source so ordering never
+# fights), the Day/business/Expand bar moves UP into the top
+# header row as #sw199PosHead, subtitle + breadcrumb hidden, and
+# Refresh/bell/Expand compact (40px) - tabs and content move up
+# one full row. The bar node itself is moved (not cloned), so
+# Day-open/Open-day/Expand keep their handlers; when render()
+# rewrites #sw44Head (day state change) the fresh bar is swapped
+# into the slot preserving the Expand button. Leaving POS removes
+# the slot so day details never leak onto other pages. Open-day
+# permission hiding extended to the slot at source.
+V199_OVERLAY = r"""<style>
+/* ===== v199 POS top header compact ===== */
+body.sw199-pos-top main .topbar{margin-bottom:10px!important;gap:10px!important;
+  flex-wrap:wrap!important}
+body.sw199-pos-top main .topbar .search,
+body.sw199-pos-top main .topbar #sw135Filter{display:none!important}
+body.sw199-pos-top main .topbar .sw135-title{flex:0 1 auto!important}
+body.sw199-pos-top main .topbar .sw135-title h1{font-size:21px!important;
+  white-space:nowrap}
+body.sw199-pos-top main .topbar .sw135-title .sub{display:none!important}
+#sw199PosHead{display:flex;align-items:center;min-width:0;
+  flex:1 1 auto;margin-left:auto}
+#sw199PosHead:empty{display:none}
+#sw199PosHead .sw-pos-bar{display:flex;align-items:center;gap:8px;
+  flex-wrap:nowrap;margin:0!important;min-width:0;width:100%;
+  justify-content:flex-end}
+#sw199PosHead .sw-pos-pill{flex:none;white-space:nowrap}
+#sw199PosHead .sw199-biz{min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+#sw199PosHead .btn{flex:none!important}
+body.sw199-pos-top main .topbar button,
+body.sw199-pos-top main .topbar #sw135Refresh,
+body.sw199-pos-top main .topbar .btn{
+  height:40px!important;min-height:40px!important;
+  padding-top:6px!important;padding-bottom:6px!important;
+  font-size:14.5px!important}
+body.sw199-pos-top main .topbar .sw-notif-wrap{height:40px!important}
+body.sw199-pos-top main .topbar .sw-notif-wrap button{width:40px!important}
+body.sw199-pos-top #sw44Head:empty{display:none}
+body.sw199-pos-top #sw44Crumb{display:none!important}
+body.sw199-pos-top .sw-pos-tabs{padding-top:0!important}
+@media screen and (max-width:900px){
+  #sw199PosHead{order:3;flex:1 1 100%;margin-left:0}
+  #sw199PosHead .sw-pos-bar{justify-content:flex-start;flex-wrap:wrap}
+  body.sw199-pos-top main .topbar .sw135-title{flex:1 1 auto!important}
+}
+@media screen and (max-width:820px){
+  body.sw199-pos-top main .topbar button,
+  body.sw199-pos-top main .topbar #sw135Refresh,
+  body.sw199-pos-top main .topbar .btn{
+    height:44px!important;min-height:44px!important;font-size:15px!important}
+  body.sw199-pos-top main .topbar .sw-notif-wrap{height:44px!important}
+  body.sw199-pos-top main .topbar .sw-notif-wrap button{width:44px!important}
+  #sw199PosHead .sw199-biz{flex:1 1 140px}
+}
+</style>
+<script>
+/* ===== ServeWisely v199: POS top header compact ===== */
+(function(){
+"use strict";
+if(window.__sw199)return;
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var stats={syncs:0,moves:0,swaps:0,removals:0,expandCreated:0};
+function $(id){return document.getElementById(id);}
+function currentPage(){
+  var b=document.querySelector('#nav button.active[data-page]');
+  if(b&&b.dataset.page)return b.dataset.page;
+  if(window.__sw59Page)return window.__sw59Page;
+  var h=(location.hash||'').replace(/^#\/?/,'').split('/')[0].toLowerCase();
+  if(h)return h;
+  try{if(typeof page!=='undefined'&&page)return page;}catch(_){}
+  return 'overview';
+}
+function ensureExpand(bar){
+  var ex=bar.querySelector('.sw51-expand');
+  if(!ex){
+    ex=document.createElement('button');
+    ex.type='button';ex.className='btn ghost sm sw51-expand';
+    ex.title='Expand POS to full screen';
+    ex.textContent=(document.fullscreenElement||
+      document.body.classList.contains('sw54-fs'))
+      ?'⛶ Exit expand':'⛶ Expand';
+    bar.appendChild(ex);stats.expandCreated++;
+  }
+  return ex;
+}
+function tagBiz(bar){
+  Array.prototype.slice.call(bar.children).forEach(function(el){
+    if(el.tagName==='SPAN'&&!el.classList.contains('sw-pos-pill')&&
+       !el.classList.contains('sw199-biz'))
+      el.classList.add('sw199-biz');
+  });
+}
+function sync(){
+  if(IS_ADMIN)return false;
+  stats.syncs++;
+  var top=document.querySelector('main .topbar');
+  if(!top)return false;
+  var pos=currentPage()==='pos';
+  var slot=$('sw199PosHead');
+  if(!pos){
+    if(document.body.classList.contains('sw199-pos-top'))
+      document.body.classList.remove('sw199-pos-top');
+    if(slot){slot.remove();stats.removals++;}
+    return false;
+  }
+  if(!document.body.classList.contains('sw199-pos-top'))
+    document.body.classList.add('sw199-pos-top');
+  if(!slot){
+    slot=document.createElement('div');
+    slot.id='sw199PosHead';
+  }
+  if(slot.parentElement!==top){
+    var anchor=$('sw135Refresh')||top.querySelector('.sw-notif-wrap');
+    if(anchor)top.insertBefore(slot,anchor);
+    else top.appendChild(slot);
+    stats.moves++;
+  }
+  /* fresh bar in the page head (first render / day state change):
+     swap it into the slot, preserving the Expand button node */
+  var head=$('sw44Head');
+  var fresh=head?head.querySelector('.sw-pos-bar'):null;
+  if(fresh){
+    var old=slot.querySelector('.sw-pos-bar');
+    var ex=old?old.querySelector('.sw51-expand'):null;
+    if(old)old.remove();
+    slot.appendChild(fresh);
+    if(ex&&!fresh.querySelector('.sw51-expand'))
+      fresh.appendChild(ex);
+    stats.swaps++;
+  }
+  var bar=slot.querySelector('.sw-pos-bar');
+  if(bar){tagBiz(bar);ensureExpand(bar);}
+  return true;
+}
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){
+    queued=false;
+    try{sync();}catch(_){}
+  });
+}
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+document.addEventListener('click',function(e){
+  if(e.target.closest&&e.target.closest(
+    '#nav button,[data-more],#swBottomNav button'))queue();
+},true);
+window.addEventListener('hashchange',queue);
+sync();queue();
+function visible(el){
+  if(!el)return false;
+  var r=el.getBoundingClientRect();
+  return r.width>0&&r.height>0&&
+    getComputedStyle(el).display!=='none';
+}
+window.__sw199={version:'199.0',stats:stats,sync:sync,
+  currentPage:currentPage,
+  verify:function(){
+    var top=document.querySelector('main .topbar');
+    var slot=$('sw199PosHead');
+    var search=top?top.querySelector('.search'):null;
+    var filter=$('sw135Filter');
+    var pill=slot?slot.querySelector('.sw-pos-pill'):null;
+    var biz=slot?slot.querySelector('.sw199-biz'):null;
+    var expandTop=slot?slot.querySelectorAll('.sw51-expand').length:0;
+    var expandAll=document.querySelectorAll('.sw51-expand').length;
+    var headBar=document.querySelector('#sw44Head .sw-pos-bar');
+    var crumb=$('sw44Crumb');
+    var tabs=$('sw44Tabs');
+    var pos=currentPage()==='pos';
+    var doc=document.documentElement,vw=window.innerWidth;
+    return {version:'199.0',page:currentPage(),posTop:pos,
+      bodyClass:document.body.classList.contains('sw199-pos-top'),
+      searchVisible:visible(search),filterVisible:visible(filter),
+      slotInTopbar:!!(slot&&top&&slot.parentElement===top),
+      dayPill:pill?(pill.textContent||'').trim():null,
+      business:biz?(biz.textContent||'').trim():null,
+      expandInTopbar:expandTop,expandTotal:expandAll,
+      headBarInPage:!!headBar,crumbVisible:visible(crumb),
+      refreshVisible:visible($('sw135Refresh')),
+      bellVisible:visible(top?top.querySelector('.sw-notif-wrap'):null),
+      topbarHeight:top?Math.round(top.getBoundingClientRect().height):null,
+      tabsTop:tabs?Math.round(tabs.getBoundingClientRect().top):null,
+      noHScroll:!doc||doc.scrollWidth<=vw+2,stats:stats,
+      ok:IS_ADMIN||!pos||(!visible(search)&&!visible(filter)&&
+        !!slot&&slot.parentElement===top&&expandTop===1&&
+        expandAll===1&&!headBar&&!visible(crumb)&&
+        (!doc||doc.scrollWidth<=vw+2))};
+  }};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V199_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V199_OVERLAY + "</body>"
+APP_VERSION = "199.0"
+
+# ------------------------------------------------------------ v200
+# Dine-in/takeaway closed Customer details bar not showing between
+# items and totals (Usama screenshots). Root cause: reconcileCart117
+# (runs after every cart render/patch) removed ALL <details> in an
+# unsaved cart to clear stale saved-bill controls - including the
+# v197 #sw197Cust bar, so a new dine-in/takeaway order painted the
+# bar and deleted it in the same frame. Source fix: removal scoped
+# to .sw117-statuschips + details.sw117-moreactions (More-actions
+# details now carries that class), #sw197Cust explicitly exempt.
+# This overlay is the visibility guarantee: custwrap/bar display
+# forced visible in the cart, plus a guard that repaints the cart
+# (patch, else render) if a dine-in/takeaway fields-mode cart ever
+# lacks the bar again - throttled, no-op when present/delivery/chip.
+V200_OVERLAY = r"""<style>
+/* ===== v200 Customer details bar always visible in cart ===== */
+#swPosCart #sw192CustWrap{display:block!important;
+  visibility:visible!important;opacity:1!important}
+#swPosCart .sw197-cust{display:block!important;
+  visibility:visible!important;opacity:1!important}
+#swPosCart .sw197-cust-bar{display:flex!important;
+  visibility:visible!important;opacity:1!important;min-height:48px}
+</style>
+<script>
+/* ===== ServeWisely v200: customer bar presence guard ===== */
+(function(){
+"use strict";
+if(window.__sw200)return;
+var stats={checks:0,repaints:0,missing:0};
+var lastTry=0;
+function $(id){return document.getElementById(id);}
+function cart(){try{return window.__swPos&&window.__swPos._cart&&
+  window.__swPos._cart();}catch(_){return null;}}
+function ensure(){
+  stats.checks++;
+  var k=cart();
+  if(!k||!$('swPosCart')||!$('swCartTotals'))return true;
+  if(k.order_type!=='dine_in'&&k.order_type!=='takeaway')
+    return true; /* delivery: fields always open, no bar */
+  if(document.querySelector('[data-sw190-cust-edit]'))
+    return true; /* saved-customer chip visible instead */
+  var bar=$('sw197Cust');
+  if(bar&&bar.querySelector('.sw197-cust-bar'))return true;
+  /* bar missing in dine-in/takeaway fields mode: repaint cart */
+  stats.missing++;
+  var now=Date.now();
+  if(now-lastTry<800)return false;
+  lastTry=now;stats.repaints++;
+  try{
+    if(window.__swPos&&window.__swPos._patchCart&&
+       window.__swPos._patchCart())
+      return !!$('sw197Cust');
+    if(window.__swPos&&window.__swPos._render)
+      window.__swPos._render();
+  }catch(_){}
+  return !!$('sw197Cust');
+}
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){
+    queued=false;
+    try{ensure();}catch(_){}
+  });
+}
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+ensure();queue();
+window.__sw200={version:'200.0',stats:stats,ensure:ensure,
+  verify:function(){
+    var k=cart();
+    var wrap=$('sw192CustWrap'),bar=$('sw197Cust');
+    var summary=bar?bar.querySelector('.sw197-cust-bar'):null;
+    var chip=!!document.querySelector('[data-sw190-cust-edit]');
+    var lines=$('swCartLines'),totals=$('swCartTotals');
+    function vis(el){
+      if(!el)return false;
+      var r=el.getBoundingClientRect();
+      return r.width>0&&r.height>0&&
+        getComputedStyle(el).display!=='none'&&
+        getComputedStyle(el).visibility!=='hidden';}
+    var type=k?k.order_type:null;
+    var optional=type==='dine_in'||type==='takeaway';
+    /* bar sits between items and totals: inside #swCartTotals,
+       after #swCartLines in document order, before Subtotal */
+    var between=false;
+    if(wrap&&lines&&totals){
+      var pos=lines.compareDocumentPosition(wrap);
+      between=!!(pos&Node.DOCUMENT_POSITION_FOLLOWING)&&
+        totals.contains(wrap);
+    }
+    var ok=true;
+    if(k&&type&&$('swPosCart')){
+      if(chip)ok=vis(wrap);
+      else if(type==='delivery')
+        ok=!bar&&vis($('posGuest'))&&vis($('posPhone'));
+      else if(optional)
+        ok=!!bar&&vis(summary)&&between&&
+          !!bar.querySelector('#posGuest')&&
+          !!bar.querySelector('#posPhone');
+    }
+    return {version:'200.0',orderType:type,optional:optional,
+      wrapPresent:!!wrap,wrapVisible:vis(wrap),
+      barPresent:!!bar,barVisible:vis(summary),
+      barOpen:!!(bar&&bar.hasAttribute('open')),
+      betweenItemsAndTotals:between,savedCustomerChip:chip,
+      nameField:!!$('posGuest'),numberField:!!$('posPhone'),
+      stats:stats,ok:ok};
+  }};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V200_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V200_OVERLAY + "</body>"
+APP_VERSION = "200.0"
+
+# ------------------------------------------------------------ v201
+# Categories left sidebar a little more big (Usama, again after
+# v191 168->188px). Orders/Billing category rail +20px desktop
+# (188->208), +18/+8 at smaller widths (170->188, 152->154,
+# 144->152) so zoomed/small tiles stay readable, Expand mode 200->220 / 212->232. Items stay exactly
+# 3 per row, category English/Arabic/count stay inside the bar,
+# no horizontal scroll; mobile chip row unchanged. Menu-section
+# rail (.sw129-layout 230px) already wider, untouched.
+V201_OVERLAY = r"""<style>
+/* ===== v201 categories sidebar a little bigger ===== */
+@media screen{
+.sw186-menucol.sw47-menucol{
+  grid-template-columns:208px minmax(0,1fr)!important}
+.sw186-cats.sw47-cats{overflow-x:hidden!important;
+  box-sizing:border-box!important}
+.sw186-cats button{max-width:100%!important;overflow:hidden!important}
+.sw186-menu.sw47-menu{
+  grid-template-columns:repeat(3,minmax(0,1fr))!important}
+@media(min-width:1025px) and (max-width:1200px){
+  .sw186-menucol.sw47-menucol{
+    grid-template-columns:188px minmax(0,1fr)!important}}
+@media(min-width:821px) and (max-width:1024px){
+  .sw186-menucol.sw47-menucol{
+    grid-template-columns:154px minmax(0,1fr)!important}}
+@media(min-width:641px) and (max-width:820px){
+  .sw186-menucol.sw47-menucol{
+    grid-template-columns:152px minmax(0,1fr)!important}}
+@media(max-width:640px){
+  .sw186-menucol.sw47-menucol{
+    grid-template-columns:minmax(0,1fr)!important}}
+body.sw195-expand .sw186-menucol.sw47-menucol{
+  grid-template-columns:220px minmax(0,1fr)!important}
+@media(min-width:1600px){
+  body.sw195-expand .sw186-menucol.sw47-menucol{
+    grid-template-columns:232px minmax(0,1fr)!important}}
+}
+</style>
+<script>
+/* ===== ServeWisely v201: categories rail width verify ===== */
+(function(){
+"use strict";
+if(window.__sw201)return;
+window.__sw201={version:'201.0',verify:function(){
+  var cats=document.querySelector('.sw186-cats');
+  var menu=document.querySelector('.sw186-menu');
+  var cart=document.getElementById('swPosCart');
+  function r(el){return el?el.getBoundingClientRect():null;}
+  var cr=r(cats),nr=r(menu),kr=r(cart);
+  var cols=null;
+  if(menu&&window.getComputedStyle){
+    var v=getComputedStyle(menu).gridTemplateColumns||'';
+    cols=v&&v!=='none'?v.trim().split(/\s+/).length:null;}
+  var doc=document.documentElement,vw=window.innerWidth;
+  var expected=vw>1200?208:vw>1024?188:vw>820?154:vw>640?152:null;
+  if(document.body.classList.contains('sw195-expand')&&vw>640)
+    expected=vw>=1600?232:220;
+  var railW=cr?Math.round(cr.width):null;
+  return {version:'201.0',viewport:vw,railWidth:railW,
+    expectedRail:expected,itemColumns:cols,
+    menuWidth:nr?Math.round(nr.width):null,
+    cartRight:!!(kr&&nr&&vw>820&&kr.left>=nr.right-2),
+    catsHScroll:!!(cats&&cats.scrollWidth>cats.clientWidth+2),
+    noHScroll:!doc||doc.scrollWidth<=vw+2,
+    ok:!cats||(vw<=640||(railW!=null&&expected!=null&&
+      Math.abs(railW-expected)<=2&&cols===3&&
+      !(cats.scrollWidth>cats.clientWidth+2)&&
+      (!doc||doc.scrollWidth<=vw+2)))};
+}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V201_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V201_OVERLAY + "</body>"
+APP_VERSION = "201.0"
+
+# ------------------------------------------------------------ v202
+# Menu section inside panel not properly expand/responsive,
+# sidebar design changed, expand screen panel still not correct.
+# Root cause: fullscreen/fallback-expand rules used bare `aside`
+# (body.sw54-fs aside, body.sw102-fullscreen aside,
+# :root:fullscreen aside, body.sw-fullscreen aside), which also
+# matched the Menu categories <aside class="sw129-side"> - in
+# Expand the category sidebar vanished and the items panel
+# collapsed into the empty 240px rail column. Those rules are now
+# scoped to #shell>aside at source. Base/mobile shell-aside styles
+# (232px/100vh/border-right, fixed bottom bar) also leaked into
+# the Menu aside, changing its design. v202 restores the v129
+# Menu sidebar card design (panel bg, border, radius, sidehead,
+# tab rows with name/Arabic/count inside) and makes the inside
+# panel fully responsive in normal + Expand: layout rail+content
+# uses full width, content/panel/mods card min-width:0 width:100%,
+# rows wrap with price/available/actions aligned, searchbar wraps,
+# small screens chip rail on top + stacked rows. Expand at any
+# width >820 keeps the vertical category rail (not chip rail).
+V202_OVERLAY = r"""<style>
+/* ===== v202 Menu sidebar design restored + panel responsive ===== */
+.sw129-layout{display:grid!important;align-items:start!important;
+  width:100%!important;max-width:100%!important;min-width:0!important;
+  box-sizing:border-box!important;gap:16px!important;
+  grid-template-columns:248px minmax(0,1fr)!important}
+.sw129-side{display:flex!important;flex-direction:column!important;
+  gap:6px!important;width:100%!important;min-width:0!important;
+  max-width:100%!important;height:auto!important;max-height:none!important;
+  flex:none!important;position:sticky!important;top:12px!important;
+  left:auto!important;right:auto!important;bottom:auto!important;
+  z-index:1!important;transform:none!important;
+  background:var(--panel,#101c30)!important;
+  border:1px solid var(--line,#24344f)!important;
+  border-radius:16px!important;padding:12px!important;
+  box-sizing:border-box!important;overflow-x:hidden!important;
+  overflow-y:auto!important;scrollbar-width:thin}
+.sw129-sidehead{display:block!important;font-size:12px!important;
+  font-weight:800!important;letter-spacing:.08em!important;
+  text-transform:uppercase!important;color:var(--muted,#93a4c0)!important;
+  padding:2px 6px 6px!important}
+.sw129-tab{display:flex!important;align-items:center!important;
+  justify-content:space-between!important;gap:8px!important;
+  width:100%!important;min-width:0!important;max-width:100%!important;
+  text-align:left!important;border:1px solid transparent!important;
+  background:transparent;color:var(--text,#e8eefc);
+  border-radius:11px!important;padding:10px 12px!important;
+  font-weight:700!important;font-size:14.5px!important;
+  cursor:pointer;min-height:46px!important;box-sizing:border-box!important;
+  overflow:hidden!important;white-space:normal!important}
+.sw129-tab:hover{background:rgba(127,150,190,.12)}
+.sw129-tab.active{background:var(--brand-button,var(--accent,#14d3a2))!important;
+  color:var(--brand-on-button,#04241a)!important}
+.sw129-tab .sw187-catlabel{display:flex!important;
+  flex-direction:column!important;flex:1 1 auto!important;
+  min-width:0!important;overflow:hidden!important;gap:0!important}
+.sw129-tab .sw187-catname{display:block!important;font-size:14.5px!important;
+  font-weight:700!important;line-height:1.3!important;
+  white-space:normal!important;overflow:visible!important;
+  text-overflow:clip!important;overflow-wrap:break-word!important}
+.sw129-tab .sw187-catar{display:block!important;font-size:12.5px!important;
+  font-weight:600!important;line-height:1.35!important;opacity:.75;
+  white-space:normal!important;overflow:visible!important;
+  text-overflow:clip!important;overflow-wrap:break-word!important;
+  text-align:left!important}
+.sw129-tab .sw129-n{flex:none!important;margin-left:auto!important}
+.sw129-addcat{margin-top:6px!important;width:100%!important}
+.sw129-content{min-width:0!important;width:100%!important;
+  max-width:100%!important;box-sizing:border-box!important}
+.sw129-panel,.sw150-mods-card{width:100%!important;
+  max-width:100%!important;min-width:0!important;
+  box-sizing:border-box!important;overflow:visible!important}
+.sw129-searchbar{display:flex!important;align-items:center!important;
+  gap:10px!important;flex-wrap:wrap!important;width:100%!important;
+  box-sizing:border-box!important;margin-bottom:12px!important}
+.sw129-searchbar input{flex:1 1 220px!important;min-width:0!important}
+.sw129-panelhead{display:flex!important;align-items:center!important;
+  justify-content:space-between!important;gap:10px!important;
+  flex-wrap:wrap!important}
+.sw129-row{display:flex!important;align-items:center!important;
+  gap:14px!important;flex-wrap:wrap!important;min-width:0!important;
+  max-width:100%!important;box-sizing:border-box!important}
+.sw129-main{flex:1 1 220px!important;min-width:0!important}
+.sw129-price{flex:none!important;white-space:nowrap!important}
+.sw129-avail{flex:none!important}
+.sw129-actions{display:flex!important;gap:6px!important;flex:none!important;
+  flex-wrap:wrap!important}
+@media(max-width:1180px){
+  .sw129-layout{grid-template-columns:208px minmax(0,1fr)!important;
+    gap:12px!important}
+  .sw129-row{gap:10px!important}}
+@media(max-width:980px){
+  .sw129-layout{grid-template-columns:minmax(0,1fr)!important;
+    gap:10px!important}
+  .sw129-side{position:sticky!important;top:0!important;z-index:5!important;
+    flex-direction:row!important;flex-wrap:nowrap!important;
+    overflow-x:auto!important;overflow-y:hidden!important;
+    padding:8px!important;scrollbar-width:none}
+  .sw129-side::-webkit-scrollbar{display:none}
+  .sw129-sidehead{display:none!important}
+  .sw129-tab{width:auto!important;flex:none!important;
+    white-space:nowrap!important;min-height:46px!important;
+    padding:9px 14px!important}
+  .sw129-tab .sw187-catlabel{flex-direction:row!important;
+    align-items:baseline!important;gap:6px!important}
+  .sw129-addcat{width:auto!important;flex:none!important;margin-top:0!important}
+  .sw129-main{flex:1 1 calc(100% - 70px)!important}
+  .sw129-price{margin-left:60px!important}
+  .sw129-avail{margin-left:auto!important;flex-direction:row!important;
+    align-items:center!important;gap:7px!important;min-height:44px}
+  .sw129-actions{flex:1 1 100%!important}
+  .sw129-actions .btn{flex:1!important;min-height:46px!important}
+  .sw129-searchbar input{flex:1 1 100%!important;min-height:50px!important}}
+/* ===== v202 Expand: Menu panel uses the full screen ===== */
+body.sw195-expand .sw129-layout,
+body.sw54-fs .sw129-layout,
+body.sw102-fullscreen .sw129-layout,
+:root:fullscreen .sw129-layout{
+  grid-template-columns:264px minmax(0,1fr)!important;
+  width:100%!important;max-width:none!important}
+body.sw195-expand .sw129-side,
+body.sw54-fs .sw129-side,
+body.sw102-fullscreen .sw129-side,
+:root:fullscreen .sw129-side{
+  display:flex!important;flex-direction:column!important;
+  position:sticky!important;top:10px!important;
+  max-height:calc(100dvh - 24px)!important}
+body.sw195-expand .sw129-content,
+body.sw54-fs .sw129-content,
+body.sw102-fullscreen .sw129-content,
+:root:fullscreen .sw129-content{
+  width:100%!important;max-width:none!important;min-width:0!important}
+body.sw195-expand .sw129-panel,
+body.sw195-expand .sw150-mods-card,
+body.sw54-fs .sw129-panel,
+body.sw54-fs .sw150-mods-card{
+  width:100%!important;max-width:none!important}
+@media(max-width:980px){
+  body.sw195-expand .sw129-layout,
+  body.sw54-fs .sw129-layout,
+  body.sw102-fullscreen .sw129-layout,
+  :root:fullscreen .sw129-layout{
+    grid-template-columns:minmax(0,1fr)!important}
+  body.sw195-expand .sw129-side,
+  body.sw54-fs .sw129-side,
+  body.sw102-fullscreen .sw129-side,
+  :root:fullscreen .sw129-side{
+    flex-direction:row!important;position:sticky!important;top:0!important;
+    max-height:none!important;overflow-x:auto!important}}
+</style>
+<script>
+/* ===== ServeWisely v202: Menu panel/sidebar verify ===== */
+(function(){
+"use strict";
+if(window.__sw202)return;
+window.__sw202={version:'202.0',verify:function(){
+  var layout=document.querySelector('.sw129-layout');
+  var side=document.querySelector('.sw129-side');
+  var content=document.querySelector('.sw129-content');
+  var panel=document.querySelector('.sw129-panel');
+  var tab=side?side.querySelector('.sw129-tab'):null;
+  function r(el){return el?el.getBoundingClientRect():null;}
+  var lr=r(layout),sr=r(side),cr=r(content),pr=r(panel);
+  var doc=document.documentElement,vw=window.innerWidth;
+  var expanded=document.body.classList.contains('sw195-expand')||
+    document.body.classList.contains('sw54-fs')||
+    !!document.fullscreenElement;
+  var sideVisible=!!(side&&sr&&sr.width>0&&sr.height>0&&
+    getComputedStyle(side).display!=='none');
+  var sideDesign=!!(side&&
+    getComputedStyle(side).borderRadius!=='0px'&&
+    parseFloat(getComputedStyle(side).borderTopWidth)>0);
+  var contentRight=!!(sr&&cr&&vw>980&&cr.left>=sr.right-2);
+  var panelFull=!!(pr&&cr&&Math.abs(pr.width-cr.width)<=2);
+  var layoutFull=!!(lr&&lr.width>0);
+  return {version:'202.0',viewport:vw,expanded:expanded,
+    layoutWidth:lr?Math.round(lr.width):null,
+    sideWidth:sr?Math.round(sr.width):null,
+    sideVisible:sideVisible,sideCardDesign:sideDesign,
+    sideDirection:side?getComputedStyle(side).flexDirection:null,
+    contentWidth:cr?Math.round(cr.width):null,
+    contentRightOfSide:contentRight,
+    panelWidth:pr?Math.round(pr.width):null,panelFullWidth:panelFull,
+    tabPresent:!!tab,
+    noHScroll:!doc||doc.scrollWidth<=vw+2,
+    ok:!layout||(sideVisible&&sideDesign&&layoutFull&&
+      (vw<=980||contentRight)&&panelFull&&
+      (!doc||doc.scrollWidth<=vw+2))};
+}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V202_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V202_OVERLAY + "</body>"
+APP_VERSION = "202.0"
+
 
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
@@ -68324,7 +68938,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v198';"
+    "const C='servewisely-v202';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -71525,9 +72139,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "198.0"
+APP_VERSION = "202.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (concise receipt/KOT; no pickup-time field; customer details collapsed dine/takeaway) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Menu sidebar/panel restored + expand responsive) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
