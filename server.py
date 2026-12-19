@@ -22930,48 +22930,106 @@ window.__swPos={
     if(!CART.id||cartDirty82()){await this.saveOrder({stay:true});if(!CART.id)return;}
     var t=cartTotals(),bal=Math.max(0,t.total-(CART.paid_fils||0));
     this._payBal=bal;
+    /* v184: select ONE method first, relevant details below, then
+       Settle & Print / Settle & Save / Cancel. Selecting a method
+       never settles and never prints by itself. */
     modal('<h3>💳 Settle bill'+(CART.bill_no?' — Bill '+CART.bill_no:'')+(CART.token_code?' · '+E(CART.token_code):'')+'</h3>'+
-      '<div style="text-align:center;padding:6px 0 2px"><small style="color:var(--muted)">Total due</small>'+
-      '<div style="font-size:34px;font-weight:900">'+money(bal)+'</div></div>'+
-      '<div class="sw45-paygrid">'+
-      '<button class="btn sw45-paybtn" onclick="__swPos.payQuick(\'cash\')">💵 Cash</button>'+
-      '<button class="btn sw45-paybtn" onclick="__swPos.payQuick(\'card\')">💳 Card</button>'+
-      '<button class="btn sw45-paybtn" onclick="__swPos.payQuick(\'online\')">🌐 Online paid</button>'+
-      '<button class="btn ghost sw45-paybtn" onclick="__sw45.splitPay()">➗ Split</button></div>'+
-      '<div class="sw-pos-form" style="margin-top:10px"><label>Cash tendered (for change)</label>'+
-      '<input type="number" step="0.01" id="payTendered" placeholder="e.g. 100"></div>'+
-      '<details id="sw45PayMore" style="margin-top:10px"><summary style="cursor:pointer;color:var(--muted)">Split / partial / tip / other methods</summary>'+
-      '<div class="sw-pos-form" style="margin-top:8px"><div class="sw-pos-2"><div><label>Cash (AED)</label>'+
-      '<input type="number" step="0.01" id="payCash"></div>'+
-      '<div><label>Card (AED)</label><input type="number" step="0.01" id="payCard"></div></div>'+
-      '<div class="sw-pos-2"><div><label>Online paid (AED)</label><input type="number" step="0.01" id="payOnline"></div>'+
-      '<div><label>Reference</label><input id="payRef"></div></div>'+
-      '<p style="color:var(--muted);margin:6px 0 0">Fill more than one method for split. Partial payment keeps the bill open.</p></div></details>'+
-      '<div class="row" style="gap:8px;margin-top:14px"><button class="btn" onclick="__swPos.doPay()">Confirm payment</button>'+
-      '<button class="btn ghost" onclick="__swPos.closeModal()">Cancel</button></div>');
+      '<div class="sw184-settle">'+
+      '<div class="sw184-due"><small>Total due</small>'+
+      '<div>'+money(bal)+'</div></div>'+
+      '<div class="sw184-methods" role="radiogroup" aria-label="Payment method">'+
+      '<button type="button" class="sw184-method active" data-sw184-method="cash" role="radio" aria-checked="true" onclick="__sw184.select(\'cash\')">💵 Cash</button>'+
+      '<button type="button" class="sw184-method" data-sw184-method="card" role="radio" aria-checked="false" onclick="__sw184.select(\'card\')">💳 Card</button>'+
+      '<button type="button" class="sw184-method" data-sw184-method="online" role="radio" aria-checked="false" onclick="__sw184.select(\'online\')">🌐 Online paid</button>'+
+      '<button type="button" class="sw184-method" data-sw184-method="split" role="radio" aria-checked="false" onclick="__sw184.select(\'split\')">➗ Split</button></div>'+
+      '<div class="sw-pos-form sw184-details" id="sw184Details">'+
+      '<div class="sw184-cols">'+
+      '<div data-sw184-row="cash"><label>Cash amount (AED)</label>'+
+      '<input type="number" step="0.01" min="0" id="payCash" value="'+(bal/100)+'" oninput="__sw184.summary()"></div>'+
+      '<div data-sw184-row="card" hidden><label>Card amount (AED)</label>'+
+      '<input type="number" step="0.01" min="0" id="payCard" oninput="__sw184.summary()"></div>'+
+      '<div data-sw184-row="online" hidden><label>Online paid amount (AED)</label>'+
+      '<input type="number" step="0.01" min="0" id="payOnline" oninput="__sw184.summary()"></div>'+
+      '<div data-sw184-row="tendered"><label>Cash tendered (for change)</label>'+
+      '<input type="number" step="0.01" min="0" id="payTendered" placeholder="e.g. 100" oninput="__sw184.summary()"></div>'+
+      '<div data-sw184-row="ref" hidden><label>Reference</label>'+
+      '<input id="payRef" placeholder="Card / online reference"></div>'+
+      '<div><label>Tip (AED)</label>'+
+      '<input type="number" step="0.01" min="0" id="sw43Tip" oninput="__sw184.summary()"></div>'+
+      '<div><label>Tip method</label><select id="sw43TipMethod">'+
+      '<option value="cash">Cash</option><option value="card">Card</option>'+
+      '<option value="online">Online</option></select></div>'+
+      '</div>'+
+      '<div id="sw43PayExtra" data-sw184-row="split-extra" hidden>'+
+      '<div class="sw184-cols">'+
+      '<div><label>Aggregator paid (AED)</label>'+
+      '<input type="number" step="0.01" min="0" id="sw43AggAmt" oninput="__sw184.summary()"></div>'+
+      '<div><label>Aggregator</label><select id="sw43AggMethod">'+
+      '<option value="talabat">Talabat</option><option value="noon_food">Noon Food</option>'+
+      '<option value="deliveroo">Deliveroo</option><option value="eateasy">Eateasy</option>'+
+      '<option value="keeta">Keeta</option></select></div>'+
+      '<div><label>Wallet (AED)</label>'+
+      '<input type="number" step="0.01" min="0" id="sw43WalletAmt" oninput="__sw184.summary()"></div>'+
+      '<div><label>Credit / Due (AED)</label>'+
+      '<input type="number" step="0.01" min="0" id="sw43CreditAmt" oninput="__sw184.summary()"></div>'+
+      '</div></div>'+
+      '<div class="sw184-summary" id="sw184Summary"></div>'+
+      '<p class="sw184-note" id="sw184Note"></p>'+
+      '</div>'+
+      '<div class="row sw184-actions">'+
+      '<button type="button" class="btn sw184-print" onclick="__swPos.doPay(true)">🖨 Settle &amp; Print</button>'+
+      '<button type="button" class="btn ghost sw184-save" onclick="__swPos.doPay(false)">💾 Settle &amp; Save</button>'+
+      '<button type="button" class="btn ghost" onclick="__swPos.closeModal()">Cancel</button></div>'+
+      '</div>');
+    if(window.__sw184)__sw184.select('cash',true);
   },
   payQuick:function(method){
+    /* v184: selecting a method only selects it — settle happens
+       only from Settle & Print / Settle & Save. */
+    if(window.__sw184){__sw184.select(method);return;}
     var bal=(this._payBal||0)/100;
     ['payCash','payCard','payOnline'].forEach(function(id){
       var e=document.getElementById(id);if(e)e.value='';});
     var target={cash:'payCash',card:'payCard',online:'payOnline'}[method];
     var el=document.getElementById(target);if(el)el.value=bal;
-    this.doPay();
   },
-  doPay:async function(){
+  doPay:async function(wantPrint){
     if(this._payPromise156)return this._payPromise156; /* v156 double-pay guard */
     var self156=this;
-    this._payPromise156=(async function(){try{return await self156._doPayOnce156();}
+    this._payPromise156=(async function(){
+      try{return await self156._doPayOnce156(!!wantPrint);}
       finally{self156._payPromise156=null;}})();
     return this._payPromise156;
   },
-  _doPayOnce156:async function(){
+  _doPayOnce156:async function(wantPrint){
+    var method=(window.__sw184&&__sw184.method)||'cash';
+    var vals={cash:num('payCash'),card:num('payCard'),
+      online:num('payOnline'),tendered:num('payTendered'),
+      aggregator:num('sw43AggAmt'),wallet:num('sw43WalletAmt'),
+      credit:num('sw43CreditAmt'),tip:num('sw43Tip')};
+    if(window.__sw184){
+      var chk=__sw184.validate(method,vals,(this._payBal||0)/100);
+      if(!chk.ok){toast(chk.error,true);__sw184.summary();return;}
+    }
     var pays=[];
-    if(num('payCash')>0)pays.push({method:'cash',amount:num('payCash'),
-      tendered:num('payTendered')||null,reference:val('payRef')});
-    if(num('payCard')>0)pays.push({method:'card',amount:num('payCard'),reference:val('payRef')});
-    if(num('payOnline')>0)pays.push({method:'online',amount:num('payOnline'),reference:val('payRef')});
-    if(!pays.length){toast('Enter a payment amount',true);return;}
+    if(method==='cash'||method==='split'){
+      if(vals.cash>0)pays.push({method:'cash',amount:vals.cash,
+        tendered:vals.tendered||null});}
+    if(method==='card'||method==='split'){
+      if(vals.card>0)pays.push({method:'card',amount:vals.card,
+        reference:val('payRef')});}
+    if(method==='online'||method==='split'){
+      if(vals.online>0)pays.push({method:'online',amount:vals.online,
+        reference:val('payRef')});}
+    if(!pays.length&&method!=='split'){
+      toast('Enter a payment amount',true);return;}
+    if(method==='split'&&vals.credit>0&&
+       !(CART&&CART.guest_phone)&&!val('posPhone')){
+      toast('Credit / Due needs the customer phone number — '+
+        'add it in the cart customer details first.',true);return;}
+    /* v184: printing is the cashier's explicit choice on this
+       settle only — never an automatic side effect. */
+    window.__sw184WantPrint=!!wantPrint;
     try{var r=await act({action:'order_settle',order_id:CART.id,payments:pays},
         true,{deferRender:true});
       closeModal();
@@ -22989,12 +23047,20 @@ window.__swPos={
            cart; bill preview opens on top, closing it leaves fresh. */
         BOARD=o.board||BOARD;TAB='orders';
         render(); /* v115: one morph patch, scroll held by v114 */
-        this.receipt(o.id);
+        if(wantPrint){
+          var printed=false;
+          if(window.__sw72&&__sw72.directPrint){
+            try{await __sw72.directPrint('bill',o.id,{});printed=true;}
+            catch(_){printed=false;}}
+          if(!printed)this.receipt(o.id);
+        }
+        /* Settle & Save: no print, no bill preview — fresh cart. */
       }else{
         /* partial: keep the open cart, refresh paid/balance truth */
         CART.paid_fils=o.paid_fils||CART.paid_fils||0;
         CART.status=o.status;CART.token_code=o.token_code||CART.token_code;
         if(!patchCartOnly())render();
+        if(wantPrint)this.receipt(o.id);
       }
     }catch(e){}
   },
@@ -27854,7 +27920,7 @@ function renderOps(){
     '<div class="sw-pos-2"><div><label>Loyalty pts per AED</label><input id="rpEarn" type="number" step="0.1" value="'+E(cfg.loyalty_earn_per_aed||1)+'"></div>'+
     '<div><label>Redeem fils per point</label><input id="rpRedeem" type="number" value="'+E(cfg.loyalty_redeem_fils_per_point||10)+'"></div></div>'+
     '<div class="sw-pos-2"><label style="display:flex;gap:6px"><input type="checkbox" id="rpKotAuto" '+(cfg.kot_auto_print?'checked':'')+' style="width:auto"> KOT auto-print on save</label>'+
-    '<label style="display:flex;gap:6px"><input type="checkbox" id="rpBillAuto" '+(cfg.bill_auto_print?'checked':'')+' style="width:auto"> Bill auto-print on settle</label></div>'+
+    '<label style="display:flex;gap:6px"><input type="checkbox" id="rpBillAuto" '+(cfg.bill_auto_print?'checked':'')+' style="width:auto"> Bill print on settle (Settle & Print / Settle & Save)</label></div>'+
     '<div class="sw-pos-2"><div><label>KOT copies</label><input id="rpKotCopies" type="number" value="'+E(cfg.kot_copies||1)+'"></div>'+
     '<div><label>Bill copies</label><input id="rpBillCopies" type="number" value="'+E(cfg.bill_copies||1)+'"></div></div></div>'+
     '<button class="btn" style="margin-top:8px" onclick="__sw42.saveSettings()">Save advanced settings</button>'+
@@ -28870,6 +28936,8 @@ window.__sw45={
     }
   },
   splitPay:function(){
+    /* v184: Split is one of the four selectable methods */
+    if(window.__sw184){__sw184.select('split');return;}
     var d=$('sw45PayMore');if(d){d.open=true;
       var c=$('payCash');if(c)c.focus();}
   }
@@ -39291,7 +39359,7 @@ function cardHtml(cfg){
   '</div>'+
   '<div class="sw72-checks">'+
   chk('sw72KotAuto','Auto-print KOT on save',cfg.kot_auto_print)+
-  chk('sw72BillAuto','Auto-print bill on settle',cfg.bill_auto_print)+
+  chk('sw72BillAuto','Bill print on settle (Settle & Print / Settle & Save)',cfg.bill_auto_print)+
   chk('sw72CancelAuto','Auto-print cancelled bill',
       cfg.cancel_auto_print!==false)+
   chk('sw72ClosingAuto','Auto-print closing/Z report on Close Day',
@@ -39539,7 +39607,11 @@ window.fetch=async function(input,opts){
             /* existing cancel-slip flow auto-prints via printHtml43,
                which v72 routes to direct/kiosk printing (no double) */
           }else if(act==='order_pay'||act==='order_settle'){
-            if(cfg.bill_auto_print&&order.status==='completed')
+            /* v184: settle NEVER auto-prints. Printing happens only
+               when the cashier taps Settle & Print (doPay handles
+               it); Settle & Save must stay silent. */
+            if(window.__sw184AutoPrint===true&&cfg.bill_auto_print&&
+               order.status==='completed')
               await directPrint('bill',oid,{}).catch(function(){});
           }else if(cfg.kot_auto_print&&
               !(window.__sw74SuppressAutoKot&&
@@ -62171,7 +62243,629 @@ window.__sw182={version:'182.0',verify:function(){
 """
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V182_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V182_OVERLAY + "</body>"
-APP_VERSION = "182.0"
+# ------------------------------------------------------------ v183
+# Chat template picker: Templates button in composer (Admin=Portal),
+# approved templates send any time; pending/draft test-send as text
+# inside 24h only. Backend actions at end of file.
+V183_OVERLAY = r"""<style>
+/* ===== v183 chat template picker ===== */
+.sw183-btn{flex:0 0 auto;min-height:44px;padding:8px 13px;border-radius:12px;
+  border:1.5px solid var(--line,#24344f);background:transparent;
+  color:var(--text,#e8eefc);font-weight:800;font-size:13.5px;cursor:pointer;
+  white-space:nowrap;touch-action:manipulation;align-self:flex-end}
+.sw183-btn:hover{border-color:var(--brand-button,var(--accent,#14d3a2))}
+.sw183-modal{position:fixed;inset:0;background:rgba(2,6,17,.72);
+  z-index:10070;display:flex;align-items:center;justify-content:center;
+  padding:14px;box-sizing:border-box}
+.sw183-sheet{background:var(--bg,#0b1220);color:var(--text,#e8eefc);
+  border:1px solid var(--line,#24344f);border-radius:18px;max-width:880px;
+  width:100%;max-height:calc(100dvh - 28px);overflow:auto;padding:18px;
+  box-sizing:border-box}
+.sw183-head{display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap}
+.sw183-head h3{margin:0;font-size:19px}
+.sw183-sub{color:var(--muted,#93a4c4);font-size:13px;margin-top:3px}
+.sw183-x{margin-left:auto;min-width:44px;min-height:44px;border-radius:12px;
+  border:1.5px solid var(--line,#24344f);background:transparent;
+  color:var(--text,#e8eefc);font-size:17px;cursor:pointer}
+.sw183-window{display:inline-block;border-radius:999px;padding:3px 11px;
+  font-size:12.5px;font-weight:800;border:1px solid var(--line,#24344f)}
+.sw183-window.in{background:#14532d;color:#bbf7d0}
+.sw183-window.out{background:#713f12;color:#fde68a}
+.sw183-search{width:100%;box-sizing:border-box;margin:14px 0 10px;
+  min-height:46px}
+.sw183-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  gap:14px;align-items:start}
+.sw183-list{display:grid;gap:9px;max-height:52dvh;overflow:auto;
+  padding-right:2px}
+.sw183-card{text-align:left;width:100%;box-sizing:border-box;cursor:pointer;
+  border:1.5px solid var(--line,#24344f);border-radius:14px;padding:12px;
+  background:var(--surface,transparent);color:var(--text,#e8eefc);
+  touch-action:manipulation}
+.sw183-card:hover{border-color:var(--brand-button,var(--accent,#14d3a2))}
+.sw183-card.sel{border-color:var(--brand-button,var(--accent,#14d3a2));
+  box-shadow:inset 0 0 0 1px var(--brand-button,var(--accent,#14d3a2))}
+.sw183-card b{overflow-wrap:anywhere}
+.sw183-meta{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+.sw183-badge{display:inline-block;border-radius:999px;padding:2px 9px;
+  font-size:11.5px;font-weight:800;border:1px solid var(--line,#24344f);
+  text-transform:capitalize}
+.sw183-badge.approved{background:#14532d;color:#bbf7d0}
+.sw183-badge.pending{background:#713f12;color:#fde68a}
+.sw183-badge.rejected,.sw183-badge.disabled{background:#7f1d1d;color:#fecaca}
+.sw183-badge.draft,.sw183-badge.paused{background:#334155;color:#e2e8f0}
+.sw183-body{color:var(--muted,#93a4c4);font-size:13px;line-height:1.5;
+  white-space:pre-wrap;overflow-wrap:anywhere}
+.sw183-detail{border:1px solid var(--line,#24344f);border-radius:14px;
+  padding:14px;min-width:0}
+.sw183-preview{background:#0b141a;border-radius:14px;padding:14px;margin:10px 0}
+.sw183-bubble{background:#005c4b;color:#e7ffdb;border-radius:12px;
+  padding:12px 14px;max-width:94%;white-space:pre-wrap;
+  overflow-wrap:anywhere;line-height:1.55}
+.sw183-bubble .hdr{font-weight:800;margin-bottom:6px}
+.sw183-bubble .ftr{opacity:.75;font-size:12.5px;margin-top:8px}
+.sw183-var{margin:10px 0}
+.sw183-var label{display:block;font-weight:700;font-size:13px;margin-bottom:5px}
+.sw183-var input{width:100%;box-sizing:border-box;min-height:44px}
+.sw183-note{border:1px solid var(--line,#24344f);border-radius:12px;
+  padding:10px 12px;line-height:1.5;font-size:13.5px;margin:10px 0}
+.sw183-note.warn{border-color:#713f12;background:rgba(245,158,11,.08)}
+.sw183-note.ok{border-color:#14532d;background:rgba(37,211,102,.07)}
+.sw183-note.err{border-color:#7f1d1d;background:rgba(220,38,38,.09)}
+.sw183-foot{display:flex;gap:9px;flex-wrap:wrap;margin-top:12px}
+.sw183-foot .btn{min-height:46px}
+.sw183-empty{border:1px dashed var(--line,#24344f);border-radius:14px;
+  padding:18px;text-align:center;line-height:1.6}
+@media(max-width:760px){
+  .sw183-modal{padding:8px;align-items:flex-end}
+  .sw183-sheet{padding:14px;max-height:calc(100dvh - 16px);
+    border-radius:16px 16px 12px 12px}
+  .sw183-cols{grid-template-columns:minmax(0,1fr)}
+  .sw183-list{max-height:34dvh}
+  .sw183-btn{padding:8px 10px;font-size:12.5px}
+  .sw183-foot .btn{flex:1 1 auto}}
+</style>
+<script>
+/* ===== ServeWisely v183: send template from chat composer ===== */
+(function(){
+"use strict";
+if(window.__sw183)return;
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var STATE=null,SEL=null,VALUES={},QUERY='',BUSY=false,ERR='';
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,
+  function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',
+    "'":'&#39;'}[c];});}
+function cur(){try{return (typeof current!=='undefined'&&current)||null;}
+  catch(_){return null;}}
+function bidOf(){var c=cur();
+  if(IS_ADMIN)return c?c.bid:null;
+  try{if(typeof MY_BID!=='undefined'&&MY_BID)return MY_BID;}catch(_){}
+  return c?c.bid:null;}
+function say(msg,bad){try{if(typeof toast==='function')toast(msg,!!bad);}
+  catch(_){}}
+function varsOf(body){var seen={},out=[];
+  String(body||'').replace(/\{\{\s*(\d+)\s*\}\}/g,function(m,n){
+    n=Number(n);if(!seen[n]){seen[n]=1;out.push(n);}return m;});
+  return out.sort(function(a,b){return a-b;});}
+function renderBody(body,values){
+  return String(body||'').replace(/\{\{\s*(\d+)\s*\}\}/g,function(m,n){
+    var v=values[Number(n)-1];
+    return (v==null||String(v).trim()==='')?m:String(v);});}
+function filterTemplates(list,q){
+  q=String(q||'').trim().toLowerCase();
+  if(!q)return (list||[]).slice();
+  var toks=q.split(/\s+/);
+  return (list||[]).filter(function(t){
+    var hay=[t.name,t.body,t.category,t.language,t.status,
+      t.header_text,t.footer_text].join(' ').toLowerCase();
+    return toks.every(function(tok){return hay.indexOf(tok)>-1;});});}
+function sendable(t,in24h){
+  if(!t)return{ok:false,mode:'',note:'Choose a template.'};
+  var st=String(t.status||'draft').toLowerCase();
+  if(st==='approved')return{ok:true,mode:'template',
+    note:in24h?'Approved template — sends as a template message.'
+      :'Approved template — can send outside the 24-hour window.'};
+  if(in24h)return{ok:true,mode:'session_text',
+    note:'Template is '+st+' (not approved yet) — inside the 24-hour '
+      +'window, so this sends as a normal message text for testing.'};
+  return{ok:false,mode:'',
+    note:'Template is '+st+' and this guest is outside the 24-hour '
+      +'window — WhatsApp will not accept it yet. Wait for Meta '
+      +'approval, or for the guest to message you first.'};}
+function composer(){return $(IS_ADMIN?'manualText':'replyText');}
+function ensureBtn(){
+  var box=composer();if(!box||!box.parentElement)return false;
+  var row=box.parentElement;
+  if(row.querySelector('.sw183-btn'))return true;
+  var b=document.createElement('button');
+  b.type='button';b.className='sw183-btn';
+  b.textContent='📋 Templates';
+  b.title='Choose and send a WhatsApp template to this guest';
+  b.setAttribute('aria-label','Send template');
+  b.addEventListener('click',function(){open();});
+  row.insertBefore(b,box);
+  return true;}
+function defaultsFor(t){
+  var g=(STATE&&STATE.guest)||{},biz=(STATE&&STATE.business)||{};
+  return varsOf(t.body).map(function(n,i){
+    if(i===0)return g.name||'Guest';
+    if(i===1)return biz.name||'';
+    return '';});}
+function selected(){
+  if(!STATE||SEL==null)return null;
+  return (STATE.templates||[]).filter(function(t){
+    return t.id===SEL;})[0]||null;}
+function close(){var m=$('sw183Modal');if(m)m.remove();}
+function noteHtml(){
+  var t=selected();if(!t)return'';
+  var g=STATE.guest||{},s=sendable(t,!!g.in_24h_window);
+  var extra='';
+  if(STATE.feature_locked)extra='<div class="sw183-note warn">'
+    +esc(STATE.feature_message||'Templates are locked on this plan.')
+    +'</div>';
+  else if(!STATE.can_send)extra='<div class="sw183-note warn">'
+    +'You do not have permission to send messages in this chat.</div>';
+  if(t.category==='marketing'&&g.opt_in!=='yes')
+    extra+='<div class="sw183-note warn">Marketing template — only '
+      +'send to guests who opted in to offers.</div>';
+  return extra+'<div class="sw183-note '+(s.ok?'ok':'warn')+'">'
+    +esc(s.note)+'</div>'
+    +(ERR?'<div class="sw183-note err">'+esc(ERR)+'</div>':'');}
+function detailHtml(){
+  var t=selected();
+  if(!t)return '<div class="sw183-empty">Choose a template on the '
+    +'left to preview it here.</div>';
+  var vals=VALUES[t.id]||defaultsFor(t);VALUES[t.id]=vals;
+  var vars=varsOf(t.body);
+  var g=STATE.guest||{},s=sendable(t,!!g.in_24h_window);
+  var allFilled=vars.every(function(n,i){
+    return String(vals[i]==null?'':vals[i]).trim()!=='';});
+  var can=!!(s.ok&&STATE.can_send&&!STATE.feature_locked&&allFilled
+    &&!BUSY);
+  return '<div class="sw183-detail"><b>'+esc(t.name)+'</b>'
+    +'<div class="sw183-meta"><span class="sw183-badge '
+    +esc(t.status)+'">'+esc(t.status)+'</span>'
+    +'<span class="sw183-badge">'+esc(t.category)+'</span>'
+    +'<span class="sw183-badge">'+esc(t.language)+'</span></div>'
+    +'<div class="sw183-preview"><div class="sw183-bubble">'
+    +(t.header_text?'<div class="hdr">'+esc(t.header_text)+'</div>':'')
+    +esc(renderBody(t.body,vals))
+    +(t.footer_text?'<div class="ftr">'+esc(t.footer_text)+'</div>':'')
+    +'</div></div>'
+    +vars.map(function(n,i){
+      return '<div class="sw183-var"><label>Variable {{'+n+'}}'
+        +'</label><input data-sw183-var="'+i+'" value="'
+        +esc(vals[i]==null?'':vals[i])+'" placeholder="Value for {{'
+        +n+'}}"></div>';}).join('')
+    +noteHtml()
+    +'<div class="sw183-foot"><button type="button" class="btn" '
+    +'id="sw183Send" '+(can?'':'disabled')+'>'
+    +(BUSY?'Sending…':(s.mode==='template'
+      ?'Send template on WhatsApp'
+      :'Send as normal message (inside 24h)'))
+    +'</button><button type="button" class="btn ghost" '
+    +'id="sw183Cancel">Cancel</button></div></div>';}
+function listHtml(){
+  var list=filterTemplates(STATE.templates||[],QUERY);
+  if(!(STATE.templates||[]).length)
+    return '<div class="sw183-empty"><b>No templates yet.</b><br>'
+      +'Create one in Templates, submit it to Meta for approval, '
+      +'then send it from here — even outside the 24-hour window.'
+      +(STATE.can_manage?'<div class="sw183-foot" '
+        +'style="justify-content:center"><button type="button" '
+        +'class="btn" id="sw183Shortcut">Create utility test '
+        +'template</button></div>':'')
+      +'</div>';
+  if(!list.length)
+    return '<div class="sw183-empty"><b>No templates found</b> for '
+      +'“'+esc(QUERY)+'”. Try another search.</div>';
+  return '<div class="sw183-list">'+list.map(function(t){
+    var g=STATE.guest||{},s=sendable(t,!!g.in_24h_window);
+    return '<button type="button" class="sw183-card'
+      +(t.id===SEL?' sel':'')+'" data-sw183-tpl="'+t.id+'">'
+      +'<b>'+esc(t.name)+'</b>'
+      +'<span class="sw183-meta"><span class="sw183-badge '
+      +esc(t.status)+'">'+esc(t.status)+'</span>'
+      +'<span class="sw183-badge">'+esc(t.category)+'</span>'
+      +'<span class="sw183-badge">'+esc(t.language)+'</span>'
+      +(s.ok?'':'<span class="sw183-badge pending">cannot send now'
+        +'</span>')
+      +'</span><span class="sw183-body">'+esc(t.body)+'</span>'
+      +'</button>';}).join('')+'</div>';}
+function paint(){
+  var sheet=$('sw183Sheet');if(!sheet||!STATE)return;
+  var g=STATE.guest||{};
+  var hasTest=(STATE.templates||[]).some(function(t){
+    return t.name==='servewisely_test_update';});
+  var noneApproved=!(STATE.templates||[]).some(function(t){
+    return t.status==='approved';});
+  sheet.innerHTML=
+    '<div class="sw183-head"><div><h3>Send template</h3>'
+    +'<div class="sw183-sub">To '+(g.name?esc(g.name)+' · ':'')
+    +'+'+esc(g.phone||'')+'</div></div>'
+    +'<span class="sw183-window '+(g.in_24h_window?'in':'out')+'">'
+    +(g.in_24h_window?'🟢 Inside 24h window'
+      :'🟡 Outside 24h — approved template needed')+'</span>'
+    +'<button type="button" class="sw183-x" id="sw183Close" '
+    +'aria-label="Close">✕</button></div>'
+    +(noneApproved&&(STATE.templates||[]).length
+      ?'<div class="sw183-note warn">No approved template yet. '
+        +'Pending/draft templates can only test-send as normal text '
+        +'inside the 24-hour window. Approved templates send any '
+        +'time.</div>':'')
+    +(!hasTest&&STATE.can_manage&&(STATE.templates||[]).length
+      ?'<div class="sw183-foot" style="margin:0 0 4px">'
+        +'<button type="button" class="btn ghost sm" '
+        +'id="sw183Shortcut">＋ Create utility test template '
+        +'(servewisely_test_update)</button></div>':'')
+    +'<input class="sw183-search" id="sw183Search" '
+    +'placeholder="Search templates…" value="'+esc(QUERY)+'">'
+    +'<div class="sw183-cols"><div id="sw183List">'+listHtml()
+    +'</div><div id="sw183Detail">'+detailHtml()+'</div></div>';
+  bind();}
+function bind(){
+  var x=$('sw183Close');if(x)x.addEventListener('click',close);
+  var c=$('sw183Cancel');if(c)c.addEventListener('click',close);
+  var q=$('sw183Search');
+  if(q)q.addEventListener('input',function(){
+    QUERY=q.value;var l=$('sw183List');
+    if(l){l.innerHTML=listHtml();bindCards();}});
+  bindCards();bindDetail();
+  var sc=$('sw183Shortcut');
+  if(sc)sc.addEventListener('click',shortcut);}
+function bindCards(){
+  Array.prototype.forEach.call(
+    document.querySelectorAll('[data-sw183-tpl]'),function(el){
+      el.addEventListener('click',function(){
+        SEL=Number(el.getAttribute('data-sw183-tpl'));ERR='';
+        paint();});});}
+function bindDetail(){
+  Array.prototype.forEach.call(
+    document.querySelectorAll('[data-sw183-var]'),function(inp){
+      inp.addEventListener('input',function(){
+        var t=selected();if(!t)return;
+        var vals=VALUES[t.id]||defaultsFor(t);
+        vals[Number(inp.getAttribute('data-sw183-var'))]=inp.value;
+        VALUES[t.id]=vals;
+        var d=$('sw183Detail');
+        var pos=inp.selectionStart;
+        if(d){d.innerHTML=detailHtml();bindDetail();
+          var again=document.querySelector(
+            '[data-sw183-var="'+inp.getAttribute('data-sw183-var')
+            +'"]');
+          if(again){again.focus();
+            try{again.setSelectionRange(pos,pos);}catch(_){}}}});});
+  var s=$('sw183Send');
+  if(s)s.addEventListener('click',send);}
+function api183(action,extra){
+  var body=Object.assign({action:action},extra||{});
+  var bid=bidOf();if(bid)body.business_id=bid;
+  return api((IS_ADMIN?'/admin':'/portal')+'/api/wa/action',
+    {method:'POST',body:JSON.stringify(body)});}
+function open(){
+  var c=cur();
+  if(!c||!c.guest){say('Open a guest chat first, then choose a '
+    +'template.',true);return;}
+  close();ERR='';QUERY='';BUSY=false;
+  var m=document.createElement('div');
+  m.className='sw183-modal';m.id='sw183Modal';
+  m.innerHTML='<div class="sw183-sheet" id="sw183Sheet">'
+    +'<div class="sw183-head"><div><h3>Send template</h3>'
+    +'<div class="sw183-sub">Loading templates…</div></div>'
+    +'<button type="button" class="sw183-x" id="sw183Close" '
+    +'aria-label="Close">✕</button></div></div>';
+  m.addEventListener('click',function(e){if(e.target===m)close();});
+  document.body.appendChild(m);
+  var x=$('sw183Close');if(x)x.addEventListener('click',close);
+  api183('chat_templates',{phone:c.guest}).then(function(st){
+    STATE=st;
+    var approved=(st.templates||[]).filter(function(t){
+      return t.status==='approved';})[0];
+    SEL=approved?approved.id
+      :((st.templates||[])[0]||{}).id||null;
+    paint();
+  }).catch(function(e){
+    ERR=e.message||'Could not load templates.';
+    var sheet=$('sw183Sheet');
+    if(sheet)sheet.innerHTML='<div class="sw183-head"><div>'
+      +'<h3>Send template</h3></div><button type="button" '
+      +'class="sw183-x" onclick="__sw183.close()">✕</button></div>'
+      +'<div class="sw183-note err">'+esc(ERR)+'</div>';
+    say(ERR,true);});}
+function shortcut(){
+  if(BUSY)return;BUSY=true;
+  api183('chat_template_utility_shortcut',{}).then(function(r){
+    BUSY=false;
+    say(r.created?'Utility test template created as draft — submit '
+      +'it in Templates for Meta approval.'
+      :'Utility test template already exists.');
+    var c=cur();if(!c)return;
+    return api183('chat_templates',{phone:c.guest}).then(function(st){
+      STATE=st;SEL=r.template?r.template.id:SEL;paint();});
+  }).catch(function(e){BUSY=false;ERR=e.message;paint();
+    say(ERR,true);});}
+function send(){
+  var t=selected(),c=cur();
+  if(!t||!c||BUSY)return;
+  BUSY=true;ERR='';paint();
+  api183('chat_template_send',{template_id:t.id,phone:c.guest,
+    variable_values:(VALUES[t.id]||defaultsFor(t)).map(String)})
+  .then(function(r){
+    BUSY=false;close();
+    say(r.mode==='template'?'Template sent on WhatsApp ✓'
+      :'Message sent on WhatsApp ✓ (template not approved yet)');
+    try{if(window.rtAdapter&&rtAdapter.softRefresh)
+      rtAdapter.softRefresh();}catch(_){}
+  }).catch(function(e){
+    BUSY=false;ERR=e.message||'Template send failed.';paint();
+    say('Template failed: '+ERR,true);});}
+var queued=false;
+function queueEnsure(){
+  if(queued)return;queued=true;
+  var run=function(){queued=false;ensureBtn();};
+  if(window.requestAnimationFrame)requestAnimationFrame(run);
+  else setTimeout(run,50);}
+try{
+  var mo=new MutationObserver(queueEnsure);
+  mo.observe(document.body,{childList:true,subtree:true});
+}catch(_){}
+ensureBtn();
+window.__sw183={version:'183.0',open:open,close:close,
+  ensureBtn:ensureBtn,filterTemplates:filterTemplates,
+  renderBody:renderBody,sendable:sendable,varsOf:varsOf,
+  verify:function(){
+    var box=composer();
+    return{version:'183.0',isAdmin:IS_ADMIN,
+      composer:!!box,
+      button:!!document.querySelector('.sw183-btn'),
+      modalOpen:!!$('sw183Modal'),
+      templates:STATE?(STATE.templates||[]).length:null,
+      selected:SEL,
+      ok:!box||!!document.querySelector('.sw183-btn')};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V183_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V183_OVERLAY + "</body>"
+APP_VERSION = "183.0"
+
+# ------------------------------------------------------------ v184
+# Settle flow + wide/landscape popups.
+# Settle: select ONE of Cash / Card / Online paid / Split (only the
+# selected button is orange), relevant details below, then
+# Settle & Print / Settle & Save / Cancel. Settling never
+# auto-prints; printing is the explicit Settle & Print choice.
+# Popups: wide landscape sheets on desktop/tablet with options in
+# adjusted columns so content fits without scrolling down; mobile
+# stays a fitting bottom sheet.
+V184_OVERLAY = r"""<style>
+/* ===== v184 wide / landscape popups (all popups) ===== */
+@media(min-width:700px){
+  .sw-pos-modal,.sw-bill-modal{align-items:center!important;
+    padding:16px!important}
+  .sw-pos-sheet,.sw-bill-sheet{
+    width:min(1080px,96vw)!important;max-width:1080px!important;
+    max-height:94dvh;padding:20px 26px!important}
+  .modal{width:min(1080px,96vw)!important;max-width:1080px!important;
+    max-height:94dvh}
+  .sw43-sheet,.sw51-sheet,.sw161-sheet,.sw183-sheet{
+    width:min(1080px,96vw)!important;max-width:1080px!important;
+    max-height:94dvh}
+  /* options/fields in adjusted columns inside wide sheets */
+  .sw-pos-sheet .sw-pos-2,.sw-bill-sheet .sw-bill-2{
+    grid-template-columns:1fr 1fr}
+  .sw45-paygrid{grid-template-columns:repeat(4,1fr)!important}
+}
+@media(min-width:700px) and (max-height:860px){
+  /* short landscape screens: compact so nothing scrolls down */
+  .sw-pos-sheet,.sw-bill-sheet,.modal{padding:14px 22px!important}
+  .sw-pos-form label,.sw-bill-sheet label{margin:7px 0 3px!important}
+  .sw-pos-form input,.sw-pos-form select,.sw-pos-form textarea,
+  .sw-bill-sheet input,.sw-bill-sheet select,.sw-bill-sheet textarea{
+    padding:8px 10px!important}
+  .sw-pos-sheet h3,.sw-bill-sheet h3{margin:2px 0 8px}
+}
+/* ===== v184 settle popup ===== */
+.sw184-settle [hidden]{display:none!important}
+.sw184-due{text-align:center;padding:2px 0 8px}
+.sw184-due small{color:var(--muted,#94a3b8)}
+.sw184-due div{font-size:34px;font-weight:900;line-height:1.15;
+  font-variant-numeric:tabular-nums}
+.sw184-methods{display:grid;grid-template-columns:repeat(4,1fr);
+  gap:10px;margin:4px 0 6px}
+.sw184-method{min-height:56px;padding:12px 8px;border-radius:14px;
+  border:1.5px solid var(--line,#2a3a56);background:transparent;
+  color:inherit;font-size:16px;font-weight:800;cursor:pointer;
+  touch-action:manipulation;white-space:nowrap}
+.sw184-method:hover{border-color:var(--brand-button,var(--accent,#f97316))}
+.sw184-method.active{
+  background:var(--brand-button,var(--accent,#f97316));
+  border-color:transparent;
+  color:var(--brand-on-button,#fff)}
+.sw184-cols{display:grid;grid-template-columns:repeat(3,1fr);
+  gap:4px 14px}
+.sw184-summary{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.sw184-chip{border:1.5px solid var(--line,#2a3a56);
+  border-radius:999px;padding:6px 14px;font-weight:800;
+  font-variant-numeric:tabular-nums}
+.sw184-chip.remaining{border-color:#c0392b;color:#e74c3c}
+.sw184-chip.change{border-color:#059669;color:#10b981}
+.sw184-chip.paid-ok{border-color:#059669;color:#10b981}
+.sw184-note{color:var(--muted,#94a3b8);margin:8px 0 0;font-size:13.5px}
+.sw184-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+.sw184-actions .btn{flex:1 1 170px;min-height:52px;
+  font-size:16px;font-weight:800}
+@media(max-width:900px){
+  .sw184-cols{grid-template-columns:1fr 1fr}}
+@media(max-width:699px){
+  /* mobile: fitting bottom sheet, methods 2x2, fields stacked */
+  .sw-pos-sheet,.sw-bill-sheet{width:100%!important;
+    max-height:94dvh}
+  .sw184-methods{grid-template-columns:1fr 1fr}
+  .sw184-method{min-height:52px;font-size:15px}
+  .sw184-cols{grid-template-columns:1fr 1fr}
+  .sw184-due div{font-size:30px}
+  .sw184-actions .btn{flex:1 1 140px}}
+@media(max-width:420px){
+  .sw184-cols{grid-template-columns:1fr}
+  .sw184-actions .btn{flex:1 1 100%}}
+</style>
+<script>
+/* ===== ServeWisely v184: settle select-one + print choice ===== */
+(function(){
+"use strict";
+if(window.__sw184)return;
+var METHODS=['cash','card','online','split'];
+var ROWS={cash:['cash','tendered'],card:['card','ref'],
+  online:['online','ref'],
+  split:['cash','card','online','tendered','ref','split-extra']};
+var NOTES={
+  cash:'Cash selected. Enter tendered cash to see change. '+
+    'Settle & Print prints the bill; Settle & Save does not print.',
+  card:'Card selected. Amount is the full due — edit only for a '+
+    'partial payment. Nothing prints until Settle & Print.',
+  online:'Online paid selected (already paid online / aggregator). '+
+    'Nothing prints until Settle & Print.',
+  split:'Split selected. Fill two or more amounts — cash, card, '+
+    'online, aggregator, wallet or credit. Total must not exceed '+
+    'the due. Partial total keeps the bill open. Credit / Due '+
+    'needs the customer phone number.'};
+function $(id){return document.getElementById(id);}
+function num(id){var e=$(id);var v=e?parseFloat(e.value):0;
+  return isNaN(v)?0:v;}
+function moneyAED(v){return 'AED '+(Math.round(v*100)/100).toFixed(2);}
+function balance(){
+  var P=window.__swPos;
+  return P&&P._payBal!=null?P._payBal/100:0;}
+function values(){
+  return {cash:num('payCash'),card:num('payCard'),
+    online:num('payOnline'),tendered:num('payTendered'),
+    aggregator:num('sw43AggAmt'),wallet:num('sw43WalletAmt'),
+    credit:num('sw43CreditAmt'),tip:num('sw43Tip')};}
+function sources(method,v){
+  if(method==='cash')return [['cash',v.cash]];
+  if(method==='card')return [['card',v.card]];
+  if(method==='online')return [['online',v.online]];
+  return [['cash',v.cash],['card',v.card],['online',v.online],
+    ['aggregator',v.aggregator],['wallet',v.wallet],
+    ['credit',v.credit]];}
+function validate(method,v,bal){
+  bal=Number(bal)||0;
+  if(METHODS.indexOf(method)<0)
+    return {ok:false,error:'Select Cash, Card, Online paid or Split.'};
+  var keys=['cash','card','online','tendered','aggregator',
+    'wallet','credit','tip'];
+  for(var i=0;i<keys.length;i++){
+    if((Number(v[keys[i]])||0)<0)
+      return {ok:false,error:'Amounts cannot be negative.'};}
+  var src=sources(method,v).filter(function(s){return s[1]>0;});
+  var paid=src.reduce(function(a,s){return a+s[1];},0);
+  paid=Math.round(paid*100)/100;
+  if(paid<=0)
+    return {ok:false,paid:0,remaining:bal,change:0,
+      error:method==='split'
+        ?'Enter split amounts in two or more methods.'
+        :'Enter the '+(method==='online'?'online paid':method)+
+          ' amount.'};
+  if(method==='split'&&src.length<2)
+    return {ok:false,paid:paid,remaining:bal-paid,change:0,
+      error:'Split needs two or more methods — or select '+
+        src[0][0]+' above instead.'};
+  if(paid>bal+0.001)
+    return {ok:false,paid:paid,remaining:0,change:0,
+      error:'Total '+moneyAED(paid)+' is more than the due '+
+        moneyAED(bal)+'. For cash overpay, keep the amount at '+
+        'the due and enter the extra in Cash tendered.'};
+  var change=0;
+  if(v.cash>0&&v.tendered>0){
+    if(v.tendered<v.cash-0.001)
+      return {ok:false,paid:paid,remaining:bal-paid,change:0,
+        error:'Cash tendered is less than the cash amount.'};
+    change=Math.round((v.tendered-v.cash)*100)/100;}
+  return {ok:true,paid:paid,remaining:Math.round((bal-paid)*100)/100,
+    change:change,sources:src.map(function(s){return s[0];})};
+}
+var api={version:'184.0',method:'cash',validate:validate,
+  select:function(method,keep){
+    if(METHODS.indexOf(method)<0)method='cash';
+    api.method=method;
+    document.querySelectorAll('[data-sw184-method]').forEach(
+      function(b){
+        var on=b.getAttribute('data-sw184-method')===method;
+        b.classList.toggle('active',on);
+        b.setAttribute('aria-checked',on?'true':'false');});
+    var show=ROWS[method];
+    document.querySelectorAll('[data-sw184-row]').forEach(
+      function(r){
+        r.hidden=show.indexOf(r.getAttribute('data-sw184-row'))<0;});
+    var bal=balance();
+    var ids={cash:'payCash',card:'payCard',online:'payOnline'};
+    if(method!=='split'){
+      /* one method only: clear the others + split extras so a
+         hidden amount can never join the payment */
+      Object.keys(ids).forEach(function(m){
+        var e=$(ids[m]);if(!e)return;
+        e.value=(m===method)?(keep&&e.value?e.value:bal):'';});
+      ['sw43AggAmt','sw43WalletAmt','sw43CreditAmt'].forEach(
+        function(id){var e=$(id);if(e)e.value='';});
+      if(method!=='cash'){var t=$('payTendered');if(t)t.value='';}
+    }
+    var note=$('sw184Note');if(note)note.textContent=NOTES[method];
+    api.summary();
+    if(!keep){
+      var first=document.querySelector(
+        '[data-sw184-row="'+(method==='split'?'cash':method)+
+        '"] input');
+      if(first&&window.innerWidth>=700)
+        setTimeout(function(){first.focus();first.select&&
+          first.select();},30);}
+  },
+  summary:function(){
+    var box=$('sw184Summary');if(!box)return null;
+    var v=values(),bal=balance();
+    var chk=validate(api.method,v,bal);
+    var paid=chk.paid!=null?chk.paid:0;
+    var remaining=chk.remaining!=null?chk.remaining:bal;
+    var html='<span class="sw184-chip">Due '+moneyAED(bal)+'</span>'+
+      '<span class="sw184-chip'+(paid>0&&remaining<=0?' paid-ok':'')+
+      '">Paid '+moneyAED(paid)+'</span>';
+    if(remaining>0.001)
+      html+='<span class="sw184-chip remaining">Remaining '+
+        moneyAED(remaining)+'</span>';
+    if(chk.change>0)
+      html+='<span class="sw184-chip change">Change '+
+        moneyAED(chk.change)+'</span>';
+    if(v.tip>0)
+      html+='<span class="sw184-chip">Tip '+moneyAED(v.tip)+'</span>';
+    box.innerHTML=html;
+    return chk;
+  },
+  verify:function(){
+    var btns=Array.prototype.slice.call(
+      document.querySelectorAll('[data-sw184-method]'));
+    var active=btns.filter(function(b){
+      return b.classList.contains('active');});
+    var sheet=document.querySelector('.sw-pos-sheet');
+    return {version:'184.0',method:api.method,
+      methods:btns.map(function(b){
+        return b.getAttribute('data-sw184-method');}),
+      activeCount:active.length,
+      activeMethod:active.length?
+        active[0].getAttribute('data-sw184-method'):null,
+      settlePrint:!!document.querySelector('.sw184-print'),
+      settleSave:!!document.querySelector('.sw184-save'),
+      sheetWidth:sheet?sheet.getBoundingClientRect().width:null,
+      sheetScrolls:sheet?sheet.scrollHeight>sheet.clientHeight+2:null,
+      ok:btns.length===0||active.length===1};
+  }};
+window.__sw184=api;
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V184_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V184_OVERLAY + "</body>"
+APP_VERSION = "184.0"
+
 
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
@@ -65191,7 +65885,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v182';"
+    "const C='servewisely-v184';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -68139,9 +68833,262 @@ def init_db():
     except Exception as exc:
         print("v178 init skipped:", repr(exc), flush=True)
 
-APP_VERSION = "182.0"
+# ------------------------------------------------------------ v183
+# Send a WhatsApp template from inside the chat (Admin = Portal).
+# Approved templates send as template messages inside OR outside the
+# 24-hour window. Pending/draft/rejected templates may only test-send
+# as normal text inside the window; outside it the send is blocked
+# with a plain explanation (Meta rule). Marketing outside the window
+# needs recorded opt-in; opted-out guests are always blocked.
+_V183_TEST_TEMPLATE = {
+    "name": "servewisely_test_update", "language": "en",
+    "category": "utility", "header_text": "",
+    "body": ("Hello, this is a test update from ServeWisely. "
+             "Your request has been received. Thank you."),
+    "footer_text": "", "buttons": []}
+
+def _v183_can_chat_send(actor):
+    if not actor:
+        return False
+    if actor.get("type") in ("admin", "owner"):
+        return True
+    return has_perm(actor, "inbox.reply")
+
+def _v183_author(actor):
+    actor = actor or {}
+    return {"type": actor.get("type") or "member",
+            "id": actor.get("id"),
+            "name": actor.get("name") or "Team",
+            "key": actor.get("key") or "team"}
+
+def _v183_guest_ctx(conn, bid, phone):
+    cust = conn.execute(
+        "SELECT * FROM customers WHERE business_id=? AND phone=?",
+        (bid, phone)).fetchone()
+    cust = dict(cust) if cust else {}
+    last = _v161_last_inbound(conn, bid).get(phone)
+    suppressed = conn.execute(
+        "SELECT 1 FROM wa_suppressions WHERE business_id=? AND phone=?",
+        (bid, phone)).fetchone()
+    return {"phone": phone,
+            "name": cust.get("name") or cust.get("wa_name") or "",
+            "opt_in": (cust.get("opt_in") or "unknown").lower(),
+            "suppressed": bool(suppressed),
+            "last_inbound_at": last,
+            "in_24h_window": _v161_in_window(last),
+            "_cust": cust}
+
+def _v183_sendable(tpl, ctx):
+    status = str(tpl.get("status") or "draft").lower()
+    if ctx["suppressed"] or ctx["opt_in"] == "no":
+        return False, "", "Guest has opted out of WhatsApp messages."
+    if status == "approved":
+        if (tpl.get("category") == "marketing"
+                and ctx["opt_in"] != "yes"
+                and not ctx["in_24h_window"]):
+            return False, "", ("Marketing templates outside the "
+                "24-hour window need the guest's recorded opt-in. "
+                "This guest has not opted in to offers.")
+        return True, "template", ""
+    if ctx["in_24h_window"]:
+        return True, "session_text", ""
+    return False, "", (
+        f"Template '{tpl.get('name')}' is {status}, not approved "
+        "yet, and this guest is outside the 24-hour window — "
+        "WhatsApp will not accept it. Wait for Meta approval "
+        "(Templates → Sync status), or for the guest to message "
+        "you first.")
+
+def _v183_chat_templates(bid, actor, data):
+    if not (_v161_can(actor, "view") or _v183_can_chat_send(actor)):
+        return 403, {"error": "You do not have permission to view "
+                              "templates."}
+    phone = norm_guest(data.get("phone") or data.get("guest"))
+    with _db_lock, db() as conn:
+        _v161_ensure(conn)
+        _v161_seed_templates(conn, bid)
+        conn.commit()
+        biz = _v161_biz_row(conn, bid)
+        if not biz:
+            return 404, {"error": "Business not found"}
+        ctx = _v183_guest_ctx(conn, bid, phone) if phone else {
+            "phone": "", "name": "", "opt_in": "unknown",
+            "suppressed": False, "last_inbound_at": None,
+            "in_24h_window": False, "_cust": {}}
+        templates = []
+        for r in conn.execute(
+                "SELECT * FROM wa_templates WHERE business_id=? "
+                "ORDER BY status='approved' DESC, name, language",
+                (bid,)).fetchall():
+            t = _v161_template_view(r)
+            ok, mode, why = _v183_sendable(t, ctx)
+            t["sendable"] = ok
+            t["send_mode"] = mode
+            t["send_blocked_reason"] = why
+            templates.append(t)
+    gate = feature_gate(bid, "templates")
+    guest = {k: v for k, v in ctx.items() if not k.startswith("_")}
+    return 200, {"ok": True, "version": "183.0",
+                 "business": {"id": biz["id"], "name": biz.get("name")},
+                 "guest": guest, "templates": templates,
+                 "can_send": _v183_can_chat_send(actor),
+                 "can_manage": _v161_can(actor, "manage"),
+                 "feature_locked": bool(gate),
+                 "feature_message": gate[1]["error"] if gate else ""}
+
+def _v183_chat_send(bid, actor, data):
+    if not _v183_can_chat_send(actor):
+        return 403, {"error": "You do not have permission to reply "
+                              "in this chat."}
+    gate = feature_gate(bid, "templates") or \
+        read_only_gate(bid, "send templates")
+    if gate:
+        return gate
+    phone = norm_guest(data.get("phone") or data.get("guest"))
+    if len(phone) < 7:
+        return 400, {"error": "Open a guest chat first — no valid "
+                              "guest number."}
+    tid = data.get("template_id") or data.get("id")
+    with _db_lock, db() as conn:
+        _v161_ensure(conn)
+        biz = _v161_biz_row(conn, bid)
+        if not biz:
+            return 404, {"error": "Business not found"}
+        row = conn.execute(
+            "SELECT * FROM wa_templates WHERE id=? AND business_id=?",
+            (int(tid), bid)).fetchone() \
+            if str(tid or "").isdigit() else None
+        if not row:
+            return 404, {"error": "Template not found for this "
+                                  "business."}
+        tpl = _v161_template_view(row)
+        ctx = _v183_guest_ctx(conn, bid, phone)
+        conn.commit()
+    ok, mode, why = _v183_sendable(tpl, ctx)
+    if not ok:
+        return 409, {"error": why, "code": "template_not_sendable",
+                     "status": tpl.get("status"),
+                     "in_24h_window": ctx["in_24h_window"]}
+    values = data.get("variable_values") or []
+    if not isinstance(values, list):
+        return 400, {"error": "Variable values are not valid."}
+    count = len(_v161_vars(tpl["body"]))
+    cust = dict(ctx["_cust"] or {})
+    cust.setdefault("phone", phone)
+    cust.setdefault("name", ctx["name"] or "Guest")
+    params = _v161_param_values(values, cust, biz, count)
+    for i, p in enumerate(params, 1):
+        if not str(p).strip() or str(p).strip() == "-":
+            return 400, {"error": f"Fill variable {{{{{i}}}}} "
+                                  "before sending."}
+    rendered_body = _v161_render(tpl["body"], params, cust, biz)
+    parts = [p for p in (tpl.get("header_text"), rendered_body,
+                         tpl.get("footer_text")) if p]
+    rendered = "\n\n".join(parts)
+    author = _v183_author(actor)
+    mid = store_message(bid, phone, "manual", rendered,
+                        status="sending", author=author,
+                        msg_type="template")
+    paused = maybe_auto_pause(biz, phone, author)
+    publish("manual_reply", bid, {"guest": phone, "text": rendered,
+            "message_id": mid, "business_name": biz.get("name"),
+            "role": "manual", "status": "sending",
+            "template": tpl["name"]})
+    try:
+        if mode == "template":
+            resp = _v161_graph_send_template(
+                biz.get("phone_number_id"), phone, tpl["name"],
+                tpl["language"], params)
+        else:
+            resp = _v161_graph_send_text(
+                biz.get("phone_number_id"), phone, rendered)
+        wamid = ((resp.get("messages") or [{}])[0]).get("id")
+        update_delivery(mid, "sent", wa_message_id=wamid)
+        _record_token_result(True, biz.get("phone_number_id"))
+    except Exception as exc:
+        update_delivery(mid, "failed", error=exc)
+        if getattr(exc, "is_auth", False):
+            _record_token_result(False, biz.get("phone_number_id"), exc)
+        publish("delivery_update", bid, {"guest": phone,
+                "message_id": mid, "status": "failed",
+                "error_code": getattr(exc, "code", None),
+                "error_message": str(exc), "kind": "template",
+                "business_name": biz.get("name")})
+        return 502, {"error": str(exc),
+                     "error_code": getattr(exc, "code", None),
+                     "message_id": mid, "status": "failed",
+                     "paused": paused}
+    publish("delivery_update", bid, {"guest": phone,
+            "message_id": mid, "status": "sent",
+            "wa_message_id": wamid, "kind": "template",
+            "business_name": biz.get("name")})
+    with _db_lock, db() as conn:
+        _v161_event(conn, bid, "chat_template_sent", author["name"],
+                    template_id=tpl["id"],
+                    detail=f"{tpl['name']} -> {phone} ({mode})")
+        conn.commit()
+    return 200, {"ok": True, "message_id": mid,
+                 "wa_message_id": wamid, "status": "sent",
+                 "mode": mode, "paused": paused,
+                 "template": {"id": tpl["id"], "name": tpl["name"],
+                              "language": tpl["language"],
+                              "category": tpl["category"],
+                              "status": tpl["status"]},
+                 "rendered": rendered}
+
+def _v183_utility_shortcut(bid, actor, data):
+    if not _v161_can(actor, "manage"):
+        return 403, {"error": "Manager/owner permission needed to "
+                              "create templates."}
+    actor_name = (actor or {}).get("name") or "System"
+    t = _V183_TEST_TEMPLATE
+    with _db_lock, db() as conn:
+        _v161_ensure(conn)
+        if not _v161_biz_row(conn, bid):
+            return 404, {"error": "Business not found"}
+        row = conn.execute(
+            "SELECT * FROM wa_templates WHERE business_id=? AND "
+            "name=? AND language=?",
+            (bid, t["name"], t["language"])).fetchone()
+        created = False
+        if not row:
+            cur = conn.execute(
+                "INSERT INTO wa_templates (business_id,name,language,"
+                "category,header_text,body,footer_text,buttons_json,"
+                "status,created_by,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,'draft',?,?,?)",
+                (bid, t["name"], t["language"], t["category"],
+                 t["header_text"], t["body"], t["footer_text"],
+                 json.dumps(t["buttons"]), actor_name,
+                 now_iso(), now_iso()))
+            created = True
+            _v161_event(conn, bid, "template_created", actor_name,
+                        template_id=cur.lastrowid,
+                        detail=t["name"] + " (chat shortcut)")
+            row = conn.execute(
+                "SELECT * FROM wa_templates WHERE id=?",
+                (cur.lastrowid,)).fetchone()
+        conn.commit()
+        tpl = _v161_template_view(row)
+    return 200, {"ok": True, "created": created, "template": tpl,
+                 "note": ("Draft created. Open Templates and Submit "
+                          "to Meta — utility templates usually "
+                          "approve faster than marketing.")}
+
+_v183_orig_v161_action = _v161_action
+def _v161_action(bid, actor, data):
+    action = str((data or {}).get("action") or "")
+    if action == "chat_templates":
+        return _v183_chat_templates(bid, actor, data or {})
+    if action == "chat_template_send":
+        return _v183_chat_send(bid, actor, data or {})
+    if action == "chat_template_utility_shortcut":
+        return _v183_utility_shortcut(bid, actor, data or {})
+    return _v183_orig_v161_action(bid, actor, data)
+
+APP_VERSION = "184.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (unavailable filter) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (settle print choice + wide popups) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
