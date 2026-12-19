@@ -925,10 +925,11 @@ def history_for(business_id, guest, limit=12):
     with _db_lock, db() as conn:
         rows = conn.execute(
             """SELECT role,text FROM messages WHERE business_id=? AND guest_number=?
-               AND role IN ('user','assistant') ORDER BY id DESC LIMIT ?""",
+               AND role IN ('user','assistant','manual') ORDER BY id DESC LIMIT ?""",
             (business_id, guest, limit),
         ).fetchall()
-    return [{"role": r["role"], "content": r["text"]} for r in reversed(rows)]
+    return [{"role": "assistant" if r["role"] == "manual" else r["role"],
+             "content": r["text"]} for r in reversed(rows)]
 
 
 def is_paused(business_id, guest):
@@ -961,7 +962,11 @@ strong complaint 65-85, angry/review threat 85-98."""
 
 def ai_reply(biz, guest, text):
     msgs = [{"role": "system", "content": build_system_prompt(biz)}]
-    msgs += history_for(biz["id"], guest)
+    _hist = history_for(biz["id"], guest)
+    if _hist and _hist[-1]["role"] == "user" and \
+            _hist[-1]["content"] == text:
+        _hist = _hist[:-1]
+    msgs += _hist
     msgs.append({"role": "user", "content": text})
     body = {
         "model": "openai/gpt-oss-120b",
@@ -1368,6 +1373,8 @@ def process_guest_analysis(ctx):
         _reply = result.get("reply", "Thank you for your message.")
         reply = _reply if isinstance(_reply, str) else str(_reply or "")
         reply = reply[:4096]
+        if not reply.strip():
+            reply = "Thank you for your message. Our team will reply shortly."
         try:
             risk = max(0, min(100, int(float(result.get("risk", 0) or 0))))
         except Exception:
@@ -1380,7 +1387,7 @@ def process_guest_analysis(ctx):
             risk = _kw_risk
             if issue == "No issue":
                 issue = _kw_issue
-        alert_manager = alert_manager or _kw_alert or risk >= 60
+        alert_manager = risk >= 60
         analysis_ok = True
         print("AI RESULT", biz["name"], result, flush=True)
     except urllib.error.HTTPError as exc:
@@ -1423,7 +1430,7 @@ def process_guest_analysis(ctx):
         print("MANUAL MODE (paused/AI off) - Radar analyzed, no auto-reply. "
               f"risk={risk} issue={issue}", flush=True)
 
-    if _radar_on and (risk >= 60 or alert_manager):
+    if _radar_on and risk >= 60:
         notify_admin(biz["id"], "radar_alert",
                      f"Radar alert {risk}% risk · {biz['name']}",
                      f"{issue} — guest +{guest}: \u201c{text[:140]}\u201d",
@@ -2861,6 +2868,8 @@ def maybe_auto_pause(biz, guest, actor):
     Internal notes never call this."""
     if not actor:
         return is_paused(biz["id"], guest)
+    if biz.get("auto_pause_on_human_reply") in (0, "0", False):
+        return is_paused(biz["id"], guest)
     if is_paused(biz["id"], guest):
         return True
     return set_pause(biz["id"], guest, True, actor,
@@ -3606,6 +3615,9 @@ class Handler(BaseHTTPRequestHandler):
                             if wa and nm:
                                 names[wa] = nm
                         for msg in value.get("messages", []) or []:
+                          try:
+                            if not isinstance(msg, dict):
+                                continue
                             guest = norm_guest(msg.get("from", ""))
                             if not guest:
                                 continue
@@ -3637,8 +3649,15 @@ class Handler(BaseHTTPRequestHandler):
                                 # still score/store; suppress auto-reply
                                 ctx["manual_mode"] = True
                                 contexts.append(ctx)
+                          except Exception as _mexc:
+                            print("WEBHOOK MSG ERROR:", repr(_mexc),
+                                  flush=True)
                         for st in value.get("statuses", []) or []:
-                            handle_status_webhook(phone_id, st)
+                            try:
+                                handle_status_webhook(phone_id, st)
+                            except Exception as _sexc:
+                                print("WEBHOOK STATUS ERROR:",
+                                      repr(_sexc), flush=True)
             except Exception as exc:
                 print("WEBHOOK ERROR:", repr(exc), flush=True)
             self.send_bytes(200, "EVENT_RECEIVED")
@@ -3791,9 +3810,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"ok": True, "profile": ident.get("business")})
             if path == "/admin/api/businesses/delete":
                 with _db_lock, db() as conn:
-                    conn.execute("DELETE FROM sessions WHERE business_id=?", (data.get("id"),))
-                    conn.execute("DELETE FROM business_users WHERE business_id=?", (data.get("id"),))
-                    conn.execute("DELETE FROM customers WHERE business_id=?", (data.get("id"),))
+                    for _t in ("sessions", "business_users", "team_members",
+                               "customers", "paused_guests", "notifications"):
+                        try:
+                            conn.execute(f"DELETE FROM {_t} WHERE business_id=?",
+                                         (data.get("id"),))
+                        except Exception:
+                            pass
                     conn.execute("DELETE FROM businesses WHERE id=?", (data.get("id"),))
                 return self.send_json(200, {"ok": True})
             if path == "/admin/api/businesses/duplicate":
@@ -13248,6 +13271,8 @@ def _bmoney(v):
         d = Decimal(str(v if v is not None else "0").replace(",", "").strip() or "0")
     except (InvalidOperation, ValueError):
         return 0
+    if not d.is_finite():
+        return 0
     return int((d * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 def _bfmt(fils):
@@ -13375,6 +13400,8 @@ def entitlements_for_business(business_id):
         if sub and sub.get("plan_id"):
             plan_row = conn.execute("SELECT * FROM plans WHERE id=?",
                                     (sub["plan_id"],)).fetchone()
+        if sub and (not plan_row or not plan_row["is_active"]):
+            status, days = "no_plan", None
         plan_feats, seats = _plan_entitlements(plan_row)
         seats_used = conn.execute(
             "SELECT COUNT(*) c FROM team_members WHERE business_id=? AND is_active=1",
@@ -13679,7 +13706,8 @@ def billing_status(sub, today=None):
     if days is None:
         return "active", None
     if days < 0:
-        return ("past_due" if -days <= int(sub.get("grace_days") or 7) else "expired"), days
+        _g = sub.get("grace_days")
+        return ("past_due" if -days <= int(7 if _g is None else _g) else "expired"), days
     if days <= 7:
         return "due_soon", days
     return "active", days
@@ -14569,6 +14597,10 @@ def billing_invoice(business_id, payment_id):
                        "whatsapp": SERVE_WISELY_WHATSAPP}
         return d
 
+def _csv_safe(v):
+    t = str(v if v is not None else "")
+    return "'" + t if t[:1] in ("=", "+", "-", "@", "\t", "\r") else t
+
 def billing_export_csv():
     data = admin_billing()
     buf = io.StringIO()
@@ -14577,7 +14609,7 @@ def billing_export_csv():
                 "renewal_date", "days_remaining", "status", "payment_link"])
     for b in data["businesses"]:
         s = b["subscription"] or {}
-        w.writerow([b["name"], s.get("plan_name"), s.get("cycle_label"),
+        w.writerow([_csv_safe(b["name"]), _csv_safe(s.get("plan_name")), _csv_safe(s.get("cycle_label")),
                     s.get("amount"), BILLING_CURRENCY, s.get("start_date"),
                     s.get("renewal_date"), s.get("days_remaining"),
                     s.get("status"), s.get("payment_link") or ""])
@@ -14585,8 +14617,8 @@ def billing_export_csv():
     w.writerow(["invoice", "business", "paid_date", "amount", "method", "reference",
                 "period_start", "period_end"])
     for p in data["payments"]:
-        w.writerow([p.get("invoice_number"), p.get("business_name"), p.get("paid_date"),
-                    p.get("amount"), p.get("method"), p.get("reference"),
+        w.writerow([_csv_safe(p.get("invoice_number")), _csv_safe(p.get("business_name")), p.get("paid_date"),
+                    p.get("amount"), _csv_safe(p.get("method")), _csv_safe(p.get("reference")),
                     p.get("period_start"), p.get("period_end")])
     return buf.getvalue()
 
@@ -17748,8 +17780,9 @@ def _menu_parse(data):
                 if not part:
                     continue
                 bits = [b.strip() for b in part.rsplit(":", 1)]
-                if len(bits) != 2 or not bits[0] or _num(bits[1]) is None:
-                    errors.append(f"{where}: variant '{part}' must be Name:Price")
+                if len(bits) != 2 or not bits[0] or _num(bits[1]) is None \
+                        or _num(bits[1]) < 0:
+                    errors.append(f"{where}: variant '{part}' must be Name:Price (0 or more)")
                     continue
                 out.append({"name": bits[0][:80], "name_ar": "",
                             "price": _num(bits[1]), "price_fils": None})
@@ -17770,9 +17803,10 @@ def _menu_parse(data):
                 if not part:
                     continue
                 bits = [b.strip() for b in part.split(":")]
-                if len(bits) != 3 or not bits[0] or not bits[1] or _num(bits[2]) is None:
+                if len(bits) != 3 or not bits[0] or not bits[1] \
+                        or _num(bits[2]) is None or _num(bits[2]) < 0:
                     errors.append(
-                        f"{where}: modifier '{part}' must be Group:Name:Price")
+                        f"{where}: modifier '{part}' must be Group:Name:Price (0 or more)")
                     continue
                 out.append({"group_name": bits[0][:60], "name": bits[1][:80],
                             "name_ar": "", "price": _num(bits[2])})
@@ -17882,18 +17916,38 @@ def _menu_parse(data):
             if img and not (img.startswith("https://") or img.startswith("http://")
                             or img.startswith("data:image/")):
                 img = ""
+            _cost = _num(it.get("cost")) or 0
+            if _cost < 0:
+                errors.append(f"{where} ({name}): cost cannot be negative")
+                _cost = 0
+            _tax = it.get("tax_pct")
+            if _tax not in (None, ""):
+                _taxn = _num(_tax)
+                if _taxn is None or _taxn < 0 or _taxn > 100:
+                    errors.append(f"{where} ({name}): tax_pct must be 0-100")
+                    _tax = None
+                else:
+                    _tax = _taxn
+            _raw_vars = _variants(it.get("variants") or
+                                  it.get("options"), where)
+            _vars = [v for v in _raw_vars
+                     if (_num(v.get("price")) or 0) >= 0]
+            if len(_vars) != len(_raw_vars):
+                errors.append(f"{where} ({name}): variant price cannot be negative")
+            _mods = [m for m in _modifiers(
+                it.get("modifiers") or it.get("addons") or
+                it.get("add_ons"), where)
+                if (_num(m.get("price")) or 0) >= 0]
             items.append({
                 "name": name,
                 "name_ar": str(it.get("name_ar") or it.get("arabic") or "")[:100],
-                "price": price, "cost": _num(it.get("cost")) or 0,
+                "price": price, "cost": _cost,
                 "description": str(it.get("description") or "")[:300],
                 "image": img, "tags": str(it.get("tags") or "")[:80],
-                "tax_pct": it.get("tax_pct"), "is_available": avail,
+                "tax_pct": _tax, "is_available": avail,
                 "prep_minutes": int(prep) if prep is not None and 0 <= prep <= 240 else 10,
                 "sku": str(it.get("sku") or "")[:40],
-                "variants": _variants(it.get("variants") or it.get("options"), where),
-                "modifiers": _modifiers(
-                    it.get("modifiers") or it.get("addons") or it.get("add_ons"), where)})
+                "variants": _vars, "modifiers": _mods})
         out.append({"name": cname,
                     "name_ar": str(c.get("name_ar") or "")[:60],
                     "items": items})
@@ -19367,6 +19421,16 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
         kitchen = str(data.get("kitchen_status") or "")
         if status and status not in POS_ORDER_STATUSES:
             return _pos_err("Invalid order status")
+        if kitchen and kitchen not in ("new", "preparing", "ready",
+                "served", "out_for_delivery", "delivered"):
+            return _pos_err("Invalid kitchen status")
+        if order["status"] in ("completed", "cancelled", "void",
+                               "refunded", "deleted"):
+            return _pos_err("This bill is closed and cannot be reopened "
+                            "from status. Use refund/cancel correction "
+                            "flow with manager permission.", 409)
+        if status in ("cancelled", "void", "refunded", "deleted"):
+            return _pos_err("Use Cancel order with reason.", 409)
         if status == "completed" and int(order["paid_fils"] or 0) < int(order["total_fils"] or 0):
             return _pos_err("Order is not fully paid yet. Take payment first.", 409)
         _ks = kitchen or (status if status in
@@ -19475,6 +19539,17 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
                      (target["id"], oid))
         conn.execute("UPDATE pos_payments SET order_id=? WHERE order_id=?",
                      (target["id"], oid))
+        _od, _td = dict(order), dict(target)
+        _carry = {}
+        for _f in ("discount_fils", "charges_fils", "tip_fils",
+                   "delivery_fee_fils"):
+            if _f in _od and _f in _td:
+                _carry[_f] = int(_od.get(_f) or 0) + int(_td.get(_f) or 0)
+        if _carry:
+            conn.execute("UPDATE pos_orders SET " +
+                         ",".join(f"{_f}=?" for _f in _carry) +
+                         ",discount_pct=0 WHERE id=?",
+                         (*_carry.values(), target["id"]))
         conn.execute("UPDATE pos_orders SET status='cancelled',notes=?,updated_at=? WHERE id=?",
                      ((order["notes"] + f" [merged into Bill {target['bill_no'] or target['order_no']}]").strip(),
                       now_iso(), oid))
@@ -19492,6 +19567,9 @@ def pos_order_action(conn, bid, actor, actor_name, day, st, data):
         _move_items = conn.execute(
             "SELECT COUNT(*) c FROM pos_order_items WHERE order_id=? AND id IN (%s)"
             % ",".join("?" * len(ids)), (oid, *ids)).fetchone()["c"]
+        if _move_items == 0 or _move_items != len(set(ids)):
+            return _pos_err("Selected items are not on this bill. "
+                            "Refresh and try again.", 409)
         if _total_items and _move_items >= _total_items:
             return _pos_err(_POS_SAVED_EMPTY_MSG, 409)
         nxt = conn.execute("SELECT COALESCE(MAX(order_no),0)+1 n FROM pos_orders "
@@ -23547,7 +23625,7 @@ def pos42_reports(bid, date_from, date_to, compare="previous"):
 def pos42_report_csv(rep):
     lines = ["section,key,orders,qty,sales_aed,extra"]
     def esc(v):
-        return '"' + str(v if v is not None else "").replace('"', '""') + '"'
+        return '"' + _csv_safe(v).replace('"', '""') + '"'
     t = rep["totals"]
     lines.append(f"totals,sales,{t['orders_count']},,{t['sales_fils']/100:.2f},avg {t['avg_ticket_fils']/100:.2f}")
     lines.append(f"profit,gross_profit,,,,{t['gross_profit_fils']/100:.2f}")
@@ -24206,6 +24284,22 @@ def pos42_action(bid, actor, data):
                                  (data.get("order_id"), bid)).fetchone()
             if not order:
                 return _pos_err("Order not found", 404)
+            if order["status"] in ("completed", "cancelled", "void",
+                                   "refunded", "deleted"):
+                return _pos_err("This bill is closed; kitchen status "
+                                "cannot be changed.", 409)
+            if status in ("out_for_delivery", "delivered") and \
+                    order["order_type"] != "delivery":
+                return _pos_err("Only delivery orders can be out for "
+                                "delivery / delivered.", 409)
+            _rank = {"new": 0, "preparing": 1, "ready": 2, "served": 3,
+                     "out_for_delivery": 3, "delivered": 4}
+            _cur = order["kitchen_status"] or "new"
+            if _cur in ("served", "delivered") and status != _cur:
+                return _pos_err("Order already served/delivered.", 409)
+            if _rank.get(status, 0) < _rank.get(_cur, 0) - 1:
+                return _pos_err("Kitchen status cannot jump backwards.",
+                                409)
             # v47: kitchen_status is the single source of truth; the order
             # status mirrors it for every live order (previously mirroring
             # stopped after 'preparing', so KDS=Ready while billing showed
@@ -24488,7 +24582,7 @@ POS43_PERMS = {
     "order_restore": "pos.refund", "order_complimentary": "pos.refund",
     "expense_category_save": "pos.day_close",
     "expense_category_delete": "pos.day_close",
-    "wallet_credit": "pos.order", "wallet_debit": "pos.refund",
+    "wallet_credit": "pos.refund", "wallet_debit": "pos.refund",
     "due_settle": "pos.order", "cash_move_day": "pos.day_close",
     "settings43_save": "pos.manage_menu",
 }
@@ -26222,8 +26316,12 @@ def pos43_action(bid, actor, data):
             if not phone:
                 return _pos_err("Customer phone is required.")
             amount = _pos_money(data.get("amount"))
-            if amount <= 0:
-                return _pos_err("Enter a valid amount.")
+            if amount <= 0 or amount > 100000:
+                return _pos_err("Enter a valid amount (max AED 1,000).")
+            if data.get("order_id") and not conn.execute(
+                    "SELECT id FROM pos_orders WHERE id=? AND "
+                    "business_id=?", (data["order_id"], bid)).fetchone():
+                return _pos_err("Order not found", 404)
             method = str(data.get("method") or "cash")[:30]
             acc = _p43_account_for(conn, bid, phone,
                                    str(data.get("name") or ""))
@@ -26239,8 +26337,9 @@ def pos43_action(bid, actor, data):
                 if data.get("order_id"):
                     conn.execute(
                         "UPDATE pos_orders SET wallet_credit_fils="
-                        "COALESCE(wallet_credit_fils,0)+? WHERE id=?",
-                        (amount, data["order_id"]))
+                        "COALESCE(wallet_credit_fils,0)+? WHERE id=? "
+                        "AND business_id=?",
+                        (amount, data["order_id"], bid))
             elif action == "wallet_debit":
                 bal = int(acc["wallet_balance_fils"] or 0)
                 if amount > bal:
@@ -26257,8 +26356,9 @@ def pos43_action(bid, actor, data):
                 if data.get("order_id"):
                     conn.execute(
                         "UPDATE pos_orders SET wallet_debit_fils="
-                        "COALESCE(wallet_debit_fils,0)+? WHERE id=?",
-                        (amount, data["order_id"]))
+                        "COALESCE(wallet_debit_fils,0)+? WHERE id=? "
+                        "AND business_id=?",
+                        (amount, data["order_id"], bid))
             else:  # due_settle
                 amount = min(amount, int(acc["credit_balance_fils"] or 0))
                 if amount <= 0:
@@ -37355,6 +37455,8 @@ def _v72_report_pdf(conn, bid, kind, actor_name="staff", day_id=None,
     if day_id:
         day = conn.execute("SELECT * FROM pos_days WHERE id=? AND business_id=?",
                            (day_id, bid)).fetchone()
+        if not day:
+            raise ValueError("Report day not found for this business.")
     if kind == "opening":
         rep = pos43_opening_report(conn, bid, day, actor_name)
         return (_v72_text_pdf(biz, "Opening Report (Start Day)", rep["text"]),
@@ -37399,7 +37501,15 @@ def _v72_send_pdf_api(conn, bid, phone, pdf, filename, caption):
 _v72_orig_send_report = pos42_send_report
 def pos42_send_report(bid, kind, actor_name="staff", day_id=None,
                       recipients=None):
+    if kind not in ("opening", "closing"):
+        return {"ok": False, "kind": kind, "results": [],
+                "error": "Report kind must be opening or closing."}
     with _db_lock, db() as conn:
+        if day_id is not None and not conn.execute(
+                "SELECT id FROM pos_days WHERE id=? AND business_id=?",
+                (day_id, bid)).fetchone():
+            return {"ok": False, "kind": kind, "results": [],
+                    "error": "Report day not found for this business."}
         pos43_init(conn)
         cfg = pos42_settings(conn, bid)
         st = pos_settings(conn, bid)
@@ -37409,13 +37519,15 @@ def pos42_send_report(bid, kind, actor_name="staff", day_id=None,
         except Exception as exc:
             return {"ok": False, "kind": kind, "results": [],
                     "error": "PDF report could not be generated: " + str(exc)[:300]}
+        explicit = recipients is not None
         recips = recipients or cfg.get("report_recipients") or []
-        # manager/owner numbers are report recipients too
-        for num in (cfg.get("manager_whatsapp"), cfg.get("owner_whatsapp")):
-            if num and num not in recips:
-                recips = list(recips) + [num]
+        if not explicit:
+            for num in (cfg.get("manager_whatsapp"),
+                        cfg.get("owner_whatsapp")):
+                if num and num not in recips:
+                    recips = list(recips) + [num]
         recips = [re.sub(r"\D", "", str(x)) for x in recips]
-        recips = [x for x in recips if len(x) >= 9]
+        recips = [x for x in recips if 10 <= len(x) <= 15]
         # dedupe preserve order
         recips = list(dict.fromkeys(recips))
         label = "Opening" if kind == "opening" else "Closing"
@@ -37571,7 +37683,10 @@ def pos_action(bid, actor, data):
                               "report_opening": "closing_copies"}
                              .get(kind, "bill_copies"), 1)
             if data.get("copies"):
-                copies = max(1, min(5, int(data["copies"])))
+                try:
+                    copies = max(1, min(5, int(data["copies"])))
+                except Exception:
+                    return _pos_err("Copies must be a number 1-5.")
             duplicate = bool(data.get("duplicate"))
             if kind in ("kot", "bill", "cancel"):
                 oid = data.get("order_id") or data.get("id")
@@ -52432,7 +52547,7 @@ var QUEUE_KEY='sw132_offline_queue',MAP_KEY='sw132_temp_map',
     STATE_KEY='sw132_pos_state_cache';
 function loadQ(){try{return JSON.parse(localStorage.getItem(QUEUE_KEY)||'[]');}
  catch(_){return[];}}
-function saveQ(q){try{localStorage.setItem(QUEUE_KEY,JSON.stringify(q.slice(-200)));}
+function saveQ(q){try{localStorage.setItem(QUEUE_KEY,JSON.stringify(q.slice(0,200)));}
  catch(_){} renderPill();}
 function loadMap(){try{return JSON.parse(localStorage.getItem(MAP_KEY)||'{}');}
  catch(_){return{};}}
@@ -52499,12 +52614,15 @@ function syntheticOrder(data,tempId){
   created_at:new Date().toISOString()};
 }
 function queueAction(data){
+ data=JSON.parse(JSON.stringify(data));delete data.manager_pin;
  var q=loadQ();
+ if(q.length>=200){toast132('Offline queue full (200). Connect and sync before more offline sales.',true);
+  throw new Error('Offline queue full');}
  if(q.some(function(x){return x.key===data.idempotency_key;}))
   return q.filter(function(x){return x.key===data.idempotency_key;})[0];
  var tempId=null;
- if(data.action==='order_create')tempId=-Date.now();
- var entry={key:data.idempotency_key,action:data.action,data:data,
+ if(data.action==='order_create')tempId=-(Date.now()*1000+Math.floor(Math.random()*1000));
+ var entry={key:data.idempotency_key,action:data.action,data:data,scope:(token132()||'').slice(-16),
   temp_id:tempId,ts:Date.now(),tries:0,status:'pending',error:''};
  q.push(entry);saveQ(q);
  return entry;
@@ -52518,6 +52636,7 @@ async function syncQueue(manual){
   for(var idx=0;idx<q.length;idx++){
    var e=q[idx];
    if(e.status!=='pending')continue;
+   if(e.scope&&e.scope!==(token132()||'').slice(-16))continue;
    var data=JSON.parse(JSON.stringify(e.data)),map=loadMap();
    ['order_id','id','target_order_id'].forEach(function(k){
     if(data[k]<0&&map[String(data[k])])data[k]=map[String(data[k])];});
@@ -55119,6 +55238,16 @@ def billing_admin_post(path, data):
                                       f"payment against it instead.",
                              "invoice_id": dup["id"]}
             pay_status = str(data.get("payment_status") or "paid").lower()
+            if pay_status not in ("paid", "partial", "unpaid", "none"):
+                return 400, {"error": "Unknown payment status"}
+            _pre_paid = 0
+            if pay_status in ("paid", "partial"):
+                _pre_paid = total if data.get("paid_amount") in (None, "") \
+                    else _bmoney(data.get("paid_amount"))
+                if _pre_paid < 0:
+                    return 400, {"error": "Paid amount cannot be negative"}
+                if _pre_paid > 0 and not _v141_method(data.get("method")):
+                    return 400, {"error": "Unknown payment method"}
             apply_now = bool(data.get("apply_now"))
             mode = "immediate" if apply_now else "on_paid"
             inv_id, inv_no = _v141_create_invoice(
@@ -58247,7 +58376,8 @@ def _v158_report_pdf(conn, bid, kind, actor_name="staff", day_id=None,
     Used by WhatsApp API document, share/download and PDF endpoint."""
     st = pos_settings(conn, bid)
     biz = st.get("legal_name") or st.get("business_name") or "ServeWisely"
-    m = lambda v: "AED " + _p43_money(v)  # noqa: E731
+    _cur = (st.get("currency") or "AED")
+    m = lambda v: _cur + " " + _p43_money(v)  # noqa: E731
     day = None
     if day_id:
         day = conn.execute("SELECT * FROM pos_days WHERE id=? AND business_id=?",
@@ -58704,7 +58834,8 @@ if(origFetch158)window.fetch=async function(input,opts){
           var z=(j&&(j.z_report||(j.result&&j.result.z_report)))||null;
           if(!z||!z.html)return;
           var key=String(z.day_id||'')+':'+z.html.length+':'+
-            z.html.slice(0,80);
+            z.html.slice(0,80)+':'+(z.closed_at||z.printed_at||
+            Math.floor(Date.now()/10000));
           if(key===lastZKey)return; /* one auto-print per close */
           lastZKey=key;
           setTimeout(function(){printClosing(z,'auto');},600);
@@ -59279,7 +59410,6 @@ function enforceActive(page){
         b.removeAttribute('aria-current');
         if(b.style&&(b.style.background||b.style.boxShadow)){
           b.style.background='';b.style.boxShadow='';}
-        if(document.activeElement===b&&b.blur)b.blur();
       }
     });
   }finally{applying=false;}
@@ -59291,6 +59421,7 @@ function sectionFor(page){
 function fixAdminSections(page){
   if(!IS_ADMIN||!page)return;
   var want=sectionFor(page),seen=false;
+  if(page==='team'&&!document.getElementById(want))return false;
   document.querySelectorAll('#shell>main>section').forEach(function(sec){
     var on=sec.id===want;
     if(on)seen=true;
@@ -59418,7 +59549,7 @@ window.addEventListener('hashchange',function(){
     .toLowerCase();
   if((h==='templates'||h==='broadcast')&&h!==current&&window.__sw161){
     window.__sw161.showPage(h);
-  }else if(h&&h!==current){
+  }else if(h&&h!==current&&window.TITLES&&window.TITLES[h]){
     current=h;seq++;enforceActive(h);
     if(IS_ADMIN)fixAdminSections(h);
   }
@@ -59500,7 +59631,7 @@ html[data-theme="light"] #swEmojiPicker button:hover{
   body.sw-inbox #threadWrap>.row:first-child{padding:6px 12px!important;
     min-height:52px!important;flex:0 0 auto!important}
   body.sw-inbox #threadCard .thread{flex:1 1 auto!important;
-    min-height:300px!important;max-height:none!important;
+    min-height:min(300px,38dvh)!important;max-height:none!important;
     overflow-y:auto!important;padding:12px 16px!important}
   body.sw-inbox #threadCard .bubble{font-size:15.5px!important;
     line-height:1.45!important;max-width:78%!important}
@@ -59516,7 +59647,7 @@ html[data-theme="light"] #swEmojiPicker button:hover{
   body.sw-inbox #threadCard .quick button{height:30px!important;
     min-height:30px!important;padding:0 12px!important;font-size:13px!important}
   body.sw-inbox #threadCard textarea#replyText,
-  body.sw-inbox #threadCard textarea#manualText{height:46px!important;
+  body.sw-inbox #threadCard textarea#manualText{height:auto!important;
     min-height:46px!important;max-height:96px!important;padding:10px 12px!important}
   body.sw-inbox #threadCard .row:has(>textarea),
   body.sw-inbox #threadCard .sw135-composer{padding:6px 10px!important;
@@ -59766,6 +59897,95 @@ window.__sw165={version:'165.0',repair:repair165,
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V165_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V165_OVERLAY + "</body>"
 APP_VERSION = "165.0"
+
+
+V166_OVERLAY = r"""<style>
+/* v166: details drawer not focusable offscreen; ultrawide main; notif z */
+@media(max-width:1180px){
+  #threadCard .details-col,body.sw-inbox .details-col{
+    visibility:hidden;transition:transform .25s,visibility 0s .25s}
+  body.details-open #threadCard .details-col,
+  body.sw-inbox.details-open .details-col{
+    visibility:visible;transition:transform .25s}
+}
+@media(min-width:1900px){#shell>main{max-width:none!important}}
+#swNotifPanel{z-index:10040!important}
+@media(max-height:620px){
+  body.sw-inbox #threadCard .thread{min-height:0!important}
+}
+</style>
+<script>
+/* ServeWisely v166 full-system fixes (frontend) */
+(function(){"use strict";
+if(window.__sw166)return;
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var stats={teamFixed:0,themeGuarded:0,searchFilter:0,escGuarded:0};
+function $(id){return document.getElementById(id);}
+/* Admin Team section: create synchronously, unhide if deep-linked */
+function fixTeam(){
+  if(!IS_ADMIN)return true;
+  try{
+    if(typeof window.ensureTeamNav==='function')window.ensureTeamNav();
+    var sec=$('view-team');
+    if(sec){
+      var h=(location.hash||'').replace(/^#\/?/,'').split('/')[0];
+      if(h==='team'&&sec.classList.contains('hidden')){
+        sec.classList.remove('hidden');stats.teamFixed++;
+        if(window.__sw163)window.__sw163.enforce('team');
+      }
+      return true;
+    }
+  }catch(_){}
+  return false;
+}
+if(IS_ADMIN&&!fixTeam()){
+  var tries=0,iv=setInterval(function(){
+    if(fixTeam()||++tries>20)clearInterval(iv);
+  },400);
+}
+/* Theme: right/middle click never toggles */
+document.addEventListener('pointerdown',function(e){
+  var b=e.target&&e.target.closest&&e.target.closest(
+    '.sw55-theme-btn,[data-theme-toggle]');
+  if(b&&e.button!==0){e.preventDefault();e.stopImmediatePropagation();
+    stats.themeGuarded++;}
+},true);
+document.addEventListener('contextmenu',function(e){
+  var b=e.target&&e.target.closest&&e.target.closest(
+    '.sw55-theme-btn,[data-theme-toggle]');
+  if(b){e.preventDefault();e.stopImmediatePropagation();}
+},true);
+/* Admin list filtering: v148 capture stops inline oninput; call it here */
+document.addEventListener('input',function(e){
+  var t=e.target;
+  if(IS_ADMIN&&t&&/search/i.test(t.id||'')&&
+     typeof window.onSearch==='function'){
+    stats.searchFilter++;
+    setTimeout(function(){try{window.onSearch();}catch(_){}},0);
+  }
+},true);
+/* Esc: emoji picker consumes first, fullscreen next (one action per Esc) */
+document.addEventListener('keydown',function(e){
+  if(e.key!=='Escape')return;
+  var picker=$('swEmojiPicker');
+  if(picker&&picker.offsetParent!==null){
+    e.stopImmediatePropagation();stats.escGuarded++;
+    picker.remove();
+  }
+},true);
+/* Emoji picker: close on scroll so it never detaches */
+window.addEventListener('scroll',function(){
+  var picker=$('swEmojiPicker');
+  if(picker)picker.remove();
+},{passive:true,capture:true});
+window.__sw166={version:'166.0',stats:stats,fixTeam:fixTeam,
+  verify:function(){return{version:'166.0',admin:IS_ADMIN,
+    teamSection:!!$('view-team'),stats:stats};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V166_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V166_OVERLAY + "</body>"
 
 
 def _v46_entry(data, ctype, cache):
@@ -61155,14 +61375,18 @@ def _v118_sanitize_items(conn, bid, actor, data, existing_order_id=None):
     if not isinstance(items, list) or len(items) > 200:
         return _v118_err("Order items are not valid.")
     existing_units = {}
+    existing_qty = {}
     existing_mods = set()
     if existing_order_id:
         for r in conn.execute(
-                "SELECT item_id,name,unit_price_fils,modifiers "
+                "SELECT item_id,name,unit_price_fils,modifiers,qty "
                 "FROM pos_order_items WHERE order_id=?",
                 (existing_order_id,)):
             existing_units.setdefault(r["item_id"], set()).add(
                 int(r["unit_price_fils"] or 0))
+            _k = (r["item_id"], int(r["unit_price_fils"] or 0))
+            existing_qty[_k] = existing_qty.get(_k, 0) + float(
+                r["qty"] or 0)
             try:
                 for m in json.loads(r["modifiers"] or "[]"):
                     existing_mods.add((r["item_id"],
@@ -61206,8 +61430,20 @@ def _v118_sanitize_items(conn, bid, actor, data, existing_order_id=None):
             _ovr = entry.get("_v132_approved_price")
             if _ovr is not None and getattr(_v132_ctx, "approved", False):
                 entry["unit_price_fils"] = int(_ovr)
-            elif snap is not None and snap in existing_units.get(iid, set()):
+            elif snap is not None and snap in existing_units.get(iid, set()) \
+                    and not entry.get("_v166_new_qty"):
                 entry["unit_price_fils"] = snap
+                _saved_q = existing_qty.get((iid, snap), 0)
+                if qty > _saved_q > 0:
+                    _extra = dict(entry)
+                    _extra["qty"] = qty - _saved_q
+                    _extra["_v166_new_qty"] = True
+                    _extra["unit_price_fils"] = int(
+                        item["price_fils"] or 0)
+                    entry["qty"] = _saved_q
+                    items.append(_extra)
+                existing_qty[(iid, snap)] = max(
+                    0, _saved_q - qty)
             else:
                 entry["unit_price_fils"] = int(item["price_fils"] or 0)
             entry.pop("price", None)
@@ -61237,11 +61473,19 @@ def _v118_sanitize_items(conn, bid, actor, data, existing_order_id=None):
                         match = cand
                         break
                 if match is not None:
+                    try:
+                        _mp = int(m.get("price_fils")) \
+                            if m.get("price_fils") is not None else None
+                    except Exception:
+                        _mp = None
+                    _use = _mp if _mp is not None and \
+                        (iid, match["name"], _mp) in existing_mods \
+                        else int(match["price_fils"] or 0)
                     clean_mods.append({
                         "name": match["name"],
                         "group_name": match["group_name"],
                         "name_ar": match["name_ar"] or "",
-                        "price_fils": int(match["price_fils"] or 0)})
+                        "price_fils": _use})
                     continue
                 try:
                     mprice = int(m.get("price_fils") or 0)
@@ -61256,6 +61500,24 @@ def _v118_sanitize_items(conn, bid, actor, data, existing_order_id=None):
                 return _v118_err(
                     f"Modifier '{name}' is not on the menu for "
                     f"{item['name']}. Refresh and choose again.", 409)
+            _seen_mod = set(); _dedup = []
+            for _m in clean_mods:
+                _k = ((_m.get("group_name") or "").strip().lower(),
+                      (_m.get("name") or "").strip().lower())
+                if _k in _seen_mod:
+                    continue
+                _seen_mod.add(_k); _dedup.append(_m)
+            clean_mods = _dedup
+            for _g in ("variant", "spice", "size"):
+                if sum(1 for _m in clean_mods
+                       if (_m.get("group_name") or "").strip().lower()
+                       == _g) > 1:
+                    return _v118_err(
+                        f"Choose only one {_g} for {item['name']}.", 409)
+            if int(entry.get("unit_price_fils") or 0) + sum(
+                    int(_m.get("price_fils") or 0)
+                    for _m in clean_mods) < 0:
+                return _v118_err("Item price cannot go below zero.", 409)
             entry["modifiers"] = clean_mods
         else:
             name = str(entry.get("name") or "").strip()
@@ -62332,7 +62594,7 @@ def team_post(business_id, path, data, actor):
 _v131_orig_billing_admin_post = billing_admin_post
 def billing_admin_post(path, data):
     data = dict(data or {})
-    for f in ("amount", "setup_fee", "monthly", "quarterly", "yearly"):
+    for f in ("amount", "setup_fee", "monthly", "quarterly", "yearly", "paid_amount", "invoice_total"):
         if data.get(f) is not None:
             e = _v131_num(data[f], 0, 10000000, f)
             if e:
@@ -62355,9 +62617,21 @@ def pos_action(bid, actor, data):
             checks.append(_v131_num(data["price"], 0, 100000, "Price"))
         if data.get("cost") is not None:
             checks.append(_v131_num(data["cost"], 0, 100000, "Cost"))
+        if data.get("tax_pct") not in (None, ""):
+            checks.append(_v131_num(data["tax_pct"], 0, 100, "Tax %"))
+        if data.get("prep_minutes") not in (None, ""):
+            checks.append(_v131_num(data["prep_minutes"], 0, 240,
+                                    "Prep minutes"))
+        for _f in ("stock_qty", "low_stock"):
+            if data.get(_f) not in (None, ""):
+                checks.append(_v131_num(data[_f], 0, 1000000, _f))
     if action in ("modifier_save", "add_on_save"):
         if data.get("price") is not None:
-            checks.append(_v131_num(data["price"], 0, 100000, "Modifier price"))
+            _lo = -100000 if str(data.get("group_name") or
+                    data.get("group") or "").strip().lower() == "variant" \
+                else 0
+            checks.append(_v131_num(data["price"], _lo, 100000,
+                                    "Modifier price"))
     if action in ("settings_save", "pos_settings_save", "adv_settings_save"):
         for f in ("vat_pct", "tax_pct", "service_pct", "service_charge_pct"):
             if data.get(f) is not None:
@@ -62682,16 +62956,15 @@ def _v132_verify(conn, bid, pin="", badge="", member_id=None,
         stored = p["badge_hash"] if badge else p["pin_hash"]
         if not stored:
             continue
-        if float(p["pin_locked_until"] or 0) > time.time():
-            return None, "PIN locked after wrong tries. Wait 5 minutes."
         if check_password(secret, stored):
+            if float(p["pin_locked_until"] or 0) > time.time():
+                return None, "PIN locked after wrong tries. Wait 5 minutes."
             tbl = "business_users" if p["kind"] == "owner" else "team_members"
             conn.execute(f"UPDATE {tbl} SET pin_fails=0 WHERE id=?", (p["id"],))
             return p, None
     # wrong secret: count against identified person, else all PIN holders
     _holders = [p for p in people if p["pin_hash"] or p["badge_hash"]]
-    targets = people if (member_id or username) else \
-        (_holders if len(_holders) <= 1 else [])
+    targets = people if (member_id or username) else _holders
     for p in targets:
         if manager_only and not _v132_is_mgr_person(p):
             continue
@@ -62735,7 +63008,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v132';"
+    "const C='servewisely-v166';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -63824,19 +64097,17 @@ def _v161_audience(conn, bid, aud, mode="template", category="utility"):
             continue
         if phone in seen:
             continue
-        if manual_set and phone not in manual_set and \
-                not aud.get("include_customers"):
-            excluded["filtered"] += 1
-            continue
+        # manual numbers are ADDITIVE (v166): customers still included,
+        # manual customers bypass tag/VIP/search filters below.
         ctags = [t.strip().lower() for t in
                  str(c.get("tags") or "").split(",") if t.strip()]
-        if tags_wanted and not (set(tags_wanted) & set(ctags)):
+        if phone not in manual_set and tags_wanted and not (set(tags_wanted) & set(ctags)):
             excluded["filtered"] += 1
             continue
-        if vip_only and not c.get("vip"):
+        if phone not in manual_set and vip_only and not c.get("vip"):
             excluded["filtered"] += 1
             continue
-        if search and search not in (
+        if phone not in manual_set and search and search not in (
                 (c.get("name") or "") + " " + (c.get("wa_name") or "") +
                 " " + phone + " " + (c.get("tags") or "")).lower():
             excluded["filtered"] += 1
@@ -64103,8 +64374,29 @@ def _v161_send_one(recipient_id):
             values = json.loads(bc["variable_values_json"] or "[]")
         except Exception:
             values = []
-        body_text = (tpl or {}).get("body") or bc["message_text"] or ""
-        rendered = _v161_render(body_text, values, cust, biz)
+        if feature_gate(bid, "templates") or read_only_gate(bid, "send"):
+            conn.execute("UPDATE wa_broadcast_recipients SET "
+                         "status='skipped_plan' WHERE id=?",
+                         (recipient_id,)); conn.commit(); return True
+        if bc["mode"] == "template" and (not tpl or
+                                         tpl.get("status") != "approved"):
+            conn.execute("UPDATE wa_broadcast_recipients SET "
+                         "status='skipped_template' WHERE id=?",
+                         (recipient_id,)); conn.commit(); return True
+        body_text = bc["message_text"] if bc["mode"] == "session" else \
+            ((tpl or {}).get("body") or "")
+        try:
+            rendered = _v161_render(body_text, values, cust, biz)
+        except Exception as exc:
+            conn.execute("UPDATE wa_broadcast_recipients SET "
+                         "status='failed',error_message=? WHERE id=?",
+                         (str(exc)[:500], recipient_id))
+            conn.commit(); return True
+        if not rendered.strip() or len(rendered) > 4096:
+            conn.execute("UPDATE wa_broadcast_recipients SET "
+                         "status='failed',error_message=? WHERE id=?",
+                         ("Message empty or over 4096 characters.",
+                          recipient_id)); conn.commit(); return True
         conn.execute(
             "UPDATE wa_broadcast_recipients SET status='sending', "
             "attempts=attempts+1 WHERE id=?", (recipient_id,))
@@ -64312,7 +64604,11 @@ def _v161_action(bid, actor, data):
                         old["body"] != clean["body"] or
                         old["name"] != clean["name"] or
                         old["language"] != clean["language"] or
-                        old["category"] != clean["category"]):
+                        old["category"] != clean["category"] or
+                        (old["header_text"] or "") != clean["header_text"] or
+                        (old["footer_text"] or "") != clean["footer_text"] or
+                        (old["buttons_json"] or "[]") !=
+                        json.dumps(clean["buttons"])):
                     status = "draft"
                 conn.execute(
                     "UPDATE wa_templates SET name=?,language=?,category=?,"
@@ -64653,6 +64949,11 @@ def _v161_action(bid, actor, data):
                         {"broadcast_id": bc["id"], "status": "cancelled"})
                 return 200, {"ok": True, "state": _v161_state(bid, actor)}
             if action == "broadcast_retry":
+                if bc["status"] in ("cancelled", "sending", "scheduled",
+                                    "draft"):
+                    return 409, {"error": "This broadcast cannot be "
+                                          "retried from its current "
+                                          "status."}
                 cur = conn.execute(
                     "UPDATE wa_broadcast_recipients SET status='queued',"
                     "error_code=NULL,error_message=NULL WHERE "
@@ -64824,9 +65125,13 @@ def handle_status_webhook(phone_number_id, st):
             rank = {"sent": 1, "delivered": 2, "read": 3, "replied": 4}
             with _db_lock, db() as conn:
                 _v161_ensure(conn)
+                _biz161 = get_business_by_phone(phone_number_id)
+                if not _biz161:
+                    return out
                 rec = conn.execute(
                     "SELECT * FROM wa_broadcast_recipients WHERE "
-                    "wa_message_id=?", (wamid,)).fetchone()
+                    "wa_message_id=? AND business_id=?",
+                    (wamid, _biz161["id"])).fetchone()
                 if rec:
                     cur = rec["status"]
                     if status == "failed" and cur in (
@@ -64961,9 +65266,400 @@ def init_db():
     except Exception as exc:
         print("v161 init skipped:", repr(exc), flush=True)
 
-APP_VERSION = "165.0"
+
+# =====================================================================
+# ServeWisely v166: full-system audit fixes (backend wrappers)
+# =====================================================================
+def _v166_opt_word(text):
+    return re.sub(r"\s+", " ", str(text or "").strip().lower()).strip(".! ")
+
+_v166_orig_prepare = prepare_guest_message
+def prepare_guest_message(phone_number_id, guest, text, **kw):
+    ctx = _v166_orig_prepare(phone_number_id, guest, text, **kw)
+    if not ctx:
+        return ctx
+    try:
+        biz, phone = ctx["biz"], ctx["guest"]
+        word = _v166_opt_word(text)
+        stop_words = set(globals().get("_V161_OPTOUT_WORDS") or
+                         {"stop", "unsubscribe", "opt out", "opt-out"})
+        start_words = set(globals().get("_V161_OPTIN_WORDS") or
+                          {"start", "subscribe", "opt in", "opt-in"})
+        # natural variants: "stop please", "please stop promotions"
+        is_stop = word in stop_words or bool(re.match(
+            r"^(please\s+)?(stop|unsubscribe|opt[\s-]?out)\b", word))
+        is_start = word in start_words
+        with _db_lock, db() as conn:
+            try:
+                _v161_ensure(conn)
+            except Exception:
+                pass
+            if is_stop:
+                conn.execute(
+                    "INSERT OR REPLACE INTO wa_suppressions "
+                    "(business_id,phone,reason,created_at) VALUES (?,?,?,?)",
+                    (biz["id"], phone, "guest replied STOP", now_iso()))
+                conn.execute("UPDATE customers SET opt_in='no' WHERE "
+                             "business_id=? AND phone=?", (biz["id"], phone))
+                ctx["manual_mode"] = True
+                ctx["suppress_analysis"] = True
+            elif is_start:
+                conn.execute("DELETE FROM wa_suppressions WHERE "
+                             "business_id=? AND phone=?", (biz["id"], phone))
+                conn.execute("UPDATE customers SET opt_in='yes' WHERE "
+                             "business_id=? AND phone=?", (biz["id"], phone))
+            # reply attribution: most recent broadcast within 7 days
+            try:
+                rec = conn.execute(
+                    "SELECT id,broadcast_id,sent_at FROM "
+                    "wa_broadcast_recipients WHERE business_id=? AND "
+                    "phone=? AND status IN ('sent','delivered','read') "
+                    "ORDER BY id DESC LIMIT 1",
+                    (biz["id"], phone)).fetchone()
+                if rec and rec["sent_at"]:
+                    sent = datetime.fromisoformat(
+                        str(rec["sent_at"]).replace("Z", "+00:00"))
+                    if sent.tzinfo is None:
+                        sent = sent.replace(tzinfo=timezone.utc)
+                    if (datetime.now(timezone.utc) - sent).days <= 7:
+                        conn.execute(
+                            "UPDATE wa_broadcast_recipients SET "
+                            "status='replied',replied_at=?,reply_text=? "
+                            "WHERE id=?",
+                            (now_iso(), str(text or "")[:500], rec["id"]))
+            except Exception:
+                pass
+            conn.commit()
+    except Exception as exc:
+        print("v166 inbound hook:", repr(exc), flush=True)
+    return ctx
+
+_v166_orig_process_serial = process_guest_analysis_serial
+def process_guest_analysis_serial(ctx):
+    if ctx.get("suppress_analysis"):
+        try:
+            update_message_risk(ctx["mid"], 0, "Opted out (STOP)")
+            publish("risk_update", ctx["biz"]["id"],
+                    {"guest": ctx["guest"], "message_id": ctx["mid"],
+                     "risk": 0, "issue": "Opted out (STOP)",
+                     "business_name": ctx["biz"]["name"],
+                     "manual_mode": True})
+        except Exception:
+            pass
+        return
+    return _v166_orig_process_serial(ctx)
+
+# --- POS money guards: wallet/credit settle, item category/bool, dates ---
+_v166_orig_pos_action = pos_action
+def pos_action(bid, actor, data):
+    data = dict(data or {})
+    action = str(data.get("action") or "")
+    if action in ("expense_add", "expense_edit"):
+        data.pop("expense_date", None)  # filed on its business day
+    if action == "item_save":
+        if isinstance(data.get("is_available"), str):
+            data["is_available"] = data["is_available"].strip().lower() \
+                in ("1", "true", "yes", "on")
+        if data.get("category_id"):
+            with _db_lock, db() as conn:
+                ok = conn.execute(
+                    "SELECT id FROM pos_categories WHERE id=? AND "
+                    "business_id=?", (data["category_id"], bid)).fetchone()
+            if not ok:
+                return 400, {"error": "Category not found for this business."}
+    if action in ("order_pay", "order_settle"):
+        payments = data.get("payments") or [{
+            "method": data.get("method") or "cash",
+            "amount": data.get("amount"),
+            "amount_fils": data.get("amount_fils")}]
+        wallet_need = credit_need = 0
+        for pay in payments if isinstance(payments, list) else []:
+            if not isinstance(pay, dict):
+                continue
+            amt = pay.get("amount_fils")
+            amt = int(amt) if amt is not None else _pos_money(pay.get("amount"))
+            if str(pay.get("method") or "").lower() == "wallet":
+                wallet_need += max(0, amt)
+            if str(pay.get("method") or "").lower() == "credit":
+                credit_need += max(0, amt)
+                # normalize so credit ledger side-effects see the amount
+                if pay.get("amount") is None and amt:
+                    pay["amount"] = amt / 100
+        if wallet_need or credit_need:
+            oid = data.get("order_id") or data.get("id")
+            with _db_lock, db() as conn:
+                order = conn.execute(
+                    "SELECT * FROM pos_orders WHERE id=? AND business_id=?",
+                    (oid, bid)).fetchone()
+                if order:
+                    phone = normalize_phone(
+                        data.get("guest_phone") or order["guest_phone"]) \
+                        or _digits(data.get("guest_phone")
+                                   or order["guest_phone"])
+                    if credit_need and not phone:
+                        return 400, {"error": "Credit (khata) needs the "
+                                              "customer phone number."}
+                    if wallet_need:
+                        acc = None
+                        if phone:
+                            acc = conn.execute(
+                                "SELECT wallet_balance_fils FROM "
+                                "pos_customer_accounts WHERE business_id=? "
+                                "AND phone=?", (bid, phone)).fetchone()
+                        bal = int(acc["wallet_balance_fils"] or 0) if acc else 0
+                        if wallet_need > bal:
+                            return 409, {"error": "Wallet balance is only "
+                                                  f"AED {bal/100:.2f}."}
+    return _v166_orig_pos_action(bid, actor, data)
+
+# --- report date validation ---
+_v166_orig_pos_reports = pos_reports
+def pos_reports(bid, date_from, date_to):
+    try:
+        d1 = datetime.strptime(str(date_from)[:10], "%Y-%m-%d").date()
+        d2 = datetime.strptime(str(date_to)[:10], "%Y-%m-%d").date()
+    except Exception:
+        return {"error": "Invalid report dates. Use YYYY-MM-DD.",
+                "totals": {}, "daily": [], "items": []}
+    if d2 < d1:
+        d1, d2 = d2, d1
+    if (d2 - d1).days > 366:
+        d1 = d2 - timedelta(days=366)
+    return _v166_orig_pos_reports(bid, d1.isoformat(), d2.isoformat())
+
+# --- customers: identity, delete notes, template opt-out guard ---
+_v166_orig_customer_post = customer_post
+def customer_post(business_id, path, data, actor=None):
+    data = dict(data or {})
+    if path.endswith("/customers/update") and data.get("id"):
+        phone = normalize_phone(data.get("phone")) or _digits(data.get("phone"))
+        with _db_lock, db() as conn:
+            cur = conn.execute(
+                "SELECT id,phone FROM customers WHERE id=? AND business_id=?",
+                (data["id"], business_id)).fetchone()
+            if not cur:
+                return 404, {"error": "Customer not found"}
+            if phone and phone != cur["phone"]:
+                clash = conn.execute(
+                    "SELECT id FROM customers WHERE business_id=? AND "
+                    "phone=? AND id<>?", (business_id, phone,
+                                          data["id"])).fetchone()
+                if clash:
+                    return 409, {"error": "Another customer already has "
+                                          "this phone number."}
+                data["phone"] = cur["phone"]  # phone is identity; keep it
+    code_obj = _v166_orig_customer_post(business_id, path, data, actor)
+    if path.endswith("/customers/delete"):
+        try:
+            phone = normalize_phone(data.get("phone")) or _digits(data.get("phone"))
+            with _db_lock, db() as conn:
+                if data.get("id"):
+                    row = conn.execute(
+                        "SELECT phone FROM customers WHERE id=?",
+                        (data["id"],)).fetchone()
+                    phone = phone or (row["phone"] if row else "")
+                if phone:
+                    conn.execute("DELETE FROM guest_notes WHERE "
+                                 "business_id=? AND guest_number=?",
+                                 (business_id, phone))
+                    conn.commit()
+        except Exception:
+            pass
+    return code_obj
+
+_v166_orig_import = import_customers
+def import_customers(business_id, rows):
+    clean = []
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        r = dict(r)
+        phone = normalize_phone(r.get("phone") or r.get("mobile") or
+                                r.get("whatsapp") or r.get("number") or "")
+        if phone:
+            with _db_lock, db() as conn:
+                cur = conn.execute(
+                    "SELECT opt_in FROM customers WHERE business_id=? AND "
+                    "phone=?", (business_id, phone)).fetchone()
+            if cur and (cur["opt_in"] or "") == "no":
+                r["opt_in"] = "no"  # import never upgrades an opt-out
+        clean.append(r)
+    return _v166_orig_import(business_id, clean)
+
+_v166_orig_retry = retry_message
+def retry_message(biz, msg):
+    if (msg or {}).get("status") not in ("failed", None):
+        return {"ok": False, "status": msg.get("status"),
+                "message_id": msg.get("id"),
+                "error": "Only failed messages can be retried."}
+    return _v166_orig_retry(biz, msg)
+
+_v166_orig_deliver_template = deliver_template
+def deliver_template(biz, guest, template="hello_world", language="en_US",
+                     actor=None):
+    phone = norm_guest(guest)
+    with _db_lock, db() as conn:
+        try:
+            _v161_ensure(conn)
+            supp = conn.execute(
+                "SELECT 1 FROM wa_suppressions WHERE business_id=? AND "
+                "phone=?", (biz["id"], phone)).fetchone()
+            cust = conn.execute(
+                "SELECT opt_in FROM customers WHERE business_id=? AND "
+                "phone=?", (biz["id"], phone)).fetchone()
+            tpl = conn.execute(
+                "SELECT category,status FROM wa_templates WHERE "
+                "business_id=? AND name=? AND language=?",
+                (biz["id"], template, language)).fetchone()
+        except Exception:
+            supp = cust = tpl = None
+    if supp or (cust and (cust["opt_in"] or "") == "no"):
+        return {"ok": False, "status": "failed",
+                "error": "Guest has opted out of WhatsApp messages."}
+    if tpl and tpl["category"] == "marketing" and \
+            not (cust and (cust["opt_in"] or "") == "yes"):
+        return {"ok": False, "status": "failed",
+                "error": "Marketing template needs customer opt-in."}
+    return _v166_orig_deliver_template(biz, guest, template, language,
+                                       actor=actor)
+
+# --- team privilege escalation guard ---
+_v166_orig_team_post = team_post
+def team_post(business_id, path, data, actor):
+    data = dict(data or {})
+    if actor and actor.get("type") == "member" and data.get("id") and \
+            any(k in path for k in ("/team/update", "/team/reset",
+                                    "/team/delete", "/team/toggle")):
+        with _db_lock, db() as conn:
+            tgt = conn.execute(
+                "SELECT * FROM team_members WHERE id=? AND business_id=?",
+                (data["id"], business_id)).fetchone()
+        if tgt:
+            tgt = dict(tgt)
+            if tgt.get("role") == "owner":
+                return 403, {"error": "Owner member cannot be changed "
+                                      "by a team member."}
+            try:
+                tperms = set(json.loads(tgt.get("permissions") or "[]"))
+            except Exception:
+                tperms = set()
+            aperms = set(actor.get("permissions") or [])
+            if not tperms.issubset(aperms):
+                return 403, {"error": "You cannot change a member with "
+                                      "more permissions than you."}
+            if "reset" in path and not tgt.get("is_active"):
+                return 409, {"error": "Member is inactive. Enable them "
+                                      "first (seat limit applies)."}
+    if actor and actor.get("type") == "member" and \
+            str(data.get("role") or "").lower() == "owner":
+        return 403, {"error": "Team members cannot create owner role."}
+    return _v166_orig_team_post(business_id, path, data, actor)
+
+# --- Templates/Broadcast: stricter can(), validation, locked gate ---
+_v166_orig_can = _v161_can
+def _v161_can(actor, what):
+    if not actor:
+        return False
+    if actor.get("type") in ("owner", "admin"):
+        return True
+    perms = set(actor.get("permissions") or [])
+    if what == "view":
+        return bool(perms & {"inbox.view", "customers.view",
+                             "settings.view", "team.view"})
+    if what == "manage":
+        return bool(perms & {"settings.edit", "team.manage"}) or \
+            actor.get("role") == "manager" and "inbox.reply" in perms
+    if what == "send":
+        return "inbox.reply" in perms and "customers.view" in perms
+    return False
+
+_v166_orig_v161_action = _v161_action
+def _v161_action(bid, actor, data):
+    data = dict(data or {})
+    action = str(data.get("action") or "")
+    if action == "broadcast_save":
+        if not isinstance(data.get("audience") or {}, dict):
+            return 400, {"error": "Audience is not valid."}
+        if not isinstance(data.get("variable_values") or [], list):
+            return 400, {"error": "Variable values are not valid."}
+        try:
+            rate = int(data.get("rate_per_min") or 30)
+        except Exception:
+            return 400, {"error": "Rate per minute must be a number."}
+        data["rate_per_min"] = max(1, min(1000, rate))
+        if str(data.get("mode") or "") == "session":
+            data["template_id"] = None
+            if not str(data.get("message_text") or "").strip():
+                return 400, {"error": "Write the session message first."}
+            if len(str(data.get("message_text"))) > 4096:
+                return 400, {"error": "Message is over 4096 characters."}
+    if action == "template_test_send":
+        phone = norm_guest(data.get("phone"))
+        with _db_lock, db() as conn:
+            try:
+                _v161_ensure(conn)
+                supp = conn.execute(
+                    "SELECT 1 FROM wa_suppressions WHERE business_id=? "
+                    "AND phone=?", (bid, phone)).fetchone()
+                cust = conn.execute(
+                    "SELECT opt_in FROM customers WHERE business_id=? AND "
+                    "phone=?", (bid, phone)).fetchone()
+                tpl = conn.execute(
+                    "SELECT category FROM wa_templates WHERE id=? AND "
+                    "business_id=?", (data.get("id") or data.get("template_id"),
+                                      bid)).fetchone()
+            except Exception:
+                supp = cust = tpl = None
+        if supp or (cust and (cust["opt_in"] or "") == "no"):
+            return 403, {"error": "Guest has opted out."}
+        if tpl and tpl["category"] == "marketing" and cust and \
+                (cust["opt_in"] or "") == "no":
+            return 403, {"error": "Guest has opted out."}
+    return _v166_orig_v161_action(bid, actor, data)
+
+# locked PIN terminal also gates wa routes; admin needs explicit business
+_v166_orig_v161_get = _v161_do_get
+_v166_orig_v161_post = _v161_do_post
+def _v166_locked(self):
+    try:
+        sess = self.portal_session()
+        return bool(sess and sess.get("_locked"))
+    except Exception:
+        return False
+def _v161_do_get(self):
+    path = urlparse(self.path).path
+    if path.startswith("/portal/api/wa/") and _v166_locked(self):
+        return self.send_json(423, {"error": "Terminal locked. Enter "
+                                             "PIN to continue.",
+                                    "code": "locked"})
+    return _v166_orig_v161_get(self)
+def _v161_do_post(self):
+    path = urlparse(self.path).path
+    if path.startswith("/portal/api/wa/") and _v166_locked(self):
+        return self.send_json(423, {"error": "Terminal locked. Enter "
+                                             "PIN to continue.",
+                                    "code": "locked"})
+    return _v166_orig_v161_post(self)
+Handler.do_GET = _v161_do_get
+Handler.do_POST = _v161_do_post
+
+# favicon (no more 404 noise)
+_v166_orig_get = Handler.do_GET
+def _v166_do_get(self):
+    if urlparse(self.path).path == "/favicon.ico":
+        svg = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"
+               "<rect width='64' height='64' rx='14' fill='#0b1220'/>"
+               "<text x='32' y='44' font-size='34' text-anchor='middle' "
+               "fill='#14d3a2' font-family='Arial' font-weight='bold'>S"
+               "</text></svg>")
+        return self.send_bytes(200, svg, "image/svg+xml")
+    return _v166_orig_get(self)
+Handler.do_GET = _v166_do_get
+
+
+APP_VERSION = "166.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Expense Filter Visible; Solid Emoji + Bigger Chat; Templates + Broadcast) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Full-System Audit Fixes) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
