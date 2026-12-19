@@ -70613,6 +70613,346 @@ APP_VERSION = "222.0"
 
 
 
+
+# ------------------------------------------------------------ v223
+# Portal chat = Admin + glitch root (Usama video: Portal chat module
+# not like Admin - extra All chats/search/Refresh/Live/Fullscreen
+# rows above Guests, chat header avatar/name clipped, composer tools
+# clipped; Overview/POS/Customers/More scroll ghost overlap, KPI/
+# recent/customer cards overlap, More layout shifting; "you fixed
+# admin but portal no why???"). Root cause: Portal inbox markup
+# lives in #page>.chatwrap with a plain .row thread head (no avatar,
+# no .sw135-th-head) and plain .row composer, while Admin got the
+# v135 module rebuild inside #view-conversations - and the compact
+# chat rules of v168/v212-v214 were scoped to #view-conversations,
+# so Portal never received them. Portal topbar also carries the
+# v135 "All chats" filter + search + Refresh and the swInboxHead
+# Live/Fullscreen row above Guests. v223 makes Portal Inbox exactly
+# the Admin Conversations module: same Guests head + filter chips +
+# list, same avatar/name/actions thread head, same composer; the
+# extra chrome rows above Guests are gone on mobile in BOTH panels
+# (Fullscreen moves into the Guests head, search/filter live in the
+# filter card, refresh is live-auto). Glitch root: v222 forced
+# #page .cols into a 2-column grid on phones, squeezing recent/
+# customer cards into overlap, and fixed KPI/card min-heights let
+# content paint over neighbours during scroll; More sheet rows had
+# no fixed height so the grid shifted while opening. v223: cols
+# one column, cards auto-height opaque single paint, More rows
+# fixed-height. Signature-guarded JS normalizes the Portal head/
+# composer to the Admin structure; idle = zero DOM work.
+V223_OVERLAY = r"""<style>
+/* ===== v223 portal chat = admin + glitch root ===== */
+/* desktop: Portal "All chats" select duplicates the filter chips */
+body.sw-inbox #sw135Filter{display:none!important}
+@media(max-width:820px){
+  /* exact Admin inbox chrome: no All chats/search/Refresh/Live/
+     Fullscreen rows above Guests, in either panel */
+  body.sw-inbox main>.topbar,body.sw-inbox #swInboxHead,
+  body.sw-inbox #swSyncBanner{display:none!important}
+  body.sw-inbox main{padding-top:calc(58px + env(safe-area-inset-top))!important}
+  body.sw162-chat-fs main{padding-top:0!important}
+  /* Guests head identical both panels, Fullscreen inside it */
+  .sw135-guests-head{display:flex!important;align-items:center!important;
+    gap:8px!important;padding:6px 6px 10px!important;flex:none!important;
+    min-width:0!important}
+  .sw135-guests-head .btn{margin-left:auto!important;flex:0 0 auto!important}
+  .sw135-guests-head .sw223-fs{margin-left:0!important}
+  /* thread head = Admin module, Portal included (no
+     #view-conversations scope): avatar+name same row, never clipped */
+  body.sw-inbox #threadCard .sw135-th-head,
+  body.sw-chat-open #threadCard .sw135-th-head{
+    display:grid!important;grid-template-columns:34px minmax(0,1fr)!important;
+    grid-template-rows:auto auto!important;align-items:center!important;
+    gap:6px 8px!important;padding:8px 10px!important;min-width:0!important;
+    max-width:100%!important;box-sizing:border-box!important;
+    background:var(--panel,#101a2e)!important;opacity:1!important}
+  body.sw-inbox #threadCard .sw135-th-head .avatar,
+  body.sw-chat-open #threadCard .sw135-th-head .avatar{
+    width:34px!important;height:34px!important;flex:0 0 34px!important;
+    border-radius:50%!important;display:flex!important;
+    align-items:center!important;justify-content:center!important;
+    font-weight:800!important;overflow:hidden!important;margin:0!important}
+  body.sw-inbox #threadCard .sw135-th-head .avatar,
+  body.sw-chat-open #threadCard .sw135-th-head .avatar{
+    grid-column:1!important;grid-row:1!important}
+  body.sw-inbox #threadCard .sw135-th-meta,
+  body.sw-chat-open #threadCard .sw135-th-meta{
+    grid-column:2!important;grid-row:1!important;display:block!important;
+    visibility:visible!important;opacity:1!important;color:var(--text)!important;
+    min-width:0!important;max-width:100%!important;overflow:hidden!important}
+  body.sw-inbox #threadCard .sw135-th-meta #thCount,
+  body.sw-inbox #threadCard .sw135-th-meta #guestInfo,
+  body.sw-chat-open #threadCard .sw135-th-meta #thCount,
+  body.sw-chat-open #threadCard .sw135-th-meta #guestInfo{
+    display:block!important;visibility:visible!important;opacity:1!important;
+    white-space:nowrap!important;overflow:hidden!important;
+    text-overflow:ellipsis!important;font-size:11.5px!important;
+    line-height:1.25!important;color:var(--muted)!important}
+  body.sw-inbox #threadCard .sw135-th-meta .badge,
+  body.sw-chat-open #threadCard .sw135-th-meta .badge{
+    display:inline-flex!important;visibility:visible!important;
+    font-size:10.5px!important;padding:1px 6px!important;
+    white-space:nowrap!important}
+  body.sw-inbox #threadCard .sw135-th-meta b,
+  body.sw-chat-open #threadCard .sw135-th-meta b{
+    display:block!important;white-space:nowrap!important;overflow:hidden!important;
+    text-overflow:ellipsis!important;font-size:15px!important;line-height:1.25!important}
+  body.sw-inbox #threadCard .sw135-th-head>span.row,
+  body.sw-chat-open #threadCard .sw135-th-head>span.row{
+    grid-column:1/-1!important;grid-row:2!important;
+    display:flex!important;gap:6px!important;
+    margin-left:0!important;min-width:0!important}
+  body.sw-inbox #threadCard .sw135-th-head>span.row .btn,
+  body.sw-chat-open #threadCard .sw135-th-head>span.row .btn{
+    flex:1 1 0!important;min-width:0!important;min-height:34px!important;
+    white-space:nowrap!important;overflow:hidden!important;
+    text-overflow:ellipsis!important}
+  body.sw-inbox #threadCard #pauseBtn,
+  body.sw-inbox #threadCard #pauseBtnP,
+  body.sw-chat-open #threadCard #pauseBtn,
+  body.sw-chat-open #threadCard #pauseBtnP{
+    flex:1.25 1 0!important;min-width:max-content!important}
+  /* composer = Admin module: write box wide, tools never clipped */
+  body.sw-inbox #threadCard .sw135-composer,
+  body.sw-chat-open #threadCard .sw135-composer{
+    display:flex!important;flex-wrap:wrap!important;align-items:flex-end!important;
+    gap:6px!important;padding:6px 8px!important;min-width:0!important;
+    max-width:100%!important;box-sizing:border-box!important;
+    background:var(--panel,#101a2e)!important;opacity:1!important}
+  body.sw-inbox #threadCard .sw135-composer textarea,
+  body.sw-chat-open #threadCard .sw135-composer textarea{
+    flex:1 1 170px!important;min-width:0!important;max-width:100%!important;
+    box-sizing:border-box!important}
+  body.sw-inbox #threadCard .sw135-composer .btn,
+  body.sw-chat-open #threadCard .sw135-composer .btn{
+    flex:0 0 auto!important;min-height:40px!important}
+  body.sw-inbox #threadCard .quick,
+  body.sw-chat-open #threadCard .quick{
+    display:flex!important;flex-wrap:nowrap!important;overflow-x:auto!important;
+    overflow-y:hidden!important;max-width:100%!important;min-width:0!important;
+    scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  body.sw-inbox #threadCard .quick::-webkit-scrollbar,
+  body.sw-chat-open #threadCard .quick::-webkit-scrollbar{display:none}
+  body.sw-inbox #threadCard .quick>*,
+  body.sw-chat-open #threadCard .quick>*{
+    flex:0 0 auto!important;white-space:nowrap!important}
+  body.sw-inbox #threadCard .v13-bar,
+  body.sw-chat-open #threadCard .v13-bar{
+    display:flex!important;flex-wrap:nowrap!important;overflow-x:auto!important;
+    max-width:100%!important;min-width:0!important;scrollbar-width:none}
+  body.sw-inbox #threadCard .v13-bar>*,
+  body.sw-chat-open #threadCard .v13-bar>*{flex:0 0 auto!important}
+  body.sw-inbox #threadCard .v13-bar input,
+  body.sw-chat-open #threadCard .v13-bar input{
+    flex:1 1 120px!important;min-width:0!important}
+  /* glitch root: cards auto-height opaque single paint, cols one
+     column on phones (v222 2-col cols squeezed cards to overlap) */
+  #page .cols{grid-template-columns:minmax(0,1fr)!important;
+    align-items:start!important}
+  #page .kpis{align-items:start!important;grid-auto-rows:auto!important}
+  #page .kpi,#page .card{min-height:0!important;height:auto!important;
+    align-self:start!important;isolation:isolate;
+    background:var(--panel,#101a2e)}
+  #page .kpi .value{overflow-wrap:anywhere}
+  #page .guest,#page .alert-card,#page .sw47-open-card{
+    position:static!important;opacity:1!important;isolation:isolate;
+    max-width:100%!important;box-sizing:border-box!important}
+  main{overscroll-behavior-y:contain}
+  /* Customers: compact proper mobile cards, no stacked table /
+     huge empty right space */
+  .crm-table-card{overflow:visible!important;padding:0!important;
+    background:transparent!important;border:0!important;box-shadow:none!important}
+  .crm-table{display:block!important;min-width:0!important;width:100%!important;
+    max-width:100%!important}
+  .crm-table thead{display:none!important}
+  .crm-table tbody{display:block!important;width:100%!important}
+  .crm-table tr{display:grid!important;
+    grid-template-columns:minmax(0,1fr) auto!important;
+    gap:2px 12px!important;align-items:center!important;
+    padding:10px 12px!important;margin:0 0 10px!important;
+    background:var(--panel,#101a2e)!important;
+    border:1px solid var(--line)!important;border-radius:14px!important;
+    box-sizing:border-box!important;max-width:100%!important}
+  .crm-table td{display:block!important;width:auto!important;
+    padding:2px 0!important;border:0!important;min-width:0!important;
+    overflow-wrap:anywhere}
+  .crm-table td:before{content:attr(data-label)!important;
+    display:inline!important;color:var(--muted)!important;
+    font-size:10.5px!important;font-weight:750!important;
+    text-transform:uppercase!important;letter-spacing:.04em!important;
+    margin-right:6px!important}
+  .crm-table td:first-child{grid-column:1/-1!important}
+  .crm-table td:first-child:before{display:none!important}
+  .crm-table td:last-child{grid-column:1/-1!important;padding-top:8px!important}
+  .crm-table td:last-child:before{display:none!important}
+  .crm-table td:last-child .row{display:flex!important;gap:8px!important;
+    flex-wrap:nowrap!important}
+  .crm-table td:last-child .btn{flex:1 1 0!important;min-height:40px!important}
+  #crmSearch{flex:1 1 100%!important;min-width:0!important}
+  #crmTag,#crmFilter,#crmSort,#crmBiz{flex:1 1 30%!important;
+    min-width:0!important;width:auto!important}
+  /* More sheet: fixed row heights, no layout shifting while open */
+  #swMoreSheet{max-height:calc(100dvh - 70px)!important;
+    overflow-y:auto!important;overscroll-behavior:contain;
+    background:var(--panel,#101a2e)!important;opacity:1!important}
+  #swMoreSheet .sw171-more-grid{align-items:start!important;
+    grid-auto-rows:64px!important}
+  #swMoreSheet .sw171-more-grid>*{height:64px!important;
+    min-height:64px!important;max-height:64px!important;
+    overflow:hidden!important;box-sizing:border-box!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v223: Portal chat = Admin module authority ===== */
+(function(){
+"use strict";
+if(window.__sw223)return;
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var stats={checks:0,enforceRuns:0,idleNoops:0,headsFixed:0,
+  composersFixed:0,guestsHeadsFixed:0,fsButtons:0};
+var lastSig=null;
+function $(id){return document.getElementById(id);}
+function all(sel,root){
+  return Array.prototype.slice.call(
+    (root||document).querySelectorAll(sel));}
+function initials(text){
+  var t=String(text||'').replace(/^\+/,'').trim();
+  var words=t.split(/\s+/).filter(Boolean);
+  if(words.length>1&&/[A-Za-z]/.test(words[0]))
+    return (words[0][0]+words[1][0]).toUpperCase();
+  var digits=t.replace(/\D/g,'');
+  if(digits)return digits.slice(-2);
+  return t.slice(0,2).toUpperCase()||'G';}
+function fixGuestsHead(){
+  var list=$('convList');if(!list)return;
+  var card=list.parentElement;
+  if(!card)return;
+  var head=card.querySelector('.sw135-guests-head')||
+    card.querySelector('.row');
+  if(head&&!head.classList.contains('sw135-guests-head')){
+    head.classList.add('sw135-guests-head');
+    stats.guestsHeadsFixed++;}
+  if(head&&!head.querySelector('.sw223-fs')){
+    var fs=document.createElement('button');
+    fs.type='button';fs.className='btn ghost sm sw223-fs';
+    fs.textContent='⛶ Fullscreen';
+    fs.onclick=function(){
+      if(window.__sw162&&__sw162.enterFs)__sw162.enterFs();
+      else document.body.classList.add('sw162-chat-fs');};
+    head.appendChild(fs);stats.fsButtons++;}
+}
+function fixThreadHead(){
+  var card=$('threadCard');if(!card)return;
+  var head=card.querySelector('.sw135-th-head');
+  if(!head){
+    /* Portal plain .row head -> Admin .sw135-th-head structure */
+    var rows=all(':scope > .row',card);
+    head=rows[0]||card.querySelector('.row');
+    if(!head||!$('thread'))return;
+    head.classList.add('sw135-th-head');
+    stats.headsFixed++;}
+  var meta=head.querySelector('.sw135-th-meta');
+  if(!meta){
+    var first=head.children[0];
+    if(first&&first.tagName!=='SPAN'){
+      first.classList.add('sw135-th-meta');meta=first;}}
+  if(meta){var _b=meta.querySelector('b');
+    if(_b&&!String(_b.textContent||'').trim()&&card.dataset.guest)
+      _b.textContent='+'+card.dataset.guest;}
+  if(!head.querySelector('.avatar')){
+    var title=meta?meta.querySelector('b'):null;
+    var av=document.createElement('div');
+    av.className='avatar sw223-ava';
+    av.textContent=initials(title?title.textContent:'');
+    head.insertBefore(av,head.firstChild);
+    stats.headsFixed++;}
+}
+function fixComposer(){
+  var card=$('threadCard');if(!card)return;
+  var box=$('replyText')||$('manualText');if(!box)return;
+  var row=box.parentElement;
+  if(row&&!row.classList.contains('sw135-composer')){
+    row.classList.add('sw135-composer');
+    stats.composersFixed++;}
+}
+function signature(){
+  var card=$('threadCard');
+  var head=card?card.querySelector('.sw135-th-head'):null;
+  var box=$('replyText')||$('manualText');
+  return [IS_ADMIN?'admin':'portal',
+    document.body.className||'',
+    $('convList')?$('convList').children.length:-1,
+    card?(card.dataset.guest||''):'',
+    head?(head.querySelector('.avatar')?'ava':'noava'):'nohead',
+    box&&box.parentElement?box.parentElement.className:'',
+    all('.sw223-fs').length,
+    all('#page .cols').length,all('#page .kpi').length
+  ].join('|');}
+function enforce(force){
+  stats.checks++;
+  var sig=signature();
+  if(!force&&sig===lastSig){stats.idleNoops++;return false;}
+  try{fixGuestsHead();}catch(_){}
+  try{fixThreadHead();}catch(_){}
+  try{fixComposer();}catch(_){}
+  stats.enforceRuns++;
+  lastSig=signature();
+  return true;}
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  setTimeout(function(){queued=false;enforce();},40);}
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true,attributes:true,
+   attributeFilter:['class']});}catch(_){}
+window.addEventListener('resize',queue);
+window.addEventListener('hashchange',queue);
+enforce(true);
+window.__sw223={version:'223.0',stats:stats,enforce:enforce,
+  isAdmin:IS_ADMIN,signature:signature,initials:initials,
+  verify:function(){
+    var vw=window.innerWidth||0;
+    var card=$('threadCard');
+    var head=card?card.querySelector('.sw135-th-head'):null;
+    var box=$('replyText')||$('manualText');
+    function disp(el){
+      if(!el)return 'absent';
+      try{return getComputedStyle(el).display;}
+      catch(_){return el.classList.contains('hidden')?'none':'block';}}
+    var inbox=document.body.classList.contains('sw-inbox');
+    var topbar=document.querySelector('main>.topbar');
+    var chromeHidden=!inbox||vw>820||
+      ((disp(topbar)==='none'||disp(topbar)==='absent')&&
+       (disp($('swInboxHead'))==='none'||
+        disp($('swInboxHead'))==='absent'));
+    var avatarOk=!head||!!head.querySelector('.avatar');
+    var metaEl=head?head.querySelector('.sw135-th-meta'):null;
+    var metaOk=!head||!!metaEl;
+    var metaVisible=!metaEl||
+      String(metaEl.textContent||'').trim().length>0;
+    var composerOk=!box||!!(box.parentElement&&
+      box.parentElement.classList.contains('sw135-composer'));
+    var guestsHead=!!document.querySelector('.sw135-guests-head');
+    var fsInGuests=!!document.querySelector(
+      '.sw135-guests-head .sw223-fs');
+    var hOverflow=false;
+    try{hOverflow=document.documentElement.scrollWidth>vw+1||
+      document.body.scrollWidth>vw+1;}catch(_){}
+    return {version:'223.0',panel:IS_ADMIN?'admin':'portal',
+      viewport:vw,inbox:inbox,chromeHidden:chromeHidden,
+      guestsHead:guestsHead,fsInGuests:fsInGuests,
+      threadHeadAdmin:!!head,avatarOk:avatarOk,metaOk:metaOk,
+      composerOk:composerOk,metaVisible:metaVisible,
+      hOverflow:hOverflow,stats:stats,
+      ok:chromeHidden&&avatarOk&&metaOk&&metaVisible&&composerOk&&!hOverflow};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V223_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V223_OVERLAY + "</body>"
+APP_VERSION = "223.0"
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -73595,7 +73935,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v222';"
+    "const C='servewisely-v223';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -76799,9 +77139,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "222.0"
+APP_VERSION = "223.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Portal amazing no ghost) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Portal chat = Admin + glitch root) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
