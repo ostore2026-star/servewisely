@@ -20520,16 +20520,21 @@ V38_OVERLAY = r"""<style>
 .sw-pos-modal{position:fixed;inset:0;background:rgba(2,6,16,.74);z-index:95;display:flex;align-items:flex-end;justify-content:center}
 .sw-pos-sheet{background:#0f1a2e;color:#e8eef7;width:min(720px,100%);max-height:94dvh;overflow:auto;border-radius:20px 20px 0 0;padding:20px;border:1px solid #24344f}
 @media(min-width:700px){.sw-pos-modal{align-items:center;padding:20px}.sw-pos-sheet{border-radius:20px}}
-.sw-thermal{background:#fff;color:#111;width:80mm;max-width:100%;margin:auto;padding:4mm 3mm;box-sizing:border-box;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:1.45}
-.sw-thermal.w58{width:58mm;font-size:11.5px}
+.sw-thermal{background:#fff;color:#111;width:80mm;max-width:100%;margin:auto;padding:3mm 2.5mm;box-sizing:border-box;font-family:Arial,Helvetica,sans-serif;font-size:12.5px;line-height:1.35}
+.sw-thermal.w58{width:58mm;font-size:11px}
 .sw-thermal .c{text-align:center}.sw-thermal .b{font-weight:800}
-.sw-thermal .big{font-size:19px;font-weight:900}.sw-thermal .logo{max-width:34mm;max-height:30mm;object-fit:contain;filter:grayscale(1) contrast(1.25);display:block;margin:0 auto 2mm}
-.sw-thermal .rule{border-top:1.5px solid #111;margin:2.2mm 0}
+.sw-thermal .big{font-size:18px;font-weight:900}.sw-thermal .logo{max-width:30mm;max-height:24mm;object-fit:contain;filter:grayscale(1) contrast(1.25);display:block;margin:0 auto 1.5mm}
+.sw-thermal .rule{border-top:1.5px solid #111;margin:1.6mm 0}
 .sw-thermal table{width:100%;border-collapse:collapse;table-layout:fixed}
-.sw-thermal th,.sw-thermal td{vertical-align:top;padding:.6mm .35mm;text-align:left;overflow-wrap:anywhere;word-break:break-word}
-.sw-thermal .r{text-align:right}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate}
-.sw-thermal .mod{font-size:.92em;padding-left:3mm}
-.sw-thermal .tot td{padding:1mm 0}.sw-thermal .grand{font-size:19px;font-weight:900}
+.sw-thermal th,.sw-thermal td{vertical-align:top;padding:.5mm .4mm;text-align:left;overflow-wrap:break-word;word-break:normal}
+.sw-thermal .r{text-align:right;white-space:nowrap}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;font-size:.92em}
+.sw-thermal .mod{font-size:.92em;padding-left:2.5mm;line-height:1.35}
+.sw-thermal .sw67-item-name{font-weight:800;line-height:1.3}
+.sw-thermal .sw67-item-row td{padding:1mm .4mm;border-bottom:1px dashed #bbb}
+.sw-thermal .sw67-mod-tag{font-weight:800}
+.sw-thermal .sw67-note-print{font-weight:800}
+.sw-thermal .sw67-qty{font-weight:900}
+.sw-thermal .tot td{padding:.7mm 0}.sw-thermal .grand{font-size:17px;font-weight:900}
 .sw-thermal .dup{border:2px solid #111;text-align:center;font-weight:900;padding:1mm;margin:2mm 0;letter-spacing:.12em}
 .sw-thermal .avoid{page-break-inside:avoid;break-inside:avoid}
 .sw-pos-receipt{background:#fff;color:#111;font-family:ui-monospace,Menlo,monospace;font-size:13px;line-height:1.55;padding:18px;border-radius:8px;white-space:pre-wrap;max-width:340px;margin:auto}
@@ -21649,14 +21654,8 @@ function cartHtml(){
          'onclick="__sw193.createTable()">+ Create new table</button></div>':'')+
       (waiter?'<p class="sw189-hint">Waiter / cashier: <b>'+E(waiter)+
         '</b> (logged-in user)</p>':'')+'</div>';
-  }else if(CART.order_type==='takeaway'){
-    typeFields='<div class="sw190-fields" id="sw190Fields">'+
-      '<div class="sw189-row sw191-addr-row"><div class="sw189-f grow">'+
-      '<label>Pickup time (optional)</label>'+
-      '<input value="'+E(CART.pickup_at||'')+'" '+
-      'onchange="__swPos.cartField(\'pickup_at\',this.value)" '+
-      'placeholder="19:45"></div></div></div>';
   }
+  /* v198: takeaway cart has no extra time field. */
   var delExtras='';
   if(CART.order_type==='delivery'){
     /* v191: delivery extras = Delivery fee only. Area/Rider/
@@ -21668,6 +21667,40 @@ function cartHtml(){
       '<input id="posDeliveryFee" type="number" step="0.01" min="0" '+
       'value="'+(CART.delivery_fee||0)+'" '+
       'onchange="__swPos.cartFee(this.value)"></div></div></div>';
+  }
+  /* v197: dine-in/takeaway customer details are NOT mandatory, so
+     at the cart bottom they show as a CLOSED bar (details/summary,
+     chevron icon) — click/tap the bar to open the fields, click
+     again to close. Delivery details are mandatory: always open.
+     A saved-customer chip stays visible in every type. If details
+     were already typed/picked (or the bar was opened, _custOpen197
+     tracked by the v197 overlay) the bar renders open so entered
+     details are never hidden; morph also preserves open state. */
+  var _custOpt197=CART.order_type!=='delivery';
+  var _custHas197=!!(CART.guest_name||CART.guest_phone||
+    CART.customer_address);
+  var _custOpen197=CART._custOpen197===true||
+    (CART._custOpen197==null&&_custHas197);
+  var custBlock197;
+  if(custMode==='tab'||!_custOpt197){
+    /* saved chip visible / delivery open: heading + fields/chip */
+    custBlock197='<div class="sw192-custhead">👤 Customer details'+
+      (_custOpt197?' <span>(optional)</span>':'')+'</div>'+
+      custFields+delExtras;
+  }else{
+    custBlock197='<details class="sw197-cust" id="sw197Cust"'+
+      (_custOpen197?' open':'')+'>'+
+      '<summary class="sw197-cust-bar" '+
+      'aria-label="Customer details, optional. Tap to '+
+      (_custOpen197?'close':'open')+'">'+
+      '<span class="sw197-cust-title">👤 Customer details '+
+      '<span>(optional)</span></span>'+
+      '<span class="sw197-cust-hint">'+
+      '<span class="sw197-when-closed">Tap to add</span>'+
+      '<span class="sw197-when-open">Tap to close</span></span>'+
+      '<span class="sw197-cust-chevron" aria-hidden="true">▾</span>'+
+      '</summary><div class="sw197-cust-body">'+custFields+
+      '</div></details>';
   }
   var _linesN=(CART.items||[]).length;
   var _pct=!_linesN?8:(CART.id?72:42);
@@ -21682,9 +21715,7 @@ function cartHtml(){
        Inside #swCartTotals so the cart-only morph patch (type
        switch, Save customer, edit chip) updates it in place. */
     '<div class="sw192-custwrap" id="sw192CustWrap">'+
-    '<div class="sw192-custhead">👤 Customer details'+
-    (CART.order_type==='delivery'?'':' <span>(optional)</span>')+
-    '</div>'+custFields+delExtras+'</div>'+
+    custBlock197+'</div>'+
     '<div class="sw50-progress" title="'+(CART.id?'Bill saved — settle when paid':'Add items, then Save bill')+'"><i style="width:'+_pct+'%"></i></div>'+
     '<div class="sw-pos-total"><span>Subtotal</span><b>'+money(t.subtotal)+'</b></div>'+
     '<div class="sw-pos-total"><span>Discount</span><span>−'+money(t.discount)+
@@ -22242,7 +22273,7 @@ function modGroups67(i){
     return rank(a)-rank(b);});
   return order.map(function(g){return {group:g,mods:groups[g]};});
 }
-function modLabel67(g){return /variant/i.test(g)?'Variants':'Add-ons';}
+function modLabel67(g){return /variant/i.test(g)?'Variant':'Add-ons';}
 function itemRowsKot(o,st){
   var _items83=o.items||[];
   var _delta83=_items83.some(function(i){return i.added||i.removed||i._removed||i.cancelled;});
@@ -22250,11 +22281,9 @@ function itemRowsKot(o,st){
   return _items83.map(function(i){
     var _rm82=!!(i.removed||i._removed||i.cancelled);
     var mods=modGroups67(i).map(function(gr){
-      return gr.mods.map(function(m){
-        return '<div class="mod sw67-mod"><span class="sw67-mod-tag">'+
-          E(modLabel67(gr.group))+'</span> '+E(m.name)+
-          arInline(st,m.name_ar)+' <b>× '+Number(i.qty||0)+'</b></div>';
-      }).join('');
+      return '<div class="mod sw67-mod"><span class="sw67-mod-tag">'+
+        E(modLabel67(gr.group))+':</span> '+gr.mods.map(function(m){
+          return E(m.name)+arInline(st,m.name_ar);}).join(', ')+'</div>';
     }).join('');
     var _sec83='';
     if(_delta83&&!_rm82&&!_seen83.added){_seen83.added=1;
@@ -22263,8 +22292,8 @@ function itemRowsKot(o,st){
       _sec83='<tr class="sw83-section-row"><td colspan="2"><div class="b sw83-removed">✕ REMOVED / CANCELLED</div></td></tr>';}
     return _sec83+'<tr class="sw67-item-row'+(_rm82?' sw82-removed':'')+'"><td>'+
       '<div class="sw67-item-name'+(_rm82?' sw82-strike':'')+'">'+
-      E(i.name)+'</div>'+arHtml(st,i.name_ar)+mods+
-      (i.notes?'<div class="mod sw67-note-print">📝 NOTE: '+E(i.notes)+'</div>':'')+
+      E(i.name)+arInline(st,i.name_ar)+'</div>'+mods+
+      (i.notes?'<div class="mod sw67-note-print">Note: '+E(i.notes)+'</div>':'')+
       '</td><td class="r b sw67-qty'+(_rm82?' sw82-strike':'')+'">'+
       (_delta83&&!_rm82?'+':'')+Number(i.qty||0)+'</td></tr>';}).join('');
 }
@@ -22279,19 +22308,18 @@ function kotHtml(o,st,duplicate){
     (_cancelled86?'<div class="dup sw86-cancel-watermark">✕ CANCELLED'+
       ((o.cancel_reason||o.void_reason)?'<div>Reason: '+
         E(o.cancel_reason||o.void_reason)+'</div>':'')+'</div>':'')+
-    '<div class="c"><div>'+E(_cancelled86?'Cancelled Order':title)+'</div><div class="big">KOT No :'+
-    E(o.kot_no||o.order_no||'—')+'</div>'+
-    (o.bill_no?'<div class="b">Bill No: '+E(o.bill_no)+'</div>':'')+
+    '<div class="c"><div class="b">'+E(_cancelled86?'Cancelled Order':title)+
+    ' · '+E(typeLabel(o.order_type))+'</div><div class="big">KOT '+
+    E(o.kot_no||o.order_no||'—')+(o.bill_no?' · Bill '+E(o.bill_no):'')+'</div>'+
     '<div class="b">'+E(o.token_code||o.table_name||'')+
-    '</div><div class="b">'+E(typeLabel(o.order_type))+' |</div><div>'+
-    E(pDate(o.created_at))+'</div><div>Guests:'+E(o.guest_count||1)+'&nbsp;&nbsp;&nbsp;'+
-    E(o.cashier||o.created_by||'')+'</div><div class="b">'+
-    E(st.kitchen_name||'Food kitchen')+'</div></div><div class="rule"></div>'+
-    '<table><thead><tr><th>Item'+arHtml(st,'غرض')+'</th><th class="r">Qty'+
-    arHtml(st,'الكمية')+'</th></tr></thead><tbody>'+itemRowsKot(o,st)+
-    '</tbody></table><div class="rule"></div><div class="avoid"><b>Total Qty</b>'+
-    (st.show_arabic?'<div><span class="ar" dir="rtl" lang="ar">اجمالي الكمية</span>: '+
-      qtyFmt(totalQty)+'</div>':'<div>'+qtyFmt(totalQty)+'</div>')+'</div></div>';
+    (o.guest_count?' · Guests '+E(o.guest_count):'')+'</div><div>'+
+    E(pDate(o.created_at))+'</div></div><div class="rule"></div>'+
+    '<table><colgroup><col style="width:82%"><col style="width:18%"></colgroup>'+
+    '<thead><tr><th>Item</th><th class="r">Qty</th></tr></thead><tbody>'+
+    itemRowsKot(o,st)+
+    '</tbody></table><div class="rule"></div>'+
+    '<table class="tot avoid"><tr><td><b>Total Qty</b></td>'+
+    '<td class="r"><b>'+Number(totalQty)+'</b></td></tr></table></div>';
 }
 function billHtml(o,st,duplicate){
   var cur=st.currency||'AED';
@@ -22299,18 +22327,15 @@ function billHtml(o,st,duplicate){
   function rate(f){return String(Math.round(Number(f||0)/100*100)/100).replace(/\.00$/,'');}
   var rows=(o.items||[]).map(function(i){
     var mods=modGroups67(i).map(function(gr){
-      return gr.mods.map(function(m){
-        var mp=Number(m.price_fils||0);
-        return '<div class="mod sw67-mod"><span class="sw67-mod-tag">'+
-          E(modLabel67(gr.group))+'</span> '+E(m.name)+
-          (st.show_arabic&&m.name_ar?' ('+E(m.name_ar)+')':'')+
-          (mp?' <b>+'+rate(mp)+' × '+Number(i.qty||0)+' = '+
-            rate(mp*Number(i.qty||0))+'</b>':' <b>Free</b>')+'</div>';
-      }).join('');
+      return '<div class="mod sw67-mod"><span class="sw67-mod-tag">'+
+        E(modLabel67(gr.group))+':</span> '+gr.mods.map(function(m){
+          var mp=Number(m.price_fils||0),q=Number(i.qty||0);
+          return E(m.name)+arInline(st,m.name_ar)+
+            (mp?' <b>+'+rate(mp*q)+'</b>':'');}).join(', ')+'</div>';
     }).join('');
     return '<tr class="sw67-item-row"><td><div class="sw67-item-name">'+
-      E(i.name)+'</div>'+arHtml(st,i.name_ar)+mods+
-      (i.notes?'<div class="mod sw67-note-print">📝 '+E(i.notes)+'</div>':'')+
+      E(i.name)+arInline(st,i.name_ar)+'</div>'+mods+
+      (i.notes?'<div class="mod sw67-note-print">Note: '+E(i.notes)+'</div>':'')+
       '</td><td class="r sw67-qty">'+Number(i.qty||0)+'</td><td class="r">'+
       rate(i.unit_price_fils)+'</td><td class="r"><b>'+
       rate(i.line_total_fils)+'</b></td></tr>';}).join('');
@@ -22349,24 +22374,23 @@ function billHtml(o,st,duplicate){
       ' '+E(st.city):'')+'</div>':'')+
     (st.contact_phone?'<div>Contact No: '+E(st.contact_phone)+'</div>':'')+
     (st.show_trn&&st.trn?'<div>TRN No: '+E(st.trn)+'</div>':'')+
-    (st.contact_email?'<div>'+E(st.contact_email)+'</div>':'')+
-    (st.website?'<div>'+E(st.website)+'</div>':'')+
     (st.receipt_header?'<div>'+E(st.receipt_header)+'</div>':'')+
-    '<div>'+E(pDate(o.created_at))+'</div><div class="b">Customer Copy</div>'+
-    '<div class="b">'+E(typeLabel(o.order_type))+'</div>'+
-    '<div class="b">KOT No: '+E(o.kot_no||o.order_no||'—')+'</div>'+
-    (o.bill_no?'<div class="b">Bill No: '+E(o.bill_no)+'</div>':'')+'</div>'+
+    '<div>'+E(pDate(o.created_at))+'</div>'+
+    '<div class="b">'+E(typeLabel(o.order_type))+' · KOT '+
+    E(o.kot_no||o.order_no||'—')+(o.bill_no?' · Bill '+E(o.bill_no):'')+
+    '</div></div>'+
     ((o.guest_name||o.guest_phone||o.customer_address)?
       '<div>'+E(o.guest_name||'')+(o.guest_phone?' · '+E(o.guest_phone):'')+'</div>'+
       (o.customer_address?'<div>'+E(o.customer_address)+(o.area?' ('+E(o.area)+')':'')+'</div>':''):'')+
-    '<div class="rule"></div><table><tr><td class="b">'+E(o.token_code||o.table_name||'')+
-    '</td><td class="r">User : '+E(o.cashier||o.created_by||'')+'</td></tr></table>'+
-    '<div class="rule"></div><table><thead><tr><th>Item'+arHtml(st,'غرض')+
-    '</th><th class="r">Qty'+arHtml(st,'الكمية')+'</th><th class="r">Rate'+
-    arHtml(st,'السعر')+'</th><th class="r">Total'+arHtml(st,'الاجمالي')+
-    '</th></tr></thead><tbody>'+rows+'</tbody></table><div class="rule"></div>'+
+    '<div class="rule"></div>'+(o.token_code||o.table_name?
+      '<div class="b">'+E(o.token_code||o.table_name)+'</div>':'')+
+    '<table><colgroup><col style="width:54%"><col style="width:9%">'+
+    '<col style="width:15%"><col style="width:22%"></colgroup>'+
+    '<thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Rate</th>'+
+    '<th class="r">Total</th></tr></thead><tbody>'+rows+
+    '</tbody></table><div class="rule"></div>'+
     '<table class="tot avoid">'+
-    '<tr><td><b>Total :</b></td><td class="r"><b>'+Number(totalQty)+'</b></td>'+
+    '<tr><td><b>Subtotal</b> ('+Number(totalQty)+' items)</td><td></td>'+
     '<td class="r"><b>'+amt(o.subtotal_fils)+'</b></td></tr>'+
     (o.discount_fils?'<tr><td>Discount</td><td></td><td class="r">-'+
       amt(o.discount_fils)+'</td></tr>':'')+
@@ -22374,12 +22398,10 @@ function billHtml(o,st,duplicate){
       amt(o.service_fils)+'</td></tr>':'')+
     (o.delivery_fee_fils?'<tr><td>Delivery Fee</td><td></td><td class="r">'+
       amt(o.delivery_fee_fils)+'</td></tr>':'')+
-    '<tr><td>Total Without Tax'+arHtml(st,'المجموع بدون ضريبة')+
-    '</td><td></td><td class="r">'+amt(withoutTax)+'</td></tr>'+
-    '<tr><td>Total'+arInline(st,'الاجمالي')+' Vat:</td><td></td><td class="r">('+
-    E(st.vat_pct)+'% '+(st.tax_inclusive?'Incl.':'Excl.')+') '+amt(o.tax_fils)+'</td></tr>'+
-    '<tr class="grand"><td>Grand Total'+arHtml(st,'المجموع الإجمالي:')+
-    '</td><td></td><td class="r">'+amt(o.total_fils)+'</td></tr></table>'+
+    '<tr><td>VAT '+E(st.vat_pct)+'%'+(st.tax_inclusive?' (incl.)':'')+
+    '</td><td></td><td class="r">'+amt(o.tax_fils)+'</td></tr>'+
+    '<tr class="grand"><td>Grand Total</td><td></td>'+
+    '<td class="r">'+amt(o.total_fils)+'</td></tr></table>'+
     ((payLines||_ccLines123)?'<div class="rule"></div><table class="tot avoid">'+payLines+
       (change?'<tr><td>Change</td><td class="r">'+amt(change)+'</td></tr>':'')+
       _refundLines86+_ccLines123+
@@ -22389,9 +22411,8 @@ function billHtml(o,st,duplicate){
         amt(o.balance_fils)+'</b></td></tr>':'')+
       (_cancelled86?'<tr><td><b>Collectable due</b></td><td class="r"><b>'+
         amt(0)+'</b></td></tr>':'')+'</table>':'')+
-    '<div class="rule"></div><div class="c">'+
-    (st.receipt_footer?'<div>'+E(st.receipt_footer)+'</div>':'')+
-    '<div>Powered by ServeWisely</div></div></div>';
+    (st.receipt_footer?'<div class="rule"></div><div class="c">'+
+      E(st.receipt_footer)+'</div>':'')+'</div>';
 }
 function thermalCss(st){
   var w=(st&&st.paper_width===58)?58:80;
@@ -22399,18 +22420,18 @@ function thermalCss(st){
     'html,body{margin:0;padding:0;background:#fff}'+
     'body{width:'+w+'mm}'+
     '.sw-thermal{background:#fff;color:#111;width:'+w+'mm;box-sizing:border-box;'+
-    'padding:4mm 3mm;font-family:Arial,Helvetica,sans-serif;font-size:'+
-    (w===58?'11.5px':'13px')+';line-height:1.45}'+
+    'padding:3mm 2.5mm;font-family:Arial,Helvetica,sans-serif;font-size:'+
+    (w===58?'11px':'12.5px')+';line-height:1.35}'+
     '.sw-thermal .c{text-align:center}.sw-thermal .b{font-weight:800}'+
-    '.sw-thermal .big{font-size:19px;font-weight:900}'+
-    '.sw-thermal .logo{max-width:34mm;max-height:30mm;object-fit:contain;'+
-    'filter:grayscale(1) contrast(1.25);display:block;margin:0 auto 2mm}'+
-    '.sw-thermal .rule{border-top:1.5px solid #111;margin:2.2mm 0}'+
+    '.sw-thermal .big{font-size:18px;font-weight:900}'+
+    '.sw-thermal .logo{max-width:30mm;max-height:24mm;object-fit:contain;'+
+    'filter:grayscale(1) contrast(1.25);display:block;margin:0 auto 1.5mm}'+
+    '.sw-thermal .rule{border-top:1.5px solid #111;margin:1.6mm 0}'+
     '.sw-thermal table{width:100%;border-collapse:collapse;table-layout:fixed}'+
-    '.sw-thermal th,.sw-thermal td{vertical-align:top;padding:.6mm .35mm;text-align:left;overflow-wrap:anywhere;word-break:break-word}'+
-    '.sw-thermal .r{text-align:right}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate}'+
-    '.sw-thermal .mod{font-size:.94em;padding-left:3mm;line-height:1.5}'+'.sw-thermal .sw67-item-name{font-weight:900;font-size:1.08em;line-height:1.35}'+'.sw-thermal .sw67-item-row td{padding:1.4mm 0;border-bottom:1px dashed #999}'+'.sw-thermal .sw67-mod-tag{font-weight:900;text-transform:uppercase;font-size:.78em;letter-spacing:.04em}'+'.sw-thermal .sw67-note-print{font-weight:900;border:1.5px solid #111;padding:1mm 1.5mm;margin-top:1mm}'+'.sw-thermal .sw67-qty{font-size:1.15em;font-weight:900}'+
-    '.sw-thermal .tot td{padding:1mm 0}.sw-thermal .grand{font-size:19px;font-weight:900}'+
+    '.sw-thermal th,.sw-thermal td{vertical-align:top;padding:.5mm .4mm;text-align:left;overflow-wrap:break-word;word-break:normal}'+
+    '.sw-thermal .r{text-align:right;white-space:nowrap}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;font-size:.92em}'+
+    '.sw-thermal .mod{font-size:.92em;padding-left:2.5mm;line-height:1.35}'+'.sw-thermal .sw67-item-name{font-weight:800;line-height:1.3}'+'.sw-thermal .sw67-item-row td{padding:1mm .4mm;border-bottom:1px dashed #bbb}'+'.sw-thermal .sw67-mod-tag{font-weight:800}'+'.sw-thermal .sw67-note-print{font-weight:800}'+'.sw-thermal .sw67-qty{font-weight:900}'+
+    '.sw-thermal .tot td{padding:.7mm 0}.sw-thermal .grand{font-size:17px;font-weight:900}'+
     '.sw-thermal .dup{border:2px solid #111;text-align:center;font-weight:900;'+
     'padding:1mm;margin:2mm 0;letter-spacing:.12em}'+
     '.sw-thermal .avoid{page-break-inside:avoid;break-inside:avoid}'+'.sw-thermal .sw82-strike{text-decoration:line-through;text-decoration-thickness:2px}'+
@@ -37584,7 +37605,7 @@ def _v72_mod_groups(item):
 
 def _v72_mod_label(g):
     gl = g.lower()
-    return "Variants" if "variant" in gl else "Add-ons"
+    return "Variant" if "variant" in gl else "Add-ons"
 
 class _V72Esc:
     def __init__(self, width=42, arabic=True):
@@ -37758,16 +37779,16 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
             "Cancelled Order" if o.get("is_cancelled") else
             "New Order" if o.get("status") in ("open", "new", "", None)
             else str(o.get("status")).title() + " Order")
-        esc.line(title, align=1)
-        esc.line(f"KOT No: {o.get('kot_no') or o.get('order_no')}", align=1, bold=True, big=True)
-        if o.get("bill_no"):
-            esc.line(f"Bill No: {o['bill_no']}", align=1, bold=True)
-        esc.line(str(o.get("token_code") or o.get("table_name") or ""), align=1, bold=True)
-        esc.line({"takeaway": "Pickup", "delivery": "Delivery"}.get(
-            o.get("order_type"), "Dine-in") + " |", align=1, bold=True)
+        esc.line(title + " - " + {"takeaway": "Pickup",
+                 "delivery": "Delivery"}.get(o.get("order_type"), "Dine-in"),
+                 align=1, bold=True)
+        esc.line(f"KOT {o.get('kot_no') or o.get('order_no')}"
+                 + (f" - Bill {o['bill_no']}" if o.get("bill_no") else ""),
+                 align=1, bold=True, big=True)
+        esc.line(str(o.get("token_code") or o.get("table_name") or "")
+                 + (f" - Guests {o['guest_count']}"
+                    if o.get("guest_count") else ""), align=1, bold=True)
         esc.line(str(o.get("created_at") or "")[:16].replace("T", " "), align=1)
-        esc.line(f"Guests: {o.get('guest_count') or 1}   {o.get('cashier') or ''}", align=1)
-        esc.line(st.get("kitchen_name") or "Food kitchen", align=1, bold=True)
         if note_override:
             esc.line(note_override, align=1, bold=True)
     else:
@@ -37785,20 +37806,20 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
         if st.get("receipt_header"):
             esc.line(st["receipt_header"], align=1)
         esc.line(str(o.get("created_at") or "")[:16].replace("T", " "), align=1)
-        esc.line("Customer Copy", align=1, bold=True)
         esc.line({"takeaway": "Pickup", "delivery": "Delivery"}.get(
-            o.get("order_type"), "Dine-in"), align=1, bold=True)
-        esc.line(f"KOT No: {o.get('kot_no') or o.get('order_no')}", align=1, bold=True)
-        if o.get("bill_no"):
-            esc.line(f"Bill No: {o['bill_no']}", align=1, bold=True)
+            o.get("order_type"), "Dine-in")
+            + f" - KOT {o.get('kot_no') or o.get('order_no')}"
+            + (f" - Bill {o['bill_no']}" if o.get("bill_no") else ""),
+            align=1, bold=True)
         if o.get("guest_name") or o.get("guest_phone"):
             esc.line(" · ".join(x for x in [o.get("guest_name"),
                                             o.get("guest_phone")] if x))
         if o.get("customer_address"):
             esc.line(o["customer_address"] +
                      (f" ({o['area']})" if o.get("area") else ""))
-        esc.pair(str(o.get("token_code") or o.get("table_name") or ""),
-                 "User: " + str(o.get("cashier") or ""), bold=True)
+        if o.get("token_code") or o.get("table_name"):
+            esc.line(str(o.get("token_code") or o.get("table_name")),
+                     bold=True)
     esc.rule("=")
     total_qty = 0.0
     _delta83 = kind == "kot" and any(
@@ -37831,39 +37852,34 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
         if i.get("name_ar"):
             esc.line("  " + i["name_ar"], strike=_removed82)
         for gname, mods in _v72_mod_groups(i):
+            parts = []
             for m in mods:
-                label = _v72_mod_label(gname)
-                txt = f"  {label}: {m.get('name') or ''}"
+                txt = str(m.get("name") or "")
                 if m.get("name_ar"):
-                    txt += f" ({m['name_ar']})"
-                if kind == "kot":
-                    txt += f"  x {qtxt}"
-                else:
-                    mp = int(m.get("price_fils") or 0)
-                    txt += (f"  +{mp/100:.2f} x {qtxt} = {mp*qty/100:.2f}"
-                            if mp else "  Free")
-                esc.line(txt, strike=_removed82)
-        if i.get("notes"):
-            esc.line("  NOTE: " + str(i["notes"]), bold=True,
+                    txt += f" {m['name_ar']}"
+                mp = int(m.get("price_fils") or 0)
+                if kind != "kot" and mp:
+                    txt += f" +{mp*qty/100:.2f}"
+                parts.append(txt)
+            esc.line(f"  {_v72_mod_label(gname)}: " + ", ".join(parts),
                      strike=_removed82)
-        esc.rule(".")
+        if i.get("notes"):
+            esc.line("  Note: " + str(i["notes"]), bold=True,
+                     strike=_removed82)
+    esc.rule("-")
     if kind == "kot":
-        esc.pair("Total Qty", f"{total_qty:.2f}", bold=True)
-        if st.get("show_arabic"):
-            esc.line("اجمالي الكمية: " + f"{total_qty:.2f}")
+        esc.pair("Total Qty", f"{total_qty:g}", bold=True)
     else:
-        esc.pair("Total", _v72_money(o.get("subtotal_fils"), cur), bold=True)
+        esc.pair(f"Subtotal ({total_qty:g} items)",
+                 _v72_money(o.get("subtotal_fils"), cur), bold=True)
         if o.get("discount_fils"):
             esc.pair("Discount", "-" + _v72_money(o["discount_fils"], cur))
         if o.get("service_fils"):
             esc.pair("Service Charge", _v72_money(o["service_fils"], cur))
         if o.get("delivery_fee_fils"):
             esc.pair("Delivery Fee", _v72_money(o["delivery_fee_fils"], cur))
-        without = max(0, int(o.get("total_fils") or 0) - int(o.get("tax_fils") or 0)
-                      - int(o.get("service_fils") or 0))
-        esc.pair("Total Without Tax", _v72_money(without, cur))
-        esc.pair(f"VAT ({st.get('vat_pct')}% "
-                 f"{'Incl.' if st.get('tax_inclusive') else 'Excl.'})",
+        esc.pair(f"VAT {st.get('vat_pct')}%"
+                 + (" (incl.)" if st.get("tax_inclusive") else ""),
                  _v72_money(o.get("tax_fils"), cur))
         esc.rule("=")
         esc.pair("Grand Total", _v72_money(o.get("total_fils"), cur), bold=True)
@@ -37896,10 +37912,9 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
             esc.pair("Collectable due", _v72_money(0, cur), bold=True)
         elif o.get("balance_fils"):
             esc.pair("Balance", _v72_money(o["balance_fils"], cur), bold=True)
-        esc.rule()
         if st.get("receipt_footer"):
+            esc.rule()
             esc.line(st["receipt_footer"], align=1)
-        esc.line("Powered by ServeWisely", align=1)
     return esc.finish(cut=cfg["printer_cut"]), o, st, cfg
 
 def _v72_esc_text(conn, bid, title, text, duplicate=False):
@@ -38073,13 +38088,13 @@ def _v72_bill_pdf(conn, bid, order_row, duplicate=False):
             lines.append((txt, 10, False, "c"))
     lines += [
         (str(o.get("created_at") or "")[:16].replace("T", " "), 10, False, "c"),
-        ("Customer Copy", 11, True, "c"),
         ({"takeaway": "Pickup", "delivery": "Delivery"}.get(
-            o.get("order_type"), "Dine-in"), 11, True, "c"),
-        (f"Bill No: {o.get('bill_no') or o.get('order_no') or '-'}    "
-         f"KOT No: {o.get('kot_no') or o.get('order_no')}    "
-         f"Token: {o.get('token_code') or o.get('table_name') or '-'}    "
-         f"User: {o.get('cashier') or '-'}", 10, True, "c"),
+            o.get("order_type"), "Dine-in")
+         + f" - KOT {o.get('kot_no') or o.get('order_no')}"
+         + f" - Bill {o.get('bill_no') or o.get('order_no') or '-'}"
+         + (f" - {o.get('token_code') or o.get('table_name')}"
+            if o.get("token_code") or o.get("table_name") else ""),
+         11, True, "c"),
     ]
     if o.get("guest_name") or o.get("guest_phone"):
         lines.append(("Customer: " + " · ".join(
@@ -38099,27 +38114,25 @@ def _v72_bill_pdf(conn, bid, order_row, duplicate=False):
                       f"  =  {int(i.get('line_total_fils') or 0)/100:.2f} {cur}",
                       10, False, "r"))
         for gname, mods in _v72_mod_groups(i):
+            parts = []
             for m in mods:
                 mp = int(m.get("price_fils") or 0)
-                extra = (f"+{mp/100:.2f} x {qty:g} = {mp*qty/100:.2f}"
-                         if mp else "Free")
-                lines.append((f"    {_v72_mod_label(gname)}: "
-                              f"{m.get('name') or ''}   {extra}", 10, False, "l"))
+                parts.append(str(m.get("name") or "")
+                             + (f" +{mp*qty/100:.2f}" if mp else ""))
+            lines.append((f"    {_v72_mod_label(gname)}: "
+                          + ", ".join(parts), 10, False, "l"))
         if i.get("notes"):
-            lines.append((f"    NOTE: {i['notes']}", 10, True, "l"))
+            lines.append((f"    Note: {i['notes']}", 10, True, "l"))
     lines.append(("-" * 72, 9, False, "c"))
-    without = max(0, int(o.get("total_fils") or 0) - int(o.get("tax_fils") or 0)
-                  - int(o.get("service_fils") or 0))
-    rows = [(f"Total Qty: {total_qty:g}    Subtotal", o.get("subtotal_fils"))]
+    rows = [(f"Subtotal ({total_qty:g} items)", o.get("subtotal_fils"))]
     if o.get("discount_fils"):
         rows.append(("Discount", -int(o["discount_fils"])))
     if o.get("service_fils"):
         rows.append(("Service Charge", o["service_fils"]))
     if o.get("delivery_fee_fils"):
         rows.append(("Delivery Fee", o["delivery_fee_fils"]))
-    rows.append(("Total Without Tax", without))
-    rows.append((f"VAT ({st.get('vat_pct')}% "
-                 f"{'Incl.' if st.get('tax_inclusive') else 'Excl.'})",
+    rows.append((f"VAT {st.get('vat_pct')}%"
+                 + (" (incl.)" if st.get("tax_inclusive") else ""),
                  o.get("tax_fils")))
     for label, fils in rows:
         lines.append((f"{label:<52} {_v72_money(fils, cur):>16}", 10, False, "l"))
@@ -38174,11 +38187,11 @@ def _v82_kot_pdf(conn, bid, order_row, items=None, title=None):
         lines.append(("X CANCELLED", 18, True, "c"))
         if o.get("cancel_reason"):
             lines.append(("Reason: " + str(o["cancel_reason"]), 11, True, "c"))
-    lines += [(f"KOT No: {o.get('kot_no') or o.get('order_no') or ''}   "
-              f"Bill No: {o.get('bill_no') or o.get('order_no') or ''}   "
-              f"{o.get('token_code') or o.get('table_name') or ''}",
+    lines += [(f"KOT {o.get('kot_no') or o.get('order_no') or ''}"
+              f" - Bill {o.get('bill_no') or o.get('order_no') or ''}"
+              + (f" - {o.get('token_code') or o.get('table_name')}"
+                 if o.get("token_code") or o.get("table_name") else ""),
               12, True, "c"),
-             (st.get("kitchen_name") or "Food kitchen", 11, True, "c"),
              ("-" * 72, 9, False, "c")]
     total_qty = 0.0
     _delta83 = any(i.get("added") or i.get("removed") or i.get("_removed")
@@ -38200,14 +38213,14 @@ def _v82_kot_pdf(conn, bid, order_row, items=None, title=None):
         lines.append((f"{i.get('name') or ''}    {_sign83}{qty:g}",
                       12, True, "l", removed))
         for gname, mods in _v72_mod_groups(i):
-            for m in mods:
-                lines.append((f"    {_v72_mod_label(gname)}: "
-                              f"{m.get('name') or ''}   x {qty:g}",
-                              10, False, "l", removed))
+            lines.append((f"    {_v72_mod_label(gname)}: "
+                          + ", ".join(str(m.get("name") or "")
+                                      for m in mods),
+                          10, False, "l", removed))
         if i.get("notes"):
-            lines.append((f"    NOTE: {i['notes']}", 10, True, "l", removed))
-        lines.append(("-" * 72, 9, False, "c"))
-    lines.append((f"Total Qty: {total_qty:.2f}", 12, True, "l"))
+            lines.append((f"    Note: {i['notes']}", 10, True, "l", removed))
+    lines.append(("-" * 72, 9, False, "c"))
+    lines.append((f"Total Qty: {total_qty:g}", 12, True, "l"))
     fname = f"ServeWisely-KOT-{o.get('kot_no') or o.get('order_no') or o.get('id')}-Bill-{o.get('bill_no') or o.get('order_no') or o.get('id')}.pdf"
     return _v72_pdf(title or ("Cancelled Order" if o.get("is_cancelled") else "New Order"), "Kitchen Order Ticket (KOT)",
                     lines), fname, o
@@ -38624,9 +38637,10 @@ def pos_action(bid, actor, data):
                             f"{float(_i.get('qty') or 0):g} x {_i.get('name') or ''}"
                             f"  {_v72_money(_i.get('line_total_fils'))}")
                         for _g, _mods in _v72_mod_groups(_i):
-                            for _m in _mods:
-                                _lines.append(
-                                    f"  {_v72_mod_label(_g)}: {_m.get('name') or ''}")
+                            _lines.append(
+                                f"  {_v72_mod_label(_g)}: "
+                                + ", ".join(str(_m.get("name") or "")
+                                            for _m in _mods))
                         if _i.get("notes"):
                             _lines.append(f"  NOTE: {_i['notes']}")
                     _lines += [
@@ -39080,22 +39094,22 @@ function iframePrint(title,html,paper){
     'html,body{margin:0;padding:0;background:#fff;color:#111}'+
     'body{width:'+w+'mm;font-family:Arial,Helvetica,sans-serif}'+
     '.sw-thermal{background:#fff;color:#111;width:'+w+'mm;box-sizing:border-box;'+
-    'padding:4mm 3mm;font-size:'+(w===58?'11.5px':'13px')+';line-height:1.45}'+
+    'padding:3mm 2.5mm;font-size:'+(w===58?'11px':'12.5px')+';line-height:1.35}'+
     '.sw-thermal .c{text-align:center}.sw-thermal .b{font-weight:800}'+
-    '.sw-thermal .big{font-size:19px;font-weight:900}'+
-    '.sw-thermal .logo{max-width:34mm;max-height:30mm;object-fit:contain;'+
-    'filter:grayscale(1) contrast(1.25);display:block;margin:0 auto 2mm}'+
-    '.sw-thermal .rule{border-top:1.5px solid #111;margin:2.2mm 0}'+
+    '.sw-thermal .big{font-size:18px;font-weight:900}'+
+    '.sw-thermal .logo{max-width:30mm;max-height:24mm;object-fit:contain;'+
+    'filter:grayscale(1) contrast(1.25);display:block;margin:0 auto 1.5mm}'+
+    '.sw-thermal .rule{border-top:1.5px solid #111;margin:1.6mm 0}'+
     '.sw-thermal table{width:100%;border-collapse:collapse;table-layout:fixed}'+
-    '.sw-thermal th,.sw-thermal td{vertical-align:top;padding:.6mm .35mm;text-align:left;overflow-wrap:anywhere;word-break:break-word}'+
-    '.sw-thermal .r{text-align:right}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate}'+
-    '.sw-thermal .mod{padding-left:3mm;line-height:1.5}'+
-    '.sw-thermal .sw67-item-name{font-weight:900;font-size:1.08em}'+
-    '.sw-thermal .sw67-item-row td{padding:1.4mm 0;border-bottom:1px dashed #999}'+
-    '.sw-thermal .sw67-mod-tag{font-weight:900;text-transform:uppercase;font-size:.78em}'+
-    '.sw-thermal .sw67-note-print{font-weight:900;border:1.5px solid #111;'+
-    'padding:1mm 1.5mm;margin-top:1mm}.sw-thermal .sw67-qty{font-weight:900}'+
-    '.sw-thermal .grand{font-size:19px;font-weight:900}'+
+    '.sw-thermal th,.sw-thermal td{vertical-align:top;padding:.5mm .4mm;text-align:left;overflow-wrap:break-word;word-break:normal}'+
+    '.sw-thermal .r{text-align:right;white-space:nowrap}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;font-size:.92em}'+
+    '.sw-thermal .mod{font-size:.92em;padding-left:2.5mm;line-height:1.35}'+
+    '.sw-thermal .sw67-item-name{font-weight:800;line-height:1.3}'+
+    '.sw-thermal .sw67-item-row td{padding:1mm .4mm;border-bottom:1px dashed #bbb}'+
+    '.sw-thermal .sw67-mod-tag{font-weight:800}'+
+    '.sw-thermal .sw67-note-print{font-weight:800}'+
+    '.sw-thermal .sw67-qty{font-weight:900}'+
+    '.sw-thermal .tot td{padding:.7mm 0}.sw-thermal .grand{font-size:17px;font-weight:900}'+
     '.sw-thermal .dup{border:2px solid #111;text-align:center;font-weight:900;'+
     'padding:1mm;margin:2mm 0}.avoid{page-break-inside:avoid}'+
     '</style></head><body>'+html+'</body></html>');
@@ -39150,16 +39164,15 @@ function buildSlipHtml72(kind,res){
       groups[g].push(m);});
     order.sort(function(a,b){return (a==='Variants'?0:1)-(b==='Variants'?0:1);});
     var mods=order.map(function(g){
-      var label=/variant/i.test(g)?'Variants':'Add-ons';
-      return groups[g].map(function(m){
-        var mp=Number(m.price_fils||0);
-        var extra=kind==='kot'?(' × '+Number(i.qty||0))
-          :(mp?(' +'+(mp/100).toFixed(2)+' × '+Number(i.qty||0)+
-                ' = '+(mp*Number(i.qty||0)/100).toFixed(2)):' Free');
-        return '<div class="mod"><span class="sw67-mod-tag">'+label+
-          '</span> '+E(m.name)+
-          (st.show_arabic&&m.name_ar?' ('+E(m.name_ar)+')':'')+
-          '<b>'+extra+'</b></div>';}).join('');}).join('');
+      var label=/variant/i.test(g)?'Variant':'Add-ons';
+      return '<div class="mod"><span class="sw67-mod-tag">'+label+
+        ':</span> '+groups[g].map(function(m){
+          var mp=Number(m.price_fils||0),q=Number(i.qty||0);
+          return E(m.name)+
+            (st.show_arabic&&m.name_ar?' <span class="ar" dir="rtl" lang="ar">'+
+              E(m.name_ar)+'</span>':'')+
+            (kind!=='kot'&&mp?' <b>+'+(mp*q/100).toFixed(2)+'</b>':'');
+        }).join(', ')+'</div>';}).join('');
     var _rm82=!!(i.removed||i._removed||i.cancelled);
     var _sec83='';
     if(_delta83&&!_rm82&&!_seen83.added){_seen83.added=1;
@@ -39170,8 +39183,9 @@ function buildSlipHtml72(kind,res){
         '"><div class="b sw83-removed">✕ REMOVED / CANCELLED</div></td></tr>';}
     return _sec83+'<tr class="sw67-item-row"><td>'+
       '<div class="sw67-item-name"'+(_rm82?' style="text-decoration:line-through;text-decoration-thickness:2px"':'')+'>'+
-      E(i.name)+'</div>'+ar(i.name_ar)+mods+
-      (i.notes?'<div class="mod sw67-note-print">📝 NOTE: '+E(i.notes)+
+      E(i.name)+(st.show_arabic&&i.name_ar?' <span class="ar" dir="rtl" lang="ar">'+
+        E(i.name_ar)+'</span>':'')+'</div>'+mods+
+      (i.notes?'<div class="mod sw67-note-print">Note: '+E(i.notes)+
         '</div>':'')+'</td><td class="r b sw67-qty"'+(_rm82?' style="text-decoration:line-through"':'')+'>'+(_delta83&&!_rm82?'+':'')+Number(i.qty||0)+
       '</td>'+((kind==='bill'||kind==='cancel')
         ?'<td class="r">'+(Number(i.unit_price_fils||0)/100).toFixed(2)+
@@ -39180,14 +39194,13 @@ function buildSlipHtml72(kind,res){
       '</tr>';}).join('');
   var head='';
   if(kind==='kot'){
-    head='<div class="c"><div>'+E(res.kot_title||'New Order')+'</div>'+
-      (res.kot_note?'<div class="b">'+E(res.kot_note)+'</div>':'')+
-      '<div class="big">KOT No: '+
-      E(o.kot_no||o.order_no||'')+'</div>'+
-      (o.bill_no?'<div class="b">Bill No: '+E(o.bill_no)+'</div>':'')+
-      '<div class="b">'+E(o.token_code||o.table_name||'')+'</div><div class="b">'+
-      E(o.order_type||'')+'</div><div class="b">'+
-      E(st.kitchen_name||'Food kitchen')+'</div></div>';
+    head='<div class="c"><div class="b">'+E(res.kot_title||'New Order')+
+      ' · '+E({takeaway:'Pickup',delivery:'Delivery'}[o.order_type]||'Dine-in')+
+      '</div>'+(res.kot_note?'<div class="b">'+E(res.kot_note)+'</div>':'')+
+      '<div class="big">KOT '+E(o.kot_no||o.order_no||'')+
+      (o.bill_no?' · Bill '+E(o.bill_no):'')+'</div>'+
+      '<div class="b">'+E(o.token_code||o.table_name||'')+
+      (o.guest_count?' · Guests '+E(o.guest_count):'')+'</div></div>';
   }else{
     head='<div class="c">'+ar(st.name_ar)+
       '<div class="b" style="font-size:16px">'+
@@ -39200,21 +39213,35 @@ function buildSlipHtml72(kind,res){
           '</div>':'')+
         (o.cancelled_by?'<div>Cancelled by: '+E(o.cancelled_by)+
           '</div>':'')
-        :'<div class="b">Customer Copy</div>')+
-      '<div class="b">KOT No: '+
-      E(o.kot_no||o.order_no||'')+'</div>'+
-      (o.bill_no?'<div class="b">Bill No: '+E(o.bill_no)+'</div>':'')+
-      '<div class="b">'+E(o.token_code||o.table_name||'')+'</div></div>';
+        :'')+
+      '<div class="b">'+E({takeaway:'Pickup',delivery:'Delivery'}[o.order_type]||'Dine-in')+
+      ' · KOT '+E(o.kot_no||o.order_no||'')+
+      (o.bill_no?' · Bill '+E(o.bill_no):'')+'</div>'+
+      (o.token_code||o.table_name?'<div class="b">'+
+        E(o.token_code||o.table_name)+'</div>':'')+'</div>';
   }
   var totals='';
+  if(kind==='kot'){
+    var _tq72=_items83.reduce(function(a,i){
+      return a+((i.removed||i._removed||i.cancelled)?0:Number(i.qty||0));},0);
+    totals='<div class="rule"></div><table class="tot"><tr>'+
+      '<td><b>Total Qty</b></td><td class="r"><b>'+_tq72+
+      '</b></td></tr></table>';
+  }
   if(kind==='bill'||kind==='cancel'){
+    var _tqB72=_items83.reduce(function(a,i){
+      return a+Number(i.qty||0);},0);
     totals='<div class="rule"></div><table class="tot">'+
-      '<tr><td>Subtotal</td><td class="r">'+amt(o.subtotal_fils)+'</td></tr>'+
+      '<tr><td><b>Subtotal</b> ('+_tqB72+' items)</td><td class="r"><b>'+
+      amt(o.subtotal_fils)+'</b></td></tr>'+
       (o.discount_fils?'<tr><td>Discount</td><td class="r">-'+
         amt(o.discount_fils)+'</td></tr>':'')+
       (o.service_fils?'<tr><td>Service</td><td class="r">'+
         amt(o.service_fils)+'</td></tr>':'')+
-      '<tr><td>VAT</td><td class="r">'+amt(o.tax_fils)+'</td></tr>'+
+      (o.delivery_fee_fils?'<tr><td>Delivery Fee</td><td class="r">'+
+        amt(o.delivery_fee_fils)+'</td></tr>':'')+
+      '<tr><td>VAT '+E(st.vat_pct||'')+'%'+(st.tax_inclusive?' (incl.)':'')+
+      '</td><td class="r">'+amt(o.tax_fils)+'</td></tr>'+
       '<tr class="grand"><td>Grand Total</td><td class="r">'+
       amt(o.total_fils)+'</td></tr>'+
       (o.balance_fils?'<tr><td><b>Balance</b></td><td class="r"><b>'+
@@ -39229,12 +39256,16 @@ function buildSlipHtml72(kind,res){
           amt(o.net_refund_fils!=null?o.net_refund_fils:
             Math.max(0,(o.paid_fils||0)-(o.refunded_fils||0)))+
           '</td></tr>':'')+'</table>'+
-      '<div class="rule"></div><div class="c">'+
-      E(st.receipt_footer||'')+'<div>Powered by ServeWisely</div></div>';
+      (st.receipt_footer?'<div class="rule"></div><div class="c">'+
+        E(st.receipt_footer)+'</div>':'');
   }
   return '<div class="sw-thermal'+(st.paper_width===58?' w58':'')+'">'+
     (res.duplicate?'<div class="dup">DUPLICATE</div>':'')+head+
-    '<div class="rule"></div><table><thead><tr><th>Item</th>'+
+    '<div class="rule"></div><table>'+((kind==='bill'||kind==='cancel')
+      ?'<colgroup><col style="width:54%"><col style="width:9%">'+
+       '<col style="width:15%"><col style="width:22%"></colgroup>'
+      :'<colgroup><col style="width:82%"><col style="width:18%"></colgroup>')+
+    '<thead><tr><th>Item</th>'+
     '<th class="r">Qty</th>'+((kind==='bill'||kind==='cancel')
       ?'<th class="r">Rate</th><th class="r">Total</th>':'')+
     '</tr></thead><tbody>'+rows+'</tbody></table>'+totals+'</div>';
@@ -52110,28 +52141,28 @@ function iframePrint126(title,html,paper){
     'html,body{margin:0;padding:0;background:#fff;color:#111}'+
     'body{width:'+w+'mm;font-family:Arial,Helvetica,sans-serif}'+
     '.sw-thermal{background:#fff;color:#111;width:'+w+'mm;'+
-    'box-sizing:border-box;padding:4mm 3mm;font-size:'+
-    (w===58?'11.5px':'13px')+';line-height:1.45}'+
+    'box-sizing:border-box;padding:3mm 2.5mm;font-size:'+
+    (w===58?'11px':'12.5px')+';line-height:1.35}'+
     '.sw-thermal .c{text-align:center}.sw-thermal .b{font-weight:800}'+
-    '.sw-thermal .big{font-size:19px;font-weight:900}'+
-    '.sw-thermal .logo{max-width:34mm;max-height:30mm;'+
+    '.sw-thermal .big{font-size:18px;font-weight:900}'+
+    '.sw-thermal .logo{max-width:30mm;max-height:24mm;'+
     'object-fit:contain;filter:grayscale(1) contrast(1.25);'+
-    'display:block;margin:0 auto 2mm}'+
-    '.sw-thermal .rule{border-top:1.5px solid #111;margin:2.2mm 0}'+
+    'display:block;margin:0 auto 1.5mm}'+
+    '.sw-thermal .rule{border-top:1.5px solid #111;margin:1.6mm 0}'+
     '.sw-thermal table{width:100%;border-collapse:collapse;table-layout:fixed}'+
-    '.sw-thermal th,.sw-thermal td{vertical-align:top;padding:.6mm .35mm;'+
-    'text-align:left;overflow-wrap:anywhere;word-break:break-word}.sw-thermal .r{text-align:right}'+
-    '.sw-thermal .ar{direction:rtl;unicode-bidi:isolate}'+
-    '.sw-thermal .mod{padding-left:3mm;line-height:1.5}'+
-    '.sw-thermal .sw67-item-name{font-weight:900;font-size:1.08em}'+
-    '.sw-thermal .sw67-item-row td{padding:1.4mm 0;'+
-    'border-bottom:1px dashed #999}'+
-    '.sw-thermal .sw67-mod-tag{font-weight:900;'+
-    'text-transform:uppercase;font-size:.78em}'+
-    '.sw-thermal .sw67-note-print{font-weight:900;'+
-    'border:1.5px solid #111;padding:1mm 1.5mm;margin-top:1mm}'+
+    '.sw-thermal th,.sw-thermal td{vertical-align:top;padding:.5mm .4mm;'+
+    'text-align:left;overflow-wrap:break-word;word-break:normal}'+
+    '.sw-thermal .r{text-align:right;white-space:nowrap}'+
+    '.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;font-size:.92em}'+
+    '.sw-thermal .mod{font-size:.92em;padding-left:2.5mm;line-height:1.35}'+
+    '.sw-thermal .sw67-item-name{font-weight:800;line-height:1.3}'+
+    '.sw-thermal .sw67-item-row td{padding:1mm .4mm;'+
+    'border-bottom:1px dashed #bbb}'+
+    '.sw-thermal .sw67-mod-tag{font-weight:800}'+
+    '.sw-thermal .sw67-note-print{font-weight:800}'+
     '.sw-thermal .sw67-qty{font-weight:900}'+
-    '.sw-thermal .grand{font-size:19px;font-weight:900}'+
+    '.sw-thermal .tot td{padding:.7mm 0}'+
+    '.sw-thermal .grand{font-size:17px;font-weight:900}'+
     '.sw-thermal .dup{border:2px solid #111;text-align:center;'+
     'font-weight:900;padding:1mm;margin:2mm 0}'+
     '.avoid{page-break-inside:avoid}</style></head><body>'+html+
@@ -65074,6 +65105,206 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V196_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V196_OVERLAY + "</body>"
 APP_VERSION = "196.0"
 
+# ------------------------------------------------------------ v197
+# Customer details collapsed for dine-in/takeaway (Usama: "In dine
+# in tab and takeaway tab, customers detail show close icon on
+# click it will show because on these 2 types customers details
+# are not mandatory"). Source cartHtml: dine-in/takeaway fields
+# mode renders a native <details class="sw197-cust"> closed bar at
+# the cart bottom (title + (optional) + Tap to add/close + chevron
+# icon); click opens Name/Number(/Address)/Save customer, click
+# again closes. Delivery = mandatory, fields always open (no bar).
+# Saved-customer chip stays visible in all types (tap Edit reopens
+# fields, rendered open). Already-entered details render open.
+# This overlay: bar styling, _custOpen197 tracking so full renders
+# keep the user's open/closed choice (morph already preserves
+# open), focus Name after a tap-open, __sw197.verify().
+V197_OVERLAY = r"""<style>
+/* ===== v197 customer details closed bar (dine-in/takeaway) ===== */
+.sw197-cust{margin:0 0 8px;border:1px solid var(--line,#24344f);
+  border-radius:14px;background:rgba(20,211,162,.05);overflow:hidden}
+.sw197-cust-bar{display:flex;align-items:center;gap:10px;
+  min-height:48px;padding:11px 12px;cursor:pointer;list-style:none;
+  user-select:none;-webkit-tap-highlight-color:transparent;
+  overflow-anchor:none}
+.sw197-cust-bar::-webkit-details-marker{display:none}
+.sw197-cust-bar:focus-visible{outline:2px solid var(--accent,#14d3a2);
+  outline-offset:-2px}
+.sw197-cust-title{font-size:12px;font-weight:800;
+  letter-spacing:.05em;text-transform:uppercase;
+  color:var(--muted,#93a4c4);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+.sw197-cust-title span{font-weight:700;text-transform:none;
+  letter-spacing:0}
+.sw197-cust-hint{margin-left:auto;flex:none;color:var(--muted);
+  font-size:12.5px;font-weight:700;white-space:nowrap}
+.sw197-cust .sw197-when-open{display:none}
+.sw197-cust[open] .sw197-when-open{display:inline}
+.sw197-cust[open] .sw197-when-closed{display:none}
+.sw197-cust-chevron{flex:none;font-size:18px;line-height:1;
+  color:var(--accent,#14d3a2);transform:rotate(-90deg);
+  transition:transform .15s ease}
+.sw197-cust[open] .sw197-cust-chevron{transform:rotate(0deg)}
+.sw197-cust-body{padding:10px 10px 2px;
+  border-top:1px solid var(--line,#24344f)}
+.sw197-cust-body .sw189-cust{margin:0 0 8px}
+@media(max-width:480px){
+  .sw197-cust-bar{padding:10px;gap:8px;min-height:46px}
+  .sw197-cust-body{padding:8px 8px 0}}
+</style>
+<script>
+/* ===== ServeWisely v197: customer details collapsed ===== */
+(function(){
+"use strict";
+if(window.__sw197)return;
+var stats={opened:0,closed:0};
+var lastBarTap=0;
+function $(id){return document.getElementById(id);}
+function cart(){try{return window.__swPos&&window.__swPos._cart&&
+  window.__swPos._cart();}catch(_){return null;}}
+/* remember a tap on the bar so toggle can focus Name only then
+   (never steal focus on a programmatic render/morph open) */
+document.addEventListener('click',function(e){
+  var t=e.target;
+  if(t&&t.closest&&t.closest('.sw197-cust-bar'))lastBarTap=Date.now();
+  /* chip Edit / pick a saved customer: fields must render open */
+  if(t&&t.closest&&(t.closest('[data-sw190-cust-edit]')||
+      t.closest('[data-sw189-pick]'))){
+    var k=cart();if(k)k._custOpen197=true;
+  }
+},true);
+/* toggle does not bubble; capture sees it. Track the choice on
+   the cart so type switches / full renders keep it. */
+document.addEventListener('toggle',function(e){
+  var d=e.target;
+  if(!d||d.id!=='sw197Cust')return;
+  var k=cart(),open=d.hasAttribute('open');
+  if(k)k._custOpen197=open;
+  if(open){stats.opened++;
+    if(Date.now()-lastBarTap<600)setTimeout(function(){
+      var f=$('posGuest');
+      if(f)try{f.focus({preventScroll:true});}catch(_){}
+    },40);
+  }else stats.closed++;
+},true);
+window.__sw197={version:'197.0',stats:stats,verify:function(){
+  var k=cart();
+  var d=$('sw197Cust');
+  var bar=d?d.querySelector('.sw197-cust-bar'):null;
+  var body=d?d.querySelector('.sw197-cust-body'):null;
+  var chip=!!document.querySelector('[data-sw190-cust-edit]');
+  var type=k?k.order_type:null;
+  var optional=type==='dine_in'||type==='takeaway';
+  var open=!!(d&&d.hasAttribute('open'));
+  var fieldsInBody=!!(body&&body.querySelector('#posGuest')&&
+    body.querySelector('#posPhone'));
+  /* ok: delivery/chip = no closed bar, fields or chip visible;
+     dine/takeaway fields mode = bar present with fields inside */
+  var ok=true;
+  if(k&&type){
+    if(chip)ok=!d;
+    else if(type==='delivery')
+      ok=!d&&!!$('posGuest')&&!!$('posPhone')&&!!$('posAddress');
+    else if(optional)
+      ok=!!d&&d.tagName==='DETAILS'&&!!bar&&fieldsInBody&&
+        (type==='dine_in'?!$('posAddress'):!!$('posAddress'));
+  }
+  return {version:'197.0',orderType:type,optional:optional,
+    barPresent:!!d,tag:d?d.tagName:null,open:open,
+    defaultClosed:!!(d&&!open),savedCustomerChip:chip,
+    hintClosed:!!(d&&d.querySelector('.sw197-when-closed')),
+    hintOpen:!!(d&&d.querySelector('.sw197-when-open')),
+    chevron:!!(d&&d.querySelector('.sw197-cust-chevron')),
+    fieldsInBody:fieldsInBody,
+    nameField:!!$('posGuest'),numberField:!!$('posPhone'),
+    addressField:!!$('posAddress'),
+    deliveryFeeField:!!$('posDeliveryFee'),
+    stats:stats,ok:ok};
+}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V197_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V197_OVERLAY + "</body>"
+APP_VERSION = "197.0"
+
+
+# ------------------------------------------------------------ v198
+# Receipt/KOT concise + understandable (Usama screenshot: item name
+# broke into syllables, long variant/add-on lines; "remove
+# unnecessary details/words, keep only needed"). Root cause: fixed
+# table layout with NO column widths squeezed Item to 25% and
+# overflow-wrap:anywhere split words. Source fixes in billHtml/
+# kotHtml (preview), thermalCss + iframe print CSS (browser/kiosk),
+# buildSlipHtml72 (fallback print), ESC/POS direct print and bill/
+# KOT PDF: Item column 54% (KOT 82%), Qty/Rate/Total right-aligned
+# nowrap, words wrap whole, Arabic inline readable, ONE compact
+# line per option group ("Variant: Chicken", "Add-ons: Potato
+# Cutlets +12.00" - no Free, no repeated qty), header one line
+# (Pickup - KOT 10 - Bill 25), totals Subtotal (n items)/VAT/
+# Grand Total only. Removed: Customer Copy, User, Total Without
+# Tax, email/website, Powered by, kitchen name, cashier, Arabic
+# column headers. Also takeaway Pickup time field removed from
+# cart (old orders keep saved pickup_at). This overlay: preview
+# CSS safety net + __sw198.verify().
+V198_OVERLAY = r"""<style>
+/* ===== v198 concise receipt/KOT preview ===== */
+.sw-thermal{padding:3mm 2.5mm;font-size:12.5px;line-height:1.35}
+.sw-thermal.w58{font-size:11px}
+.sw-thermal .rule{margin:1.6mm 0}
+.sw-thermal th,.sw-thermal td{padding:.5mm .4mm;
+  overflow-wrap:break-word;word-break:normal}
+.sw-thermal .r{text-align:right;white-space:nowrap}
+.sw-thermal .ar{font-size:.92em}
+.sw-thermal .mod{font-size:.92em;padding-left:2.5mm;line-height:1.35}
+.sw-thermal .sw67-item-name{font-weight:800;line-height:1.3}
+.sw-thermal .sw67-item-row td{padding:1mm .4mm;
+  border-bottom:1px dashed #bbb}
+.sw-thermal .sw67-mod-tag{font-weight:800;text-transform:none;
+  letter-spacing:0;font-size:1em}
+.sw-thermal .sw67-note-print{font-weight:800;border:0;padding:0;
+  margin-top:0}
+.sw-thermal .tot td{padding:.7mm 0}
+.sw-thermal .grand{font-size:17px}
+</style>
+<script>
+/* ===== ServeWisely v198: concise receipt/KOT ===== */
+(function(){
+"use strict";
+if(window.__sw198)return;
+window.__sw198={version:'198.0',verify:function(){
+  var t=document.querySelector('.sw-thermal');
+  var cols=t?t.querySelectorAll('col'):[];var widths=[];
+  cols.forEach(function(c){widths.push(c.style.width||'');});
+  var heads=t?Array.prototype.map.call(
+    t.querySelectorAll('th'),function(h){
+      return (h.textContent||'').replace(/\s+/g,' ').trim();}):[];
+  var mods=t?Array.prototype.map.call(
+    t.querySelectorAll('.sw67-mod,.mod'),function(m){
+      return (m.textContent||'').replace(/\s+/g,' ').trim();}):[];
+  var text=t?(t.textContent||'').replace(/\s+/g,' '):'';
+  var itemCell=t?t.querySelector('.sw67-item-row td'):null;
+  var table=t?t.querySelector('table'):null;
+  var ok=!t||(widths.length>=2&&
+    text.indexOf('Customer Copy')<0&&
+    text.indexOf('Total Without Tax')<0&&
+    text.indexOf('Powered by')<0&&
+    !/\bFree\b/.test(text));
+  return {version:'198.0',thermalPresent:!!t,colWidths:widths,
+    heads:heads,modLines:mods,
+    itemCellWidth:itemCell?itemCell.getBoundingClientRect().width:null,
+    tableWidth:table?table.getBoundingClientRect().width:null,
+    pickupField:!!document.querySelector(
+      'input[onchange*="pickup_at"]'),
+    ok:ok};
+}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V198_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V198_OVERLAY + "</body>"
+APP_VERSION = "198.0"
+
 
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
@@ -68093,7 +68324,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v196';"
+    "const C='servewisely-v198';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -71294,9 +71525,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "196.0"
+APP_VERSION = "198.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (history tab default closed; expand fix; auto table; customer details bottom) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (concise receipt/KOT; no pickup-time field; customer details collapsed dine/takeaway) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
