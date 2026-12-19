@@ -27855,7 +27855,7 @@ function renderKds(){
   h.innerHTML=tabs('kds')+'<div class="sw-pos-bar"><b>👨‍🍳 Kitchen Display</b>'+
     stations.map(function(s){return '<button class="btn '+(STATION===s?'':'ghost')+' sm" onclick="__sw42.station(\''+E(s)+'\')">'+E(s)+'</button>';}).join('')+
     '<button class="btn ghost sm" onclick="__sw42.kds()">↻ Refresh</button>'+
-    '<button class="btn ghost sm" onclick="document.documentElement.requestFullscreen&&document.documentElement.requestFullscreen()">⛶ Full screen</button></div>'+
+    '</div>'+
     '<div class="sw42-kds">'+(list.map(function(o){
       var items=(o.items||[]).filter(function(i){return STATION==='all'||i.station===STATION;})
         .map(function(i){
@@ -64818,6 +64818,177 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V194_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V194_OVERLAY + "</body>"
 APP_VERSION = "194.0"
 
+# ------------------------------------------------------------ v195
+# Expand fix (Usama: "clicking expand, menu page is squeezed, system
+# little hanging, not properly expand and unexpand") + remove the
+# KDS "Full screen" button. Root causes: (1) native fullscreen kept
+# the 232px sidebar, main capped at 1560px and the Orders menu
+# capped at 840px (v187 >=1501px rule), so expanding squeezed the
+# menu instead of using the screen; (2) exiting native fullscreen
+# with Esc never cleared sessionStorage sw51_fs, so the v51 tick
+# (900ms + MutationObserver) re-applied the CSS fallback expand =
+# would not unexpand; (3) no busy-lock: rapid clicks raced the
+# async requestFullscreen and mixed native + fallback states;
+# (4) scroll position was lost on toggle. v195 is the expand
+# authority: capture-phase toggle with busy-lock, scroll preserved,
+# session flag cleared on every exit path (button/Esc/fallback),
+# body.sw195-expand layout uses the full width (sidebar hidden,
+# main uncapped, categories 200px, items 3/row uncapped, cart
+# clamp 380-440px), animations/transitions off while expanded so
+# toggling never hangs/blinks. KDS Full screen button removed at
+# source in renderKds().
+V195_OVERLAY = r"""<style>
+/* ===== v195 expand: full width, menu never squeezed ===== */
+html:fullscreen{background:var(--bg,#0b1220)}
+body.sw195-expand #shell>aside{display:none!important}
+body.sw195-expand #shell{width:100%!important;max-width:none!important}
+body.sw195-expand main{max-width:none!important;width:100%!important;
+  margin:0!important;padding:14px 16px 40px!important;
+  box-sizing:border-box!important}
+body.sw195-expand *{animation:none!important;transition:none!important;
+  backdrop-filter:none!important}
+@media screen and (min-width:821px){
+  body.sw195-expand .sw47-layout.sw-pos-layout{
+    grid-template-columns:minmax(0,1fr) clamp(380px,28%,440px)!important;
+    gap:16px!important;width:100%!important;max-width:none!important}
+  body.sw195-expand .sw186-menucol.sw47-menucol{
+    grid-template-columns:200px minmax(0,1fr)!important;gap:12px 14px!important}
+  body.sw195-expand .sw186-menu.sw47-menu{max-width:none!important;
+    grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:12px!important}
+  body.sw195-expand .sw186-cats.sw47-cats{top:10px!important;
+    max-height:calc(100dvh - 28px)!important;overflow-x:hidden!important}
+  body.sw195-expand #swPosCart{max-width:none!important}
+  body.sw195-expand .sw129-layout{
+    grid-template-columns:240px minmax(0,1fr)!important}}
+@media screen and (min-width:1600px){
+  body.sw195-expand .sw186-menucol.sw47-menucol{
+    grid-template-columns:212px minmax(0,1fr)!important}
+  body.sw195-expand .sw186-menu .sw182-tile{min-height:142px!important}
+  body.sw195-expand .sw186-menu .sw129-name{font-size:15.5px!important}}
+@media screen and (max-width:820px){
+  body.sw195-expand main{padding:10px 10px 32px!important}}
+</style>
+<script>
+/* ===== ServeWisely v195: expand authority (smooth, proper toggle) ===== */
+(function(){
+"use strict";
+if(window.__sw195)return;
+var stats={toggles:0,blocked:0,exits:0,fallbacks:0,restores:0};
+var busy=false,lastY=0;
+function isNative(){return !!document.fullscreenElement;}
+function isFallback(){return document.body.classList.contains('sw54-fs');}
+function isActive(){return isNative()||isFallback();}
+function clearFlag(){try{sessionStorage.removeItem('sw51_fs');}catch(_){}}
+function setFlag(){try{sessionStorage.setItem('sw51_fs','1');}catch(_){}}
+function paint(){
+  var on=isActive();
+  document.querySelectorAll('.sw51-expand').forEach(function(b){
+    var label=on?'⛶ Exit expand':'⛶ Expand';
+    if(b.textContent!==label)b.textContent=label;});
+}
+function sync(){
+  var on=isActive();
+  document.body.classList.toggle('sw195-expand',on);
+  if(!on)clearFlag();
+  paint();
+  return on;
+}
+function restore(y){
+  stats.restores++;
+  var go=function(){try{window.scrollTo(0,y);}catch(_){}};
+  go();
+  if(window.requestAnimationFrame)
+    requestAnimationFrame(function(){go();
+      requestAnimationFrame(go);});
+}
+async function toggle(){
+  if(busy){stats.blocked++;return false;}
+  busy=true;stats.toggles++;
+  var y=(typeof window.scrollY==='number')?window.scrollY:lastY;
+  try{
+    if(isNative()){
+      clearFlag();stats.exits++;
+      try{await document.exitFullscreen();}catch(_){}
+    }else if(isFallback()){
+      document.body.classList.remove('sw54-fs');
+      document.body.classList.remove('sw51-lock');
+      clearFlag();stats.exits++;
+    }else{
+      setFlag();
+      var target=document.documentElement,ok=false;
+      if(target&&target.requestFullscreen){
+        try{await target.requestFullscreen();ok=isNative();}
+        catch(_){ok=false;}
+      }
+      if(!ok){
+        document.body.classList.add('sw54-fs');
+        document.body.classList.add('sw51-lock');
+        stats.fallbacks++;
+      }
+    }
+  }finally{
+    sync();restore(y);
+    setTimeout(function(){busy=false;},350);
+  }
+  return true;
+}
+/* capture: v51 onclick never runs, one toggle path only */
+document.addEventListener('click',function(e){
+  var b=e.target&&e.target.closest&&e.target.closest('.sw51-expand');
+  if(!b)return;
+  e.preventDefault();e.stopImmediatePropagation();
+  toggle();
+},true);
+/* Esc / browser exit: clear the remembered flag so the v51 tick
+   cannot re-apply CSS expand (the "not properly unexpand" bug) */
+document.addEventListener('fullscreenchange',function(){
+  var was=lastY;
+  sync();
+  restore(was);
+});
+window.addEventListener('scroll',function(){
+  if(typeof window.scrollY==='number')lastY=window.scrollY;
+},{passive:true});
+sync();
+window.__sw195={version:'195.0',stats:stats,toggle:toggle,sync:sync,
+  isActive:isActive,
+  verify:function(){
+    var aside=document.querySelector('#shell>aside');
+    var main=document.querySelector('main');
+    var cats=document.querySelector('.sw186-cats');
+    var menu=document.querySelector('.sw186-menu');
+    var cart=document.getElementById('swPosCart');
+    function r(el){return el?el.getBoundingClientRect():null;}
+    var ar=r(aside),mr=r(main),cr=r(cats),nr=r(menu),kr=r(cart);
+    var cols=null;
+    if(menu&&window.getComputedStyle){
+      var v=getComputedStyle(menu).gridTemplateColumns||'';
+      cols=v&&v!=='none'?v.trim().split(/\s+/).length:null;}
+    var doc=document.documentElement,vw=window.innerWidth;
+    var kdsFs=Array.prototype.slice.call(
+      document.querySelectorAll('button')).filter(function(b){
+        return /full screen/i.test(b.textContent||'');}).length;
+    return {version:'195.0',expanded:isActive(),native:isNative(),
+      fallback:isFallback(),
+      bodyClass:document.body.classList.contains('sw195-expand'),
+      sidebarHidden:!aside||!ar||ar.width===0||
+        getComputedStyle(aside).display==='none',
+      mainWidth:mr?Math.round(mr.width):null,viewport:vw,
+      catsWidth:cr?Math.round(cr.width):null,
+      menuWidth:nr?Math.round(nr.width):null,itemColumns:cols,
+      cartRight:!!(kr&&nr&&vw>820&&kr.left>=nr.right-2),
+      kdsFullScreenButtons:kdsFs,
+      noHScroll:!doc||doc.scrollWidth<=vw+2,stats:stats,
+      ok:kdsFs===0&&(!doc||doc.scrollWidth<=vw+2)&&
+        (!isActive()||(!aside||getComputedStyle(aside).display==='none'))&&
+        (!menu||vw<=820||cols===3)};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V195_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V195_OVERLAY + "</body>"
+APP_VERSION = "195.0"
+
 
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
@@ -67837,7 +68008,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v194';"
+    "const C='servewisely-v195';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -71038,9 +71209,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "194.0"
+APP_VERSION = "195.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (previous button style restored; auto table; customer details bottom) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (expand fix; no KDS full screen; auto table; customer details bottom) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
