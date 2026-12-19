@@ -17745,14 +17745,21 @@ GRANDPA_MENU_SEED = [{'name': 'Sandwiches', 'name_ar': 'سندويشات', 'item
 def _menu_norm_name(v):
     return " ".join(str(v or "").strip().lower().split())
 
+def _v178_group(group):
+    """v178: only two groups exist. Variant* -> Variants (choose 1);
+    Spice/Extra/custom/empty -> Add-ons (choose many)."""
+    return "Variants" if "variant" in str(group or "").strip().lower() else "Add-ons"
+
 def _menu_parse(data):
     """Normalize menu import payload (dict/list/JSON text/CSV text) to
     [{name, name_ar, items:[{...}]}], collecting row-numbered errors.
     CSV columns: category,category_ar,item,name_ar,price,description,
-    image,available,prep,sku,tags,cost,variants,modifiers.
-    variants cell: "Small:10;Regular:15" (name:full price).
-    modifiers cell: "Extra:Extra cheese:5;Spice:Spicy:0"
-    (group:name:extra price). Raises ValueError if nothing valid."""
+    image,available,prep,sku,tags,cost,variants,addons.
+    variants cell: "Small:10;Regular:15" (name:full price, choose 1).
+    addons cell: "Extra cheese:3;Spicy:0" (name:extra price, choose
+    many). Legacy modifiers column/cell "Group:Name:Price" is still
+    accepted and mapped: Variant group -> Variants, else Add-ons.
+    Raises ValueError if nothing valid."""
     import csv as _csv, io as _io
     errors = []
 
@@ -17807,35 +17814,53 @@ def _menu_parse(data):
                             "price_fils": x.get("price_fils")})
         return out
 
-    def _modifiers(v, where):
+    def _modifiers(v, where, default_group="Add-ons"):
+        # v178 add-ons parser. New addons cell: "Extra cheese:3;Spicy:0"
+        # (Name:extra price). Legacy modifiers cell "Group:Name:Price"
+        # (e.g. "XL:Extra Large:5", "Spice:Spicy:0") still accepted;
+        # group maps Variant* -> Variants, everything else -> Add-ons.
         out = []
         if isinstance(v, str):
-            # v173: semicolon or comma between Group:Name:Price entries.
             text = v.strip()
             if not text:
                 return out
-            pat = r"([^;,:]+?)\s*:\s*([^;,:]+?)\s*:\s*(-?\d+(?:\.\d+)?)\s*(?=$|[;,])"
-            found = list(re.finditer(pat, text))
-            covered = re.sub(pat, "", text).strip(" ;,")
-            if not found or covered:
-                errors.append(f"{where}: modifiers '{v}' must be "
-                              "Group:Name:Price;Group:Name:Price (0 or more)")
-            for mm in found:
-                pr = _num(mm.group(3))
-                if pr is None or pr < 0:
-                    errors.append(f"{where}: modifier '{mm.group(0)}' must be Group:Name:Price (0 or more)")
+            pat3 = r"([^;,:]+?)\s*:\s*([^;,:]+?)\s*:\s*(-?\d+(?:\.\d+)?)\s*(?=$|[;,])"
+            pat2 = r"([^;,:]+?)\s*(?::|\s)\s*(-?\d+(?:\.\d+)?)\s*(?=$|[;,])"
+            found3 = list(re.finditer(pat3, text))
+            covered = re.sub(pat3, "", text).strip(" ;,")
+            entries = [(mm.group(1), mm.group(2), mm.group(3))
+                       for mm in found3]
+            if covered:
+                # remainder may be new-style Name:Price entries
+                found2 = list(re.finditer(pat2, covered))
+                covered2 = re.sub(pat2, "", covered).strip(" ;,")
+                entries += [(default_group, mm.group(1), mm.group(2))
+                            for mm in found2]
+                if covered2:
+                    errors.append(f"{where}: addons '{v}' must be "
+                                  "Name:Price;Name:Price (0 or more)")
+            if not entries:
+                errors.append(f"{where}: addons '{v}' must be "
+                              "Name:Price;Name:Price (0 or more)")
+            for grp, nm, prs in entries:
+                pr = _num(prs)
+                if pr is None or pr < 0 or not str(nm).strip():
+                    errors.append(f"{where}: add-on '{nm}' must be Name:Price (0 or more)")
                     continue
-                out.append({"group_name": mm.group(1).strip()[:60],
-                            "name": mm.group(2).strip()[:80],
+                out.append({"group_name": _v178_group(grp),
+                            "name": str(nm).strip()[:80],
                             "name_ar": "", "price": pr})
             return out
         for x in v or []:
             if isinstance(x, dict) and str(x.get("name") or "").strip():
                 out.append({"name": str(x["name"]).strip()[:80],
                             "name_ar": str(x.get("name_ar") or "")[:80],
-                            "group_name": str(x.get("group_name")
-                                              or x.get("group") or "Add-ons")[:60],
+                            "group_name": _v178_group(
+                                x.get("group_name") or x.get("group")
+                                or default_group),
                             "price": x.get("price") or 0})
+            elif isinstance(x, str) and x.strip():
+                out += _modifiers(x, where, default_group)
         return out
 
     if isinstance(data, str):
@@ -17860,8 +17885,9 @@ def _menu_parse(data):
                       "prep time": "prep", "prep minutes": "prep",
                       "variant": "variants", "options": "variants",
                       "sizes": "variants", "modifier": "modifiers",
-                      "add ons": "modifiers", "addons": "modifiers",
-                      "add-ons": "modifiers", "tag": "tags",
+                      "add ons": "addons", "addons": "addons",
+                      "add ons list": "addons",
+                      "add-ons": "addons", "tag": "tags",
                       "cost price": "cost", "arabic": "name_ar",
                       "arabic name": "name_ar", "category arabic": "category_ar"}
             def _hdr(f):
@@ -17880,7 +17906,7 @@ def _menu_parse(data):
                 if extra:
                     errors.append(
                         f"Row {rn}: too many columns ({', '.join(extra[:3])}) — "
-                        "put variants/modifiers in quotes, e.g. \"XL:10;XXL:25\"")
+                        "put variants/addons in quotes, e.g. \"XL:10;XXL:25\"")
                 r = {}
                 for k, v in r0.items():
                     if k:
@@ -17913,7 +17939,8 @@ def _menu_parse(data):
                         "available": avail, "prep_minutes": int(prep or 10),
                         "sku": r.get("sku") or "",
                         "variants": _variants(r.get("variants") or "", f"Row {rn}"),
-                        "modifiers": _modifiers(r.get("modifiers") or "", f"Row {rn}")}
+                        "modifiers": (_modifiers(r.get("addons") or "", f"Row {rn}")
+                                      + _modifiers(r.get("modifiers") or "", f"Row {rn}"))}
                 cats.setdefault(cat, {"name": cat,
                                       "name_ar": r.get("category_ar") or "",
                                       "items": []})["items"].append(item)
@@ -17979,10 +18006,10 @@ def _menu_parse(data):
                      if (_num(v.get("price")) or 0) >= 0]
             if len(_vars) != len(_raw_vars):
                 errors.append(f"{where} ({name}): variant price cannot be negative")
-            _mods = [m for m in _modifiers(
-                it.get("modifiers") or it.get("addons") or
-                it.get("add_ons"), where)
-                if (_num(m.get("price")) or 0) >= 0]
+            _mods = [m for m in (_modifiers(it.get("addons"), where)
+                                 + _modifiers(it.get("add_ons"), where)
+                                 + _modifiers(it.get("modifiers"), where))
+                     if (_num(m.get("price")) or 0) >= 0]
             items.append({
                 "name": name,
                 "name_ar": str(it.get("name_ar") or it.get("arabic") or "")[:100],
@@ -18024,10 +18051,20 @@ def pos_import_menu(conn, bid, data, mode="import", replace_example=False):
                            "name_ar": it["name_ar"], "price": it["price"],
                            "available": it["is_available"],
                            "prep_minutes": it["prep_minutes"], "sku": it["sku"],
-                           "variants": len(it["variants"]),
-                           "variant_names": [v["name"] for v in it["variants"]],
-                           "modifiers": len(it["modifiers"]),
-                           "modifier_names": [m["name"] for m in it["modifiers"]]}
+                           "variants": len(it["variants"]) + sum(
+                               1 for m in it["modifiers"]
+                               if m["group_name"] == "Variants"),
+                           "variant_names": [v["name"] for v in it["variants"]]
+                           + [m["name"] for m in it["modifiers"]
+                              if m["group_name"] == "Variants"],
+                           "addons": sum(1 for m in it["modifiers"]
+                                         if m["group_name"] == "Add-ons"),
+                           "addon_names": [m["name"] for m in it["modifiers"]
+                                           if m["group_name"] == "Add-ons"],
+                           "modifiers": sum(1 for m in it["modifiers"]
+                                            if m["group_name"] == "Add-ons"),
+                           "modifier_names": [m["name"] for m in it["modifiers"]
+                                              if m["group_name"] == "Add-ons"]}
                           for c in cats for it in c["items"]][:12],
                "category_names": [c["name"] for c in cats]}
     if mode == "preview":
@@ -18092,14 +18129,15 @@ def pos_import_menu(conn, bid, data, mode="import", replace_example=False):
                     delta = _pos_money(v["price"]) - price_fils
                 else:
                     delta = int(v.get("price_fils") or 0)
-                _pos_upsert_modifier(conn, bid, iid, "Variant", v["name"],
+                _pos_upsert_modifier(conn, bid, iid, "Variants", v["name"],
                                      v["name_ar"], delta)
             for m in it["modifiers"]:
-                _pos_upsert_modifier(conn, bid, iid, m["group_name"], m["name"],
+                _pos_upsert_modifier(conn, bid, iid, _v178_group(m["group_name"]), m["name"],
                                      m["name_ar"], _pos_money(m["price"]))
     return dict(preview, created=created, updated=updated)
 
 def _pos_upsert_modifier(conn, bid, item_id, group, name, name_ar, price_fils):
+    group = _v178_group(group)
     # v151: a multi-item / all-items modifier already covering this
     # item must not be duplicated by seed or menu import.
     for row in conn.execute(
@@ -18543,6 +18581,8 @@ def pos_state(bid, actor):
             "SELECT * FROM pos_modifiers WHERE business_id=? AND is_active=1 "
             "ORDER BY id", (bid,)).fetchall()]
         for m in mods:
+            m["group_name"] = _v178_group(m.get("group_name"))
+            m["type"] = m["group_name"]
             _ids = _pos_mod_item_ids(m)
             m["applies_all"] = _ids is None
             m["applies_none"] = _ids == []
@@ -18813,9 +18853,9 @@ def pos_action(bid, actor, data):
         elif action == "modifier_save":
             name = str(data.get("name") or "").strip()[:80]
             if not name:
-                return _pos_err("Modifier name is required")
+                return _pos_err("Variant / add-on name is required")
             name_ar = str(data.get("name_ar") or "")[:80]
-            group_name = str(data.get("group_name") or "Add-ons")[:60]
+            group_name = _v178_group(data.get("group_name") or data.get("type") or "Add-ons")
             price_fils = _pos_money(data.get("price"))
             # v151: one modifier, many items. applies_all, or item_ids
             # list (deduped); legacy single item_id still accepted.
@@ -18833,7 +18873,7 @@ def pos_action(bid, actor, data):
                 if _iv not in item_ids:
                     item_ids.append(_iv)
             if len(item_ids) > 1000:
-                return _pos_err("Too many items selected for one modifier.")
+                return _pos_err("Too many items selected for one variant / add-on.")
             if applies_all and applies_none:
                 return _pos_err("Choose All items or No item, not both.")
             if not applies_all and not applies_none and not item_ids:
@@ -18854,7 +18894,7 @@ def pos_action(bid, actor, data):
                     (first_id, scope, group_name, name, name_ar,
                      price_fils, data["id"], bid))
                 if not _cur.rowcount:
-                    return _pos_err("Modifier not found. Refresh and try again.", 404)
+                    return _pos_err("Variant / add-on not found. Refresh and try again.", 404)
                 mod_id = int(data["id"])
             else:
                 _cur = conn.execute(
@@ -19156,6 +19196,9 @@ def _pos_set_items(conn, bid, order_id, items_data, st):
                 mname, mprice = str(m)[:80], 0
             if mname:
                 mods.append({"name": mname, "price_fils": mprice,
+                             "group_name": _v178_group(
+                                 m.get("group_name") or m.get("group"))
+                             if isinstance(m, dict) else "Add-ons",
                              "name_ar": str(m.get("name_ar") or "")[:80]
                              if isinstance(m, dict) else ""})
                 mods_fils += mprice
@@ -19189,7 +19232,7 @@ def _pos_effective_items(items_data):
 def _pos_validate_items(conn, bid, items_data, existing_order_id=None):
     """v85 operational rules: unavailable / out-of-stock items cannot be
     added (lines already on the saved bill may stay), stock cannot be
-    oversold, Variant/Spice groups must have a choice."""
+    oversold, Variants group must have a choice."""
     existing_qty = {}
     if existing_order_id:
         for r in conn.execute(
@@ -19212,13 +19255,13 @@ def _pos_validate_items(conn, bid, items_data, existing_order_id=None):
             return _pos_err(f"{item['name']} is unavailable — it cannot be added.", 409)
         groups = {r["group_name"] for r in conn.execute(
             "SELECT * FROM pos_modifiers WHERE business_id=? "
-            "AND is_active=1 AND group_name IN ('Variant','Spice')",
+            "AND is_active=1 AND lower(group_name) LIKE 'variant%'",
             (bid,)).fetchall() if _pos_mod_applies(r, iid)}
-        chosen = {str(m.get("group_name") or "") for m in (entry.get("modifiers") or [])
+        chosen = {_v178_group(m.get("group_name")) for m in (entry.get("modifiers") or [])
                   if isinstance(m, dict)}
-        for g in sorted(groups):
+        for g in sorted({_v178_group(g) for g in groups}):
             if g not in chosen and wanted[iid] > already:
-                return _pos_err(f"Please choose {g} for {item['name']}.", 409)
+                return _pos_err(f"Please choose a variant for {item['name']}.", 409)
     for iid, qty in wanted.items():
         item = conn.execute("SELECT * FROM pos_items WHERE id=? AND business_id=?",
                             (iid, bid)).fetchone()
@@ -21155,10 +21198,10 @@ function cartHtml(){
     var mods=(l.modifiers||[]).reduce(function(a,m){return a+(m.price_fils||0);},0);
     var groups={};
     (l.modifiers||[]).forEach(function(m){
-      var g=m.group_name||'Add-ons';(groups[g]=groups[g]||[]).push(m);});
-    var modHtml=Object.keys(groups).map(function(g){
-      var label=/variant/i.test(g)?'Variant':/spice/i.test(g)?'Spice':
-        /extra|add/i.test(g)?'Add-ons':g;
+      var g=/variant/i.test(m.group_name||'')?'Variants':'Add-ons';
+      (groups[g]=groups[g]||[]).push(m);});
+    var modHtml=['Variants','Add-ons'].filter(function(g){return groups[g];}).map(function(g){
+      var label=/variant/i.test(g)?'Variants':'Add-ons';
       return '<div class="sw67-modrow"><span class="sw67-modlabel">'+E(label)+'</span>'+
         '<span class="sw67-chips">'+groups[g].map(function(m){
           return '<span class="sw67-chip">'+E(m.name)+
@@ -21383,7 +21426,7 @@ function viewMenu(){
       (modsByItem[x]=modsByItem[x]||[]).push(m);});});
   function rowHtml(i,g){
     var mods=(modsByItem[i.id]||[]).slice(0,6).map(function(m){
-      return '<span class="sw129-chip">'+E(m.group_name)+': '+E(m.name)+
+      return '<span class="sw129-chip">'+(/variant/i.test(m.group_name||'')?'Variants':'Add-ons')+': '+E(m.name)+
         (m.price_fils?' +'+money(m.price_fils):'')+'</span>';}).join('');
     var extra=(modsByItem[i.id]||[]).length>6?
       '<span class="sw129-chip">+'+((modsByItem[i.id].length)-6)+' more</span>':'';
@@ -21446,12 +21489,9 @@ function viewMenu(){
   var modState=(window.__sw150||{q:'',group:'all'});
   function modBucket(m){
     var g=String(m.group_name||'').toLowerCase();
-    if(g.indexOf('variant')>=0)return 'Variant';
-    if(g.indexOf('spice')>=0)return 'Spice';
-    if(g.indexOf('extra')>=0||g.indexOf('add')>=0)return 'Extra';
-    return 'Other';
+    return g.indexOf('variant')>=0?'Variants':'Add-ons';
   }
-  var modOrder={Variant:0,Spice:1,Extra:2,Other:3};
+  var modOrder={Variants:0,'Add-ons':1};
   var itemById={};(S.items||[]).forEach(function(x){itemById[x.id]=x;});
   var allMods=(S.modifiers||[]).slice().sort(function(a,b){
     var d=modOrder[modBucket(a)]-modOrder[modBucket(b)];if(d)return d;
@@ -21459,7 +21499,7 @@ function viewMenu(){
       ib=itemById[(b.item_ids&&b.item_ids[0])||b.item_id];
     d=String(ia?ia.name:'').localeCompare(String(ib?ib.name:''));if(d)return d;
     return String(a.name).localeCompare(String(b.name));});
-  var modCounts={all:allMods.length,Variant:0,Spice:0,Extra:0,Other:0};
+  var modCounts={all:allMods.length,Variants:0,'Add-ons':0};
   allMods.forEach(function(m){modCounts[modBucket(m)]++;});
   function modRow(m){
     var bucket=modBucket(m);
@@ -21474,7 +21514,7 @@ function viewMenu(){
         E(_names.slice(0,2).map(function(i){return i.name;}).join(', '))+
         (_names.length>2?' +'+(_names.length-2)+' more':''):
         E(_names.length?_names[0].name:'Item removed')));
-    var search=(bucket+' '+(m.group_name||'')+' '+(m.name||'')+' '+
+    var search=(bucket+' '+(bucket==='Variants'?'variant size type':'addons add-ons extra extras spice')+' '+(m.name||'')+' '+
       (m.name_ar||'')+' '+(m.applies_none?'no item unattached':
         (!_ids?'all items':
         _names.map(function(i){return i.name+' '+(i.name_ar||'');}).join(' ')))
@@ -21485,8 +21525,7 @@ function viewMenu(){
       '<div class="sw150-opt"><b>'+E(m.name)+'</b>'+
       (m.name_ar?' <span class="sw150-ar" dir="rtl" lang="ar">'+
         E(m.name_ar)+'</span>':'')+
-      (bucket==='Other'&&m.group_name?
-        '<span class="sw150-grp">'+E(m.group_name)+'</span>':'')+'</div>'+
+      '<span class="sw150-grp">'+E(bucket)+'</span></div>'+
       '<div class="sw150-item" title="'+E(m.applies_none?'No item — saved unattached, edit to attach':
         (!_ids?'All items':
         _names.map(function(i){return i.name;}).join(', ')))+'">'+
@@ -21500,20 +21539,20 @@ function viewMenu(){
       '<button type="button" class="btn ghost sm sw150-del" '+
       'onclick="__swPos.modDelete('+m.id+')">Delete</button></div></div>';
   }
-  var modSections=['Variant','Spice','Extra','Other'].map(function(bucket){
+  var modSections=['Variants','Add-ons'].map(function(bucket){
     var rows=allMods.filter(function(m){return modBucket(m)===bucket;});
     if(!rows.length)return '';
     return '<section class="sw150-section" data-sw150-section="'+bucket+'">'+
       '<div class="sw150-sechead"><h4>'+bucket+
-      (bucket==='Extra'?' add-ons':'')+'</h4>'+
+      (bucket==='Variants'?' <small>(choose 1)</small>':' <small>(choose many)</small>')+'</h4>'+
       '<span class="sw150-n">'+rows.length+'</span></div>'+
       '<div class="sw150-colhead" aria-hidden="true"><span>Option</span>'+
       '<span>Applies to</span><span class="sw150-r">Price</span>'+
       '<span class="sw150-r">Actions</span></div>'+
       rows.map(modRow).join('')+'</section>';
   }).join('');
-  var modChips=[['all','All'],['Variant','Variant'],['Spice','Spice'],
-    ['Extra','Extra'],['Other','Other']].filter(function(c){
+  var modChips=[['all','All'],['Variants','Variants'],
+    ['Add-ons','Add-ons']].filter(function(c){
       return c[0]==='all'||modCounts[c[0]]>0;}).map(function(c){
     return '<button type="button" class="sw150-chip'+
       (modState.group===c[0]?' active':'')+'" data-sw150-chip="'+c[0]+
@@ -21523,19 +21562,19 @@ function viewMenu(){
   var mods=allMods.length?
     '<div class="sw150-tools">'+
     '<input id="sw150ModSearch" type="search" autocomplete="off" '+
-    'placeholder="🔍 Search modifier, Arabic, item…" value="'+
+    'placeholder="🔍 Search variant / add-on, Arabic, item…" value="'+
     E(modState.q||'')+'" oninput="__sw150.filter(this.value)">'+
-    '<div class="sw150-chips" role="group" aria-label="Modifier group">'+
+    '<div class="sw150-chips" role="group" aria-label="Variants / Add-ons">'+
     modChips+'</div>'+
     '<span id="sw150ModCount" class="sw150-count"></span></div>'+
     modSections+
     '<div id="sw150ModEmpty" class="empty" style="display:none">'+
-    'No modifiers match this search / group.</div>'
-    :'<div class="empty">No modifiers yet. Example: Extra cheese +AED 5.</div>';
+    'No variants / add-ons match this search.</div>'
+    :'<div class="empty">No variants / add-ons yet. Example: Large variant, Extra cheese add-on +AED 5.</div>';
   return '<div class="sw-pos-bar"><button class="btn" onclick="__sw129.addItem('+
     (sel!=='all'&&sel!=='0'?sel:'null')+')">+ Add item</button>'+
     '<button class="btn ghost" onclick="__swPos.catEdit()">+ Category</button>'+
-    '<button class="btn ghost" onclick="__swPos.modEdit()">+ Modifier / add-on</button>'+
+    '<button class="btn ghost" onclick="__swPos.modEdit()">+ Variant / Add-on</button>'+
     '<button class="btn ghost" onclick="__swPos.settingsEdit()">⚙ POS settings</button>'+
     '<button class="btn ghost" onclick="__swPos.importMenu()">⬆ Import menu</button>'+
     '<button class="btn ghost" onclick="__swPos.loadGrandpa()">🍽 Load GrandPa menu</button></div>'+
@@ -21549,7 +21588,7 @@ function viewMenu(){
     '<span id="sw129Count" class="sw129-count"></span></div>'+
     (panels||'<div class="card empty">No categories yet. Tap + Category to start your menu.</div>')+
     '<div class="card sw150-mods-card"><div class="sw150-head">'+
-    '<h3>Modifiers &amp; add-ons</h3>'+
+    '<h3>Variants &amp; Add-ons</h3>'+
     '<span class="sw150-total">'+allMods.length+' option(s)</span></div>'+
     mods+'</div></div></div>';
 }
@@ -21691,16 +21730,15 @@ function qtyFmt(q){return Number(q||0).toFixed(2);}
 function modGroups67(i){
   var groups={},order=[];
   (i.modifiers||[]).forEach(function(m){
-    var g=m.group_name||'Add-ons';
+    var g=/variant/i.test(m.group_name||'')?'Variants':'Add-ons';
     if(!groups[g]){groups[g]=[];order.push(g);}
     groups[g].push(m);});
   order.sort(function(a,b){
-    var rank=function(g){return /variant/i.test(g)?0:/spice/i.test(g)?1:2;};
+    var rank=function(g){return /variant/i.test(g)?0:1;};
     return rank(a)-rank(b);});
   return order.map(function(g){return {group:g,mods:groups[g]};});
 }
-function modLabel67(g){return /variant/i.test(g)?'Variant':
-  /spice/i.test(g)?'Spice':/extra|add/i.test(g)?'Add-ons':g;}
+function modLabel67(g){return /variant/i.test(g)?'Variants':'Add-ons';}
 function itemRowsKot(o,st){
   var _items83=o.items||[];
   var _delta83=_items83.some(function(i){return i.added||i.removed||i._removed||i.cancelled;});
@@ -22264,10 +22302,8 @@ window.__swPos={
       return !m.applies_none&&(m.applies_all||((m.item_ids&&m.item_ids.length)?
         m.item_ids.map(String).indexOf(String(id))>=0:
         (!m.item_id||m.item_id===id)));});
-    var fv=imods.filter(function(m){return m.group_name==='Variant';})[0];
-    if(fv)defMods.push({name:fv.name,name_ar:fv.name_ar||'',price_fils:fv.price_fils,group_name:'Variant'});
-    var ns=imods.filter(function(m){return m.group_name==='Spice'&&m.name==='Normal';})[0];
-    if(ns)defMods.push({name:ns.name,name_ar:ns.name_ar||'',price_fils:ns.price_fils,group_name:'Spice'});
+    var fv=imods.filter(function(m){return /variant/i.test(m.group_name||'');})[0];
+    if(fv)defMods.push({name:fv.name,name_ar:fv.name_ar||'',price_fils:fv.price_fils,group_name:'Variants'});
     var sig=defMods.map(function(m){return m.name;}).join('|');
     var line=CART.items.filter(function(l){return l.item_id===id&&!l.notes&&
       (l.modifiers||[]).map(function(m){return m.name;}).join('|')===sig;})[0];
@@ -22307,15 +22343,15 @@ window.__swPos={
       var k=String(m.group_name||'').toLowerCase()+'|'+
         String(m.name||'').toLowerCase();
       if(_seen151[k])return false;_seen151[k]=1;return true;});
-    if(!mods.length){toast('No modifiers defined. Add them in Menu tab.',true);return;}
-    modal('<h3>Options & add-ons</h3>'+mods.map(function(m){
+    if(!mods.length){toast('No variants / add-ons defined. Add them in Menu tab.',true);return;}
+    modal('<h3>Variants &amp; Add-ons</h3>'+mods.map(function(m){
       var on=(l.modifiers||[]).some(function(x){return x.name===m.name&&
         (!x.group_name||x.group_name===m.group_name);});
-      var single=(m.group_name==='Variant'||m.group_name==='Spice');
+      var single=/variant/i.test(m.group_name||'');
       return '<label style="display:flex;gap:10px;align-items:center;padding:10px 0">'+
         '<input type="'+(single?'radio':'checkbox')+'" '+(single?'name="mod-'+E(m.group_name)+'" ':'')+
         'data-mod="'+m.id+'" '+(on?'checked':'')+'> '+
-        E(m.group_name)+' · '+E(m.name)+(m.name_ar?' <span dir="rtl" lang="ar">'+E(m.name_ar)+'</span>':'')+
+        (/variant/i.test(m.group_name||'')?'Variants':'Add-ons')+' · '+E(m.name)+(m.name_ar?' <span dir="rtl" lang="ar">'+E(m.name_ar)+'</span>':'')+
         ' <b>'+(m.price_fils?'+'+money(m.price_fils):'Free')+'</b></label>';
     }).join('')+'<div class="row" style="gap:8px;margin-top:12px">'+
       '<button class="btn" onclick="__swPos.saveMods('+idx+')">Save</button>'+
@@ -22821,10 +22857,13 @@ window.__swPos={
       return String(_catName[a.category_id]||'').localeCompare(
         String(_catName[b.category_id]||''))||
         String(a.name).localeCompare(String(b.name));});
-    modal('<h3>'+(id?'Edit':'Add')+' modifier</h3><div class="sw-pos-form">'+
-      '<label>Group</label><input id="mdGroup" value="'+E(m.group_name||'Add-ons')+'" placeholder="Add-ons / Spice level">'+
+    var _type=/variant/i.test(m.group_name||'')?'Variants':'Add-ons';
+    modal('<h3>'+(id?'Edit':'Add')+' variant / add-on</h3><div class="sw-pos-form">'+
+      '<label>Type</label><select id="mdGroup">'+
+      '<option value="Variants"'+(_type==='Variants'?' selected':'')+'>Variants — choose 1 (size / type)</option>'+
+      '<option value="Add-ons"'+(_type==='Add-ons'?' selected':'')+'>Add-ons — choose many (extras)</option></select>'+
       '<label>Name</label><input id="mdName" value="'+E(m.name||'')+'" placeholder="Extra cheese">'+'<label>Arabic name</label><input id="mdNameAr" dir="rtl" value="'+E(m.name_ar||'')+'" placeholder="صغير">'+
-      '<label>Extra price (AED)</label><input type="number" step="0.01" id="mdPrice" value="'+(m.price||0)+'">'+
+      '<label>Extra price (AED) — variant difference / add-on price</label><input type="number" step="0.01" id="mdPrice" value="'+(m.price||0)+'">'+
       '<label>Applies to — All items, selected items, or No item</label>'+
       '<div class="sw175-scope">'+
       '<label class="sw151-allrow sw175-scopeopt"><input type="checkbox" id="mdAll" '+
@@ -22982,12 +23021,12 @@ window.__swPos={
       '<code>name_ar</code> <code>price</code> <code>description</code> '+
       '<code>image</code> <code>available</code> <code>prep</code> '+
       '<code>sku</code> <code>tags</code> <code>cost</code> '+
-      '<code>variants</code> <code>modifiers</code><br>'+
+      '<code>variants</code> <code>addons</code><br>'+
       '<small>Required: <b>category, item, price</b>. available = yes/no · '+
       'prep = minutes · image = https link<br>'+
-      'variants example: <code>Small:10;Regular:15</code> (name:full price)<br>'+
-      'modifiers example: <code>Extra:Extra cheese:5;Spice:Spicy:0</code> '+
-      '(group:name:extra price)</small></div>'+
+      'variants example: <code>Small:10;Regular:15</code> (name:full price, choose 1)<br>'+
+      'addons example: <code>Extra cheese:3;Spicy:0</code> '+
+      '(name:extra price, choose many)</small></div>'+
       '<div class="sw-pos-form"><label>Menu file (.csv / .json)</label>'+
       '<input id="impFile" type="file" accept=".json,.csv,.txt" onclick="this.value=\'\'" onchange="__swPos.importFile(this)" oninput="__swPos.importFile(this)"><div id="impSource" style="font-size:13px;color:var(--muted);margin:6px 0">No file loaded yet — choose your edited CSV, or paste below. Preview updates automatically.</div>'+
       '<label>Or paste menu CSV / JSON</label>'+
@@ -23057,7 +23096,7 @@ window.__swPos={
             (x.name_ar?' <span dir="rtl" lang="ar">'+E(x.name_ar)+'</span>':'')+
             (x.available===false?' · unavailable':'')+
             (x.variants?' · '+x.variants+' variants ('+E((x.variant_names||[]).join(', '))+')':'')+
-            (x.modifiers?' · '+x.modifiers+' modifiers ('+E((x.modifier_names||[]).join(', '))+')':'')+
+            ((x.addons!=null?x.addons:x.modifiers)?' · '+(x.addons!=null?x.addons:x.modifiers)+' add-ons ('+E(((x.addon_names||x.modifier_names)||[]).join(', '))+')':'')+
             '</span><b>AED '+E(x.price)+'</b></div>';}).join('')+'</div>';
     }catch(e){if(box)box.innerHTML='<div class="card sw129-errors">⚠ '+
       E(e.message||'Could not read this menu file.')+'</div>';}
@@ -27200,11 +27239,12 @@ function renderKds(){
         .map(function(i){
           var groups={};
           (i.modifiers||[]).forEach(function(m){
-            var g=m.group_name||'Add-ons';(groups[g]=groups[g]||[]).push(m);});
+            var g=/variant/i.test(m.group_name||'')?'Variants':'Add-ons';
+            (groups[g]=groups[g]||[]).push(m);});
           var mods=Object.keys(groups).sort(function(a,b){
-            var rank=function(g){return /variant/i.test(g)?0:/spice/i.test(g)?1:2;};
+            var rank=function(g){return /variant/i.test(g)?0:1;};
             return rank(a)-rank(b);}).map(function(g){
-            var label=/variant/i.test(g)?'Variant':/spice/i.test(g)?'Spice':'Add-ons';
+            var label=/variant/i.test(g)?'Variants':'Add-ons';
             return '<div class="sw67-kds-mod"><span class="sw67-modlabel">'+label+'</span>'+
               groups[g].map(function(m){
                 return '<span class="sw67-chip">'+E(m.name)+
@@ -32243,9 +32283,10 @@ function completedHtml(){
     var items=(o.items||[]).map(function(i){
       var groups={};
       (i.modifiers||[]).forEach(function(m){
-        var g=m.group_name||'Add-ons';(groups[g]=groups[g]||[]).push(m);});
-      var mods=Object.keys(groups).map(function(g){
-        var label=/variant/i.test(g)?'Variant':/spice/i.test(g)?'Spice':'Add-ons';
+        var g=/variant/i.test(m.group_name||'')?'Variants':'Add-ons';
+        (groups[g]=groups[g]||[]).push(m);});
+      var mods=['Variants','Add-ons'].filter(function(g){return groups[g];}).map(function(g){
+        var label=/variant/i.test(g)?'Variants':'Add-ons';
         return '<div class="sw67-kds-mod"><span class="sw67-modlabel">'+label+'</span>'+
           groups[g].map(function(m){
             return '<span class="sw67-chip">'+E(m.name)+
@@ -33669,9 +33710,10 @@ function openModifierPopup(itemId,editIdx){
   var line=(editIdx!=null&&cart)?cart.items[editIdx]:null;
   var groups={};
   mods.forEach(function(m){
-    var g=m.group_name||'Options';
+    var g=/variant/i.test(m.group_name||'')?'Variants':'Add-ons';
+    m.group_name=g;
     (groups[g]=groups[g]||[]).push(m);});
-  var single=function(g){return /variant|spice|size/i.test(g);};
+  var single=function(g){return g==='Variants';};
   var selected={};
   Object.keys(groups).forEach(function(g){
     if(line){
@@ -33732,12 +33774,13 @@ function openModifierPopup(itemId,editIdx){
 function renderModGroups(q){
   var host=$('sw60ModGroups');if(!host||!modCtx)return;
   q=String(q||'').toLowerCase();
-  host.innerHTML=Object.keys(modCtx.groups).map(function(g){
+  host.innerHTML=['Variants','Add-ons'].filter(function(g){
+    return modCtx.groups[g];}).map(function(g){
     var opts=modCtx.groups[g].filter(function(m){
       return !q||(m.name+' '+(m.name_ar||'')).toLowerCase().indexOf(q)>=0;});
     if(!opts.length)return '';
     return '<h4>'+E(g)+(modCtx.single(g)?' <small>(choose 1)</small>':
-      ' <small>(any)</small>')+'</h4><div class="sw60-mod-opts">'+
+      ' <small>(choose many)</small>')+'</h4><div class="sw60-mod-opts">'+
       opts.map(function(m){
         var unavail=m.is_active===0||m.is_available===0||m.available===false;
         /* v157: equal 2-column block cards, check + price + Arabic */
@@ -33817,7 +33860,7 @@ function hookModifiers(){
     var cart=cart60();
     var line=cart&&cart.items[idx];
     if(line&&openModifierPopup(line.item_id,idx))return;
-    toast60('No modifiers defined. Add them in Menu tab.',true);};
+    toast60('No variants / add-ons defined. Add them in Menu tab.',true);};
   __swPos.__sw60=true;
 }
 
@@ -33886,8 +33929,8 @@ window.__sw60={version:'60.0',
     if(!modCtx)return;
     var m=modCtx.mods.filter(function(x){return x.id===id;})[0];
     if(!m)return;
-    if(modCtx.single(m.group_name||'Options')){
-      (modCtx.groups[m.group_name||'Options']||[]).forEach(function(x){
+    if(modCtx.single(m.group_name||'Add-ons')){
+      (modCtx.groups[m.group_name||'Add-ons']||[]).forEach(function(x){
         delete modCtx.selected[x.id];});
       modCtx.selected[id]=1;
     }else if(modCtx.selected[id])delete modCtx.selected[id];
@@ -36910,17 +36953,17 @@ def _v72_mod_groups(item):
     for m in item.get("modifiers") or []:
         if not isinstance(m, dict):
             m = {"name": str(m)}
-        g = str(m.get("group_name") or m.get("group") or "Add-ons")
+        g = _v178_group(m.get("group_name") or m.get("group"))
         if g not in groups:
             groups[g] = []
             order.append(g)
         groups[g].append(m)
-    rank = lambda g: 0 if "variant" in g.lower() else 1 if "spice" in g.lower() else 2
+    rank = lambda g: 0 if "variant" in g.lower() else 1
     return [(g, groups[g]) for g in sorted(order, key=rank)]
 
 def _v72_mod_label(g):
     gl = g.lower()
-    return "Variant" if "variant" in gl else "Spice" if "spice" in gl else "Add-ons"
+    return "Variants" if "variant" in gl else "Add-ons"
 
 class _V72Esc:
     def __init__(self, width=42, arabic=True):
@@ -38481,11 +38524,12 @@ function buildSlipHtml72(kind,res){
   var rows=_items83.map(function(i){
     var groups={},order=[];
     (i.modifiers||[]).forEach(function(m){
-      var g=m.group_name||m.group||'Add-ons';
+      var g=/variant/i.test(m.group_name||m.group||'')?'Variants':'Add-ons';
       if(!groups[g]){groups[g]=[];order.push(g);}
       groups[g].push(m);});
+    order.sort(function(a,b){return (a==='Variants'?0:1)-(b==='Variants'?0:1);});
     var mods=order.map(function(g){
-      var label=/variant/i.test(g)?'Variant':/spice/i.test(g)?'Spice':'Add-ons';
+      var label=/variant/i.test(g)?'Variants':'Add-ons';
       return groups[g].map(function(m){
         var mp=Number(m.price_fils||0);
         var extra=kind==='kot'?(' × '+Number(i.qty||0))
@@ -52186,8 +52230,8 @@ nav button,.sw-pos-bar button{min-height:42px}
 "use strict";
 if(window.__sw129)return;
 var SAMPLE_CSV=[
- 'category,category_ar,item,name_ar,price,description,image,available,prep,sku,tags,cost,variants,modifiers',
- 'Shawarma,شاورما,Chicken Saj Shawarma,شاورما دجاج صاج,12,Fresh saj wrap,,yes,10,SHW-01,spicy,5,"Small:10;Regular:12","Extra:Extra cheese:3;Spice:Spicy:0"',
+ 'category,category_ar,item,name_ar,price,description,image,available,prep,sku,tags,cost,variants,addons',
+ 'Shawarma,شاورما,Chicken Saj Shawarma,شاورما دجاج صاج,12,Fresh saj wrap,,yes,10,SHW-01,spicy,5,"Small:10;Regular:12","Extra cheese:3;Spicy:0"',
  'Shawarma,شاورما,Beef Shawarma,شاورما لحم,14,,,yes,10,SHW-02,,6,"Small:12;Regular:14",',
  'Drinks,مشروبات,Fresh Mint Lemonade,ليمون نعناع,15,,,yes,5,DRK-01,veg,4,"Small:10;Large:15",',
  'Desserts,حلويات,Kunafa,كنافة,25,Pistachio kunafa,,no,15,DES-01,,9,,'
@@ -52199,8 +52243,8 @@ var SAMPLE_JSON=JSON.stringify({categories:[
    tags:'spicy',cost:5,
    variants:[{name:'Small',name_ar:'صغير',price:10},
              {name:'Regular',name_ar:'عادي',price:12}],
-   modifiers:[{group_name:'Extra',name:'Extra cheese',name_ar:'جبن إضافي',price:3},
-              {group_name:'Spice',name:'Spicy',name_ar:'حار',price:0}]}]},
+   addons:[{name:'Extra cheese',name_ar:'جبن إضافي',price:3},
+           {name:'Spicy',name_ar:'حار',price:0}]}]},
  {name:'Drinks',name_ar:'مشروبات',items:[
   {name:'Fresh Mint Lemonade',name_ar:'ليمون نعناع',price:15,available:true,
    prep:5,sku:'DRK-01',variants:[{name:'Small',price:10},{name:'Large',price:15}]}]}
@@ -57256,7 +57300,7 @@ function wrapDelete(){
       var orig=__swPos.modDelete;
       __swPos.modDelete=async function(id){
         if(window.__swConfirm&&
-           !await __swConfirm('Delete this modifier / add-on?'))return;
+           !await __swConfirm('Delete this variant / add-on?'))return;
         return orig(id);
       };
       __swPos.__sw150Del=true;
@@ -61090,6 +61134,43 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V177_OVERLAY + "</body>"
 APP_VERSION = "177.0"
 
 
+# ------------------------------------------------------------ v178
+# Variants & Add-ons only: two groups everywhere. Existing rows are
+# migrated in init_db (Variant* -> Variants; Spice/Extra/custom ->
+# Add-ons, names/prices/applies preserved). Import columns are
+# variants/addons (legacy modifiers column still accepted). Manual
+# add/edit is a Variants/Add-ons type selector. Variants choose 1,
+# Add-ons choose many (popup, cart, KOT, bill, KDS, ESC/POS).
+V178_OVERLAY = r"""<script>
+/* ===== ServeWisely v178: Variants & Add-ons only ===== */
+(function(){
+"use strict";
+if(window.__sw178)return;
+function bucket(g){return /variant/i.test(g||'')?'Variants':'Add-ons';}
+window.__sw178={version:'178.0',bucket:bucket,verify:function(){
+  var heads=Array.prototype.map.call(
+    document.querySelectorAll('.sw150-sechead h4'),
+    function(h){return h.textContent.trim();});
+  var chips=Array.prototype.map.call(
+    document.querySelectorAll('[data-sw150-chip]'),
+    function(c){return c.getAttribute('data-sw150-chip');});
+  var title=document.querySelector('.sw150-mods-card h3');
+  return {version:'178.0',
+    heading:title?title.textContent.trim():null,
+    sections:heads,chips:chips,
+    ok:(!title||title.textContent.trim()==='Variants & Add-ons')&&
+       heads.every(function(h){return /^Variants|^Add-ons/.test(h);})&&
+       chips.every(function(c){
+         return ['all','Variants','Add-ons'].indexOf(c)>=0;})};
+}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V178_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V178_OVERLAY + "</body>"
+APP_VERSION = "178.0"
+
+
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
         data = data.encode()
@@ -62564,14 +62645,14 @@ def _v118_sanitize_items(conn, bid, actor, data, existing_order_id=None):
             clean_mods = []
             for m in entry.get("modifiers") or []:
                 if not isinstance(m, dict):
-                    return _v118_err(f"Modifier for {item['name']} is not "
+                    return _v118_err(f"Variant / add-on for {item['name']} is not "
                                      "valid. Refresh the menu.")
                 name = str(m.get("name") or "").strip()
                 group = str(m.get("group_name") or "").strip()
                 candidates = db_mods.get(name.lower()) or []
                 match = None
                 for cand in candidates:
-                    if not group or cand["group_name"] == group:
+                    if not group or _v178_group(cand["group_name"]) == _v178_group(group):
                         match = cand
                         break
                 if match is not None:
@@ -62585,7 +62666,7 @@ def _v118_sanitize_items(conn, bid, actor, data, existing_order_id=None):
                         else int(match["price_fils"] or 0)
                     clean_mods.append({
                         "name": match["name"],
-                        "group_name": match["group_name"],
+                        "group_name": _v178_group(match["group_name"]),
                         "name_ar": match["name_ar"] or "",
                         "price_fils": _use})
                     continue
@@ -62595,12 +62676,12 @@ def _v118_sanitize_items(conn, bid, actor, data, existing_order_id=None):
                     mprice = -1
                 if (iid, name, mprice) in existing_mods:
                     clean_mods.append({
-                        "name": name, "group_name": group,
+                        "name": name, "group_name": _v178_group(group),
                         "name_ar": str(m.get("name_ar") or "")[:80],
                         "price_fils": mprice})
                     continue
                 return _v118_err(
-                    f"Modifier '{name}' is not on the menu for "
+                    f"Variant / add-on '{name}' is not on the menu for "
                     f"{item['name']}. Refresh and choose again.", 409)
             _seen_mod = set(); _dedup = []
             for _m in clean_mods:
@@ -62610,12 +62691,10 @@ def _v118_sanitize_items(conn, bid, actor, data, existing_order_id=None):
                     continue
                 _seen_mod.add(_k); _dedup.append(_m)
             clean_mods = _dedup
-            for _g in ("variant", "spice", "size"):
-                if sum(1 for _m in clean_mods
-                       if (_m.get("group_name") or "").strip().lower()
-                       == _g) > 1:
-                    return _v118_err(
-                        f"Choose only one {_g} for {item['name']}.", 409)
+            if sum(1 for _m in clean_mods
+                   if _m.get("group_name") == "Variants") > 1:
+                return _v118_err(
+                    f"Choose only one variant for {item['name']}.", 409)
             if int(entry.get("unit_price_fils") or 0) + sum(
                     int(_m.get("price_fils") or 0)
                     for _m in clean_mods) < 0:
@@ -63729,11 +63808,11 @@ def pos_action(bid, actor, data):
                 checks.append(_v131_num(data[_f], 0, 1000000, _f))
     if action in ("modifier_save", "add_on_save"):
         if data.get("price") is not None:
-            _lo = -100000 if str(data.get("group_name") or
-                    data.get("group") or "").strip().lower() == "variant" \
+            _lo = -100000 if "variant" in str(data.get("group_name") or
+                    data.get("group") or data.get("type") or "").strip().lower() \
                 else 0
             checks.append(_v131_num(data["price"], _lo, 100000,
-                                    "Modifier price"))
+                                    "Variant / add-on price"))
     if action in ("settings_save", "pos_settings_save", "adv_settings_save"):
         for f in ("vat_pct", "tax_pct", "service_pct", "service_charge_pct"):
             if data.get(f) is not None:
@@ -64110,7 +64189,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v177';"
+    "const C='servewisely-v178';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -67033,9 +67112,34 @@ def _v169_do_head(self):
 Handler.do_HEAD = _v169_do_head
 
 
-APP_VERSION = "177.0"
+def _v178_migrate_groups(conn):
+    """v178: collapse every modifier group to Variants / Add-ons.
+    Names, Arabic, prices and applies-to scope are preserved."""
+    try:
+        conn.execute(
+            "UPDATE pos_modifiers SET group_name='Variants' "
+            "WHERE lower(COALESCE(group_name,'')) LIKE '%variant%' "
+            "AND group_name!='Variants'")
+        conn.execute(
+            "UPDATE pos_modifiers SET group_name='Add-ons' "
+            "WHERE lower(COALESCE(group_name,'')) NOT LIKE '%variant%' "
+            "AND COALESCE(group_name,'')!='Add-ons'")
+    except Exception as exc:
+        print("v178 group migration skipped:", repr(exc), flush=True)
+
+_v178_orig_init_db = init_db
+def init_db():
+    _v178_orig_init_db()
+    try:
+        with _db_lock, db() as conn:
+            _v178_migrate_groups(conn)
+            conn.commit()
+    except Exception as exc:
+        print("v178 init skipped:", repr(exc), flush=True)
+
+APP_VERSION = "178.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Modifier List Wording) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Variants & Add-ons) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
