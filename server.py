@@ -69523,6 +69523,116 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V217_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V217_OVERLAY + "</body>"
 APP_VERSION = "217.0"
 
+# ------------------------------------------------------------ v218
+# Template popup no overlap (Usama screenshot: mobile Send template
+# list cards, preview, variables and Send/Cancel footer painted over
+# each other; warning pale-yellow unreadable). Cause: v217 mobile
+# kept .sw183-cols as a 1-column GRID inside a fixed-height flex
+# scroller with min-height:0 children, so the two grid rows were
+# compressed below their content and list/detail/footer overflowed
+# on top of each other. v218: mobile is ONE sequential normal-flow
+# column (block scroller: search -> list cards -> detail preview ->
+# variables -> footer), cards/detail height auto, footer sticky at
+# the bottom of the scroller with a SOLID background so it never
+# overlaps content, warning/ok/error notes get explicit dark text
+# on tinted backgrounds in both themes. X close authority (v217)
+# unchanged.
+V218_OVERLAY = r"""<style>
+/* ===== v218 template popup no overlap ===== */
+.sw183-note.warn{color:#713f12!important;background:#fef3c7!important;
+  border-color:#d97706!important;font-weight:600!important}
+.sw183-note.ok{color:#14532d!important;background:#dcfce7!important;
+  border-color:#16a34a!important;font-weight:600!important}
+.sw183-note.err{color:#7f1d1d!important;background:#fee2e2!important;
+  border-color:#dc2626!important;font-weight:600!important}
+.sw183-card{display:block!important;height:auto!important;
+  min-height:0!important;position:static!important}
+.sw183-card b,.sw183-card .sw183-body{display:block!important}
+.sw183-card .sw183-meta{display:flex!important}
+.sw183-detail .sw183-foot{position:sticky!important;bottom:0!important;
+  z-index:3!important;background:var(--bg,#0b1220)!important;
+  margin-top:12px!important;
+  padding:10px 0 calc(6px + env(safe-area-inset-bottom))!important;
+  box-shadow:0 -10px 18px rgba(0,0,0,.14)!important}
+@media(min-width:761px){
+  .sw183-cols{grid-template-rows:minmax(0,1fr)!important}
+  .sw183-list,.sw183-detail{min-height:0!important}}
+@media(max-width:760px){
+  .sw183-sheet{display:flex!important;flex-direction:column!important;
+    overflow:hidden!important}
+  .sw183-head,.sw183-note,.sw183-search{flex:0 0 auto!important}
+  .sw183-cols{display:block!important;flex:1 1 auto!important;
+    min-height:0!important;overflow-y:auto!important;
+    overflow-x:hidden!important;overscroll-behavior:contain;
+    -webkit-overflow-scrolling:touch;padding-bottom:6px!important}
+  #sw183List,#sw183Detail{display:block!important;height:auto!important;
+    min-height:0!important;overflow:visible!important;
+    position:static!important}
+  .sw183-list{display:flex!important;flex-direction:column!important;
+    gap:9px!important;height:auto!important;max-height:none!important;
+    overflow:visible!important;position:static!important}
+  .sw183-card{flex:0 0 auto!important;width:100%!important}
+  .sw183-detail{display:block!important;height:auto!important;
+    overflow:visible!important;position:static!important;
+    margin-top:12px!important}
+  .sw183-preview,.sw183-bubble,.sw183-var{display:block!important;
+    position:static!important}
+  .sw183-var input{display:block!important;width:100%!important}
+  .sw183-detail .sw183-foot{display:flex!important;flex-wrap:wrap!important}
+  .sw183-detail .sw183-foot .btn{flex:1 1 140px!important;
+    min-height:48px!important}}
+</style>
+<script>
+/* ===== ServeWisely v218: template popup no-overlap verify ===== */
+(function(){
+"use strict";
+if(window.__sw218)return;
+function rect(el){try{return el?el.getBoundingClientRect():null;}
+  catch(_){return null;}}
+function lum(rgb){
+  var m=String(rgb||'').match(/[\d.]+/g);
+  if(!m||m.length<3)return null;
+  return (0.299*m[0]+0.587*m[1]+0.114*m[2])/255;}
+window.__sw218={version:'218.0',
+  verify:function(){
+    var m=document.querySelector('.sw183-modal');
+    var sheet=m?m.querySelector('.sw183-sheet'):null;
+    var list=m?m.querySelector('.sw183-list'):null;
+    var detail=m?m.querySelector('.sw183-detail'):null;
+    var foot=detail?detail.querySelector('.sw183-foot'):null;
+    var x=m?m.querySelector('.sw183-x'):null;
+    var warn=m?m.querySelector('.sw183-note.warn'):null;
+    var cards=m&&m.querySelectorAll?
+      m.querySelectorAll('.sw183-card'):[];
+    var lr=rect(list),dr=rect(detail),fr=rect(foot),xr=rect(x);
+    var sequential=true,prevBottom=-Infinity;
+    Array.prototype.forEach.call(cards,function(c){
+      var r=rect(c);if(!r)return;
+      if(r.top<prevBottom-1)sequential=false;
+      prevBottom=Math.max(prevBottom,r.bottom);});
+    var listDetailOk=!lr||!dr||window.innerWidth>760||
+      dr.top>=lr.bottom-1;
+    var footOk=!fr||!dr||fr.bottom<=dr.bottom+1;
+    var warnReadable=true;
+    if(warn&&window.getComputedStyle){
+      var cs=getComputedStyle(warn);
+      var cl=lum(cs.color),bl=lum(cs.backgroundColor);
+      warnReadable=cl!=null&&bl!=null&&Math.abs(bl-cl)>0.45;}
+    var xVisible=!x||(!!xr&&xr.width>=44&&xr.height>=44&&
+      xr.right<=window.innerWidth+1);
+    return{version:'218.0',viewport:window.innerWidth,
+      modalOpen:!!m,sequential:sequential,
+      listDetailOk:listDetailOk,footOk:footOk,
+      warnReadable:warnReadable,xVisible:xVisible,
+      noOverlap:sequential&&listDetailOk&&footOk,
+      ok:sequential&&listDetailOk&&footOk&&warnReadable&&xVisible};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V218_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V218_OVERLAY + "</body>"
+APP_VERSION = "218.0"
+
 
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
@@ -72506,7 +72616,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v217';"
+    "const C='servewisely-v218';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -75710,9 +75820,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "217.0"
+APP_VERSION = "218.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Template popup responsive) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Template popup no overlap) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
