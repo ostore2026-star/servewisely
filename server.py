@@ -4946,7 +4946,7 @@ async function openThread(bid,guest){
   $('threadEmpty').classList.add('hidden');$('threadWrap').classList.remove('hidden');
   $('threadTitle').textContent='Guest +'+guest;
   $('guestInfo').innerHTML=`${esc(c.business_name||'')} · ${c.msg_count||0} messages · latest ${riskBadge(c.latest_risk)} ${c.latest_issue?'· issue: '+esc(c.latest_issue):''}`;
-  $('pauseBtn').textContent=current.paused?'▶ Resume AI':'⏸ Pause AI 24h';
+  $('pauseBtn').textContent=current.paused?'▶ Resume AI':'⏸ Pause AI';
   renderConversations();
   const _box=$('manualText');
   if(_box&&!_box.value)_box.value=localStorage.getItem('sw_admin_draft')||'';
@@ -4983,7 +4983,7 @@ async function togglePause(){
     await api(current.paused?'/admin/api/resume':'/admin/api/pause',
       {method:'POST',body:JSON.stringify({business_id:current.bid,guest:current.guest,hours:24})});
     current.paused=!current.paused;
-    $('pauseBtn').textContent=current.paused?'▶ Resume AI':'⏸ Pause AI 24h';
+    $('pauseBtn').textContent=current.paused?'▶ Resume AI':'⏸ Pause AI';
     rtPauseNote(current.paused);
     toast(current.paused?'AI paused 24h — Radar still monitoring':'AI resumed for this guest');
     window.rtAdapter.softRefresh();
@@ -5913,7 +5913,7 @@ window.rtAdapter={isAdmin:true,by:'admin',apiBase:'/admin/api',searchId:'globalS
  markRead:async(bid,guest)=>{try{await api('/admin/api/mark-read',{method:'POST',body:JSON.stringify({business_id:bid,guest})});
    const c=convs.find(x=>x.business_id===bid&&x.guest_number===guest);if(c)c.unread=0;
    renderConversations();window.rtAdapter.updateBadges();}catch(_){}},
- onPause:p=>{if(current)current.paused=p;const b=$('pauseBtn');if(b)b.textContent=p?'▶ Resume AI':'⏸ Pause AI 24h';},
+ onPause:p=>{if(current)current.paused=p;const b=$('pauseBtn');if(b)b.textContent=p?'▶ Resume AI':'⏸ Pause AI';},
  updateBadges:()=>{const n=convs.reduce((a,c)=>a+(c.unread||0),0);rtTitleBadge(n);
    let el=$('convCount');if(!el){const btn=document.querySelector('nav button[data-view="conversations"]');
      if(btn){el=document.createElement('span');el.id='convCount';el.className='count hidden';btn.appendChild(el);}}
@@ -6967,7 +6967,7 @@ function drawThread(){
     const rb=$('thRisk');if(rb)rb.innerHTML=riskBadge(current.risk);
     const pb=$('thPaused');if(pb)pb.innerHTML=current.paused?'<span class="badge off">AI paused</span>':'<span class="badge">AI active</span>';
     const cnt=$('thCount');if(cnt)cnt.textContent=(current.count||RT.thread.msgs.size)+' messages'+(current.issue?' · Latest issue: '+current.issue:'');
-    const btn=$('pauseBtnP');if(btn){btn.textContent=current.paused?'Resume AI':'Pause AI & take over';
+    const btn=$('pauseBtnP');if(btn){btn.textContent=current.paused?'▶ Resume AI':'⏸ Pause AI';
       btn.className='btn '+(current.paused?'':'danger')+' sm';}
     const _rb=$('replyText');
     if(_rb&&!_rb.value)_rb.value=localStorage.getItem('sw_portal_draft')||'';
@@ -6983,7 +6983,7 @@ function drawThread(){
         <div id="thCount" style="color:var(--muted);font-size:13px">${current.count||RT.thread.msgs.size} messages${current.issue?' · Latest issue: '+esc(current.issue):''}</div></div>
       <span class="row"><button class="btn ghost sm" onclick="rtToggleDetails()" title="Guest details">ℹ Details</button>
       <button id="pauseBtnP" class="btn ${current.paused?'':'danger'} sm" onclick="togglePause()">
-        ${current.paused?'Resume AI':'Pause AI & take over'}</button></span></div>
+        ${current.paused?'▶ Resume AI':'⏸ Pause AI'}</button></span></div>
     <div class="thread" id="thread"></div>
     <div class="v13-bar" id="v13ComposerBar"><input id="v13ThreadSearch" placeholder="🔎 Search in this chat…" style="flex:1;min-width:140px;padding:7px 10px;border-radius:10px"><span id="v13Count" style="color:var(--muted,#93a4c4);font-size:12px"></span><span id="v13Window" style="font-size:12px"></span><button type="button" class="btn ghost sm" id="v13Pin" title="Pin chat">📌 Pin</button><button type="button" class="btn ghost sm" id="v13Archive" title="Archive chat">🗄️ Archive</button></div>
     <div class="quick">
@@ -9819,7 +9819,7 @@ function syncPauseUI(){
  var c=cur();if(!c)return;
  var paused=!!c.paused;
  pauseBtns().forEach(function(b){
-   var label=paused?'▶ Resume AI':'⏸ Pause AI & take over';
+   var label=paused?'▶ Resume AI':'⏸ Pause AI';
    if(b.textContent.trim()!==label)b.textContent=label;
    b.classList.toggle('danger',!paused);
    b.disabled=false;
@@ -67666,10 +67666,9 @@ var queued=false;
 function queue(){
   if(queued)return;queued=true;
   setTimeout(function(){queued=false;enforce();},80);}
-try{new MutationObserver(queue).observe(document.body,
-  {childList:true,subtree:true});}catch(_){}
+/* v215: observer removed - signature-guarded driver in v215 */
 window.addEventListener('resize',queue);
-setInterval(enforce,1200);
+/* v215: periodic enforce removed - no idle DOM work */
 enforce();
 window.__sw209={version:'209.0',stats:stats,enforce:enforce,
   verify:function(){
@@ -67844,10 +67843,9 @@ var queued=false;
 function queue(){
   if(queued)return;queued=true;
   setTimeout(function(){queued=false;enforce();},80);}
-try{new MutationObserver(queue).observe(document.body,
-  {childList:true,subtree:true});}catch(_){}
+/* v215: observer removed - signature-guarded driver in v215 */
 window.addEventListener('resize',queue);
-setInterval(enforce,1500);
+/* v215: periodic enforce removed - no idle DOM work */
 enforce();
 window.__sw210={version:'210.0',stats:stats,enforce:enforce,
   verify:function(){
@@ -68100,8 +68098,7 @@ function enforce(){
 var queued=false;
 function queue(){if(queued)return;queued=true;
   setTimeout(function(){queued=false;enforce();},60);}
-try{new MutationObserver(queue).observe(document.body,
-  {childList:true,subtree:true});}catch(_){}
+/* v215: observer removed - signature-guarded driver in v215 */
 window.addEventListener('resize',queue);
 if(window.visualViewport){
   window.visualViewport.addEventListener('resize',queue);
@@ -68117,7 +68114,7 @@ document.addEventListener('focusout',function(e){
       var a=document.activeElement;
       if(!a||!/^(replyText|manualText)$/.test(a.id||''))
         document.body.classList.remove('sw-kb');queue();},120);}},true);
-setInterval(enforce,1500);
+/* v215: periodic enforce removed - no idle DOM work */
 enforce();
 window.__sw211={version:'211.0',stats:stats,enforce:enforce,
   verify:function(){
@@ -68356,10 +68353,9 @@ function enforce(){
 var queued=false;
 function queue(){if(queued)return;queued=true;
   setTimeout(function(){queued=false;enforce();},60);}
-try{new MutationObserver(queue).observe(document.body,
-  {childList:true,subtree:true});}catch(_){}
+/* v215: observer removed - signature-guarded driver in v215 */
 window.addEventListener('resize',queue);
-setInterval(enforce,900);
+/* v215: periodic enforce removed - no idle DOM work */
 enforce();
 window.__sw212={version:'212.0',stats:stats,enforce:enforce,
   verify:function(){
@@ -68595,8 +68591,7 @@ function enforce(){
 var queued=false;
 function queue(){if(queued)return;queued=true;
   setTimeout(function(){queued=false;enforce();},80);}
-try{new MutationObserver(queue).observe(document.body,
-  {childList:true,subtree:true});}catch(_){}
+/* v215: observer removed - signature-guarded driver in v215 */
 document.addEventListener('touchmove',function(e){
   if(e.target&&e.target.closest&&
      e.target.closest('#thread,#convList'))noteScroll();
@@ -68605,7 +68600,7 @@ document.addEventListener('scroll',function(e){
   if(e.target&&e.target.id==='thread')noteScroll();
 },{passive:true,capture:true});
 window.addEventListener('resize',queue);
-setInterval(enforce,1500);
+/* v215: periodic enforce removed - no idle DOM work */
 enforce();
 window.__sw213={version:'213.0',stats:stats,enforce:enforce,
   noteScroll:noteScroll,scrolling:scrolling,
@@ -68815,9 +68810,11 @@ function stripInline(el){
   if(!el||!el.style||!el.style.removeProperty)return;
   ['position','float','transform','top','left','right','z-index',
    'animation','transition'].forEach(function(k){
-    try{el.style.removeProperty(k);}catch(_){}
+    try{
+      if(el.style.getPropertyValue&&el.style.getPropertyValue(k)){
+        el.style.removeProperty(k);stats.inlineStripped++;}
+    }catch(_){}
   });
-  stats.inlineStripped++;
 }
 /* Re-sequence date chips + bubbles + tail in sorted order.
    Moves existing nodes only; no-op when already chronological,
@@ -68878,16 +68875,31 @@ function normalize(){
   });
   tail.forEach(function(el){want.push(el);});
   var kids=Array.prototype.slice.call(th.children||[]);
-  var same=kids.length===want.length&&
-    want.every(function(el,i){return kids[i]===el;});
+  /* v215: relative order of wanted nodes only. Extra nodes (empty/
+     skeleton/optimistic) must NOT make this "different" forever -
+     that re-appended every node on every enforce and, via the old
+     MutationObserver, looped ~every 60ms = blink/ghost on scroll. */
+  var present=kids.filter(function(el){return want.indexOf(el)>=0;});
+  var same=present.length===want.length&&
+    want.every(function(el,i){return present[i]===el;});
   stats.orderOk=same;
   if(same)return true;
   var before=th.scrollTop;
-  want.forEach(function(el){
-    if(el.classList&&el.classList.contains('date-sep'))
-      stats.sepsMoved++;
-    th.appendChild(el);
-  });
+  /* minimal moves: only nodes actually out of place */
+  var ref=null;
+  for(var wi=want.length-1;wi>=0;wi--){
+    var wel=want[wi];
+    var kidx=kids.indexOf(wel);
+    var nxt=kidx>=0&&kidx+1<kids.length?kids[kidx+1]:null;
+    if(wel.parentElement!==th||nxt!==ref){
+      if(wel.classList&&wel.classList.contains('date-sep'))
+        stats.sepsMoved++;
+      if(ref&&th.insertBefore)th.insertBefore(wel,ref);
+      else th.appendChild(wel);
+      stats.moved=(stats.moved||0)+1;
+    }
+    ref=wel;
+  }
   /* drop leftover empties/skeletons that are not part of the flow */
   Array.prototype.slice.call(th.children||[]).forEach(function(el){
     if(want.indexOf(el)<0&&el.classList&&
@@ -68922,10 +68934,9 @@ function enforce(){
 var queued=false;
 function queue(){if(queued)return;queued=true;
   setTimeout(function(){queued=false;enforce();},60);}
-try{new MutationObserver(queue).observe(document.body,
-  {childList:true,subtree:true});}catch(_){}
+/* v215: observer removed - signature-guarded driver in v215 */
 window.addEventListener('resize',queue);
-setInterval(enforce,1200);
+/* v215: periodic enforce removed - no idle DOM work */
 enforce();
 window.__sw214={version:'214.0',stats:stats,enforce:enforce,
   normalize:normalize,
@@ -68970,6 +68981,188 @@ window.__sw214={version:'214.0',stats:stats,enforce:enforce,
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V214_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V214_OVERLAY + "</body>"
 APP_VERSION = "214.0"
+
+
+# ------------------------------------------------------------ v215
+# Chat no blink/ghost (repeat). Video: AI paused/resumed system pills
+# ghost-overlap + blink during scroll, bubbles overlap. Root cause:
+# SIX overlay enforcers (v209-v214) each ran a body-wide
+# MutationObserver + setInterval; v214 normalize re-appended EVERY
+# thread node whenever any extra child existed, and its own
+# appendChild mutations re-triggered its observer ~every 60ms - a
+# self-sustaining DOM-churn loop, worst while scrolling. Pause label
+# also fought: app wrote 'Pause AI 24h / & take over', v214 rewrote
+# it, app rewrote on poll. Fixes at source: observers/intervals
+# removed from v209-v214, normalize is relative-order + minimal-move,
+# stripInline writes only when a property is present, Pause/Resume
+# labels unified in app source. v215 adds ONE signature-guarded
+# driver: zero DOM work when nothing real changed (idle/scroll),
+# enforcers run once per real structural change, own mutations are
+# absorbed by re-signing after enforce. System pills: normal-flow
+# centered single layer, no animation/transform/sticky.
+V215_OVERLAY = r"""<style>
+/* ===== v215 chat no blink ghost: system pills normal flow ===== */
+body.sw-chat-open #thread .bubble.event,
+#thread .bubble.event{
+  display:block!important;position:static!important;float:none!important;
+  clear:both!important;width:fit-content!important;max-width:94%!important;
+  margin:8px auto!important;padding:0!important;text-align:center!important;
+  background:transparent!important;box-shadow:none!important;
+  animation:none!important;transition:none!important;transform:none!important;
+  opacity:1!important;will-change:auto!important}
+#thread .bubble.event .sys-pill,#thread .sys-pill{
+  display:inline-block!important;position:static!important;float:none!important;
+  animation:none!important;transition:none!important;transform:none!important;
+  opacity:1!important;will-change:auto!important;max-width:100%!important;
+  white-space:normal!important;overflow-wrap:anywhere!important;
+  text-align:center!important}
+body.sw-chat-open #thread .bubble{
+  animation:none!important;transition:none!important;transform:none!important}
+/* v215 Details X close: closed state wins over every open rule */
+@media(max-width:1180px){
+  #guestDetailsCard[data-sw215-closed="1"]{
+    transform:translateX(105%)!important;visibility:hidden!important;
+    pointer-events:none!important}
+}
+#guestDetailsCard .sw215-close,#rtGuestPanel button{
+  pointer-events:auto!important}
+#rtGuestPanel .row>button:last-child{
+  position:relative!important;z-index:5!important;
+  min-width:44px!important;min-height:44px!important}
+</style>
+<script>
+/* ===== ServeWisely v215: signature-guarded no-blink driver ===== */
+(function(){
+"use strict";
+if(window.__sw215)return;
+var stats={checks:0,realChanges:0,enforceRuns:0,idleNoops:0,
+  ownMutationsAbsorbed:0,lastSig:''};
+function $(id){return document.getElementById(id);}
+function signature(){
+  var parts=[document.body?document.body.className:'',
+    window.innerWidth>820?'wide':'narrow'];
+  var th=$('thread');
+  if(th&&th.children){
+    var ids=[];
+    Array.prototype.forEach.call(th.children,function(el){
+      if(!el)return;
+      ids.push(el.id||((el.dataset&&(el.dataset.mid||el.dataset.sep))||
+        el.className||el.tagName));
+    });
+    parts.push('th:'+ids.join(','));
+  }else parts.push('th:none');
+  var nav=$('swBottomNav');
+  parts.push('nav:'+(nav?Array.prototype.map.call(
+    nav.querySelectorAll('button'),function(b){
+      return b.dataset?b.dataset.mpage||'':'';}).join(','):'none'));
+  var list=$('convList');
+  parts.push('list:'+(list?list.children.length:-1));
+  var pause=$('pauseBtn')||$('pauseBtnP');
+  parts.push('pause:'+(pause?(pause.textContent||'').trim():'none'));
+  parts.push('bells:'+document.querySelectorAll('.sw-notif-bell').length);
+  parts.push('cards:'+document.querySelectorAll('#threadCard').length+
+    '/'+document.querySelectorAll('#convList').length+
+    '/'+document.querySelectorAll('#thread').length);
+  return parts.join('|');
+}
+var lastSig=null,running=false;
+function enforce(force){
+  stats.checks++;
+  if(running)return false;
+  var sig=signature();
+  if(!force&&sig===lastSig){stats.idleNoops++;return false;}
+  stats.realChanges++;
+  running=true;
+  try{
+    ['__sw209','__sw210','__sw211','__sw212','__sw213','__sw214']
+      .forEach(function(k){
+        var m=window[k];
+        if(m&&typeof m.enforce==='function'){
+          try{m.enforce();}catch(_){}
+        }
+      });
+    stats.enforceRuns++;
+  }finally{running=false;}
+  /* re-sign AFTER enforce: mutations we just caused now match the
+     stored signature, so the observer callback for them is a no-op */
+  var after=signature();
+  if(after!==sig)stats.ownMutationsAbsorbed++;
+  lastSig=after;stats.lastSig=after;
+  return true;
+}
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  setTimeout(function(){queued=false;enforce(false);},50);
+}
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+window.addEventListener('resize',queue);
+/* Details X close reliably: two systems opened the sheet
+   (RT.detailsOpen/card.open and body.sw-details-open); X only
+   toggled the first, so the sheet stayed. Close BOTH + latch. */
+function closeDetails(){
+  var card=$('guestDetailsCard');
+  try{
+    if(localStorage.getItem('sw_details_open')!=='0'&&
+       typeof rtToggleDetails==='function')rtToggleDetails();
+  }catch(_){}
+  try{localStorage.setItem('sw_details_open','0');}catch(_){}
+  if(document.body)document.body.classList.remove('sw-details-open');
+  if(card){card.classList.remove('open');
+    card.dataset.sw215Closed='1';}
+  stats.detailsCloses=(stats.detailsCloses||0)+1;
+  lastSig=signature();stats.lastSig=lastSig;
+  return true;
+}
+document.addEventListener('click',function(e){
+  var t=e.target;
+  var btn=t&&t.closest?t.closest('button'):null;
+  if(!btn)return;
+  var card=$('guestDetailsCard');
+  var label=(btn.textContent||'').trim();
+  if(card&&card.contains(btn)&&
+     (label==='✕'||label==='×'||label==='✖'||
+      btn.getAttribute('aria-label')==='Close details')){
+    e.preventDefault();e.stopPropagation();
+    closeDetails();return;
+  }
+  if(/Details/.test(label)&&btn.closest('#threadCard')){
+    if(card)delete card.dataset.sw215Closed;
+  }
+},true);
+/* NO setInterval: idle screen does zero DOM work */
+enforce(true);
+window.__sw215={version:'215.0',stats:stats,enforce:enforce,closeDetails:closeDetails,
+  signature:signature,
+  verify:function(){
+    var th=$('thread');
+    var pills=th?th.querySelectorAll('.bubble.event .sys-pill').length:0;
+    var events=th?th.querySelectorAll('.bubble.event').length:0;
+    var seq=[];
+    if(th)Array.prototype.forEach.call(th.children,function(el){
+      if(!el||!el.classList)return;
+      if(el.classList.contains('date-sep'))
+        seq.push('sep:'+el.textContent.trim());
+      else if(el.classList.contains('bubble'))
+        seq.push('msg:'+(el.dataset?el.dataset.mid:''));
+    });
+    var sigNow=signature();
+    return{version:'215.0',viewport:window.innerWidth,
+      chatOpen:!!(document.body&&
+        document.body.classList.contains('sw-chat-open')),
+      sequence:seq,eventBubbles:events,systemPills:pills,
+      checks:stats.checks,realChanges:stats.realChanges,
+      enforceRuns:stats.enforceRuns,idleNoops:stats.idleNoops,
+      ownMutationsAbsorbed:stats.ownMutationsAbsorbed,
+      idleStable:sigNow===lastSig,detailsCloses:stats.detailsCloses||0,
+      ok:sigNow===lastSig&&events===pills};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V215_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V215_OVERLAY + "</body>"
+APP_VERSION = "215.0"
 
 
 def _v46_split(html, name):
@@ -71954,7 +72147,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v214';"
+    "const C='servewisely-v215';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -75158,9 +75351,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "214.0"
+APP_VERSION = "215.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Mobile chat no overlap) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Chat no blink ghost) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
