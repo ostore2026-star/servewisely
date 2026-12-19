@@ -21335,11 +21335,11 @@ function viewOrders(){
     (open?'<div class="sw47-open-row">'+open+'</div>':
       '<p class="sw78-open-empty">No open orders. Tap a table on T/D/T or '+
       'start a new order, add items, then Save.</p>')+'</div>'+
-    '<div class="sw-pos-layout sw47-layout"><div class="sw47-menucol"><div class="sw-pos-bar sw47-searchbar">'+
+    '<div class="sw-pos-layout sw47-layout"><div class="sw47-menucol sw186-menucol"><div class="sw-pos-bar sw47-searchbar">'+
     '<input id="sw179MenuSearch" type="search" autocomplete="off" placeholder="🔍 Search menu, Arabic, category…" value="'+E(SEARCH)+'" oninput="__swPos.search(this.value)" style="flex:1;min-width:180px">'+
     '<button class="btn sw47-newbtn" onclick="__swPos.newOrder()">+ New order</button></div>'+
-    '<div class="sw-pos-cats sw47-cats">'+cats+'</div>'+
-    '<div class="sw-pos-menu sw47-menu">'+(items||
+    '<div class="sw-pos-cats sw47-cats sw186-cats">'+cats+'</div>'+
+    '<div class="sw-pos-menu sw47-menu sw186-menu">'+(items||
       '<div class="card empty sw179-nomatch">No items found — '+
       'try another search or category.</div>')+'</div>'+
     (_allItems.length>MENU_LIMIT?'<button class="btn ghost" style="margin-top:10px" onclick="__swPos.moreMenu()">Show more items ('+(_allItems.length-MENU_LIMIT)+' more)</button>':'')+'</div>'+
@@ -21416,21 +21416,21 @@ function historyHtml(){
       _money='<span>Total <b>'+E(o.total_fmt)+'</b>'+(due?' · Due <b>'+money(due)+'</b>':'')+
         ' · '+E(o.method_label||'unpaid')+'</span>';
     }
-    return '<div class="sw-pos-total sw86-history-row'+(_cancelled?' sw86-cancelled-row':'')+
+    /* v186 clear history card: main | compact tags | money | actions */
+    return '<div class="sw-pos-total sw86-history-row sw186-hist-row'+(_cancelled?' sw86-cancelled-row':'')+
       '" data-order-status="'+E(_grp)+'" data-bill-no="'+(o.bill_no||'')+
-      '" style="flex-wrap:wrap;gap:8px"><span>'+
-      (o.bill_no?'<span class="sw-pos-pill billing" style="font-size:13px">🧾 Bill '+o.bill_no+'</span> ':'')+
-      '<b>'+E(o.token_code||o.order_label)+'</b> · '+E(__sw97time(o.created_at))+
+      '"><span class="sw186-hist-main">'+
+      (o.bill_no?'<span class="sw186-hist-bill">🧾 Bill '+o.bill_no+'</span>':'')+
+      '<b class="sw186-hist-token">'+E(o.token_code||o.order_label)+'</b>'+
+      '<span class="sw186-hist-meta">'+E(__sw97time(o.created_at))+
       ' · '+E(o.order_type.replace('_',' '))+(o.table_name?' · '+E(o.table_name):'')+
       (o.guest_name?' · '+E(o.guest_name):'')+(o.guest_phone?' · '+E(o.guest_phone):'')+
-      ' · '+(o.items_count||0)+' item(s)</span>'+
-      _primary+
-      '<span class="sw86-kitchen-secondary" title="Kitchen status">Kitchen: '+
-        E(o.kitchen_label||String(o.kitchen_status||'new').replace('_',' '))+'</span>'+
-      kitchenTag(o)+_cancelMeta+
-      (o.amended?'<span class="sw-pos-pill billing">AMENDED</span>':'')+
-      _money+
-      '<span class="row" style="gap:6px;flex-wrap:wrap">'+
+      ' · '+(o.items_count||0)+' item(s)</span></span>'+
+      '<span class="sw186-hist-tags">'+_primary+kitchenTag(o)+
+      (o.amended?'<span class="sw-pos-pill billing sw186-hist-tag">AMENDED</span>':'')+
+      _cancelMeta+'</span>'+
+      '<span class="sw186-hist-money">'+_money+'</span>'+
+      '<span class="row sw186-hist-actions">'+
       '<button class="btn ghost sm" onclick="__swPos.receipt('+o.id+')">🧾 Receipt</button>'+
       '<button class="btn ghost sm" onclick="__swPos.kotById('+o.id+')">🍳 KOT</button>'+
       (unpaid?['preparing','ready','served'].map(function(k){
@@ -21457,7 +21457,7 @@ function historyHtml(){
      ['cancelled','✕ Cancelled']]
       .map(function(x){return '<option value="'+x[0]+'"'+(HIST_STATUS===x[0]?' selected':'')+'>'+x[1]+'</option>';}).join('')+'</select>'+
     '<button class="btn ghost sm" onclick="__swPos.exportHistory()">⬇ CSV</button></div>'+
-    (rows||'<div class="empty">No orders match.</div>')+
+    '<div class="sw186-hist-list">'+(rows||'<div class="empty">No orders match.</div>')+'</div>'+
     (_allRows.length>HIST_LIMIT?'<button class="btn ghost" style="margin-top:10px" onclick="__swPos.moreHistory()">Show more history ('+(_allRows.length-HIST_LIMIT)+' more)</button>':'');
 }
 function cartHtml(){
@@ -62990,6 +62990,191 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V185_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V185_OVERLAY + "</body>"
 APP_VERSION = "185.0"
 
+# ------------------------------------------------------------ v186
+# Orders/Billing categories on the left. Screenshot: category chips
+# ran across the top and items squeezed 5-per-row, names small.
+# v186: categories as a left vertical rail like the Menu section
+# (All items + each category, Arabic + count, active highlighted,
+# sticky), items exactly 3 per row with bigger readable
+# name/Arabic/price/options/Unavailable, cart preserved on the
+# right. Search stays on top spanning both columns and still
+# combines with the selected category; no-match state unchanged.
+# Mobile: categories become a horizontal scroll chip row above the
+# items (usable one-thumb), items 3 per row on larger phones /
+# 2 per row on small phones so names stay readable, cart below.
+V186_OVERLAY = r"""<style>
+/* ===== v186 orders: categories left rail, 3 items per row ===== */
+.sw186-menucol{display:grid!important;align-items:start;
+  grid-template-columns:196px minmax(0,1fr);gap:12px 14px}
+.sw186-menucol>.sw47-searchbar{grid-column:1/-1}
+.sw186-cats{display:flex!important;flex-direction:column!important;
+  flex-wrap:nowrap!important;overflow-x:visible!important;
+  overflow-y:auto;gap:6px!important;width:100%!important;
+  max-width:100%!important;box-sizing:border-box!important;
+  position:sticky;top:12px;max-height:calc(100dvh - 24px);
+  padding:12px!important;border-radius:16px;
+  background:var(--panel,#101c30);
+  border:1px solid var(--line,#24344f);scrollbar-width:thin}
+.sw186-cats::before{content:"Categories";font-size:12px;
+  font-weight:800;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--muted,#93a4c0);padding:0 6px 4px}
+.sw186-cats button{display:flex!important;align-items:center;
+  justify-content:space-between;gap:8px;width:100%!important;
+  flex:none!important;white-space:normal!important;text-align:left;
+  border:1px solid transparent!important;border-radius:11px!important;
+  padding:10px 12px!important;font-weight:700;font-size:14.5px;
+  line-height:1.3;min-height:46px;cursor:pointer;
+  background:transparent;color:var(--text,#e8eefc)}
+.sw186-cats button small{color:var(--muted,#93a4c0);font-weight:600;
+  font-size:12.5px}
+.sw186-cats button:hover{background:rgba(127,150,190,.12)}
+.sw186-cats button.active{
+  background:var(--brand-button,var(--accent,#14d3a2))!important;
+  color:var(--brand-on-button,#04241a)!important}
+.sw186-cats button.active small{color:inherit;opacity:.78}
+.sw186-cats button.active .sw129-n{background:rgba(0,0,0,.18)}
+.sw186-menu{display:grid!important;width:100%!important;
+  max-width:100%!important;box-sizing:border-box!important;
+  grid-template-columns:repeat(3,minmax(0,1fr))!important;
+  gap:12px!important;align-items:stretch}
+.sw186-menu>*{min-width:0!important;box-sizing:border-box!important}
+.sw186-menu .sw129-grouphead{grid-column:1/-1}
+.sw186-menu .sw179-nomatch{grid-column:1/-1}
+.sw186-menucol>.btn{grid-column:2;justify-self:start}
+/* proper readable tiles */
+.sw186-menu .sw182-tile{padding:14px!important;gap:5px!important;
+  min-height:158px}
+.sw186-menu .sw129-thumb{height:54px!important;font-size:17px!important}
+.sw186-menu .sw129-name{font-size:16px!important;line-height:1.35!important;
+  font-weight:800;overflow-wrap:break-word}
+.sw186-menu .sw129-ar{font-size:14px!important;line-height:1.4}
+.sw186-menu .sw182-tile-foot{flex-wrap:wrap!important;gap:6px 8px!important}
+.sw186-menu .sw182-tile-price{font-size:17.5px!important;font-weight:800;
+  white-space:nowrap}
+.sw186-menu .sw129-opt{font-size:11.5px;padding:3px 8px}
+.sw186-menu .sw129-unavail{font-size:12.5px;font-weight:800}
+@media(min-width:821px) and (max-width:1100px){
+  .sw186-menucol{grid-template-columns:164px minmax(0,1fr);gap:10px 12px}
+  .sw186-cats{padding:9px!important}
+  .sw186-cats button{font-size:13.5px;padding:9px 10px!important}
+  .sw186-menu{gap:10px!important}
+  .sw186-menu .sw182-tile{padding:11px!important;min-height:146px}
+  .sw186-menu .sw129-name{font-size:15px!important}
+  .sw186-menu .sw129-ar{font-size:13px!important}
+  .sw186-menu .sw182-tile-price{font-size:16px!important}
+}
+@media(max-width:820px){
+  /* mobile: categories usable as horizontal chip row, cart below */
+  .sw186-menucol{grid-template-columns:minmax(0,1fr);gap:10px}
+  .sw186-menucol>.sw47-searchbar{grid-column:1}
+  .sw186-cats{flex-direction:row!important;overflow-x:auto!important;
+    overflow-y:hidden;position:static;max-height:none;
+    padding:8px!important;scrollbar-width:none;
+    -webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+  .sw186-cats::-webkit-scrollbar{display:none}
+  .sw186-cats::before{display:none}
+  .sw186-cats button{width:auto!important;flex:0 0 auto!important;
+    white-space:nowrap!important;min-height:46px;
+    border-radius:999px!important;padding:9px 14px!important}
+  .sw186-menu{grid-template-columns:repeat(3,minmax(0,1fr))!important;
+    gap:9px!important}
+  .sw186-menucol>.btn{grid-column:1}
+  .sw186-menu .sw182-tile{padding:10px!important;min-height:138px}
+  .sw186-menu .sw129-thumb{height:44px!important;font-size:15px!important}
+  .sw186-menu .sw129-name{font-size:14.5px!important}
+  .sw186-menu .sw129-ar{font-size:12.5px!important}
+  .sw186-menu .sw182-tile-price{font-size:15.5px!important}
+}
+@media(max-width:560px){
+  .sw186-menu{grid-template-columns:repeat(2,minmax(0,1fr))!important;
+    gap:8px!important}
+  .sw186-menu .sw129-name{font-size:15px!important}
+}
+
+/* ===== v186 order/bill history: clear card per bill ===== */
+.sw186-hist-list{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+.sw186-hist-row{display:grid!important;
+  grid-template-columns:minmax(220px,1.35fr) auto minmax(170px,.9fr) auto;
+  gap:8px 16px;align-items:center;padding:14px 16px!important;
+  border:1px solid var(--line,#24344f)!important;border-radius:14px;
+  background:rgba(127,150,190,.06);box-sizing:border-box}
+.sw186-hist-row.sw86-cancelled-row{border-left:4px solid #f87171!important}
+.sw186-hist-main{display:flex;flex-direction:column;gap:3px;min-width:0}
+.sw186-hist-bill{font-size:12px;font-weight:800;letter-spacing:.04em;
+  text-transform:uppercase;color:var(--muted,#93a4c0)}
+.sw186-hist-token{font-size:16.5px;line-height:1.3;overflow-wrap:break-word}
+.sw186-hist-meta{font-size:13px;line-height:1.45;
+  color:var(--muted,#93a4c0);overflow-wrap:break-word}
+.sw186-hist-tags{display:flex;flex-wrap:wrap;gap:6px;align-items:center;
+  justify-content:flex-start;max-width:260px}
+.sw186-hist-tags .sw-pos-pill,.sw186-hist-tags .sw47-tag,
+.sw186-hist-tags .sw86-reason-chip,.sw186-hist-tags .sw86-cancel-meta{
+  display:inline-flex;align-items:center;min-height:26px;
+  padding:3px 10px!important;border-radius:999px!important;
+  font-size:12px!important;font-weight:800;line-height:1.25;
+  white-space:nowrap}
+.sw186-hist-money{font-size:14px;line-height:1.5;text-align:right;
+  overflow-wrap:break-word}
+.sw186-hist-actions{display:flex!important;flex-wrap:wrap;gap:6px!important;
+  justify-content:flex-end;align-items:center;max-width:340px}
+.sw186-hist-actions .btn{min-height:38px;white-space:nowrap}
+@media(max-width:1100px){
+  .sw186-hist-row{grid-template-columns:minmax(0,1fr) auto;
+    grid-template-areas:"main tags" "money actions"}
+  .sw186-hist-main{grid-area:main}
+  .sw186-hist-tags{grid-area:tags;justify-content:flex-end}
+  .sw186-hist-money{grid-area:money;text-align:left}
+  .sw186-hist-actions{grid-area:actions}
+}
+@media(max-width:640px){
+  .sw186-hist-row{grid-template-columns:minmax(0,1fr);
+    grid-template-areas:"main" "tags" "money" "actions";
+    padding:12px 14px!important}
+  .sw186-hist-tags{justify-content:flex-start;max-width:none}
+  .sw186-hist-actions{justify-content:flex-start;max-width:none}
+  .sw186-hist-actions .btn{flex:1 1 auto}
+}
+</style>
+<script>
+/* ===== ServeWisely v186: orders categories-left verify ===== */
+(function(){
+"use strict";
+if(window.__sw186)return;
+function cols(el){
+  if(!el||!window.getComputedStyle)return null;
+  var v=getComputedStyle(el).gridTemplateColumns||'';
+  return v&&v!=='none'?v.trim().split(/\s+/).length:null;}
+window.__sw186={version:'186.0',verify:function(){
+  var cats=document.querySelector('.sw186-cats');
+  var menu=document.querySelector('.sw186-menu');
+  var cart=document.getElementById('swPosCart');
+  var tiles=Array.prototype.slice.call(
+    document.querySelectorAll('.sw186-menu .sw182-tile'));
+  var cr=cats?cats.getBoundingClientRect():null;
+  var mr=menu?menu.getBoundingClientRect():null;
+  var kr=cart?cart.getBoundingClientRect():null;
+  var mobile=window.innerWidth<=820;
+  var overflow=tiles.filter(function(t){
+    return t.scrollWidth>t.clientWidth+2;}).length;
+  return {version:'186.0',viewport:window.innerWidth,
+    categories:cr?cats.children.length:0,
+    catsLeft:!!(cr&&mr&&!mobile&&cr.right<=mr.left+2),
+    catsDirection:cats?getComputedStyle(cats).flexDirection:null,
+    itemColumns:cols(menu),
+    tiles:tiles.length,tileOverflow:overflow,
+    cartRight:!!(kr&&mr&&!mobile&&kr.left>=mr.right-2),
+    noMatch:!!document.querySelector('.sw186-menu .sw179-nomatch'),
+    historyRows:document.querySelectorAll('.sw186-hist-row').length,
+    ok:(!menu)||(overflow===0&&
+      (mobile?cols(menu)>=2:(cols(menu)===3&&cr&&mr&&
+        cr.right<=mr.left+2)))};
+}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V186_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V186_OVERLAY + "</body>"
+APP_VERSION = "186.0"
 
 
 def _v46_entry(data, ctype, cache):
@@ -66010,7 +66195,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v185';"
+    "const C='servewisely-v186';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -69211,9 +69396,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "185.0"
+APP_VERSION = "186.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (item options popup landscape) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (orders categories left) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
