@@ -69633,6 +69633,202 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V218_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V218_OVERLAY + "</body>"
 APP_VERSION = "218.0"
 
+# ------------------------------------------------------------ v219
+# True fullscreen chat (Usama video: clicking Fullscreen left spaces
+# above and below, behind content showed/ghosted on scroll). Cause:
+# v162 main{position:fixed;inset:0;padding:8px} was overridden by
+# later mobile rules - v211 body.sw-inbox main padding-top:62px /
+# padding-bottom:72px (for mobile top bar + bottom nav) and the
+# v211-v216 open-chat card pinned top:48-62px / bottom:58-70px.
+# In fullscreen those bars are hidden, so the reserved space became
+# blank strips with the page behind showing through, and the body
+# behind could still scroll (bleed/ghost duplicate). v219: in
+# fullscreen, main is flush to all four viewport edges with zero
+# padding, fully opaque, above every background layer; sidebar /
+# mobile top / bottom nav / topbar hidden; body scroll locked with
+# overscroll contained so nothing behind moves; inbox head is a
+# compact flush bar (Exit stays reachable); list/thread/details
+# fill the remaining height; mobile open chat fills below the head
+# to the very bottom (composer flush, safe-area only), keyboard
+# mode follows the visual viewport; exit restores prior scroll.
+V219_OVERLAY = r"""<style>
+/* ===== v219 true fullscreen chat: flush, opaque, no bleed ===== */
+body.sw162-chat-fs{overflow:hidden!important;height:100dvh!important;
+  overscroll-behavior:none!important}
+body.sw162-chat-fs #shell{height:100dvh!important;min-height:0!important;
+  overflow:hidden!important}
+body.sw162-chat-fs aside,body.sw162-chat-fs #swMobileTop,
+body.sw162-chat-fs #swBottomNav,body.sw162-chat-fs #swMoreSheet,
+body.sw162-chat-fs #swMoreBackdrop,body.sw162-chat-fs #sw102SideToggle,
+body.sw162-chat-fs #sw125fab,body.sw162-chat-fs main>.topbar{
+  display:none!important}
+body.sw162-chat-fs main{position:fixed!important;inset:0!important;
+  top:0!important;left:0!important;right:0!important;bottom:0!important;
+  z-index:940!important;width:100dvw!important;height:100dvh!important;
+  max-width:none!important;max-height:none!important;margin:0!important;
+  padding:0!important;box-sizing:border-box!important;
+  overflow:hidden!important;display:flex!important;
+  flex-direction:column!important;overscroll-behavior:none!important;
+  background:var(--bg,#0b1220)!important;opacity:1!important}
+html[data-theme="light"] body.sw162-chat-fs main{
+  background:#f4f7fb!important}
+body.sw162-chat-fs #swInboxHead{flex:0 0 auto!important;margin:0!important;
+  padding:6px 10px!important;min-height:0!important;
+  background:var(--bg,#0b1220)!important;opacity:1!important;
+  border-radius:0!important}
+html[data-theme="light"] body.sw162-chat-fs #swInboxHead{
+  background:#f4f7fb!important}
+body.sw162-chat-fs #swSyncBanner,body.sw162-chat-fs #tokenBanner{
+  flex:0 0 auto!important;margin:0!important;border-radius:0!important}
+body.sw162-chat-fs #page,body.sw162-chat-fs #view-conversations{
+  flex:1 1 auto!important;min-height:0!important;height:auto!important;
+  max-height:none!important;margin:0!important;padding:0!important;
+  display:flex!important;flex-direction:column!important;
+  overflow:hidden!important;background:transparent!important}
+body.sw162-chat-fs .chat-layout,body.sw162-chat-fs .chatwrap{
+  flex:1 1 auto!important;min-height:0!important;height:auto!important;
+  max-height:none!important;margin:0!important;overflow:hidden!important;
+  align-items:stretch!important;overscroll-behavior:contain!important}
+body.sw162-chat-fs .chat-layout>.card,body.sw162-chat-fs .chatwrap>.card{
+  min-height:0!important;height:auto!important;max-height:none!important;
+  margin:0!important;border-radius:0!important;opacity:1!important}
+body.sw162-chat-fs #convList,body.sw162-chat-fs #thread,
+body.sw162-chat-fs #guestDetailsCard{
+  overscroll-behavior:contain!important}
+body.sw162-chat-fs #threadCard{display:flex!important;
+  flex-direction:column!important;overflow:hidden!important;
+  min-height:0!important;opacity:1!important}
+body.sw162-chat-fs #threadWrap{flex:1 1 auto!important;
+  min-height:0!important;display:flex!important;
+  flex-direction:column!important;overflow:hidden!important}
+body.sw162-chat-fs #thread{flex:1 1 auto!important;min-height:0!important;
+  overflow-y:auto!important}
+@media(max-width:820px){
+  /* no reserved bar space: head flush top, chat flush bottom */
+  body.sw162-chat-fs .chat-layout,body.sw162-chat-fs .chatwrap{
+    display:flex!important;flex-direction:column!important;gap:0!important}
+  body.sw162-chat-fs .chat-layout>.card:first-child,
+  body.sw162-chat-fs .chatwrap>.card:first-child{
+    flex:1 1 auto!important;min-height:0!important;max-height:none!important;
+    height:auto!important;display:flex!important;
+    flex-direction:column!important;overflow:hidden!important}
+  body.sw162-chat-fs.sw-chat-open .chat-layout>.card:first-child,
+  body.sw162-chat-fs.sw-chat-open .chatwrap>.card:first-child{
+    display:none!important}
+  body.sw162-chat-fs:not(.sw-chat-open) #threadCard{display:none!important}
+  body.sw162-chat-fs.sw-chat-open #threadCard{
+    position:static!important;flex:1 1 auto!important;width:100%!important;
+    max-width:100dvw!important;height:auto!important;min-height:0!important;
+    max-height:none!important;margin:0!important;padding:0!important;
+    border-radius:0!important;background:var(--panel,#101a2e)!important}
+  html[data-theme="light"] body.sw162-chat-fs.sw-chat-open #threadCard{
+    background:#fff!important}
+  body.sw162-chat-fs #threadCard .composer,
+  body.sw162-chat-fs #threadCard .sw135-composer{
+    flex:0 0 auto!important;
+    padding-bottom:calc(6px + env(safe-area-inset-bottom))!important}
+  /* keyboard open: head + card glued to visible viewport, no strip */
+  body.sw162-chat-fs.sw-kb.sw-chat-open #swInboxHead{
+    position:fixed!important;top:var(--sw216-vvtop,0px)!important;
+    left:0!important;right:0!important;z-index:945!important}
+  body.sw162-chat-fs.sw-kb.sw-chat-open #threadCard{
+    position:fixed!important;z-index:944!important;left:0!important;
+    right:0!important;bottom:auto!important;
+    top:calc(var(--sw216-vvtop,0px) + var(--sw219-head,44px))!important;
+    height:calc(var(--sw216-vvh,100dvh) - var(--sw219-head,44px))!important}
+  body.sw162-chat-fs #guestDetailsCard{top:0!important;bottom:0!important;
+    height:100dvh!important;max-height:100dvh!important;opacity:1!important}}
+</style>
+<script>
+/* ===== ServeWisely v219: fullscreen flush/opaque/scroll-lock ===== */
+(function(){
+"use strict";
+if(window.__sw219)return;
+var stats={enters:0,exits:0,dupesRemoved:0,scrollLocked:0,
+  scrollRestored:0};
+var savedScroll=null,wasFs=false;
+function $(id){return document.getElementById(id);}
+function fsOn(){return document.body&&
+  document.body.classList.contains('sw162-chat-fs');}
+function dedupe(){
+  ['.chatwrap','#threadCard','#convList','#thread'].forEach(
+    function(sel){
+      var els=document.querySelectorAll(sel);
+      for(var i=1;i<els.length;i++){
+        if(els[i].remove){els[i].remove();stats.dupesRemoved++;}}});}
+function measureHead(){
+  var h=$('swInboxHead');
+  if(h&&document.documentElement&&document.documentElement.style){
+    var r=h.getBoundingClientRect?h.getBoundingClientRect():null;
+    if(r&&r.height>0)document.documentElement.style.setProperty(
+      '--sw219-head',Math.round(r.height)+'px');}}
+function enforce(){
+  var on=fsOn();
+  if(on&&!wasFs){
+    savedScroll={x:window.scrollX||0,y:window.scrollY||0};
+    stats.enters++;stats.scrollLocked++;
+    try{window.scrollTo(0,0);}catch(_){}
+    dedupe();measureHead();
+  }else if(on){measureHead();}
+  else if(!on&&wasFs){
+    stats.exits++;
+    if(savedScroll){
+      try{window.scrollTo(savedScroll.x,savedScroll.y);}catch(_){}
+      stats.scrollRestored++;savedScroll=null;}
+  }
+  wasFs=on;return on;}
+try{new MutationObserver(function(){enforce();})
+  .observe(document.body,{attributes:true,attributeFilter:['class']});
+}catch(_){}
+document.addEventListener('fullscreenchange',function(){
+  setTimeout(enforce,0);});
+window.addEventListener('resize',function(){if(fsOn())measureHead();});
+enforce();
+window.__sw219={version:'219.0',stats:stats,enforce:enforce,fsOn:fsOn,
+  verify:function(){
+    function rect(el){try{return el?el.getBoundingClientRect():null;}
+      catch(_){return null;}}
+    function disp(el){try{return el?getComputedStyle(el).display:null;}
+      catch(_){return null;}}
+    function alpha(el){
+      try{var m=String(getComputedStyle(el).backgroundColor||'')
+        .match(/[\d.]+/g);
+        return m&&m.length>3?parseFloat(m[3]):1;}catch(_){return null;}}
+    var main=document.querySelector('main');
+    var mr=rect(main),card=rect($('threadCard'));
+    var vw=window.innerWidth,vh=window.innerHeight;
+    var flush=!fsOn()||(!!mr&&mr.top<=0&&mr.left<=0&&
+      mr.right>=vw-1&&mr.bottom>=vh-1);
+    var behindHidden=!fsOn()||
+      (disp(document.querySelector('#shell>aside'))==='none'||
+       !document.querySelector('#shell>aside'))&&
+      (disp($('swBottomNav'))==='none'||!$('swBottomNav'))&&
+      (disp($('swMobileTop'))==='none'||!$('swMobileTop'));
+    var bodyLocked=!fsOn()||
+      (function(){try{return getComputedStyle(document.body)
+        .overflow==='hidden';}catch(_){return false;}})();
+    var chatFlush=true;
+    if(fsOn()&&vw<=820&&document.body.classList.contains('sw-chat-open')
+       &&card&&!document.body.classList.contains('sw-kb'))
+      chatFlush=card.bottom>=vh-1&&card.left<=0&&card.right>=vw-1;
+    return{version:'219.0',fsOn:fsOn(),viewport:[vw,vh],
+      mainRect:mr?[Math.round(mr.left),Math.round(mr.top),
+        Math.round(mr.right),Math.round(mr.bottom)]:null,
+      flush:flush,opaque:!main||alpha(main)===1,
+      behindHidden:behindHidden,bodyLocked:bodyLocked,
+      chatFlush:chatFlush,
+      dupWraps:document.querySelectorAll('.chatwrap').length,
+      dupThreads:document.querySelectorAll('#thread').length,
+      stats:stats,
+      ok:flush&&behindHidden&&bodyLocked&&chatFlush&&
+        document.querySelectorAll('.chatwrap').length<=1};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V219_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V219_OVERLAY + "</body>"
+APP_VERSION = "219.0"
+
 
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
@@ -72616,7 +72812,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v218';"
+    "const C='servewisely-v219';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -75820,9 +76016,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "218.0"
+APP_VERSION = "219.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Template popup no overlap) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (True fullscreen chat) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
