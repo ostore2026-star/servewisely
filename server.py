@@ -67018,6 +67018,349 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V206_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V206_OVERLAY + "</body>"
 APP_VERSION = "206.0"
 
+# ------------------------------------------------------------ v207
+# Mobile/tablet complete review + Expand/print robust hold.
+# Chrome security-drops native fullscreen for print preview and
+# re-entry needs a user gesture: v207 pre-arms the expanded
+# fallback layout BEFORE any print dialog (all paths incl.
+# hidden-iframe KOT/bill, board KOT, auto-prints), keeps it
+# through cancel/print, then offers one-tap Return to Expand
+# (Expand button itself also returns). Esc/button explicit exit
+# still closes. Mobile/tablet: popups above mobile bars, backdrop
+# full-cover, mini cart bar, tab affordance, header de-dupe,
+# sticky offsets, chat/KDS/T-D-T/table/popup-footer fixes.
+V207_OVERLAY = r"""<style>
+/* ===== v207 print-hold expanded layout (matches fullscreen) ===== */
+body.sw207-print-hold #shell>aside{display:none!important}
+body.sw207-print-hold main{max-width:none!important;width:100%!important}
+body.sw207-print-hold main>.topbar,
+body.sw207-print-hold #swMobileTop,
+body.sw207-print-hold #swBottomNav{display:none!important}
+#sw207Return{position:fixed;left:50%;transform:translateX(-50%);
+  bottom:calc(18px + env(safe-area-inset-bottom));z-index:100020;
+  display:none;align-items:center;gap:8px;border:0;cursor:pointer;
+  padding:13px 20px;border-radius:999px;font-weight:800;font-size:15px;
+  min-height:48px;box-shadow:0 10px 30px rgba(0,0,0,.35);
+  background:var(--brand-button-safe,var(--brand-button,var(--accent,#f26522)))!important;
+  color:var(--brand-on-button-safe,var(--brand-on-button,#fff))!important}
+#sw207Return.show{display:inline-flex}
+/* ===== v207 popups above mobile bars, backdrops full cover ===== */
+.sw161-modal,.sw183-modal,.sw43-modal,.sw51-modal,.sw89-modal{
+  max-width:none!important;width:auto!important;
+  max-height:none!important;border-radius:0!important}
+@media(max-width:820px){
+  .overlay,.sw-pos-modal,.sw-bill-modal,.sw43-modal,.sw51-modal,
+  .sw53-day-modal,.sw56-modal-back,.sw50-confirm{
+    z-index:970!important;
+    padding-top:calc(64px + env(safe-area-inset-top))!important;
+    padding-bottom:calc(76px + env(safe-area-inset-bottom))!important}
+  /* header de-dupe on POS: identity/bell live in mobile top */
+  body.sw199-pos-top main .topbar .sw135-title,
+  body.sw199-pos-top main .topbar .sw-notif-wrap{display:none!important}
+  /* sticky offsets below mobile top + POS tabs */
+  .sw92-tabs,.sw129-side{
+    top:calc(118px + env(safe-area-inset-top))!important}
+  .sw186-cats.sw47-cats{max-height:none!important}
+  /* chat head/composer fit phones */
+  .sw135-th-head{flex-wrap:wrap!important}
+  .sw135-th-head>span.row{flex:1 1 100%!important;margin-left:0!important}
+  .sw135-th-head>span.row .btn{flex:1 1 auto!important}
+  .sw135-composer{flex-wrap:wrap!important}
+  .sw135-composer textarea{flex:1 1 150px!important;min-width:0!important}
+  .sw183-btn{order:3;flex:1 1 auto!important}
+  body.sw-kb .quick{display:none!important}
+  /* T/D/T two cards per row on phones */
+  .sw-pos-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  .sw-pos-table{min-height:0!important;padding:10px!important}
+  /* billing/broadcast actions sticky right */
+  .sw-bill-table th:last-child,.sw-bill-table td:last-child,
+  .sw161-table th:last-child,.sw161-table td:last-child{
+    position:sticky;right:0;z-index:1;
+    background:var(--panel,#101c30);
+    box-shadow:-8px 0 12px rgba(0,0,0,.25)}
+  /* inbox filters compact */
+  #v16Filters .row1{grid-template-columns:repeat(3,minmax(0,1fr))!important}
+  #v16Filters #swFilterToggle{grid-column:auto!important}
+  /* cart foot reachable while reviewing lines */
+  #swPosCart .sw50-cart-foot{position:sticky;
+    bottom:calc(76px + env(safe-area-inset-bottom));z-index:8;
+    background:inherit}
+}
+@media(min-width:641px) and (max-width:820px){
+  .sw42-kds{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+/* POS tabs: edge fade affordance, smaller phone padding */
+.sw44-main-tabs,.sw-pos-tabs{
+  mask-image:linear-gradient(90deg,#000 92%,transparent);
+  -webkit-mask-image:linear-gradient(90deg,#000 92%,transparent)}
+@media(max-width:640px){
+  .sw-pos-tabs button{padding:10px 12px!important}
+  #swBottomNav button{font-size:9.5px!important;
+    letter-spacing:-.02em!important;padding:5px 0!important}}
+@media(max-width:400px){
+  #swBottomNav button{font-size:9.5px!important;
+    letter-spacing:-.02em!important;padding:5px 0!important}}
+/* popup footers sticky: primary action always reachable */
+.sw184-actions,.sw60-mod-foot{position:sticky;bottom:0;z-index:2;
+  background:inherit;
+  padding:10px 0 calc(4px + env(safe-area-inset-bottom))}
+.sw161-sheet .sw161-actions{position:sticky;bottom:0;z-index:2;
+  background:var(--bg,#0b1220);padding:10px 0}
+/* tablet touch targets + no iOS zoom inputs */
+@media(pointer:coarse){
+  .btn.sm,#threadCard .v13-bar button,#threadCard .quick button,
+  .sw150-actions .btn,.sw49-secnav button{min-height:44px!important}}
+@media(max-width:1180px){
+  .sw186-menucol .sw47-searchbar input,.sw129-searchbar input,
+  .sw165-fld input,.sw165-fld select{font-size:16px!important}}
+/* short landscape phones: thread gets the height */
+@media(max-height:500px) and (max-width:900px){
+  body.sw-chat-open #threadCard .quick,
+  body.sw-chat-open #threadCard .v13-bar{display:none!important}
+  body.sw-chat-open #threadCard{
+    top:calc(50px + env(safe-area-inset-top))!important;
+    bottom:calc(58px + env(safe-area-inset-bottom))!important}}
+/* ===== v207 mini cart bar (phone/tablet portrait) ===== */
+#sw207CartBar{position:fixed;left:12px;right:12px;z-index:905;
+  display:none;align-items:center;justify-content:space-between;
+  gap:10px;border:0;cursor:pointer;padding:13px 16px;
+  border-radius:14px;font-weight:800;font-size:15px;min-height:52px;
+  box-shadow:0 10px 30px rgba(0,0,0,.35);
+  bottom:calc(70px + env(safe-area-inset-bottom));
+  background:var(--brand-button-safe,var(--brand-button,var(--accent,#f26522)))!important;
+  color:var(--brand-on-button-safe,var(--brand-on-button,#fff))!important}
+@media(min-width:821px) and (max-width:980px){
+  #sw207CartBar{bottom:12px;left:auto;right:16px;min-width:320px}}
+#sw207CartBar.show{display:flex}
+@media(min-width:981px){#sw207CartBar{display:none!important}}
+</style>
+<script>
+/* ===== ServeWisely v207: print-hold Expand + mobile/tablet ===== */
+(function(){
+"use strict";
+if(window.__sw207)return;
+var stats={printStarts:0,printEnds:0,preArmed:0,exitsKept:0,
+  pillShown:0,returns:0,returnDenied:0,explicitExits:0,
+  escSwallowed:0,cartBarShown:0,tabScrolls:0};
+var intent=false,printing=0,graceUntil=0,lastPrintStart=0,
+    explicitAt=0,pill=null,cartBar=null;
+function now(){return Date.now();}
+function nativeFs(){return !!document.fullscreenElement;}
+function fallback(){return document.body.classList.contains('sw54-fs')||
+  document.body.classList.contains('sw207-print-hold');}
+function expanded(){return nativeFs()||fallback()||
+  document.body.classList.contains('sw195-expand');}
+function setFlag(){try{sessionStorage.setItem('sw51_fs','1');}catch(_){}}
+function clearFlag(){try{sessionStorage.removeItem('sw51_fs');}catch(_){}}
+function paint(){
+  document.querySelectorAll('.sw51-expand').forEach(function(b){
+    var label=(intent||expanded())?'⛶ Exit expand':'⛶ Expand';
+    if(b.textContent!==label)b.textContent=label;});}
+function preArm(){
+  document.body.classList.add('sw54-fs');
+  document.body.classList.add('sw195-expand');
+  document.body.classList.add('sw207-print-hold');
+  setFlag();paint();stats.preArmed++;}
+function ensurePill(){
+  if(pill&&document.body.contains(pill))return pill;
+  pill=document.createElement('button');
+  pill.type='button';pill.id='sw207Return';
+  pill.textContent='⛶ Return to Expand';
+  pill.addEventListener('click',function(){returnExpand();});
+  document.body.appendChild(pill);return pill;}
+function showPill(){
+  if(!intent||nativeFs())return;
+  var p=ensurePill();
+  if(!p.classList.contains('show')){p.classList.add('show');
+    stats.pillShown++;}}
+function hidePill(){if(pill)pill.classList.remove('show');}
+function returnExpand(){
+  /* synchronous requestFullscreen inside the click gesture */
+  var target=document.documentElement;
+  if(!target||!target.requestFullscreen){stats.returnDenied++;return;}
+  try{
+    var pr=target.requestFullscreen();
+    if(pr&&pr.then)pr.then(function(){
+      if(nativeFs()){stats.returns++;
+        document.body.classList.remove('sw54-fs');
+        document.body.classList.remove('sw207-print-hold');
+        document.body.classList.add('sw195-expand');
+        hidePill();setFlag();paint();}
+    }).catch(function(){stats.returnDenied++;showPill();});
+  }catch(_){stats.returnDenied++;showPill();}}
+function printStart(src){
+  if(!intent&&!expanded())return;
+  intent=true;printing++;lastPrintStart=now();
+  graceUntil=now()+180000;stats.printStarts++;
+  preArm();hidePill();}
+function printEnd(){
+  if(printing>0)printing--;
+  stats.printEnds++;
+  graceUntil=now()+5000;
+  setTimeout(function(){
+    if(!intent||nativeFs())return;
+    preArm();
+    /* silent restore only with live user activation */
+    if(navigator.userActivation&&navigator.userActivation.isActive){
+      returnExpand();setTimeout(showPill,350);}
+    else showPill();
+  },250);}
+function explicitExit(){
+  intent=false;printing=0;graceUntil=0;explicitAt=now();
+  stats.explicitExits++;hidePill();clearFlag();
+  document.body.classList.remove('sw207-print-hold');}
+/* window capture runs before v195 document capture */
+window.addEventListener('click',function(e){
+  var b=e.target&&e.target.closest&&e.target.closest('.sw51-expand');
+  if(b){
+    if(intent&&!nativeFs()&&pill&&pill.classList.contains('show')){
+      /* Expand button returns to native after print */
+      e.preventDefault();e.stopPropagation();returnExpand();return;}
+    if(intent||expanded())explicitExit();
+    else intent=true;
+    return;}
+  var t=e.target&&e.target.closest&&
+    e.target.closest('button,a,[onclick]');
+  if(!t)return;
+  var txt=((t.textContent||'')+' '+(t.getAttribute('onclick')||''));
+  if(/print|🖨|kot|receipt|close day/i.test(txt))printStart('click');
+},true);
+window.addEventListener('keydown',function(e){
+  var k=String(e.key||'');
+  if((e.ctrlKey||e.metaKey)&&k.toLowerCase()==='p'){printStart('ctrlp');return;}
+  if(k==='Escape'){
+    if(printing>0||now()<graceUntil){
+      /* protect fallback from v51 Esc handler during print */
+      e.stopPropagation();stats.escSwallowed++;
+      setTimeout(function(){if(intent&&!nativeFs())preArm();},60);
+    }else if(intent){explicitExit();}
+  }
+},true);
+window.addEventListener('beforeprint',function(){printStart('beforeprint');});
+window.addEventListener('afterprint',function(){printEnd();});
+try{
+  var origPrint=window.print.bind(window);
+  window.print=function(){printStart('window.print');
+    try{return origPrint();}finally{setTimeout(printEnd,300);}};
+}catch(_){}
+/* hook hidden print iframes: wrap contentWindow.print and
+   attach its beforeprint/afterprint (top window never sees them) */
+function hookFrame(f){
+  try{
+    var w=f.contentWindow;if(!w||w.__sw207Hooked)return;
+    w.__sw207Hooked=true;
+    w.addEventListener('beforeprint',function(){printStart('iframe');});
+    w.addEventListener('afterprint',function(){printEnd();});
+    var op=w.print.bind(w);
+    w.print=function(){printStart('iframe.print');
+      try{return op();}finally{setTimeout(printEnd,300);}};
+  }catch(_){}}
+function scanFrames(){
+  document.querySelectorAll('iframe').forEach(hookFrame);}
+try{new MutationObserver(function(muts){
+  muts.forEach(function(m){m.addedNodes.forEach(function(n){
+    if(n&&n.tagName==='IFRAME')hookFrame(n);
+    else if(n&&n.querySelectorAll)
+      n.querySelectorAll('iframe').forEach(hookFrame);});});
+}).observe(document.documentElement,{childList:true,subtree:true});}catch(_){}
+scanFrames();
+/* fullscreen exit while intent = print/browser drop: keep layout.
+   Plain Esc/button already cleared intent in window capture. */
+document.addEventListener('fullscreenchange',function(){
+  if(nativeFs()){intent=true;
+    document.body.classList.remove('sw207-print-hold');
+    document.body.classList.add('sw195-expand');
+    hidePill();setFlag();paint();return;}
+  if(intent&&now()-explicitAt>800){
+    stats.exitsKept++;preArm();
+    if(printing===0&&now()>graceUntil)
+      setTimeout(showPill,400);
+  }});
+/* guard: no tick/observer may strip the held layout */
+setInterval(function(){
+  scanFrames();
+  if(intent&&!nativeFs()&&(printing>0||now()<graceUntil||
+     document.body.classList.contains('sw207-print-hold'))){
+    if(!fallback())preArm(); else paint();
+    if(printing===0&&now()>graceUntil&&
+       document.body.classList.contains('sw207-print-hold'))
+      showPill();
+  }
+  updateCartBar();scrollActiveTab();
+},800);
+/* init intent from current state / remembered flag */
+try{
+  if(expanded()||sessionStorage.getItem('sw51_fs')==='1'){
+    intent=true;
+    if(!nativeFs()&&expanded())preArm();
+  }
+}catch(_){}
+/* ===== mini cart bar ===== */
+function ensureCartBar(){
+  if(cartBar&&document.body.contains(cartBar))return cartBar;
+  cartBar=document.createElement('button');
+  cartBar.type='button';cartBar.id='sw207CartBar';
+  cartBar.addEventListener('click',function(){
+    var c=document.getElementById('swPosCart');
+    if(c)c.scrollIntoView({behavior:'smooth',block:'start'});});
+  document.body.appendChild(cartBar);return cartBar;}
+function updateCartBar(){
+  var bar=ensureCartBar();
+  if(window.innerWidth>980){bar.classList.remove('show');return;}
+  var cart=document.getElementById('swPosCart');
+  if(!cart){bar.classList.remove('show');return;}
+  var lines=cart.querySelectorAll(
+    '.sw181-line,.sw47-line,[data-cart-line]').length;
+  var clearTxt=(cart.textContent||'');
+  var m=/Clear cart \((\d+) item/.exec(clearTxt);
+  var count=m?parseInt(m[1],10):lines;
+  if(!count){bar.classList.remove('show');return;}
+  var r=cart.getBoundingClientRect();
+  var cartVisible=r.top<window.innerHeight&&r.bottom>0;
+  if(cartVisible){bar.classList.remove('show');return;}
+  var grand=cart.querySelector('.sw47-grand');
+  var total=grand?grand.textContent.trim():'';
+  var label='🛒 '+count+' item'+(count>1?'s':'')+
+    (total?' · '+total:'')+'  ·  View cart';
+  if(bar.textContent!==label)bar.textContent=label;
+  if(!bar.classList.contains('show')){bar.classList.add('show');
+    stats.cartBarShown++;}}
+/* ===== POS active tab visible in scroll row ===== */
+var lastTabKey='';
+function scrollActiveTab(){
+  var act=document.querySelector(
+    '.sw-pos-tabs button.active,.sw44-main-tabs button.active');
+  if(!act)return;
+  var key=act.textContent.trim()+'@'+window.innerWidth;
+  if(key===lastTabKey)return;lastTabKey=key;
+  try{act.scrollIntoView({inline:'nearest',block:'nearest'});
+    stats.tabScrolls++;}catch(_){}}
+window.__sw207={version:'207.0',stats:stats,
+  printStart:printStart,printEnd:printEnd,
+  returnExpand:returnExpand,explicitExit:explicitExit,
+  verify:function(){
+    var vw=window.innerWidth,de=document.documentElement;
+    var cart=document.getElementById('swPosCart');
+    var bar=document.getElementById('sw207CartBar');
+    return {version:'207.0',viewport:vw,
+      band:vw<=480?'phone-small':vw<=640?'phone':
+        vw<=820?'tablet-portrait':vw<=980?'tablet-cart-below':
+        vw<=1180?'tablet-laptop':'desktop',
+      intent:intent,native:nativeFs(),fallback:fallback(),
+      expanded:expanded(),printing:printing,
+      printHold:document.body.classList.contains('sw207-print-hold'),
+      pillVisible:!!(pill&&pill.classList.contains('show')),
+      cartBarVisible:!!(bar&&bar.classList.contains('show')),
+      cartPresent:!!cart,
+      hOverflow:de.scrollWidth>vw+1,
+      ok:de.scrollWidth<=vw+1&&
+        (!intent||nativeFs()||fallback())};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V207_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V207_OVERLAY + "</body>"
+APP_VERSION = "207.0"
+
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
         data = data.encode()
@@ -70007,7 +70350,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v206';"
+    "const C='servewisely-v207';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -73211,9 +73554,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "206.0"
+APP_VERSION = "207.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Responsive A-Z: nothing squeezes at any width, Expand survives print dialog) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Mobile/tablet complete review, Expand print-hold with one-tap return) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
