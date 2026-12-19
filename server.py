@@ -67709,6 +67709,173 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V209_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V209_OVERLAY + "</body>"
 APP_VERSION = "209.0"
 
+# ------------------------------------------------------------ v210
+# Chats visible repeat fix. v209 list-card rule lost on specificity:
+# body.sw-inbox .chatwrap>.card:first-child{max-height:28dvh!important}
+# (4 classes+element) beat v209 .chatwrap>.card:first-child (3 classes),
+# so the card stayed capped, big filter chips consumed it and
+# #convList collapsed to zero under the card clip. v210 uses >=
+# specificity, list card fills remaining height, #convList scrolls
+# inside it, filters are one swipe row of 40px pills. Also v209
+# #convList .guest{display:grid!important} overrode the filter
+# engine's inline display:none (strict filters would show all rows
+# once unclipped); v210 re-hides inline-hidden rows.
+V210_OVERLAY = r"""<style>
+/* ===== v210 chats visible: card fills, list scrolls, filters 1 row ===== */
+@media(max-width:820px){
+  body.sw-inbox .chat-layout,body.sw-inbox .chatwrap,
+  body.sw162-chat-fs .chat-layout,body.sw162-chat-fs .chatwrap{
+    flex:1 1 auto!important;min-height:0!important;height:auto!important;
+    max-height:none!important;display:flex!important;
+    flex-direction:column!important}
+  body.sw-inbox .chat-layout>.card:first-child,
+  body.sw-inbox .chatwrap>.card:first-child,
+  body.sw162-chat-fs .chat-layout>.card:first-child,
+  body.sw162-chat-fs .chatwrap>.card:first-child{
+    flex:1 1 auto!important;min-height:0!important;max-height:none!important;
+    height:auto!important;display:flex!important;
+    flex-direction:column!important;overflow:hidden!important;
+    width:100%!important;max-width:100%!important}
+  body.sw-inbox #convList,body.sw162-chat-fs #convList{
+    flex:1 1 auto!important;min-height:0!important;max-height:none!important;
+    overflow-y:auto!important;overflow-x:hidden!important;
+    -webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+  /* strict filters: inline-hidden rows stay hidden, shown rows grid */
+  #convList>.guest[style*="display: none"],
+  #convList>.guest[style*="display:none"]{display:none!important}
+  #convList>.guest:not([style*="display: none"]):not([style*="display:none"]){
+    display:grid!important;min-height:0!important}
+  /* guests head compact, never eats the list */
+  .sw135-guests-head{flex:0 0 auto!important;padding:2px 2px 6px!important}
+  /* filters: ONE swipe row of 40px pills, not 3 tall rows */
+  #v16Filters{flex:0 0 auto!important;padding:6px!important;
+    margin:0 0 6px!important}
+  #v16Filters .row1{display:flex!important;flex-wrap:nowrap!important;
+    overflow-x:auto!important;overflow-y:hidden!important;gap:6px!important;
+    margin:0!important;padding:0!important;min-height:0!important;
+    scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  #v16Filters .row1::-webkit-scrollbar{display:none}
+  #v16Filters .chip{flex:0 0 auto!important;width:auto!important;
+    height:40px!important;min-height:40px!important;max-height:40px!important;
+    padding:0 12px!important;font-size:13px!important;line-height:1!important;
+    white-space:nowrap!important;flex-wrap:nowrap!important;
+    border-radius:999px!important;display:inline-flex!important;
+    align-items:center!important;justify-content:center!important;gap:4px!important}
+  #v16Filters #swFilterToggle{flex:0 0 auto!important;width:auto!important;
+    grid-column:auto!important;height:40px!important;min-height:40px!important;
+    max-height:40px!important;padding:0 12px!important;font-size:13px!important;
+    white-space:nowrap!important;border-radius:999px!important}
+  #v16Filters .row2{flex-wrap:wrap!important;gap:6px!important}
+  #v16Filters:not(.sw-collapsed) .row2{display:flex!important;
+    margin-top:6px!important}
+  #v16Filters.sw-collapsed .row2{display:none!important}
+  #v24Summary{display:flex!important;flex-wrap:nowrap!important;
+    overflow-x:auto!important;overflow-y:hidden!important;gap:6px!important;
+    margin-top:6px!important;padding:0!important;scrollbar-width:none;
+    align-items:center!important}
+  #v24Summary::-webkit-scrollbar{display:none}
+  #v24Summary:empty{display:none!important;margin:0!important}
+  #v24Summary>*{flex:0 0 auto!important;white-space:nowrap!important}
+  #v16Empty,#v16More{flex:0 0 auto!important}
+  body:not(.sw-chat-open) #threadCard,
+  body:not(.sw-chat-open) #guestDetailsCard{display:none!important}
+  body.sw-chat-open .chat-layout>.card:first-child,
+  body.sw-chat-open .chatwrap>.card:first-child{display:none!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v210: chats-visible authority ===== */
+(function(){
+"use strict";
+if(window.__sw210)return;
+var stats={checks:0,cardRepairs:0,chatRepairs:0};
+function $(id){return document.getElementById(id);}
+function visible(el){
+  if(!el)return false;
+  try{for(var n=el;n&&n!==document.body;n=n.parentElement){
+      if(n.style&&n.style.display==='none')return false;
+      var cs=getComputedStyle(n);
+      if(cs.display==='none'||cs.visibility==='hidden')return false;}
+    return true;}
+  catch(_){return !el.classList.contains('hidden');}}
+function listCard(){
+  var list=$('convList');
+  return list&&list.closest?list.closest('.card'):null;}
+function shownRows(){
+  var list=$('convList');if(!list)return{rows:0,shown:0};
+  var rows=list.querySelectorAll(':scope > .guest'),shown=0;
+  rows.forEach(function(r){if(visible(r))shown++;});
+  return{rows:rows.length,shown:shown};}
+function enforce(){
+  stats.checks++;
+  if(window.innerWidth>820)return;
+  var card=listCard(),list=$('convList');
+  if(!card||!list)return;
+  /* belt: if any legacy cap still wins, pin inline !important */
+  try{
+    var cs=getComputedStyle(card);
+    if(cs.maxHeight&&cs.maxHeight!=='none'){
+      card.style.setProperty('max-height','none','important');
+      card.style.setProperty('flex','1 1 auto','important');
+      card.style.setProperty('min-height','0','important');
+      stats.cardRepairs++;}
+    var ls=getComputedStyle(list);
+    if(ls.overflowY!=='auto'&&ls.overflowY!=='scroll'){
+      list.style.setProperty('overflow-y','auto','important');
+      list.style.setProperty('flex','1 1 auto','important');
+      list.style.setProperty('min-height','0','important');
+      stats.cardRepairs++;}
+  }catch(_){}
+  /* rows exist, engine expects some, none visible: repaint once */
+  var s=shownRows();
+  if(s.rows&&s.shown===0&&!document.body.classList.contains('sw-chat-open')){
+    var expected=null;
+    try{if(window.__swFilters&&__swFilters.expectedShown)
+      expected=__swFilters.expectedShown();}catch(_){}
+    var empty=visible($('v16Empty'))||visible($('v24Empty'));
+    if(expected>0&&!empty){
+      stats.chatRepairs++;
+      try{if(window.__swFilters&&__swFilters.refresh)
+        __swFilters.refresh(true);}catch(_){}
+    }
+  }
+}
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  setTimeout(function(){queued=false;enforce();},80);}
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+window.addEventListener('resize',queue);
+setInterval(enforce,1500);
+enforce();
+window.__sw210={version:'210.0',stats:stats,enforce:enforce,
+  verify:function(){
+    var card=listCard(),list=$('convList'),s=shownRows();
+    var expected=null;
+    try{if(window.__swFilters&&__swFilters.expectedShown)
+      expected=__swFilters.expectedShown();}catch(_){}
+    var cardMax=null,listH=null,cardH=null;
+    try{if(card){cardMax=getComputedStyle(card).maxHeight;
+      cardH=Math.round(card.getBoundingClientRect().height);}}catch(_){}
+    try{if(list)listH=Math.round(list.getBoundingClientRect().height);}catch(_){}
+    var bar=$('v16Filters');
+    var barH=null;
+    try{if(bar)barH=Math.round(bar.getBoundingClientRect().height);}catch(_){}
+    return{version:'210.0',viewport:window.innerWidth,
+      guestRows:s.rows,guestShown:s.shown,expectedShown:expected,
+      cardMaxHeight:cardMax,cardHeight:cardH,listHeight:listH,
+      filtersHeight:barH,
+      ok:(window.innerWidth>820||cardMax==='none'||cardMax==null)&&
+        (s.rows===0||expected===0||s.shown>0||
+         visible($('v16Empty'))||visible($('v24Empty')))};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V210_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V210_OVERLAY + "</body>"
+APP_VERSION = "210.0"
+
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
         data = data.encode()
@@ -70698,7 +70865,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v209';"
+    "const C='servewisely-v210';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -73902,9 +74069,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "209.0"
+APP_VERSION = "210.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Mobile accuracy: one bell, chats visible, no FAB over nav) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Chats visible repeat fix: list fills, filters one row) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
