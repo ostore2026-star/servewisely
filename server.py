@@ -66070,6 +66070,214 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V203_OVERLAY + "</body>"
 APP_VERSION = "203.0"
 
 
+# ------------------------------------------------------------ v204
+# Categories style identical in Orders/Billing and Menu section
+# (Usama screenshots: first bordered cards good, second plain rows).
+# Root cause: v55 light-theme rules target .sw-pos-cats button
+# (Orders only) - white bordered cards with hard-coded green
+# #067a57 active - while Menu .sw129-tab kept transparent border
+# and brand-button active. So the two bars looked different and
+# Orders active was green, not the business colour.
+# v204: ONE shared style for both bars - exactly same round
+# borders, background, padding, gap, font, name/Arabic sizes,
+# count pill, hover/focus - and active category on BOTH bars uses
+# the business brand button colour (orange for GrandPa Chef),
+# never the hard-coded green. Selectors carry extra classes so
+# they beat the v55 light-theme specificity in both themes.
+V204_OVERLAY = r"""<style>
+/* ===== v204 categories: identical style, Orders + Menu ===== */
+.sw186-menucol .sw186-cats.sw47-cats,
+.sw129-layout .sw129-side{
+  gap:6px!important;padding:12px!important;
+  border-radius:16px!important;
+  background:var(--panel,#101c30)!important;
+  border:1px solid var(--line,#24344f)!important;
+  box-sizing:border-box!important}
+.sw186-menucol .sw186-cats.sw47-cats::before,
+.sw129-layout .sw129-side .sw129-sidehead{
+  display:block!important;font-size:12px!important;
+  font-weight:800!important;letter-spacing:.08em!important;
+  text-transform:uppercase!important;
+  color:var(--muted,#93a4c0)!important;
+  padding:2px 6px 6px!important}
+@media(max-width:980px){
+  .sw129-layout .sw129-side{padding:8px!important}
+  .sw129-layout .sw129-side .sw129-sidehead{display:none!important}}
+@media(max-width:640px){
+  .sw186-menucol .sw186-cats.sw47-cats{padding:8px!important}
+  .sw186-menucol .sw186-cats.sw47-cats::before{display:none!important}}
+.sw186-menucol .sw186-cats.sw47-cats button,
+.sw129-layout .sw129-side .sw129-tab{
+  display:flex!important;align-items:center!important;
+  justify-content:space-between!important;gap:8px!important;
+  width:100%!important;min-width:0!important;max-width:100%!important;
+  flex:none!important;box-sizing:border-box!important;
+  white-space:normal!important;text-align:left!important;
+  overflow:hidden!important;cursor:pointer;
+  background:var(--panel,#101c30)!important;
+  color:var(--text,#e8eefc)!important;
+  border:1px solid var(--line,#24344f)!important;
+  border-color:color-mix(in srgb,var(--line,#24344f) 72%,
+    var(--muted,#93a4c0))!important;
+  border-radius:11px!important;
+  padding:10px 12px!important;min-height:46px!important;
+  font-weight:700!important;font-size:14.5px!important;
+  line-height:1.3!important}
+.sw186-menucol .sw186-cats.sw47-cats button:hover:not(.active),
+.sw129-layout .sw129-side .sw129-tab:hover:not(.active){
+  background:var(--panel2,#16263f)!important}
+.sw186-menucol .sw186-cats.sw47-cats button:focus-visible,
+.sw129-layout .sw129-side .sw129-tab:focus-visible{
+  outline:2px solid var(--brand-button-safe,
+    var(--brand-button,var(--accent,#14d3a2)))!important;
+  outline-offset:1px!important}
+/* name + Arabic: identical on both bars */
+.sw186-menucol .sw186-cats .sw187-catlabel,
+.sw129-layout .sw129-side .sw129-tab .sw187-catlabel{
+  display:flex!important;flex-direction:column!important;
+  flex:1 1 auto!important;min-width:0!important;
+  max-width:100%!important;overflow:hidden!important;
+  text-align:left!important;gap:0!important}
+.sw186-menucol .sw186-cats .sw187-catname,
+.sw129-layout .sw129-side .sw129-tab .sw187-catname{
+  display:block!important;font-size:14.5px!important;
+  font-weight:700!important;line-height:1.3!important;
+  white-space:normal!important;overflow:visible!important;
+  text-overflow:clip!important;overflow-wrap:break-word!important}
+.sw186-menucol .sw186-cats .sw187-catar,
+.sw186-menucol .sw186-cats button small,
+.sw129-layout .sw129-side .sw129-tab .sw187-catar,
+.sw129-layout .sw129-side .sw129-tab small{
+  display:block!important;font-size:12.5px!important;
+  font-weight:600!important;line-height:1.35!important;
+  color:var(--muted,#93a4c0)!important;opacity:.85!important;
+  white-space:normal!important;overflow:visible!important;
+  text-overflow:clip!important;overflow-wrap:break-word!important;
+  text-align:left!important}
+/* count pill: identical on both bars */
+.sw186-menucol .sw186-cats button .sw129-n,
+.sw129-layout .sw129-side .sw129-tab .sw129-n{
+  display:inline-flex!important;align-items:center!important;
+  justify-content:center!important;flex:none!important;
+  margin-left:auto!important;min-width:24px!important;
+  padding:1px 7px!important;border-radius:999px!important;
+  background:rgba(127,150,190,.22)!important;
+  color:inherit!important;font-size:12px!important;
+  font-weight:800!important;line-height:1.35!important}
+/* active category: business colour (orange) on BOTH bars */
+.sw186-menucol .sw186-cats.sw47-cats button.active,
+.sw129-layout .sw129-side .sw129-tab.active{
+  background:var(--brand-button-safe,
+    var(--brand-button,var(--accent,#14d3a2)))!important;
+  color:var(--brand-on-button-safe,
+    var(--brand-on-button,#04241a))!important;
+  border-color:var(--brand-button-safe,
+    var(--brand-button,var(--accent,#14d3a2)))!important}
+.sw186-menucol .sw186-cats button.active .sw187-catar,
+.sw186-menucol .sw186-cats button.active small,
+.sw129-layout .sw129-side .sw129-tab.active .sw187-catar,
+.sw129-layout .sw129-side .sw129-tab.active small{
+  color:inherit!important;opacity:.85!important}
+.sw186-menucol .sw186-cats button.active .sw129-n,
+.sw129-layout .sw129-side .sw129-tab.active .sw129-n{
+  background:rgba(0,0,0,.18)!important;color:inherit!important}
+@media(max-width:1180px){
+  .sw186-menucol .sw186-cats.sw47-cats button,
+  .sw129-layout .sw129-side .sw129-tab{
+    padding:9px 10px!important;min-height:44px!important;
+    font-size:13.5px!important}
+  .sw186-menucol .sw186-cats .sw187-catname,
+  .sw129-layout .sw129-side .sw129-tab .sw187-catname{
+    font-size:13.5px!important}
+  .sw186-menucol .sw186-cats .sw187-catar,
+  .sw129-layout .sw129-side .sw129-tab .sw187-catar{
+    font-size:12px!important}}
+@media(max-width:980px){
+  /* Menu chip rail: same bordered pill style */
+  .sw129-layout .sw129-side .sw129-tab{
+    width:auto!important;flex:none!important;
+    white-space:nowrap!important;border-radius:999px!important;
+    padding:9px 14px!important;min-height:46px!important}
+  .sw129-layout .sw129-side .sw129-tab .sw187-catlabel{
+    flex-direction:row!important;align-items:baseline!important;
+    gap:6px!important}}
+@media(max-width:640px){
+  /* Orders chip row: same bordered pill style */
+  .sw186-menucol .sw186-cats.sw47-cats button{
+    width:auto!important;flex:1 1 auto!important;
+    white-space:nowrap!important;border-radius:999px!important;
+    padding:9px 14px!important;min-height:46px!important}
+  .sw186-menucol .sw186-cats .sw187-catlabel{
+    flex-direction:row!important;align-items:baseline!important;
+    gap:6px!important;flex-wrap:wrap!important}}
+</style>
+<script>
+/* ===== ServeWisely v204: categories identical style verify ===== */
+(function(){
+"use strict";
+if(window.__sw204)return;
+function info(btn){
+  if(!btn)return null;
+  var cs=getComputedStyle(btn);
+  var name=btn.querySelector('.sw187-catname');
+  var ar=btn.querySelector('.sw187-catar');
+  var n=btn.querySelector('.sw129-n');
+  function fs(el){return el?getComputedStyle(el).fontSize:null;}
+  return {active:btn.classList.contains('active'),
+    background:cs.backgroundColor,color:cs.color,
+    borderWidth:cs.borderTopWidth,borderStyle:cs.borderTopStyle,
+    borderColor:cs.borderTopColor,borderRadius:cs.borderTopLeftRadius,
+    padding:cs.paddingTop+' '+cs.paddingRight+' '+
+      cs.paddingBottom+' '+cs.paddingLeft,
+    fontSize:cs.fontSize,fontWeight:cs.fontWeight,
+    nameFontSize:fs(name),arabicFontSize:fs(ar),
+    countFontSize:fs(n),
+    countBackground:n?getComputedStyle(n).backgroundColor:null};}
+window.__sw204={version:'204.0',verify:function(){
+  var orders=document.querySelector('.sw186-cats');
+  var menu=document.querySelector('.sw129-side');
+  var oBtn=orders?orders.querySelector('button'):null;
+  var oAct=orders?orders.querySelector('button.active'):null;
+  var mBtn=menu?menu.querySelector('.sw129-tab'):null;
+  var mAct=menu?menu.querySelector('.sw129-tab.active'):null;
+  var root=getComputedStyle(document.documentElement);
+  var brand=(root.getPropertyValue('--brand-button-safe')||
+    root.getPropertyValue('--brand-button')||'').trim();
+  var o=info(oBtn),oa=info(oAct),mb=info(mBtn),ma=info(mAct);
+  function bordered(x){
+    return !!x&&parseFloat(x.borderWidth)>0&&
+      x.borderStyle!=='none'&&parseFloat(x.borderRadius)>0;}
+  function sameStyle(a,b){
+    if(!a||!b)return null;
+    return a.borderWidth===b.borderWidth&&
+      a.borderRadius===b.borderRadius&&
+      a.padding===b.padding&&a.fontSize===b.fontSize&&
+      a.nameFontSize===b.nameFontSize&&
+      a.arabicFontSize===b.arabicFontSize&&
+      a.countFontSize===b.countFontSize;}
+  function sameActive(a,b){
+    if(!a||!b)return null;
+    return a.background===b.background&&a.color===b.color&&
+      a.borderColor===b.borderColor;}
+  var green='rgb(6, 122, 87)';
+  return {version:'204.0',viewport:window.innerWidth,
+    brandButton:brand||null,
+    orders:o,ordersActive:oa,menu:mb,menuActive:ma,
+    ordersBordered:bordered(o),menuBordered:bordered(mb),
+    sameStyle:sameStyle(o,mb),sameActive:sameActive(oa,ma),
+    activeNotGreen:(!oa||oa.background!==green)&&
+      (!ma||ma.background!==green),
+    ok:(!oBtn||bordered(o))&&(!mBtn||bordered(mb))&&
+      sameStyle(o,mb)!==false&&sameActive(oa,ma)!==false&&
+      (!oa||oa.background!==green)&&(!ma||ma.background!==green)};
+}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V204_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V204_OVERLAY + "</body>"
+APP_VERSION = "204.0"
+
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
         data = data.encode()
@@ -69088,7 +69296,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v203';"
+    "const C='servewisely-v204';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -72289,9 +72497,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "203.0"
+APP_VERSION = "204.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Menu variants tab + categories scroll + no keyboard bar) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Categories identical style Orders+Menu, business colour active) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
