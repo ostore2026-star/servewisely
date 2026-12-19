@@ -22130,10 +22130,16 @@ function viewMenu(){
       'No available items found in this category.':
       'No items found — try another search, category or availability filter.')+
     '</div>'+
-    '<div class="card sw150-mods-card"><div class="sw150-head">'+
-    '<h3>Variants &amp; Add-ons</h3>'+
-    '<span class="sw150-total">'+allMods.length+' option(s)</span></div>'+
-    mods+'</div></div></div>';
+    '<details id="sw203Mods" class="card sw150-mods-card sw203-mods"'+
+    ((window.__sw203&&__sw203.open)?' open':'')+'>'+
+    '<summary class="sw203-mods-tab"><h3>Variants &amp; Add-ons</h3>'+
+    '<span class="sw150-total sw203-mods-count">'+allMods.length+
+    ' option(s)</span>'+
+    '<span class="sw203-mods-hint"><span class="sw203-when-closed">'+
+    'Tap to open</span><span class="sw203-when-open">Tap to close</span>'+
+    '</span><span class="sw203-mods-chevron" aria-hidden="true">▾</span>'+
+    '</summary><div class="sw203-mods-body">'+mods+
+    '</div></details></div></div>';
 }
 function viewDay(){
   /* v116: portal Day is owned by the v88 module; never emit the
@@ -41447,11 +41453,8 @@ function injectSearchTools(){
   inp.dataset.sw85='1';
   inp.placeholder='🔍 Search menu / SKU / barcode… (F2)';
   inp.title='Type a name, or scan/type the SKU-barcode from item Tags and press Enter';
-  var b=document.createElement('button');
-  b.type='button';b.className='btn ghost sm';b.textContent='⌨';
-  b.title='Keyboard shortcuts';
-  b.onclick=shortcutsHelp;
-  if(inp.parentNode)inp.parentNode.insertBefore(b,inp.nextSibling);
+  /* v203: no keyboard-info button/bar in Orders search area
+     (Usama circled it: no need). Shortcuts still work (F2, ?). */
 }
 
 /* ---- KDS prep-overdue highlight (v146: own card only, subtle) ---- */
@@ -65919,6 +65922,153 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V202_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V202_OVERLAY + "</body>"
 APP_VERSION = "202.0"
 
+# ------------------------------------------------------------ v203
+# Menu Variants & Add-ons close/open tab + categories scroll to
+# bottom + keyboard-info bar removed (Usama screenshots).
+# 1) Source viewMenu(): Variants & Add-ons is now a native
+#    <details id="sw203Mods"> collapsible, closed by default,
+#    summary tab = title + option count + Tap to open/close +
+#    chevron (same pattern as v196 history / v197 customer bar).
+#    Toggle tracked in __sw203.open so full renders keep the
+#    user's choice (morph already preserves open); tapping
+#    + Variant / Add-on opens it so the saved option is visible.
+# 2) Categories not going completely down: Menu rail .sw129-side
+#    was sticky with max-height:none (v202) and taller than the
+#    viewport, so its bottom categories were clipped below the
+#    screen and internal scroll never engaged. Rail now capped
+#    at calc(100dvh - 24px) with overflow-y:auto, children
+#    flex:none (never shrink/clip), scroll-padding + bottom
+#    padding so the last category + New category are fully
+#    reachable. Same guarantee for Orders .sw186-cats and the
+#    mobile chip rails (scroll to the very end).
+# 3) Circled keyboard-info bar: v85 injectSearchTools inserted a
+#    ⌨ button after the Orders search input and the searchbar
+#    flex stretched it into a wide empty bar. Button injection
+#    removed at source; sweep removes any already-rendered copy;
+#    search input takes the full row. F2 / ? shortcuts unchanged.
+V203_OVERLAY = r"""<style>
+/* ===== v203 Variants & Add-ons collapsible tab ===== */
+.sw203-mods{padding:0!important;overflow:hidden}
+.sw203-mods-tab{display:flex;align-items:center;gap:10px;
+  min-height:56px;padding:14px 18px;cursor:pointer;list-style:none;
+  user-select:none;-webkit-tap-highlight-color:transparent}
+.sw203-mods-tab::-webkit-details-marker{display:none}
+.sw203-mods-tab:focus-visible{outline:2px solid var(--accent,#14d3a2);
+  outline-offset:-2px}
+.sw203-mods-tab h3{margin:0!important;font-size:16px;line-height:1.3}
+.sw203-mods-count{flex:none;padding:3px 10px;border-radius:999px;
+  border:1px solid var(--line,#24344f);color:var(--muted);
+  font-size:12.5px;font-weight:700;white-space:nowrap}
+.sw203-mods-hint{margin-left:auto;color:var(--muted);
+  font-size:12.5px;font-weight:700;white-space:nowrap}
+.sw203-mods .sw203-when-open{display:none}
+.sw203-mods[open] .sw203-when-open{display:inline}
+.sw203-mods[open] .sw203-when-closed{display:none}
+.sw203-mods-chevron{flex:none;font-size:18px;line-height:1;
+  color:var(--accent,#14d3a2);transition:transform .15s ease}
+.sw203-mods[open] .sw203-mods-chevron{transform:rotate(180deg)}
+.sw203-mods-body{padding:14px 18px 18px;
+  border-top:1px solid var(--line,#24344f)}
+@media screen and (max-width:560px){
+  .sw203-mods-tab{flex-wrap:wrap;padding:12px 14px;gap:8px}
+  .sw203-mods-hint{margin-left:0}
+  .sw203-mods-chevron{margin-left:auto}
+  .sw203-mods-body{padding:12px 14px 14px}}
+/* ===== v203 categories scroll completely to the bottom ===== */
+@media screen and (min-width:981px){
+  .sw129-side{max-height:calc(100dvh - 24px)!important;
+    overflow-y:auto!important;overflow-x:hidden!important;
+    overscroll-behavior:contain;scroll-padding-bottom:14px;
+    padding-bottom:14px!important}
+  .sw129-side>*{flex:none!important}
+  .sw129-side .sw129-addcat{margin-bottom:2px!important}}
+.sw186-cats.sw47-cats{max-height:calc(100dvh - 24px)!important;
+  overflow-y:auto!important;overscroll-behavior:contain;
+  scroll-padding-bottom:14px;padding-bottom:14px!important}
+.sw186-cats.sw47-cats>*{flex:none!important}
+@media screen and (max-width:980px){
+  .sw129-side{scroll-padding-inline-end:14px;
+    padding-inline-end:14px!important}
+  .sw129-side>*{flex:none!important}}
+@media screen and (max-width:640px){
+  .sw186-cats.sw47-cats{max-height:none!important;
+    overflow-y:visible!important}}
+body.sw195-expand .sw129-side,body.sw54-fs .sw129-side,
+body.sw102-fullscreen .sw129-side,:root:fullscreen .sw129-side{
+  max-height:calc(100dvh - 20px)!important;overflow-y:auto!important}
+</style>
+<script>
+/* ===== ServeWisely v203: mods tab + cats scroll + no kb bar ===== */
+(function(){
+"use strict";
+if(window.__sw203)return;
+var stats={opened:0,closed:0,kbBarsRemoved:0};
+function sweepKbBar(){
+  /* remove any already-rendered keyboard-info button/bar beside
+     the Orders search input (source no longer injects it) */
+  var btns=document.querySelectorAll(
+    'button[title="Keyboard shortcuts"]');
+  Array.prototype.forEach.call(btns,function(b){
+    if(b.parentNode){b.parentNode.removeChild(b);
+      stats.kbBarsRemoved++;}});
+}
+document.addEventListener('toggle',function(e){
+  var d=e.target;
+  if(!d||d.id!=='sw203Mods')return;
+  window.__sw203.open=d.hasAttribute('open');
+  if(window.__sw203.open)stats.opened++;else stats.closed++;
+},true);
+document.addEventListener('click',function(e){
+  var t=e.target;
+  if(t&&t.closest&&t.closest(
+      'button[onclick*="modEdit()"]')){
+    /* + Variant / Add-on: section open after save */
+    window.__sw203.open=true;
+    var d=document.getElementById('sw203Mods');
+    if(d)d.setAttribute('open','');
+  }
+},true);
+sweepKbBar();
+window.__sw203={version:'203.0',open:false,stats:stats,
+  verify:function(){
+    var d=document.getElementById('sw203Mods');
+    var tab=d?d.querySelector('.sw203-mods-tab'):null;
+    var body=d?d.querySelector('.sw203-mods-body'):null;
+    var side=document.querySelector('.sw129-side');
+    var cats=document.querySelector('.sw186-cats');
+    function scrollInfo(el){
+      if(!el)return null;
+      var cs=getComputedStyle(el);
+      var last=el.lastElementChild;
+      return {maxHeight:cs.maxHeight,overflowY:cs.overflowY,
+        scrollHeight:el.scrollHeight,clientHeight:el.clientHeight,
+        canScrollToBottom:el.scrollHeight<=el.clientHeight+2||
+          cs.overflowY==='auto'||cs.overflowY==='scroll',
+        lastChild:last?(last.textContent||'').trim().slice(0,40):null};}
+    var kb=document.querySelectorAll(
+      'button[title="Keyboard shortcuts"]').length;
+    var vw=window.innerWidth;
+    var sideInfo=scrollInfo(side),catsInfo=scrollInfo(cats);
+    return {version:'203.0',viewport:vw,
+      modsPresent:!!d,modsTag:d?d.tagName:null,
+      modsOpen:!!(d&&d.hasAttribute('open')),
+      modsDefaultClosed:!!(d&&!d.hasAttribute('open')),
+      modsTab:!!tab,modsBody:!!body,
+      modsCount:d&&d.querySelector('.sw203-mods-count')
+        ?d.querySelector('.sw203-mods-count').textContent.trim():null,
+      menuCats:sideInfo,ordersCats:catsInfo,
+      kbInfoButtons:kb,stats:stats,
+      ok:kb===0&&(!d||(d.tagName==='DETAILS'&&!!tab&&!!body))&&
+        (!side||vw<=980||sideInfo.canScrollToBottom)&&
+        (!cats||vw<=640||catsInfo.canScrollToBottom)};
+  }};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V203_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V203_OVERLAY + "</body>"
+APP_VERSION = "203.0"
+
 
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
@@ -68938,7 +69088,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v202';"
+    "const C='servewisely-v203';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -72139,9 +72289,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "202.0"
+APP_VERSION = "203.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Menu sidebar/panel restored + expand responsive) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Menu variants tab + categories scroll + no keyboard bar) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
