@@ -66539,6 +66539,485 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V205_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V205_OVERLAY + "</body>"
 APP_VERSION = "205.0"
 
+# ------------------------------------------------------------ v206
+# Responsive A-Z (Usama: "on any screen nothing should squeeze or
+# messed, everything should adapt the screen and act properly A-Z")
+# + Expand survives Google print printer-select (print dialog exits
+# native fullscreen; preserve intent, keep expanded layout behind
+# the dialog via fallback, restore native after cancel/print).
+# Audit findings fixed here (static cascade + width math, bands
+# 320/360/390/768/820/900/1024/1180/1366/1920):
+#  * WORST band 821-1180 with the 248px sidebar expanded: Orders
+#    tiles ~65-85px, chat thread ~286px, Menu content crushed.
+#    POS/Chat pages auto icon-rail (80px, same collapsed look) in
+#    this band; other pages keep labels (their cards adapt fine).
+#  * 821-980 Orders: cart below (full width), categories rail +
+#    items 3/row readable; 981-1180 cart right 300px, cats 170px.
+#  * 1181-1400 zoomed laptop: cart clamp(300,28%,350), cats 188
+#    so tiles stay >=~113px instead of ~84px at 1181.
+#  * Chat details column squeezed thread until ~1320: drawer
+#    (toggle opens) 821-1320, chat 2 columns; chat-fullscreen
+#    <=1100 list 280 + thread, details drawer.
+#  * Residual overflow: .drawer/[role=dialog] width:100vw ->
+#    100%; #swSearchBox left overflow at 320; guest drawer
+#    visibility hidden when closed (no clip reliance).
+#  * Global guards: media/iframe/pre/input/button containment,
+#    KPI/grid auto-fit floors protected by min(...,100%),
+#    table cards scroll inside, bottom-nav labels ellipsis.
+# Approved style preserved: categories bordered identical, orange
+# active, items 3/row desktop, cart right >=981, previous button
+# style, wide landscape popups, Expand full-width layout.
+V206_OVERLAY = r"""<style>
+/* ===== v206 responsive A-Z: nothing squeezes, nothing messed ===== */
+html,body{max-width:100%}
+img,video,iframe,canvas,svg{max-width:100%}
+pre,code{overflow-wrap:anywhere;white-space:pre-wrap}
+input,select,textarea{max-width:100%;min-width:0;box-sizing:border-box}
+.card{min-width:0;box-sizing:border-box}
+#page .card:has(>table){overflow-x:auto;-webkit-overflow-scrolling:touch}
+#page .row{flex-wrap:wrap}
+main .btn{max-width:100%}
+.kpis{grid-template-columns:
+  repeat(auto-fit,minmax(min(160px,100%),1fr))!important}
+@media(max-width:560px){
+  .grid3,.grid4{grid-template-columns:minmax(0,1fr)!important}}
+@media(min-width:561px) and (max-width:900px){
+  .grid4{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+#swBottomNav button{min-width:0!important}
+#swBottomNav button span{max-width:100%;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.drawer,[role="dialog"]{max-width:100%!important}
+@media(max-width:820px){
+  .drawer,[role="dialog"]{width:100%!important;max-width:100%!important}}
+#swSearchBox{width:min(500px,calc(100vw - 36px))!important;
+  box-sizing:border-box!important}
+#guestDetailsCard{visibility:hidden}
+#guestDetailsCard.open,body.sw-details-open #guestDetailsCard{
+  visibility:visible}
+@media(min-width:1321px){#guestDetailsCard{visibility:visible}}
+body.sw162-chat-fs #guestDetailsCard{visibility:visible}
+/* topbar adapts instead of squeezing controls */
+@media(min-width:821px) and (max-width:1180px){
+  main .topbar{gap:8px!important}
+  main .topbar h1{overflow:hidden;text-overflow:ellipsis;
+    white-space:nowrap;min-width:0}
+  main .topbar .search{flex:1 1 160px!important;
+    min-width:min(160px,100%)!important}
+  main .topbar .btn,main .topbar select{padding-left:10px!important;
+    padding-right:10px!important}}
+/* ---- auto icon-rail 821-1180 on POS/Chat (same collapsed look) ---- */
+@media(min-width:821px) and (max-width:1180px){
+  body:not(.sw195-expand):not(.sw102-fullscreen):is(.sw-inbox,
+    :has(.sw47-layout),:has(.sw129-layout),:has(.sw42-kds))
+    #shell>aside{width:80px!important;flex:0 0 80px!important;
+    min-width:80px!important;max-width:80px!important;
+    padding:14px 8px!important;align-items:center!important}
+  body:not(.sw195-expand):is(.sw-inbox,:has(.sw47-layout),
+    :has(.sw129-layout),:has(.sw42-kds)) #sw102SideToggle{
+    left:80px!important}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) #shell>aside .logo{font-size:0!important;
+    text-align:center;padding:0!important}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) #shell>aside .logo span,
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) #shell>aside .logo small{display:none!important}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) #shell>aside .logo::before{content:'S';
+    display:inline-flex;align-items:center;justify-content:center;
+    width:42px;height:42px;border-radius:13px;
+    background:var(--brand-button,var(--accent,#14d3a2));
+    color:var(--brand-on-button,#04241a);font-size:21px;
+    font-weight:900}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) #shell>aside .bizhead{padding:4px!important;
+    border:0!important;background:transparent!important;
+    margin:6px 0!important;text-align:center}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) #shell>aside .bizhead>b,
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) #shell>aside .bizhead>div:not(.crm-biz-logo){
+    display:none!important}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) .crm-biz-logo{margin:0!important}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) .crm-biz-logo>*{width:44px!important;
+    height:44px!important;font-size:15px!important}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) #shell>aside nav{width:100%}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) #shell>aside nav button{position:relative;
+    justify-content:center!important;padding:11px 0!important;
+    min-height:46px;border-radius:13px}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) .sw129-navlabel{display:none!important}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) .sw129-navicon{font-size:20px;line-height:1}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) #shell>aside nav button .count{
+    position:absolute;top:3px;right:3px;font-size:10px!important;
+    min-width:17px;padding:0 4px;border-radius:999px;z-index:2}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) .side-foot{align-items:center;text-align:center;
+    padding:8px 2px!important;width:100%}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) .sw-foot-status span:not(.dot),
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) .sw-foot-role{display:none!important}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) .sw-foot-status{justify-content:center}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) .sw-foot-logout{font-size:0!important;
+    width:44px;min-height:42px;padding:0!important;border-radius:12px}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) .sw-foot-logout::before{content:'⏻';
+    font-size:18px}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) .sw55-theme-btn{font-size:0!important;width:44px;
+    min-height:42px;padding:0!important;justify-content:center;
+    border-radius:12px;margin:8px auto 0!important}
+  body:is(.sw-inbox,:has(.sw47-layout),:has(.sw129-layout),
+    :has(.sw42-kds)) .sw55-theme-btn::before{content:'☀️';
+    font-size:18px}
+  html[data-theme="light"] body:is(.sw-inbox,:has(.sw47-layout),
+    :has(.sw129-layout),:has(.sw42-kds))
+    .sw55-theme-btn::before{content:'🌙'}}
+/* ---- Orders bands: tiles readable at every width ---- */
+@media(min-width:821px) and (max-width:980px){
+  .sw47-layout.sw-pos-layout{
+    grid-template-columns:minmax(0,1fr)!important;gap:12px!important}
+  .sw186-menucol.sw47-menucol{
+    grid-template-columns:170px minmax(0,1fr)!important;
+    gap:9px 12px!important}
+  #swPosCart{width:100%!important;max-width:100%!important}}
+@media(min-width:981px) and (max-width:1180px){
+  .sw47-layout.sw-pos-layout{
+    grid-template-columns:minmax(0,1fr) 300px!important;gap:12px!important}
+  .sw186-menucol.sw47-menucol{
+    grid-template-columns:170px minmax(0,1fr)!important;
+    gap:9px 12px!important}}
+@media(min-width:1181px) and (max-width:1400px){
+  .sw47-layout.sw-pos-layout{
+    grid-template-columns:minmax(0,1fr) clamp(300px,32%,350px)!important;
+    gap:12px!important}
+  .sw186-menucol.sw47-menucol{
+    grid-template-columns:188px minmax(0,1fr)!important}}
+@media(min-width:1281px) and (max-width:1400px){
+  .sw186-menucol.sw47-menucol{
+    grid-template-columns:208px minmax(0,1fr)!important}}
+/* Menu panel content never crushed beside its rail */
+.sw129-content,.sw129-panel{min-width:0!important;max-width:100%!important}
+@media(min-width:821px) and (max-width:1180px){
+  .sw129-layout{grid-template-columns:208px minmax(0,1fr)!important}}
+/* ---- Chat: details drawer until thread has real width ---- */
+@media(min-width:821px) and (max-width:1320px){
+  body.sw-inbox .chat-layout,body.sw-inbox .chatwrap{
+    grid-template-columns:292px minmax(0,1fr)!important}
+  #guestDetailsCard{position:fixed!important;top:0!important;
+    right:0!important;bottom:0!important;z-index:940!important;
+    width:min(380px,94vw)!important;height:100dvh!important;
+    overflow-y:auto!important;margin:0!important;
+    transform:translateX(105%);transition:transform .25s ease;
+    box-shadow:-24px 0 60px rgba(0,0,0,.45)}
+  #guestDetailsCard.open,body.sw-details-open #guestDetailsCard{
+    transform:none!important}}
+@media(min-width:1181px) and (max-width:1320px){
+  body.sw-inbox .chat-layout,body.sw-inbox .chatwrap{
+    grid-template-columns:310px minmax(0,1fr)!important}}
+@media(max-width:1100px){
+  body.sw162-chat-fs .chat-layout,body.sw162-chat-fs .chatwrap{
+    grid-template-columns:280px minmax(0,1fr)!important}
+  body.sw162-chat-fs #guestDetailsCard{position:fixed!important;
+    top:0!important;right:0!important;bottom:0!important;
+    z-index:940!important;width:min(380px,94vw)!important;
+    height:100dvh!important;overflow-y:auto!important;margin:0!important;
+    transform:translateX(105%);transition:transform .25s ease;
+    box-shadow:-24px 0 60px rgba(0,0,0,.45);visibility:hidden}
+  body.sw162-chat-fs #guestDetailsCard.open,
+  body.sw162-chat-fs.sw-details-open #guestDetailsCard{
+    transform:none!important;visibility:visible}}
+/* popups/sheets: always inside the screen, both themes */
+.sw56-modal,.sw43-sheet,.sw51-sheet,.sw161-sheet,.sw183-sheet,
+.sw193-sheet,.sw124-box,.sw126-box,.sw89-box,.modal,.drawer{
+  max-width:min(1120px,calc(100vw - 16px))!important;
+  box-sizing:border-box!important}
+@media(max-width:700px){
+  .sw184-sheet,.sw185-sheet,.sw60-mod{
+    width:calc(100vw - 12px)!important;max-width:calc(100vw - 12px)!important}}
+/* ===== v206 batch2: audit fixes (POS + Portal/Admin) ===== */
+/* Expand adapts too: no 220px rail on phones, cart shrinks small */
+@media(max-width:640px){
+  body.sw195-expand .sw186-menucol.sw47-menucol{
+    grid-template-columns:minmax(0,1fr)!important}
+  body.sw195-expand .sw186-cats.sw47-cats{flex-direction:row!important;
+    overflow-x:auto!important;overflow-y:hidden!important;
+    position:static!important;max-height:none!important}}
+@media(min-width:641px) and (max-width:1100px){
+  body.sw195-expand .sw47-layout.sw-pos-layout{
+    grid-template-columns:minmax(0,1fr) clamp(300px,32%,380px)!important}
+  body.sw195-expand .sw186-menucol.sw47-menucol{
+    grid-template-columns:160px minmax(0,1fr)!important}}
+@media(min-width:1600px){
+  body.sw195-expand .sw186-menu.sw47-menu{max-width:960px!important}}
+/* variants + history rows collapse before actions clip */
+@media(max-width:1240px){
+  .sw150-colhead{display:none!important}
+  .sw150-row{grid-template-columns:minmax(0,1fr) 112px!important;
+    grid-template-areas:"opt price" "item actions"!important;
+    row-gap:6px!important}
+  .sw150-opt{grid-area:opt!important}
+  .sw150-price{grid-area:price!important}
+  .sw150-item{grid-area:item!important;min-width:0!important}
+  .sw150-actions{grid-area:actions!important}}
+@media(max-width:1280px){
+  .sw186-hist-row{grid-template-columns:minmax(0,1fr) auto!important;
+    grid-template-areas:"main tags" "money actions"!important}
+  .sw186-hist-main{grid-area:main!important;min-width:0!important}
+  .sw186-hist-tags{grid-area:tags!important}
+  .sw186-hist-money{grid-area:money!important}
+  .sw186-hist-actions{grid-area:actions!important}}
+@media(max-width:640px){
+  .sw186-hist-row{grid-template-columns:minmax(0,1fr)!important;
+    grid-template-areas:"main" "tags" "money" "actions"!important}}
+/* cart line actions wrap inside the cart, not the viewport */
+@media(min-width:821px) and (max-width:1500px){
+  #swPosCart .sw181-actions{flex-wrap:wrap!important}
+  #swPosCart .sw181-total{flex:1 1 100%!important;text-align:right!important}}
+/* T/D/T tools: own row on small cards, never overlap text */
+@media(max-width:560px){
+  .sw50-table-wrap>.sw-pos-table{padding-right:12px!important;
+    padding-bottom:8px!important}
+  .sw50-table-tools{position:static!important;display:flex!important;
+    justify-content:flex-end!important;gap:6px!important;
+    margin-top:8px!important}}
+/* sticky rails clear the sticky POS tabs bar */
+.sw186-cats.sw47-cats,.sw129-side{
+  top:calc(var(--sw101-posbar-h,64px) + 10px)!important;
+  max-height:calc(100dvh - var(--sw101-posbar-h,64px) - 20px)!important}
+@media(max-width:820px){
+  .sw44-main-tabs,.sw49-tabs{
+    top:calc(56px + env(safe-area-inset-top))!important}
+  .sw186-cats.sw47-cats{top:calc(116px + env(safe-area-inset-top))!important;
+    max-height:calc(100dvh - 126px - env(safe-area-inset-top))!important}}
+/* POS head wraps before business name ellipsizes away */
+@media(max-width:1180px){
+  #sw199PosHead{flex-wrap:wrap!important}
+  #sw199PosHead .sw-pos-bar{flex-wrap:wrap!important;
+    flex:1 1 100%!important}}
+/* Day/Reports correct KPI grid + sums + bill summary scroll */
+@media(max-width:900px){
+  .sw92-day .sw89-kpis .sw88-cards{
+    grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+@media(max-width:420px){
+  .sw91-day .sw89-sum{grid-template-columns:minmax(0,1fr)!important}}
+.sw88-scroll{overflow-x:auto!important;-webkit-overflow-scrolling:touch}
+.sw88-table{min-width:560px}
+.sw50-confirm-box,.sw60-dlg{max-height:94dvh!important;
+  overflow-y:auto!important;max-width:96vw!important;
+  box-sizing:border-box!important}
+@media(max-width:900px){
+  .sw185-groups{grid-template-columns:
+    minmax(260px,.88fr) minmax(0,1.12fr)!important}}
+/* chat details drawer to 1400 (thread never halves at 1181) */
+@media(min-width:1321px) and (max-width:1400px){
+  body.sw-inbox .chat-layout,body.sw-inbox .chatwrap{
+    grid-template-columns:310px minmax(0,1fr)!important}
+  #guestDetailsCard{position:fixed!important;top:0!important;
+    right:0!important;bottom:0!important;z-index:940!important;
+    width:min(380px,94vw)!important;height:100dvh!important;
+    overflow-y:auto!important;margin:0!important;visibility:hidden;
+    transform:translateX(105%);transition:transform .25s ease;
+    box-shadow:-24px 0 60px rgba(0,0,0,.45)}
+  #guestDetailsCard.open,body.sw-details-open #guestDetailsCard{
+    transform:none!important;visibility:visible}}
+@media(min-width:1401px){#guestDetailsCard{visibility:visible}}
+/* tablet/small-desktop grids: 2 columns, not one long column */
+@media(min-width:821px) and (max-width:1180px){
+  .cols,.grid2,.grid3{
+    grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  .sw161-grid{grid-template-columns:
+    repeat(auto-fill,minmax(min(320px,100%),1fr))!important}
+  .sw161-form{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+/* generic tables scroll inside wrapper, never crush columns */
+#bizList{overflow-x:auto!important;-webkit-overflow-scrolling:touch}
+#bizList table{min-width:880px}
+.sw161-table{min-width:640px}
+.sw-invoice{overflow-x:auto}
+.sw-invoice table{min-width:560px}
+/* toolbars/tabs wrap: actions never hide off-screen */
+.sw161-toolbar,#swPayTabs{flex-wrap:wrap!important;
+  overflow:visible!important}
+@media(max-width:900px){
+  #threadCard .v13-bar{flex-wrap:wrap!important;height:auto!important;
+    max-height:none!important}
+  #threadCard .v13-bar input{flex:1 1 100px!important;min-width:0!important}}
+/* mobile inbox chrome: one identity, thread clear of bars */
+@media(max-width:820px){
+  body.sw-inbox .topbar .sw135-title{display:none!important}
+  body.sw-chat-open #threadCard{
+    top:calc(62px + env(safe-area-inset-top))!important;
+    bottom:calc(70px + env(safe-area-inset-bottom))!important}}
+/* topbar one row from ~900 */
+@media(max-width:1180px){
+  .topbar .sw135-title{flex:1 1 150px!important;min-width:0!important}
+  .topbar .search{flex:1 1 160px!important;min-width:0!important}
+  .topbar select{flex:0 1 170px!important;min-width:0!important}}
+/* invoice stamp + padding fit small phones */
+@media(max-width:640px){
+  .sw-invoice{padding:16px!important}
+  .sw-invoice>.sw-inv-stamp{font-size:16px!important;right:10px!important;
+    letter-spacing:.06em!important}}
+@media(max-width:360px){
+  #swBottomNav button{font-size:9.5px!important;letter-spacing:-.02em!important}
+  #swMoreSheet .sw171-more-grid{
+    grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+.env-row{flex-wrap:wrap!important;gap:4px 12px!important}
+.env-row code{flex:1 1 180px!important;min-width:0!important;
+  text-align:right;overflow-wrap:anywhere}
+.kpi .value{font-size:clamp(22px,6vw,32px)!important}
+</style>
+<script>
+/* ===== ServeWisely v206: responsive A-Z + Expand survives print ===== */
+(function(){
+"use strict";
+if(window.__sw206)return;
+var stats={printPending:0,printExitsKept:0,restores:0,
+  nativeRestored:0,fallbackKept:0,escExits:0,titles:0};
+var printUntil=0,printing=false,intent=false,restoreTimer=null;
+function now(){return Date.now();}
+function expanded(){
+  return !!document.fullscreenElement||
+    document.body.classList.contains('sw54-fs')||
+    document.body.classList.contains('sw195-expand');}
+function setFlag(){try{sessionStorage.setItem('sw51_fs','1');}catch(_){}}
+function clearFlag(){try{sessionStorage.removeItem('sw51_fs');}catch(_){}}
+function paintExpand(){
+  document.querySelectorAll('.sw51-expand').forEach(function(b){
+    var label=expanded()?'⛶ Exit expand':'⛶ Expand';
+    if(b.textContent!==label)b.textContent=label;});}
+function keepExpandedLayout(){
+  document.body.classList.add('sw54-fs');
+  document.body.classList.add('sw51-lock');
+  document.body.classList.add('sw195-expand');
+  setFlag();paintExpand();}
+function markPrint(){
+  if(!expanded()&&!intent)return;
+  intent=true;printing=true;printUntil=now()+120000;
+  stats.printPending++;}
+function tryNativeRestore(){
+  if(!intent||document.fullscreenElement)return;
+  var target=document.documentElement;
+  if(target&&target.requestFullscreen){
+    try{
+      var p=target.requestFullscreen();
+      if(p&&p.then)p.then(function(){
+        if(document.fullscreenElement){
+          stats.nativeRestored++;
+          document.body.classList.remove('sw54-fs');
+          document.body.classList.remove('sw51-lock');
+          document.body.classList.add('sw195-expand');
+          setFlag();paintExpand();}
+      }).catch(function(){stats.fallbackKept++;});
+    }catch(_){stats.fallbackKept++;}
+  }else stats.fallbackKept++;}
+function restoreAfterPrint(){
+  if(!intent)return;
+  printing=false;printUntil=0;stats.restores++;
+  keepExpandedLayout();
+  tryNativeRestore();
+  if(restoreTimer)clearTimeout(restoreTimer);
+  restoreTimer=setTimeout(function(){
+    if(intent&&!document.fullscreenElement)keepExpandedLayout();
+  },600);}
+/* print entry points: button click (capture, before dialog),
+   Ctrl+P, beforeprint, and window.print() itself */
+document.addEventListener('click',function(e){
+  var b=e.target&&e.target.closest&&
+    e.target.closest('button,a,[onclick]');
+  if(!b)return;
+  var t=((b.textContent||'')+' '+(b.getAttribute('onclick')||''));
+  if(/print|🖨/i.test(t))markPrint();
+},true);
+document.addEventListener('keydown',function(e){
+  if((e.ctrlKey||e.metaKey)&&
+     String(e.key||'').toLowerCase()==='p')markPrint();
+},true);
+window.addEventListener('beforeprint',markPrint);
+try{
+  var origPrint=window.print.bind(window);
+  window.print=function(){markPrint();return origPrint();};
+}catch(_){}
+/* Chrome exits native fullscreen for the print preview. If that
+   exit belongs to printing, keep the expanded layout (fallback)
+   instead of closing Expand; a plain Esc/button exit (no print
+   pending) still closes properly and clears intent. */
+document.addEventListener('fullscreenchange',function(){
+  if(document.fullscreenElement){
+    intent=true;setFlag();
+    document.body.classList.add('sw195-expand');paintExpand();
+    return;}
+  if(printing||now()<printUntil){
+    stats.printExitsKept++;
+    keepExpandedLayout();
+    return;}
+  intent=false;stats.escExits++;clearFlag();
+});
+window.addEventListener('afterprint',restoreAfterPrint);
+window.addEventListener('focus',function(){
+  if(intent&&(printing||now()<printUntil))restoreAfterPrint();});
+document.addEventListener('visibilitychange',function(){
+  if(!document.hidden&&intent&&(printing||now()<printUntil))
+    restoreAfterPrint();});
+/* auto-rail band: nav icons keep their names as tooltips */
+function railTitles(){
+  if(window.innerWidth<821||window.innerWidth>1180)return;
+  document.querySelectorAll('#shell>aside nav button').forEach(
+    function(b){
+      if(b.title)return;
+      var lbl=b.querySelector('.sw129-navlabel');
+      var t=lbl?lbl.textContent.trim():'';
+      if(t){b.title=t;stats.titles++;}});}
+window.addEventListener('resize',railTitles);
+document.addEventListener('click',function(){railTitles();},true);
+railTitles();
+function band(vw){
+  if(vw<=480)return 'phone-small';
+  if(vw<=640)return 'phone';
+  if(vw<=820)return 'tablet-portrait';
+  if(vw<=980)return 'small-laptop-cart-below';
+  if(vw<=1180)return 'laptop-auto-rail';
+  if(vw<=1400)return 'zoomed-laptop';
+  return 'desktop';}
+window.__sw206={version:'206.0',stats:stats,band:band,
+  markPrint:markPrint,restoreAfterPrint:restoreAfterPrint,
+  verify:function(){
+    var vw=window.innerWidth,de=document.documentElement;
+    var aside=document.querySelector('#shell>aside');
+    var tile=document.querySelector('.sw186-menu .sw182-tile');
+    var menu=document.querySelector('.sw186-menu');
+    var cart=document.getElementById('swPosCart');
+    function r(el){return el?el.getBoundingClientRect():null;}
+    var ar=r(aside),tr=r(tile),nr=r(menu),kr=r(cart);
+    var cols=null;
+    if(menu&&window.getComputedStyle){
+      var v=getComputedStyle(menu).gridTemplateColumns||'';
+      cols=v&&v!=='none'?v.trim().split(/\s+/).length:null;}
+    return {version:'206.0',viewport:vw,band:band(vw),
+      asideWidth:ar?Math.round(ar.width):null,
+      tileWidth:tr?Math.round(tr.width):null,itemColumns:cols,
+      cartRight:!!(kr&&nr&&vw>980&&kr.left>=nr.right-2),
+      cartBelow:!!(kr&&nr&&vw>820&&vw<=980&&kr.top>=nr.bottom-2),
+      expanded:expanded(),expandIntent:intent,printing:printing,
+      hOverflow:de.scrollWidth>vw+1,
+      ok:de.scrollWidth<=vw+1&&
+        (!tile||vw<=480||tr.width>=84)};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V206_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V206_OVERLAY + "</body>"
+APP_VERSION = "206.0"
+
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
         data = data.encode()
@@ -69528,7 +70007,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v205';"
+    "const C='servewisely-v206';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -72195,7 +72674,7 @@ HOMEPAGE_HTML = r'''<!doctype html>
 <meta name="theme-color" content="#07111f">
 <link rel="icon" href="/favicon.ico">
 <style>
-*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;background:#07111f;color:#eef6ff;line-height:1.55}
+*{box-sizing:border-box}html{scroll-behavior:smooth;overflow-x:clip}body{overflow-x:clip}img{max-width:100%}.kpi{min-width:0}.kpi strong{overflow-wrap:anywhere}body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;background:#07111f;color:#eef6ff;line-height:1.55}
 a{color:inherit;text-decoration:none}.wrap{width:min(1160px,calc(100% - 36px));margin:auto}
 header{position:sticky;top:0;z-index:20;background:rgba(7,17,31,.88);backdrop-filter:blur(14px);border-bottom:1px solid rgba(255,255,255,.09)}
 .nav{height:68px;display:flex;align-items:center;gap:26px}.logo{font-size:24px;font-weight:900;letter-spacing:-.04em}.logo b{color:#22e6a8}
@@ -72215,7 +72694,7 @@ h1{font-size:clamp(42px,6vw,72px);line-height:.98;letter-spacing:-.055em;margin:
 .chat{margin-top:12px;background:#0b1b2e;border:1px solid rgba(255,255,255,.09);border-radius:18px;padding:16px;min-height:218px}
 .bubble{max-width:86%;padding:11px 14px;border-radius:16px;margin:9px 0}.guest{background:#1d3049;border-bottom-left-radius:4px}.ai{background:#075e4b;margin-left:auto;border-bottom-right-radius:4px}
 .alert{margin-top:12px;background:rgba(255,176,32,.12);border:1px solid rgba(255,176,32,.38);color:#ffe1a1;border-radius:16px;padding:13px 15px;font-weight:750}
-section{padding:72px 0}.section-head{max-width:760px;margin:0 auto 34px;text-align:center}.section-head h2{font-size:clamp(32px,4.4vw,50px);line-height:1.05;letter-spacing:-.04em;margin:0 0 12px}.section-head p{color:#aec2d9;font-size:18px}
+section{padding:72px 0;scroll-margin-top:80px}.section-head{max-width:760px;margin:0 auto 34px;text-align:center}.section-head h2{font-size:clamp(32px,4.4vw,50px);line-height:1.05;letter-spacing:-.04em;margin:0 0 12px}.section-head p{color:#aec2d9;font-size:18px}
 .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
 .card{background:#0b1a2c;border:1px solid rgba(255,255,255,.1);border-radius:22px;padding:24px}.card .icon{font-size:30px}.card h3{margin:12px 0 7px;font-size:20px}.card p{color:#aebfd4;margin:0}
 .pain{font-size:15px;color:#ffcf87;font-weight:800;text-transform:uppercase;letter-spacing:.06em}
@@ -72732,9 +73211,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "205.0"
+APP_VERSION = "206.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Easy-experience audit: one brand selected colour, touch targets, popup fit, calm animations, lean cache) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Responsive A-Z: nothing squeezes at any width, Expand survives print dialog) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
