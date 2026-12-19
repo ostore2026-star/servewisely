@@ -4742,7 +4742,6 @@ function renderOverview(){
     <div class="kpi"><div class="label">Businesses</div><div class="value">${stats.businesses}</div><div class="delta">${stats.ai_on} with AI on</div></div>
     <div class="kpi"><div class="label">Guest messages today</div><div class="value">${stats.messages_today}</div>${delta(stats.messages_today,stats.messages_yesterday)}</div>
     <div class="kpi"><div class="label">AI replies today</div><div class="value">${stats.ai_replies_today}</div><div class="delta">${stats.manual_today} manual replies</div></div>
-    <div class="kpi"><div class="label">Customers</div><div class="value">${stats.customers_total||0}</div><div class="delta">${stats.customers_new_week||0} new this week · ${stats.customers_vip||0} VIP</div></div>
     <div class="kpi"><div class="label">Customers</div><div class="value">${stats.customers_total||0}</div>
       <div class="delta">${stats.customers_new_week||0} new this week · ${stats.customers_vip||0} VIP · ${stats.customers_opted_in||0} opted in</div></div>
     <div class="kpi"><div class="label">Radar alerts today</div><div class="value" style="color:${stats.alerts_today?'#fbbf24':'inherit'}">${stats.alerts_today}</div>${delta(stats.alerts_today,stats.alerts_yesterday,true)}</div>
@@ -67498,6 +67497,218 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V208_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V208_OVERLAY + "</body>"
 APP_VERSION = "208.0"
 
+
+# ------------------------------------------------------------ v209
+# Mobile Admin/Portal accuracy. Screenshots: keyboard FAB covered
+# bottom-nav More page, notification bell twice (mobile top + main
+# topbar), Conversations Guests=3 but no chats visible. Root cause
+# chats: mobile list card capped 28dvh while oversized filter chips
+# consumed it and #convList flex min-height:0 collapsed to zero.
+# v209: FAB off phones (native keyboard), one bell/search on mobile,
+# bottom nav fixed order/dedupe, compact filter chips, guest list
+# always has real height, duplicate KPI guard.
+V209_OVERLAY = r"""<style>
+/* ===== v209 mobile accuracy: one bell, no FAB over bottom nav ===== */
+@media(max-width:820px){
+  #sw125fab{display:none!important}
+  main .topbar .sw-notif-wrap{display:none!important}
+  #swMobileSearch{display:none!important}
+  body.sw199-pos-top #swMobileSearch{display:flex!important;
+    align-items:center;justify-content:center}
+  .sw-m-live{max-width:34vw;overflow:hidden;text-overflow:ellipsis;
+    white-space:nowrap}
+  main .topbar{gap:8px!important}
+  main .topbar .sub{display:none!important}
+  main .topbar .search{flex:1 1 150px!important;min-width:0!important}
+  main .topbar select{flex:0 1 42%!important;min-width:0!important;
+    max-width:42%!important;text-overflow:ellipsis}
+  #swBottomNav{z-index:920!important}
+  #swBottomNav button{flex:1 1 0!important;min-width:0!important}
+  /* ===== v209 chats visible: list card never collapses ===== */
+  .chat-layout,.chatwrap{display:flex!important;flex-direction:column!important;
+    height:auto!important;min-height:0!important;width:100%!important}
+  .chat-layout>.card:first-child,.chatwrap>.card:first-child{
+    display:flex!important;flex-direction:column!important;
+    flex:none!important;width:100%!important;max-width:100%!important;
+    max-height:none!important;min-height:0!important;overflow:visible!important}
+  #convList{flex:none!important;min-height:220px!important;
+    max-height:none!important;overflow:visible!important}
+  #convList .guest{display:grid!important;min-height:0!important}
+  body:not(.sw-chat-open) #threadCard,
+  body:not(.sw-chat-open) #guestDetailsCard{display:none!important}
+  body.sw-chat-open .chat-layout>.card:first-child,
+  body.sw-chat-open .chatwrap>.card:first-child{display:none!important}
+  /* compact filter chips: pills, not giant ovals */
+  #v16Filters{padding:8px!important;margin-bottom:8px!important}
+  #v16Filters .row1{display:grid!important;
+    grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:6px!important;
+    margin-bottom:6px!important}
+  #v16Filters .chip{min-height:44px!important;height:auto!important;
+    border-radius:999px!important;padding:6px 8px!important;
+    font-size:13px!important;line-height:1.2!important;
+    display:flex!important;align-items:center!important;
+    justify-content:center!important;gap:4px!important;
+    white-space:normal!important;text-align:center!important}
+  #v16Filters .row2{gap:6px!important}
+  #v16Filters #swFilterToggle{min-height:40px!important}
+  .sw135-guests-head{flex:none!important}
+}
+@media(min-width:821px){
+  #swMobileTop{display:none!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v209: mobile accuracy authority ===== */
+(function(){
+"use strict";
+if(window.__sw209)return;
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var PRIMARY=IS_ADMIN?['overview','conversations','businesses','pos','__more']
+  :['overview','inbox','pos','customers','__more'];
+var stats={checks:0,navReorders:0,navDupesRemoved:0,bellsHidden:0,
+  kpiDupesRemoved:0,chatRepairs:0};
+function $(id){return document.getElementById(id);}
+function visible(el){
+  if(!el)return false;
+  try{for(var n=el;n&&n!==document.body;n=n.parentElement){
+      if(n.style&&n.style.display==='none')return false;
+      var cs=getComputedStyle(n);
+      if(cs.display==='none'||cs.visibility==='hidden')return false;}
+    return true;}
+  catch(_){return !el.classList.contains('hidden');}}
+function fixNav(){
+  var nav=$('swBottomNav');if(!nav)return;
+  var seen={},btns={};
+  Array.prototype.slice.call(nav.querySelectorAll('button[data-mpage]'))
+  .forEach(function(b){
+    var p=b.dataset.mpage;
+    if(seen[p]){b.remove();stats.navDupesRemoved++;return;}
+    seen[p]=1;btns[p]=b;
+    /* normalize label: Businesses everywhere, never Business/Businesses mix */
+    if(p==='businesses'){
+      Array.prototype.slice.call(b.childNodes).forEach(function(n){
+        if(n.nodeType===3&&/Business/.test(n.textContent))
+          n.textContent='Businesses';});
+    }});
+  var order=PRIMARY.filter(function(p){return btns[p];});
+  Object.keys(btns).forEach(function(p){
+    if(order.indexOf(p)<0)order.push(p);});
+  var current=Array.prototype.slice.call(
+    nav.querySelectorAll('button[data-mpage]'))
+    .map(function(b){return b.dataset.mpage;}).join(',');
+  if(current!==order.join(',')){
+    order.forEach(function(p){nav.appendChild(btns[p]);});
+    stats.navReorders++;}
+}
+function fixBells(){
+  var mobile=window.innerWidth<=820;
+  document.querySelectorAll('main .topbar .sw-notif-wrap')
+  .forEach(function(w){
+    var hide=mobile&&!!$('swNotifBellM');
+    if(hide&&w.style.display!=='none'){
+      w.style.display='none';stats.bellsHidden++;}
+    else if(!hide&&w.style.display==='none')w.style.display='';
+  });
+  /* duplicate bell roots: keep first of each id */
+  ['swNotifBell','swNotifBellM'].forEach(function(id){
+    var all=document.querySelectorAll('#'+id);
+    for(var i=1;i<all.length;i++)all[i].remove();});
+}
+function fixKpis(){
+  document.querySelectorAll('.kpis').forEach(function(grid){
+    var seen={};
+    Array.prototype.slice.call(grid.querySelectorAll('.kpi'))
+    .forEach(function(card){
+      var lab=card.querySelector('.label');
+      var key=lab?lab.textContent.trim().toLowerCase():'';
+      if(!key)return;
+      if(seen[key]){card.remove();stats.kpiDupesRemoved++;}
+      else seen[key]=card;});});
+}
+function fixChats(){
+  var list=$('convList');if(!list)return;
+  var rows=list.querySelectorAll(':scope > .guest');
+  if(!rows.length)return;
+  var shown=0;
+  rows.forEach(function(r){if(visible(r))shown++;});
+  if(shown===0){
+    /* rows exist but none visible: filter engine repaint once;
+       layout CSS guarantees height, this clears stale inline hides
+       only when no empty-state box explains the zero. */
+    var emptyEl=document.getElementById('v16Empty')||
+      document.getElementById('v24Empty');
+    var empty=visible(emptyEl);
+    var expected=null;
+    try{if(window.__swFilters&&__swFilters.expectedShown)
+      expected=__swFilters.expectedShown();}catch(_){}
+    if(!empty&&expected!==0){
+      stats.chatRepairs++;
+      try{if(window.__swFilters&&__swFilters.refresh)
+        __swFilters.refresh(true);}catch(_){}
+      shown=0;rows.forEach(function(r){if(visible(r))shown++;});
+      if(shown===0&&expected>0){
+        /* stale inline display from a previous filter state;
+           strict filters preserved: only when engine expects rows */
+        rows.forEach(function(r){
+          if(r.style&&r.style.display==='none')r.style.display='';});
+      }
+    }
+  }
+}
+function enforce(){
+  stats.checks++;
+  try{fixNav();}catch(_){}
+  try{fixBells();}catch(_){}
+  try{fixKpis();}catch(_){}
+  try{fixChats();}catch(_){}
+}
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  setTimeout(function(){queued=false;enforce();},80);}
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+window.addEventListener('resize',queue);
+setInterval(enforce,1200);
+enforce();
+window.__sw209={version:'209.0',stats:stats,enforce:enforce,
+  verify:function(){
+    var nav=$('swBottomNav');
+    var order=nav?Array.prototype.slice.call(
+      nav.querySelectorAll('button[data-mpage]'))
+      .map(function(b){return b.dataset.mpage;}):[];
+    var bells=Array.prototype.slice.call(
+      document.querySelectorAll('.sw-notif-bell'))
+      .filter(visible).length;
+    var fab=$('sw125fab');
+    var list=$('convList');
+    var rows=list?list.querySelectorAll(':scope > .guest'):[];
+    var shown=0;Array.prototype.forEach.call(rows,function(r){
+      if(visible(r))shown++;});
+    var kpiLabels={},kpiDupes=0;
+    document.querySelectorAll('.kpis .kpi .label').forEach(function(l){
+      var k=l.textContent.trim().toLowerCase();
+      if(kpiLabels[k])kpiDupes++;else kpiLabels[k]=1;});
+    return {version:'209.0',viewport:window.innerWidth,
+      navOrder:order,navCount:order.length,
+      moreVisible:order.indexOf('__more')>=0,
+      visibleBells:bells,
+      fabVisible:visible(fab),
+      guestRows:rows.length,guestShown:shown,
+      listHeight:list?Math.round(list.getBoundingClientRect().height):null,
+      kpiDupes:kpiDupes,
+      ok:order.indexOf('__more')>=0&&
+        (window.innerWidth>820||!visible(fab))&&
+        bells<=1&&kpiDupes===0&&
+        (rows.length===0||shown>0||
+         visible(document.getElementById('v16Empty'))||visible(document.getElementById('v24Empty')))};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V209_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V209_OVERLAY + "</body>"
+APP_VERSION = "209.0"
+
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
         data = data.encode()
@@ -70487,7 +70698,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v208';"
+    "const C='servewisely-v209';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -73691,9 +73902,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "208.0"
+APP_VERSION = "209.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Login ghost + sidebar clean) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Mobile accuracy: one bell, chats visible, no FAB over nav) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
