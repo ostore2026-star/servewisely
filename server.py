@@ -17800,10 +17800,13 @@ def _menu_parse(data):
                               "Name:Price;Name:Price (0 or more)")
             for mm in found:
                 nm, pr = mm.group(1).strip(), _num(mm.group(2))
+                # v180 export cell: Name|Arabic:Price keeps Arabic round-trip
+                nm, _, nm_ar = nm.partition("|")
+                nm, nm_ar = nm.strip(), nm_ar.strip()
                 if not nm or pr is None or pr < 0:
                     errors.append(f"{where}: variant '{mm.group(0)}' must be Name:Price (0 or more)")
                     continue
-                out.append({"name": nm[:80], "name_ar": "",
+                out.append({"name": nm[:80], "name_ar": nm_ar[:80],
                             "price": pr, "price_fils": None})
             return out
         for x in v or []:
@@ -17844,12 +17847,13 @@ def _menu_parse(data):
                               "Name:Price;Name:Price (0 or more)")
             for grp, nm, prs in entries:
                 pr = _num(prs)
-                if pr is None or pr < 0 or not str(nm).strip():
+                nm, _, nm_ar = str(nm).partition("|")  # v180 Name|Arabic
+                if pr is None or pr < 0 or not nm.strip():
                     errors.append(f"{where}: add-on '{nm}' must be Name:Price (0 or more)")
                     continue
                 out.append({"group_name": _v178_group(grp),
-                            "name": str(nm).strip()[:80],
-                            "name_ar": "", "price": pr})
+                            "name": nm.strip()[:80],
+                            "name_ar": nm_ar.strip()[:80], "price": pr})
             return out
         for x in v or []:
             if isinstance(x, dict) and str(x.get("name") or "").strip():
@@ -17937,6 +17941,7 @@ def _menu_parse(data):
                         "image": r.get("image") or r.get("image_url") or "",
                         "tags": r.get("tags") or "", "cost": _num(r.get("cost")) or 0,
                         "available": avail, "prep_minutes": int(prep or 10),
+                        "tax_pct": r.get("tax_pct") or None,
                         "sku": r.get("sku") or "",
                         "variants": _variants(r.get("variants") or "", f"Row {rn}"),
                         "modifiers": (_modifiers(r.get("addons") or "", f"Row {rn}")
@@ -18034,6 +18039,18 @@ def pos_import_menu(conn, bid, data, mode="import", replace_example=False):
         conn.execute("ALTER TABLE pos_items ADD COLUMN sku TEXT DEFAULT ''")
     except Exception:
         pass
+    # v180: JSON export carries all-items / no-item / multi-item
+    # variants & add-ons in scoped_options (price_delta in AED);
+    # item rows alone cannot represent those scopes.
+    _scoped = []
+    _raw = data
+    if isinstance(_raw, str) and _raw.strip()[:1] in "[{":
+        try:
+            _raw = json.loads(_raw)
+        except Exception:
+            _raw = None
+    if isinstance(_raw, dict) and isinstance(_raw.get("scoped_options"), list):
+        _scoped = [x for x in _raw["scoped_options"] if isinstance(x, dict)]
     cats, errors = _menu_parse(data)
     total = sum(len(c["items"]) for c in cats)
     existing = {}
@@ -18066,7 +18083,8 @@ def pos_import_menu(conn, bid, data, mode="import", replace_example=False):
                            "modifier_names": [m["name"] for m in it["modifiers"]
                                               if m["group_name"] == "Add-ons"]}
                           for c in cats for it in c["items"]][:12],
-               "category_names": [c["name"] for c in cats]}
+               "category_names": [c["name"] for c in cats],
+               "scoped_options": len(_scoped)}
     if mode == "preview":
         return preview
     if replace_example:
@@ -18134,7 +18152,57 @@ def pos_import_menu(conn, bid, data, mode="import", replace_example=False):
             for m in it["modifiers"]:
                 _pos_upsert_modifier(conn, bid, iid, _v178_group(m["group_name"]), m["name"],
                                      m["name_ar"], _pos_money(m["price"]))
-    return dict(preview, created=created, updated=updated)
+    # v180 scoped options (all / none / multi-item) round-trip
+    scoped_saved = 0
+    for x in _scoped:
+        _grp = _v178_group(x.get("type") or x.get("group_name"))
+        _nm = str(x.get("name") or "").strip()[:80]
+        if not _nm:
+            continue
+        _scope = str(x.get("scope") or "").strip().lower()
+        if _scope == "all":
+            _ids, _sig = None, "all"
+        elif _scope == "none":
+            _ids, _sig = [], "none"
+        else:
+            _ids = []
+            for ref in x.get("items") or []:
+                if isinstance(ref, dict):
+                    _k = (_menu_norm_name(ref.get("category")),
+                          _menu_norm_name(ref.get("item") or ref.get("name")))
+                    if _k in existing and existing[_k] not in _ids:
+                        _ids.append(existing[_k])
+            if not _ids:
+                continue
+            _sig = json.dumps(sorted(_ids))
+        _delta = _pos_money(x.get("price_delta", x.get("price") or 0))
+        _done = False
+        for row in conn.execute(
+                "SELECT * FROM pos_modifiers WHERE business_id=? "
+                "AND lower(group_name)=lower(?) AND lower(name)=lower(?) "
+                "AND is_active=1", (bid, _grp, _nm)).fetchall():
+            _rids = _pos_mod_item_ids(row)
+            _rsig = ("all" if _rids is None else
+                     "none" if _rids == [] else json.dumps(sorted(_rids)))
+            if _rsig == _sig:
+                conn.execute(
+                    "UPDATE pos_modifiers SET name_ar=?,price_fils=? WHERE id=?",
+                    (str(x.get("name_ar") or "")[:80], int(_delta), row["id"]))
+                _done = True
+                break
+        if not _done:
+            conn.execute(
+                "INSERT INTO pos_modifiers (business_id,item_id,item_ids,"
+                "group_name,name,name_ar,price_fils,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (bid, _ids[0] if _ids else None,
+                 "all" if _ids is None else "none" if _ids == []
+                 else json.dumps(_ids),
+                 _grp, _nm, str(x.get("name_ar") or "")[:80],
+                 int(_delta), now_iso()))
+        scoped_saved += 1
+    return dict(preview, created=created, updated=updated,
+                scoped_saved=scoped_saved)
 
 def _pos_upsert_modifier(conn, bid, item_id, group, name, name_ar, price_fils):
     group = _v178_group(group)
@@ -18155,6 +18223,182 @@ def _pos_upsert_modifier(conn, bid, item_id, group, name, name_ar, price_fils):
         "price_fils,created_at) VALUES (?,?,?,?,?,?,?,?)",
         (bid, item_id, json.dumps([int(item_id)]), group, name,
          name_ar or "", int(price_fils), now_iso()))
+
+
+MENU_EXPORT_COLUMNS = ["category", "category_ar", "item", "name_ar", "price",
+                       "description", "image", "available", "prep", "sku",
+                       "tags", "cost", "tax_pct", "variants", "addons"]
+
+def pos_export_menu(conn, bid, fmt="csv"):
+    """v180: export current business menu in the exact import format.
+    CSV columns match Import menu (variants Name|Arabic:full-price,
+    addons Name|Arabic:extra-price, ';' separated) so the file can be
+    edited and re-imported. JSON keeps empty categories plus
+    all-items / no-item / multi-item options in scoped_options;
+    CSV repeats all/multi options on each item row and cannot carry
+    no-item options or empty categories (counts reported)."""
+    import csv as _csv, io as _io
+    pos_init(conn)
+    fmt = "json" if str(fmt or "").lower() == "json" else "csv"
+    brow = conn.execute("SELECT name FROM businesses WHERE id=?",
+                        (bid,)).fetchone()
+    bname = (brow["name"] if brow else "") or "business"
+    slug = re.sub(r"[^a-z0-9]+", "-", bname.lower()).strip("-") or "business"
+    filename = f"{slug}-menu-{billing_today().isoformat()}.{fmt}"
+    cats = [dict(r) for r in conn.execute(
+        "SELECT * FROM pos_categories WHERE business_id=? AND is_active=1 "
+        "ORDER BY sort_order,id", (bid,)).fetchall()]
+    cat_by_id = {c["id"]: c for c in cats}
+    items = [dict(r) for r in conn.execute(
+        "SELECT * FROM pos_items WHERE business_id=? AND is_active=1 "
+        "ORDER BY sort_order,id", (bid,)).fetchall()]
+    mods = [dict(r) for r in conn.execute(
+        "SELECT * FROM pos_modifiers WHERE business_id=? AND is_active=1 "
+        "ORDER BY id", (bid,)).fetchall()]
+
+    def _aed(fils):
+        v = round(int(fils or 0) / 100, 2)
+        return int(v) if v == int(v) else v
+
+    def _cat_of(it):
+        c = cat_by_id.get(it.get("category_id"))
+        return c if c else {"name": "Uncategorised", "name_ar": ""}
+
+    # classify option scope; item-specific first so it wins dedupe
+    scoped, per_item = [], {}
+    for m in mods:
+        ids = _pos_mod_item_ids(m)
+        entry = {"type": _v178_group(m.get("group_name")),
+                 "name": m.get("name") or "",
+                 "name_ar": m.get("name_ar") or "",
+                 "price_delta": _aed(m.get("price_fils"))}
+        if ids is None:
+            scoped.append(dict(entry, scope="all", _ids=None))
+        elif ids == []:
+            scoped.append(dict(entry, scope="none", _ids=[]))
+        elif len(ids) == 1:
+            per_item.setdefault(ids[0], []).append(entry)
+        else:
+            scoped.append(dict(entry, scope="items", _ids=ids))
+    item_by_id = {it["id"]: it for it in items}
+
+    def _options_for(it, include_scoped):
+        out, seen = [], set()
+        pool = list(per_item.get(it["id"], []))
+        if include_scoped:
+            for e in scoped:
+                if e["scope"] == "all" or (
+                        e["scope"] == "items" and it["id"] in e["_ids"]):
+                    pool.append(e)
+        for e in pool:
+            k = (e["type"], _menu_norm_name(e["name"]))
+            if k in seen or not e["name"]:
+                continue
+            seen.add(k)
+            out.append(e)
+        return out
+
+    def _item_json(it):
+        base = int(it.get("price_fils") or 0)
+        opts = _options_for(it, include_scoped=False)
+        return {
+            "name": it.get("name") or "", "name_ar": it.get("name_ar") or "",
+            "price": _aed(base), "description": it.get("description") or "",
+            "image": it.get("image") or "",
+            "available": bool(it.get("is_available", 1)),
+            "prep": int(it.get("prep_minutes") or 10),
+            "sku": it.get("sku") or "", "tags": it.get("tags") or "",
+            "cost": _aed(it.get("cost_fils")),
+            "tax_pct": it.get("tax_pct"),
+            "variants": [{"name": e["name"], "name_ar": e["name_ar"],
+                          "price": _aed(max(0, base + int(round(
+                              float(e["price_delta"]) * 100))))}
+                         for e in opts if e["type"] == "Variants"],
+            "addons": [{"name": e["name"], "name_ar": e["name_ar"],
+                        "price": max(0, e["price_delta"])}
+                       for e in opts if e["type"] == "Add-ons"]}
+
+    counts = {"categories": len(cats), "items": len(items),
+              "variants": sum(1 for m in mods
+                              if _v178_group(m.get("group_name")) == "Variants"),
+              "addons": sum(1 for m in mods
+                            if _v178_group(m.get("group_name")) == "Add-ons"),
+              "scoped_options": len(scoped),
+              "unattached_omitted": 0, "empty_categories_omitted": 0}
+    if fmt == "json":
+        grouped = []
+        for c in cats:
+            grouped.append({"name": c["name"],
+                            "name_ar": c.get("name_ar") or "",
+                            "items": [_item_json(it) for it in items
+                                      if it.get("category_id") == c["id"]]})
+        orphan = [it for it in items
+                  if it.get("category_id") not in cat_by_id]
+        if orphan:
+            grouped.append({"name": "Uncategorised", "name_ar": "",
+                            "items": [_item_json(it) for it in orphan]})
+            counts["categories"] += 1
+        scoped_out = []
+        for e in scoped:
+            row = {"scope": e["scope"], "type": e["type"],
+                   "name": e["name"], "name_ar": e["name_ar"],
+                   "price_delta": e["price_delta"]}
+            if e["scope"] == "items":
+                row["items"] = [
+                    {"category": _cat_of(item_by_id[i])["name"],
+                     "item": item_by_id[i].get("name") or ""}
+                    for i in e["_ids"] if i in item_by_id]
+            scoped_out.append(row)
+        payload = {"business": bname,
+                   "exported_at": billing_today().isoformat(),
+                   "categories": grouped, "scoped_options": scoped_out}
+        content = json.dumps(payload, ensure_ascii=False, indent=2)
+    else:
+        def _cell_name(v):
+            return re.sub(r"[;:,|\r\n]+", " ", str(v or "")).strip()
+        def _cell(opts, base, kind):
+            parts = []
+            for e in opts:
+                if e["type"] != kind:
+                    continue
+                nm = _cell_name(e["name"])
+                if not nm:
+                    continue
+                ar = _cell_name(e["name_ar"])
+                if ar:
+                    nm = nm + "|" + ar
+                delta = int(round(float(e["price_delta"]) * 100))
+                price = max(0, base + delta) if kind == "Variants" \
+                    else max(0, delta)
+                parts.append(f"{nm}:{_aed(price)}")
+            return ";".join(parts)
+        buf = _io.StringIO()
+        w = _csv.writer(buf, lineterminator="\n")
+        w.writerow(MENU_EXPORT_COLUMNS)
+        used_cats = set()
+        for it in items:
+            c = _cat_of(it)
+            used_cats.add(c["name"])
+            base = int(it.get("price_fils") or 0)
+            opts = _options_for(it, include_scoped=True)
+            w.writerow([c["name"], c.get("name_ar") or "",
+                        it.get("name") or "", it.get("name_ar") or "",
+                        _aed(base), it.get("description") or "",
+                        it.get("image") or "",
+                        "yes" if it.get("is_available", 1) else "no",
+                        int(it.get("prep_minutes") or 10),
+                        it.get("sku") or "", it.get("tags") or "",
+                        _aed(it.get("cost_fils")),
+                        "" if it.get("tax_pct") is None else it.get("tax_pct"),
+                        _cell(opts, base, "Variants"),
+                        _cell(opts, base, "Add-ons")])
+        counts["unattached_omitted"] = sum(
+            1 for e in scoped if e["scope"] == "none")
+        counts["empty_categories_omitted"] = sum(
+            1 for c in cats if c["name"] not in used_cats)
+        content = buf.getvalue()
+    return {"filename": filename, "format": fmt, "content": content,
+            "business": bname, "counts": counts}
 
 def _pos_is_grandpa(conn, bid):
     """Demo/GrandPa business: name contains GrandPa, or owner login is
@@ -18727,7 +18971,7 @@ POS_ACTION_PERM = {
     "day_reopen": "pos.day_reopen", "order_void": "pos.refund",
     "order_refund": "pos.refund", "settings_save": "pos.manage_menu",
     "send_receipt_whatsapp": "pos.order", "print_mark": "pos.order",
-    "menu_import": "pos.manage_menu",
+    "menu_import": "pos.manage_menu", "menu_export": "pos.manage_menu",
     "load_grandpa_menu": "pos.manage_menu", "order_settle": "pos.order",
     "order_cancel": "pos.refund", "order_amend_payment": "pos.refund",
     "order_amend_items": "pos.order", "customer_lookup": "pos.order",
@@ -19034,6 +19278,12 @@ def pos_action(bid, actor, data):
                 return _pos_err("Only the owner can reopen this day. Ask the owner to reopen it, or to tick 'Reopen a closed POS day' in your team permissions.", 403)
             conn.execute("UPDATE pos_days SET status='open',closed_by='',closed_at=NULL WHERE id=?",
                          (row["id"],))
+        elif action == "menu_export":
+            result = pos_export_menu(conn, bid, data.get("format"))
+            _pos_audit(conn, bid, actor_name, action,
+                       f"{result['format']} {result['counts']['items']} items")
+            conn.commit()
+            return 200, {"ok": True, "result": result}
         elif action in ("menu_import", "load_grandpa_menu"):
             try:
                 if action == "load_grandpa_menu":
@@ -20058,6 +20308,12 @@ def pos_admin_action(data):
                                  (bid, f"T{i}", 4, "Main", i, now_iso(), now_iso()))
             conn.commit()
             publish("pos_updated", bid, {"business_id": bid, "action": "settings"})
+        elif action == "menu_export":
+            result = pos_export_menu(conn, bid, data.get("format"))
+            _pos_audit(conn, bid, "admin", action,
+                       f"{result['format']} {result['counts']['items']} items")
+            conn.commit()
+            return 200, {"ok": True, "result": result}
         elif action in ("menu_import", "load_grandpa_menu"):
             try:
                 if action == "load_grandpa_menu":
@@ -21604,6 +21860,7 @@ function viewMenu(){
     '<button class="btn ghost" onclick="__swPos.modEdit()">+ Variant / Add-on</button>'+
     '<button class="btn ghost" onclick="__swPos.settingsEdit()">⚙ POS settings</button>'+
     '<button class="btn ghost" onclick="__swPos.importMenu()">⬆ Import menu</button>'+
+    '<button class="btn ghost" data-sw180-export="1" onclick="__swPos.exportMenu()">⬇ Export menu</button>'+
     '<button class="btn ghost" onclick="__swPos.loadGrandpa()">🍽 Load GrandPa menu</button></div>'+
     '<div class="sw129-layout"><aside class="sw129-side">'+
     '<div class="sw129-sidehead">Categories</div>'+tabs+
@@ -22004,6 +22261,7 @@ function renderAdmin(){
       '<button class="btn ghost sm" onclick="__swPos.adminSettings('+b.business_id+')">⚙ Settings</button>'+
       '<button class="btn ghost sm" onclick="__swPos.adminReport('+b.business_id+')">📊 Report</button>'+
       '<button class="btn ghost sm" onclick="__swPos.importMenu('+b.business_id+')">⬆ Import menu</button>'+
+      '<button class="btn ghost sm" data-sw180-export="1" onclick="__swPos.exportMenu('+b.business_id+')">⬇ Export menu</button>'+
       '<button class="btn ghost sm" onclick="__swPos.loadGrandpa('+b.business_id+')">🍽 Load GrandPa menu</button>'+
       (b.day?'<button class="btn ghost sm" onclick="__swPos.adminForceClose('+b.business_id+')">Force close day</button>':'')+
       '</span></div></div>';
@@ -23039,6 +23297,55 @@ window.__swPos={
     var a=document.createElement('a');
     a.href=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/csv'}));
     a.download='pos-report-'+REP.from+'-'+REP.to+'.csv';a.click();
+  },
+  exportMenu:function(bid){
+    this._exportBid=bid||null;
+    modal('<h3>⬇ Export menu</h3>'+
+      '<p style="line-height:1.65;color:var(--muted)">Download this '+
+      'business menu in the same format as <b>Import menu</b> — '+
+      'categories, items, Arabic names, prices, variants and add-ons. '+
+      'Edit the file and re-import it anytime.</p>'+
+      '<div class="sw129-cols"><b>CSV</b> — open in Excel/Sheets. '+
+      'Columns: <code>category</code> <code>category_ar</code> '+
+      '<code>item</code> <code>name_ar</code> <code>price</code> '+
+      '<code>description</code> <code>image</code> <code>available</code> '+
+      '<code>prep</code> <code>sku</code> <code>tags</code> '+
+      '<code>cost</code> <code>tax_pct</code> <code>variants</code> '+
+      '<code>addons</code><br><b>JSON</b> — full backup: also keeps '+
+      'empty categories and all-items / no-item / multi-item options.</div>'+
+      '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px">'+
+      '<button class="btn" onclick="__swPos.downloadExport(\'csv\')">⬇ Export CSV</button>'+
+      '<button class="btn" onclick="__swPos.downloadExport(\'json\')">⬇ Export JSON</button>'+
+      '<button class="btn ghost" onclick="__swPos.closeModal()">Cancel</button></div>'+
+      '<div id="expMsg" style="margin-top:10px;font-size:13.5px;color:var(--muted)"></div>');
+  },
+  downloadExport:async function(fmt){
+    var msg=$('expMsg');if(msg)msg.textContent='Preparing '+fmt.toUpperCase()+'…';
+    try{
+      var r=this._exportBid?
+        await post('/admin/api/pos/action',
+          {business_id:this._exportBid,action:'menu_export',format:fmt}):
+        await post('/portal/api/pos/action',
+          {action:'menu_export',format:fmt});
+      var x=r.result||{};
+      var blob=new Blob([(fmt==='csv'?'\ufeff':'')+(x.content||'')],
+        {type:fmt==='csv'?'text/csv;charset=utf-8':'application/json'});
+      var a=document.createElement('a');
+      a.href=URL.createObjectURL(blob);
+      a.download=x.filename||('menu.'+fmt);
+      document.body.appendChild(a);a.click();a.remove();
+      setTimeout(function(){URL.revokeObjectURL(a.href);},4000);
+      var c=x.counts||{};
+      var note='✅ Downloaded '+E(x.filename||'')+' — '+c.categories+
+        ' categories · '+c.items+' items · '+c.variants+' variants · '+
+        c.addons+' add-ons.';
+      if(c.unattached_omitted)note+=' '+c.unattached_omitted+
+        ' no-item option(s) are only in JSON export.';
+      if(c.empty_categories_omitted)note+=' '+c.empty_categories_omitted+
+        ' empty category(ies) are only in JSON export.';
+      if(msg)msg.innerHTML=note;
+      toast('⬇ Menu exported ('+fmt.toUpperCase()+')');
+    }catch(e){if(msg)msg.textContent='⚠ '+(e.message||'Export failed');}
   },
   importMenu:function(bid){
     this._importBid=bid||null;
@@ -61354,6 +61661,30 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V179_OVERLAY + "</body>"
 APP_VERSION = "179.0"
 
 
+# ------------------------------------------------------------ v180
+# Export menu (CSV/JSON) beside Import menu in POS Menu (portal +
+# admin). Server action menu_export (pos.manage_menu) builds the
+# file in exact import format; this overlay only exposes verify().
+V180_OVERLAY = r"""<script>
+/* ===== ServeWisely v180: export menu verify ===== */
+(function(){
+"use strict";
+if(window.__sw180)return;
+window.__sw180={version:'180.0',verify:function(){
+  var btns=Array.prototype.slice.call(
+    document.querySelectorAll('[data-sw180-export]'));
+  return {version:'180.0',exportButtons:btns.length,
+    labels:btns.map(function(b){return b.textContent.trim();}),
+    hasExportMenu:!!(window.__swPos&&__swPos.exportMenu),
+    hasDownload:!!(window.__swPos&&__swPos.downloadExport),
+    ok:btns.length>0&&!!(window.__swPos&&__swPos.exportMenu)};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V180_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V180_OVERLAY + "</body>"
+APP_VERSION = "180.0"
+
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
         data = data.encode()
@@ -64372,7 +64703,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v179';"
+    "const C='servewisely-v180';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -67320,9 +67651,9 @@ def init_db():
     except Exception as exc:
         print("v178 init skipped:", repr(exc), flush=True)
 
-APP_VERSION = "179.0"
+APP_VERSION = "180.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (item picker search) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (export menu) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
