@@ -17585,6 +17585,8 @@ def _pos_mod_item_ids(row):
     if raw not in (None, ""):
         if str(raw).strip().lower() == "all":
             return None
+        if str(raw).strip().lower() == "none":
+            return []  # v175: saved unattached, applies to no item
         try:
             vals = json.loads(raw) if isinstance(raw, str) else raw
             out = []
@@ -18543,6 +18545,7 @@ def pos_state(bid, actor):
         for m in mods:
             _ids = _pos_mod_item_ids(m)
             m["applies_all"] = _ids is None
+            m["applies_none"] = _ids == []
             m["item_ids"] = _ids or []
             m["price"] = round(int(m["price_fils"] or 0) / 100, 2)
         day = pos_open_day(conn, bid)
@@ -18817,6 +18820,7 @@ def pos_action(bid, actor, data):
             # v151: one modifier, many items. applies_all, or item_ids
             # list (deduped); legacy single item_id still accepted.
             applies_all = data.get("applies_all") in (1, True, "1", "true")
+            applies_none = data.get("applies_none") in (1, True, "1", "true")
             raw_ids = data.get("item_ids")
             if raw_ids is None and data.get("item_id"):
                 raw_ids = [data.get("item_id")]
@@ -18830,16 +18834,19 @@ def pos_action(bid, actor, data):
                     item_ids.append(_iv)
             if len(item_ids) > 1000:
                 return _pos_err("Too many items selected for one modifier.")
-            if not applies_all and not item_ids:
-                return _pos_err("Select at least one item, or tick All items.")
+            if applies_all and applies_none:
+                return _pos_err("Choose All items or No item, not both.")
+            if not applies_all and not applies_none and not item_ids:
+                return _pos_err("Select items, or tick All items / No item.")
             if item_ids:
                 _valid = {r["id"] for r in conn.execute(
                     "SELECT id FROM pos_items WHERE business_id=? AND is_active=1",
                     (bid,)).fetchall()}
                 if any(_iv not in _valid for _iv in item_ids):
                     return _pos_err("One selected item is no longer on the menu. Refresh and try again.", 409)
-            scope = "all" if applies_all else json.dumps(item_ids)
-            first_id = None if applies_all else item_ids[0]
+            scope = ("all" if applies_all else
+                     "none" if applies_none else json.dumps(item_ids))
+            first_id = None if (applies_all or applies_none) else item_ids[0]
             if data.get("id"):
                 _cur = conn.execute(
                     "UPDATE pos_modifiers SET item_id=?,item_ids=?,group_name=?,name=?,name_ar=?,price_fils=? "
@@ -18868,7 +18875,8 @@ def pos_action(bid, actor, data):
                     (bid, mod_id, group_name, name, name_ar,
                      price_fils)).fetchall():
                 _dids = _pos_mod_item_ids(_dup)
-                if applies_all or (_dids is not None and
+                if applies_all or (not applies_none and _dids is not None
+                                   and _dids and
                                    set(_dids) <= set(item_ids)):
                     conn.execute(
                         "UPDATE pos_modifiers SET is_active=0 WHERE id=?",
@@ -20953,8 +20961,8 @@ function viewOrders(){
   var _allItems=menuItems();
   var _catName={};(S.categories||[]).forEach(function(c){_catName[c.id]=c;});
   var _modCount={};(S.modifiers||[]).forEach(function(m){
-    var _ids=m.applies_all?null:((m.item_ids&&m.item_ids.length)?
-      m.item_ids:(m.item_id?[m.item_id]:null));
+    var _ids=m.applies_none?[]:(m.applies_all?null:((m.item_ids&&m.item_ids.length)?
+      m.item_ids:(m.item_id?[m.item_id]:null)));
     if(_ids)_ids.forEach(function(x){
       _modCount[x]=(_modCount[x]||0)+1;});
     else (S.items||[]).forEach(function(i){
@@ -21362,8 +21370,8 @@ function viewMenu(){
     sel=groups.length?String(groups[0].id):'all';
   if(window.__sw129)__sw129.cat=sel;
   var modsByItem={};(S.modifiers||[]).forEach(function(m){
-    var _ids=m.applies_all?null:((m.item_ids&&m.item_ids.length)?
-      m.item_ids:(m.item_id?[m.item_id]:null));
+    var _ids=m.applies_none?[]:(m.applies_all?null:((m.item_ids&&m.item_ids.length)?
+      m.item_ids:(m.item_id?[m.item_id]:null)));
     var _targets=_ids||(S.items||[]).map(function(i){return i.id;});
     _targets.forEach(function(x){
       (modsByItem[x]=modsByItem[x]||[]).push(m);});});
@@ -21449,19 +21457,21 @@ function viewMenu(){
   allMods.forEach(function(m){modCounts[modBucket(m)]++;});
   function modRow(m){
     var bucket=modBucket(m);
-    var _ids=m.applies_all?null:((m.item_ids&&m.item_ids.length)?
-      m.item_ids:(m.item_id?[m.item_id]:null));
+    var _ids=m.applies_none?[]:(m.applies_all?null:((m.item_ids&&m.item_ids.length)?
+      m.item_ids:(m.item_id?[m.item_id]:null)));
     var _names=_ids?_ids.map(function(x){return itemById[x];})
       .filter(Boolean):[];
-    var _applies=!_ids?'<span class="sw150-all">All items</span>':
+    var _applies=m.applies_none?'<span class="sw175-none">No item · unattached</span>':
+      (!_ids?'<span class="sw150-all">All items</span>':
       (_names.length>1?
         '<b class="sw151-count">'+_names.length+' items</b> · '+
         E(_names.slice(0,2).map(function(i){return i.name;}).join(', '))+
         (_names.length>2?' +'+(_names.length-2)+' more':''):
-        E(_names.length?_names[0].name:'Item removed'));
+        E(_names.length?_names[0].name:'Item removed')));
     var search=(bucket+' '+(m.group_name||'')+' '+(m.name||'')+' '+
-      (m.name_ar||'')+' '+(!_ids?'all items':
-        _names.map(function(i){return i.name+' '+(i.name_ar||'');}).join(' '))
+      (m.name_ar||'')+' '+(m.applies_none?'no item unattached':
+        (!_ids?'all items':
+        _names.map(function(i){return i.name+' '+(i.name_ar||'');}).join(' ')))
       ).toLowerCase();
     return '<div class="sw150-row" data-sw150-row data-group="'+bucket+
       '" data-search="'+E(search)+'">'+
@@ -21470,8 +21480,9 @@ function viewMenu(){
         E(m.name_ar)+'</span>':'')+
       (bucket==='Other'&&m.group_name?
         '<span class="sw150-grp">'+E(m.group_name)+'</span>':'')+'</div>'+
-      '<div class="sw150-item" title="'+E(!_ids?'All items':
-        _names.map(function(i){return i.name;}).join(', '))+'">'+
+      '<div class="sw150-item" title="'+E(m.applies_none?'No item — saved unattached, edit to attach':
+        (!_ids?'All items':
+        _names.map(function(i){return i.name;}).join(', ')))+'">'+
         _applies+'</div>'+
       '<div class="sw150-price">'+(m.price_fils?
         '+'+money(m.price_fils):'<span class="sw150-free">Free</span>')+
@@ -22243,9 +22254,9 @@ window.__swPos={
       toast('Previous bill is settled — started a fresh new order');}
     var defMods=[];
     var imods=(S.modifiers||[]).filter(function(m){
-      return m.applies_all||((m.item_ids&&m.item_ids.length)?
+      return !m.applies_none&&(m.applies_all||((m.item_ids&&m.item_ids.length)?
         m.item_ids.map(String).indexOf(String(id))>=0:
-        (!m.item_id||m.item_id===id));});
+        (!m.item_id||m.item_id===id)));});
     var fv=imods.filter(function(m){return m.group_name==='Variant';})[0];
     if(fv)defMods.push({name:fv.name,name_ar:fv.name_ar||'',price_fils:fv.price_fils,group_name:'Variant'});
     var ns=imods.filter(function(m){return m.group_name==='Spice'&&m.name==='Normal';})[0];
@@ -22282,9 +22293,9 @@ window.__swPos={
   lineMods:function(idx){
     var l=CART.items[idx];
     var mods=(S.modifiers||[]).filter(function(m){
-      return m.applies_all||((m.item_ids&&m.item_ids.length)?
+      return !m.applies_none&&(m.applies_all||((m.item_ids&&m.item_ids.length)?
         m.item_ids.map(String).indexOf(String(l.item_id))>=0:
-        (!m.item_id||m.item_id===l.item_id));});
+        (!m.item_id||m.item_id===l.item_id)));});
     var _seen151={};mods=mods.filter(function(m){
       var k=String(m.group_name||'').toLowerCase()+'|'+
         String(m.name||'').toLowerCase();
@@ -22796,6 +22807,7 @@ window.__swPos={
       m.item_ids.map(String):(m.item_id?[String(m.item_id)]:[]));
     var _all=id?!_sel.length&&!!m.applies_all:true;
     if(!id)_all=false;
+    var _none=!!(id&&m.applies_none);
     var _catName={};(S.categories||[]).forEach(function(c){
       _catName[c.id]=c.name;});
     var _items=(S.items||[]).slice().sort(function(a,b){
@@ -22806,11 +22818,15 @@ window.__swPos={
       '<label>Group</label><input id="mdGroup" value="'+E(m.group_name||'Add-ons')+'" placeholder="Add-ons / Spice level">'+
       '<label>Name</label><input id="mdName" value="'+E(m.name||'')+'" placeholder="Extra cheese">'+'<label>Arabic name</label><input id="mdNameAr" dir="rtl" value="'+E(m.name_ar||'')+'" placeholder="صغير">'+
       '<label>Extra price (AED)</label><input type="number" step="0.01" id="mdPrice" value="'+(m.price||0)+'">'+
-      '<label>Applies to — select one or many items</label>'+
-      '<label class="sw151-allrow"><input type="checkbox" id="mdAll" '+
-      (_all?'checked ':'')+'onchange="__sw151.allToggle(this)"> '+
-      '<b>All items</b></label>'+
-      '<div id="mdItemsWrap"'+(_all?' style="display:none"':'')+'>'+
+      '<label>Applies to — All items, selected items, or No item</label>'+
+      '<div class="sw175-scope">'+
+      '<label class="sw151-allrow sw175-scopeopt"><input type="checkbox" id="mdAll" '+
+      (_all?'checked ':'')+'onchange="__sw175.scope(this)"> '+
+      '<span><b>All items</b><small>Show on every item</small></span></label>'+
+      '<label class="sw151-allrow sw175-scopeopt"><input type="checkbox" id="mdNone" '+
+      (_none?'checked ':'')+'onchange="__sw175.scope(this)"> '+
+      '<span><b>No item</b><small>Save unattached — attach later</small></span></label></div>'+
+      '<div id="mdItemsWrap"'+((_all||_none)?' style="display:none"':'')+'>'+
       '<input id="mdItemSearch" type="search" autocomplete="off" '+
       'placeholder="🔍 Search items, Arabic, category…" '+
       'oninput="__sw151.filter()">'+
@@ -22825,7 +22841,9 @@ window.__swPos={
       '<button type="button" class="btn ghost sm" '+
       'onclick="__sw151.selectVisible(false)">Clear shown</button></div>'+
       '<div id="mdSelCount" class="sw151-selcount"></div>'+
-      '<div id="mdItemList" class="sw151-list">'+
+      '<div class="sw175-head"><span></span><span>Item</span>'+
+      '<span class="sw175-ar">Arabic</span><span>Category</span></div>'+
+      '<div id="mdItemList" class="sw151-list sw175-list">'+
       (_items.length?_items.map(function(i){
         var cn=_catName[i.category_id]||'Uncategorised';
         var search=(i.name+' '+(i.name_ar||'')+' '+cn).toLowerCase();
@@ -22834,29 +22852,32 @@ window.__swPos={
           '<input type="checkbox" class="mdItemCb" value="'+i.id+'" '+
           (_sel.indexOf(String(i.id))>=0?'checked ':'')+
           'onchange="__sw151.count()">'+
-          '<span class="sw151-itemname">'+E(i.name)+
-          (i.name_ar?' <small dir="rtl" lang="ar">'+E(i.name_ar)+
-            '</small>':'')+'</span>'+
-          '<small class="sw151-cat">'+E(cn)+'</small></label>';
+          '<span class="sw175-name">'+E(i.name)+'</span>'+
+          '<span class="sw175-ar" dir="rtl" lang="ar">'+
+          E(i.name_ar||'—')+'</span>'+
+          '<span class="sw175-cat">'+E(cn)+'</span></label>';
       }).join(''):'<div class="empty">No menu items yet.</div>')+
       '</div></div></div>'+
       '<div class="row" style="gap:8px;margin-top:14px"><button class="btn" onclick="__swPos.saveMod('+(id||0)+')">Save</button>'+
       '<button class="btn ghost" onclick="__swPos.closeModal()">Cancel</button></div>');
-    if(window.__sw151)__sw151.count();
+    if(window.__sw175)__sw175.count();
+    else if(window.__sw151)__sw151.count();
   },
   saveMod:async function(id){
     var all=!!($('mdAll')&&$('mdAll').checked);
+    var none=!!($('mdNone')&&$('mdNone').checked);
     var ids=[];
     document.querySelectorAll('.mdItemCb:checked').forEach(function(cb){
       var v=parseInt(cb.value,10);
       if(v&&ids.indexOf(v)<0)ids.push(v);});
-    if(!all&&!ids.length){
-      toast('Select at least one item, or tick All items.',true);return;}
+    if(!all&&!none&&!ids.length){
+      toast('Select items, or tick All items / No item.',true);return;}
     try{await act({action:'modifier_save',id:id||null,
       group_name:val('mdGroup'),name:val('mdName'),
       name_ar:val('mdNameAr'),price:num('mdPrice'),
-      applies_all:all,item_ids:all?[]:ids,
-      item_id:(!all&&ids.length)?ids[0]:null},true);
+      applies_all:all,applies_none:none,
+      item_ids:(all||none)?[]:ids,
+      item_id:(!all&&!none&&ids.length)?ids[0]:null},true);
       closeModal();render();}catch(e){}},
   modDelete:async function(id){try{await act({action:'modifier_delete',id:id},true);render();}catch(e){}},
   settingsEdit:function(){
@@ -33603,9 +33624,9 @@ function cart60(){
 function itemMods(itemId){
   var S=posState60()||{};
   var mods=(S.modifiers||[]).filter(function(m){
-    return m.applies_all||((m.item_ids&&m.item_ids.length)?
+    return !m.applies_none&&(m.applies_all||((m.item_ids&&m.item_ids.length)?
       m.item_ids.map(String).indexOf(String(itemId))>=0:
-      (!m.item_id||String(m.item_id)===String(itemId)));});
+      (!m.item_id||String(m.item_id)===String(itemId))));});
   /* v151: never show the same option twice (old per-item rows +
      new multi-item row); most specific scope first. */
   mods.sort(function(a,b){
@@ -57294,6 +57315,7 @@ V151_OVERLAY = r"""
 (function(){
 "use strict";
 function idsOf(m){
+  if(m&&m.applies_none)return [];
   if(!m||m.applies_all)return null;
   if(m.item_ids&&m.item_ids.length)return m.item_ids.map(String);
   return m.item_id?[String(m.item_id)]:null;
@@ -60853,6 +60875,99 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V173_OVERLAY + "</body>"
 APP_VERSION = "173.0"
 
 
+# ------------------------------------------------------------ v175
+# Modifier No-item scope + proper item-selection layout. Based on
+# v173 (v174 duplicate fix rejected by user, not included).
+V175_OVERLAY = r"""<style>
+/* ===== v175 modifier scope + item picker layout ===== */
+.sw175-scope{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.sw175-scopeopt{align-items:flex-start!important;min-height:56px}
+.sw175-scopeopt span{display:flex;flex-direction:column;gap:2px;min-width:0}
+.sw175-scopeopt small{color:var(--muted);font-weight:600;font-size:12.5px;line-height:1.35}
+.sw175-scopeopt:has(input:checked){border-color:var(--brand,#0e9f6e);
+  box-shadow:inset 0 0 0 1px var(--brand,#0e9f6e)}
+.sw175-head,.sw175-list .sw151-itemrow{display:grid!important;
+  grid-template-columns:26px minmax(0,1.5fr) minmax(0,1fr) minmax(84px,.8fr);
+  align-items:center;column-gap:12px}
+.sw175-head{padding:8px 11px 6px;color:var(--muted);font-size:12px;
+  font-weight:850;letter-spacing:.04em;text-transform:uppercase}
+.sw175-list{max-height:300px!important;padding:4px!important}
+.sw175-list .sw151-itemrow{padding:10px 11px!important;min-height:48px;
+  border-bottom:1px solid var(--line);border-radius:8px}
+.sw175-list .sw151-itemrow:last-child{border-bottom:0}
+.sw175-list .sw151-itemrow:has(input:checked){
+  background:rgba(20,211,162,.13)}
+.sw175-name{font-weight:750;color:var(--text);line-height:1.35;
+  overflow-wrap:break-word;min-width:0}
+.sw175-ar{color:var(--muted);font-weight:650;line-height:1.4;
+  text-align:right;overflow-wrap:break-word;min-width:0}
+.sw175-cat{justify-self:start;max-width:100%;padding:3px 9px;
+  border:1px solid var(--line);border-radius:999px;color:var(--muted);
+  font-size:12.5px;font-weight:750;line-height:1.35;
+  overflow-wrap:break-word}
+.sw175-none{display:inline-block;padding:3px 9px;border-radius:999px;
+  border:1px dashed var(--muted);color:var(--muted);font-weight:800;
+  font-size:12.5px;white-space:nowrap}
+#mdItemSearch{width:100%;min-height:46px}
+@media(max-width:560px){
+  .sw175-scope{grid-template-columns:1fr}
+  .sw175-head{display:none!important}
+  .sw175-list .sw151-itemrow{grid-template-columns:26px minmax(0,1fr) auto;
+    grid-template-areas:"cb name cat" "cb ar cat";row-gap:2px}
+  .sw175-list .sw151-itemrow input{grid-area:cb}
+  .sw175-name{grid-area:name}.sw175-ar{grid-area:ar;text-align:left}
+  .sw175-cat{grid-area:cat}
+}
+</style>
+<script>
+/* ===== ServeWisely v175: modifier No-item scope ===== */
+(function(){
+"use strict";
+if(window.__sw175)return;
+function scope(cb){
+  var all=document.getElementById('mdAll'),
+      none=document.getElementById('mdNone'),
+      wrap=document.getElementById('mdItemsWrap');
+  if(cb&&cb.checked){
+    if(cb===all&&none)none.checked=false;
+    if(cb===none&&all)all.checked=false;
+  }
+  var hide=!!((all&&all.checked)||(none&&none.checked));
+  if(wrap)wrap.style.display=hide?'none':'';
+  count();
+  return hide;
+}
+function count(){
+  var el=document.getElementById('mdSelCount');
+  var all=document.getElementById('mdAll'),
+      none=document.getElementById('mdNone');
+  if(el&&none&&none.checked){
+    el.textContent='No item — will save unattached. Edit later to attach it.';
+    return 0;}
+  if(el&&all&&all.checked){
+    el.textContent='All items — will show on every item.';
+    return -1;}
+  if(window.__sw151&&__sw151.count)return __sw151.count();
+  return 0;
+}
+window.__sw175={version:'175.0',scope:scope,count:count,
+  verify:function(){
+    var all=document.getElementById('mdAll'),
+        none=document.getElementById('mdNone'),
+        rows=document.querySelectorAll('#mdItemList .sw151-itemrow');
+    return {version:'175.0',pickerOpen:!!none,
+      all:!!(all&&all.checked),none:!!(none&&none.checked),
+      rows:rows.length,
+      selected:document.querySelectorAll('.mdItemCb:checked').length};
+  }};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V175_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V175_OVERLAY + "</body>"
+APP_VERSION = "175.0"
+
+
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
         data = data.encode()
@@ -63873,7 +63988,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v173';"
+    "const C='servewisely-v175';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -66796,9 +66911,9 @@ def _v169_do_head(self):
 Handler.do_HEAD = _v169_do_head
 
 
-APP_VERSION = "173.0"
+APP_VERSION = "175.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Menu Import + Category Delete) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Modifier No Item + Picker Layout) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
