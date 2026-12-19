@@ -5538,7 +5538,7 @@ function rtRenderThread(){
     /* Incremental: append only new bubbles, patch only changed meta in place. */
     const empty=th.querySelector('[data-rt-empty]');if(empty&&msgs.length)empty.remove();
     const existing=new Map();
-    th.querySelectorAll('.bubble[data-mid]').forEach(el=>existing.set(el.dataset.mid,el));
+    th.querySelectorAll('.bubble').forEach(el=>existing.set(el.dataset.mid,el));
     const wanted=new Set(msgs.map(m=>String(m.id)));
     existing.forEach((el,mid)=>{if(!wanted.has(mid)){el.remove();changed=true;}});
     const tail=th.querySelector('#rtManualNote,#rtAnalyzing,#rtTyping,#rtClear');
@@ -5589,7 +5589,7 @@ function rtRenderThread(){
      painted from SSE before its timestamp arrived), move nodes to match.
      No-op when already correct, so idle screen never moves. */
   if(sameThread){
-    const domIds=[...th.querySelectorAll('.bubble[data-mid]')].map(e=>e.dataset.mid);
+    const domIds=[...th.querySelectorAll('.bubble')].map(e=>e.dataset.mid);
     const wantIds=msgs.map(m=>String(m.id));
     if(domIds.join(',')!==wantIds.join(',')){
       const tailEl=th.querySelector('#rtManualNote,#rtAnalyzing,#rtTyping,#rtClear');
@@ -7586,7 +7586,7 @@ function rtRenderThread(){
     /* Incremental: append only new bubbles, patch only changed meta in place. */
     const empty=th.querySelector('[data-rt-empty]');if(empty&&msgs.length)empty.remove();
     const existing=new Map();
-    th.querySelectorAll('.bubble[data-mid]').forEach(el=>existing.set(el.dataset.mid,el));
+    th.querySelectorAll('.bubble').forEach(el=>existing.set(el.dataset.mid,el));
     const wanted=new Set(msgs.map(m=>String(m.id)));
     existing.forEach((el,mid)=>{if(!wanted.has(mid)){el.remove();changed=true;}});
     const tail=th.querySelector('#rtManualNote,#rtAnalyzing,#rtTyping,#rtClear');
@@ -7637,7 +7637,7 @@ function rtRenderThread(){
      painted from SSE before its timestamp arrived), move nodes to match.
      No-op when already correct, so idle screen never moves. */
   if(sameThread){
-    const domIds=[...th.querySelectorAll('.bubble[data-mid]')].map(e=>e.dataset.mid);
+    const domIds=[...th.querySelectorAll('.bubble')].map(e=>e.dataset.mid);
     const wantIds=msgs.map(m=>String(m.id));
     if(domIds.join(',')!==wantIds.join(',')){
       const tailEl=th.querySelector('#rtManualNote,#rtAnalyzing,#rtTyping,#rtClear');
@@ -68402,6 +68402,247 @@ def _v46_entry(data, ctype, cache):
             "etag": '"' + hashlib.sha256(data).hexdigest()[:20] + '"',
             "ctype": ctype, "cache": cache}
 
+
+# ------------------------------------------------------------ v213
+# Mobile chat stable. Video: thread scroll jumps, messages ghost/
+# overlap duplicate layers while scrolling, header Pause clipped
+# right. Causes: scroll-behavior:smooth on #thread fighting
+# rtRenderThread's scrollTop restore during finger scroll, float
+# bubbles scrolling under translucent sticky head/composer, bubble
+# entrance animation, nowrap header buttons with min-content width.
+# v213: instant scroll only, overflow-anchor off, bubbles block
+# (no float/animation/transform), solid non-sticky head/composer,
+# renders deferred while user is actively scrolling (one queued
+# render after settle), duplicate thread/bubble layers removed,
+# header actions flex min-width:0 so Pause always fits.
+V213_OVERLAY = r"""<style>
+/* ===== v213 mobile chat stable: single thread, no jump/ghost ===== */
+@media(max-width:820px){
+  /* one scroller, instant only: smooth restore fights the finger */
+  body.sw-chat-open #thread,body.sw-chat-open #threadCard .thread,
+  body.sw-inbox #convList{
+    scroll-behavior:auto!important;overflow-anchor:none!important;
+    overscroll-behavior:contain!important;touch-action:pan-y!important;
+    -webkit-overflow-scrolling:touch}
+  body.sw-chat-open #thread{
+    contain:layout paint!important;isolation:isolate!important;
+    background:var(--bg,#0a1424)!important;transform:none!important;
+    will-change:auto!important;backdrop-filter:none!important;
+    -webkit-backdrop-filter:none!important}
+  /* bubbles: block flow, no float/animation/transform ghosting */
+  body.sw-chat-open #thread .bubble{
+    float:none!important;clear:none!important;position:static!important;
+    width:fit-content!important;max-width:88%!important;
+    animation:none!important;transition:none!important;
+    transform:none!important;opacity:1!important;will-change:auto!important;
+    backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+  body.sw-chat-open #thread .bubble.user{margin:7px auto 7px 0!important}
+  body.sw-chat-open #thread .bubble.assistant,
+  body.sw-chat-open #thread .bubble.manual{margin:7px 0 7px auto!important}
+  body.sw-chat-open #thread .date-sep,
+  body.sw-chat-open #thread .unread-sep{
+    float:none!important;clear:none!important;position:static!important;
+    animation:none!important;transform:none!important}
+  /* head/composer solid + static: messages never slide under them */
+  body.sw-chat-open .sw135-th-head,
+  body.sw-chat-open #threadWrap>.row:first-child,
+  body.sw-chat-open #threadCard>.row:first-child{
+    position:relative!important;top:auto!important;z-index:4!important;
+    background:var(--panel,#101a2e)!important;
+    backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+    box-sizing:border-box!important;width:100%!important;
+    max-width:100%!important;overflow:hidden!important}
+  body.sw-chat-open .sw135-composer,
+  body.sw-chat-open #threadWrap>.row:has(>textarea){
+    position:relative!important;bottom:auto!important;z-index:4!important;
+    background:var(--panel,#101a2e)!important;
+    backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+    box-sizing:border-box!important;width:100%!important;
+    max-width:100%!important;overflow:hidden!important}
+  /* header actions always fit: shrinkable, Pause never clipped */
+  body.sw-chat-open .sw135-th-head>span.row,
+  body.sw-chat-open #threadWrap>.row:first-child>span.row{
+    width:100%!important;max-width:100%!important;min-width:0!important;
+    box-sizing:border-box!important;overflow:hidden!important}
+  body.sw-chat-open .sw135-th-head>span.row .btn,
+  body.sw-chat-open #threadWrap>.row:first-child>span.row .btn{
+    flex:1 1 0!important;min-width:0!important;width:auto!important;
+    max-width:100%!important;overflow:hidden!important;
+    text-overflow:ellipsis!important;white-space:nowrap!important;
+    font-size:12.5px!important;padding:0 4px!important;
+    box-sizing:border-box!important}
+  body.sw-chat-open .sw135-th-head>span.row .btn:first-child{
+    flex:0 0 38px!important}
+  body.sw-chat-open #pauseBtn,body.sw-chat-open #pauseBtnP{
+    flex:1.25 1 0!important;min-width:0!important}
+  body.sw-chat-open .sw135-th-meta{min-width:0!important;
+    max-width:100%!important;overflow:hidden!important}
+  /* more height for thread: compact aligned profile header */
+  body.sw-chat-open #threadCard{
+    top:calc(52px + env(safe-area-inset-top))!important;
+    bottom:calc(62px + env(safe-area-inset-bottom))!important}
+  body.sw-kb.sw-chat-open #threadCard{
+    top:calc(var(--sw211-vvtop,0px) + 52px +
+      env(safe-area-inset-top))!important;
+    height:calc(var(--sw211-vvh,100dvh) - 52px -
+      env(safe-area-inset-top))!important}
+  body.sw-chat-open .sw135-th-head,
+  body.sw-chat-open #threadWrap>.row:first-child{
+    padding:4px 8px!important;gap:2px 8px!important;
+    align-items:center!important}
+  body.sw-chat-open .sw135-th-head .avatar,
+  body.sw-chat-open #sw135ThAvatar{
+    width:34px!important;height:34px!important;flex:0 0 34px!important;
+    font-size:13px!important;align-self:center!important}
+  body.sw-chat-open .sw135-th-meta{
+    display:flex!important;flex-wrap:wrap!important;
+    align-items:center!important;gap:1px 6px!important}
+  body.sw-chat-open #threadTitle{flex:1 1 auto!important;
+    font-size:14.5px!important;line-height:1.2!important}
+  body.sw-chat-open #guestInfo{flex:1 1 100%!important;
+    font-size:11px!important;line-height:1.2!important}
+  body.sw-chat-open .sw135-th-head>span.row .btn,
+  body.sw-chat-open #threadWrap>.row:first-child>span.row .btn{
+    height:34px!important;min-height:34px!important;
+    max-height:34px!important}
+  body.sw-chat-open .sw135-th-head>span.row .btn:first-child{
+    flex:0 0 34px!important}
+  body.sw-chat-open #threadCard .quick{
+    height:36px!important;min-height:36px!important;
+    max-height:36px!important;padding:2px 8px!important}
+  body.sw-chat-open #threadCard .quick button{
+    height:30px!important;min-height:30px!important;
+    max-height:30px!important}
+  body.sw-chat-open #replyText,body.sw-chat-open #manualText{
+    height:42px!important;min-height:42px!important;
+    padding:9px 12px!important}
+  body.sw-chat-open .sw212-send{
+    height:42px!important;min-height:42px!important}
+  body.sw-chat-open .sw212-tool,body.sw-chat-open .sw212-templates{
+    height:34px!important;min-height:34px!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v213: mobile chat stable authority ===== */
+(function(){
+"use strict";
+if(window.__sw213)return;
+var stats={checks:0,dupesRemoved:0,dupBubblesRemoved:0,
+  rendersDeferred:0,rendersFlushed:0,scrollRestores:0};
+function $(id){return document.getElementById(id);}
+function visible(el){
+  if(!el)return false;
+  try{for(var n=el;n&&n!==document.body;n=n.parentElement){
+      if(n.style&&n.style.display==='none')return false;
+      var cs=getComputedStyle(n);
+      if(cs.display==='none'||cs.visibility==='hidden')return false;}
+    return true;}
+  catch(_){return !el.classList.contains('hidden');}}
+/* --- defer thread renders while the finger is scrolling --- */
+var lastScrollAt=0,renderQueued=false,flushTimer=null,origRender=null;
+function scrolling(){return Date.now()-lastScrollAt<220;}
+function noteScroll(){lastScrollAt=Date.now();}
+function flushRender(){
+  flushTimer=null;
+  if(scrolling()){flushTimer=setTimeout(flushRender,120);return;}
+  if(!renderQueued||!origRender)return;
+  renderQueued=false;stats.rendersFlushed++;
+  try{origRender();}catch(_){}
+}
+function wrapRender(){
+  if(origRender||typeof rtRenderThread!=='function')return;
+  origRender=rtRenderThread;
+  window.rtRenderThread=function(){
+    if(window.innerWidth<=820&&scrolling()&&
+       document.body.classList.contains('sw-chat-open')){
+      if(!renderQueued){renderQueued=true;stats.rendersDeferred++;}
+      lastScrollAt=Date.now()-140; /* settle soon after finger stops */
+      if(!flushTimer)flushTimer=setTimeout(flushRender,160);
+      return false;
+    }
+    return origRender();
+  };
+}
+function dedupe(){
+  var page=$('page')||document.body;
+  ['threadCard','thread','convList'].forEach(function(id){
+    var els=page.querySelectorAll('#'+id);
+    for(var i=1;i<els.length;i++){els[i].remove();
+      stats.dupesRemoved++;}
+  });
+  var th=$('thread');if(!th)return;
+  var seen={},bubbles=th.querySelectorAll('.bubble');
+  bubbles.forEach(function(b){
+    var mid=b.dataset?b.dataset.mid:null;
+    if(b.classList&&b.classList.contains('rt-new'))
+      b.classList.remove('rt-new');
+    if(!mid)return;
+    if(seen[mid]){b.remove();stats.dupBubblesRemoved++;}
+    else seen[mid]=b;
+  });
+}
+function enforce(){
+  stats.checks++;
+  if(window.innerWidth>820)return;
+  wrapRender();
+  var th=$('thread');
+  var before=th?th.scrollTop:null;
+  dedupe();
+  /* dedupe must never move the reader */
+  if(th&&before!=null&&th.scrollTop!==before){
+    th.scrollTop=before;stats.scrollRestores++;}
+}
+var queued=false;
+function queue(){if(queued)return;queued=true;
+  setTimeout(function(){queued=false;enforce();},80);}
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+document.addEventListener('touchmove',function(e){
+  if(e.target&&e.target.closest&&
+     e.target.closest('#thread,#convList'))noteScroll();
+},{passive:true,capture:true});
+document.addEventListener('scroll',function(e){
+  if(e.target&&e.target.id==='thread')noteScroll();
+},{passive:true,capture:true});
+window.addEventListener('resize',queue);
+setInterval(enforce,1500);
+enforce();
+window.__sw213={version:'213.0',stats:stats,enforce:enforce,
+  noteScroll:noteScroll,scrolling:scrolling,
+  verify:function(){
+    var th=$('thread'),pause=$('pauseBtn')||$('pauseBtnP');
+    function rect(el){try{return el?el.getBoundingClientRect():null;}
+      catch(_){return null;}}
+    var pr=rect(pause);
+    var dupThreads=document.querySelectorAll('#thread').length;
+    var seen={},dupBubbles=0,bubbles=0;
+    if(th)th.querySelectorAll('.bubble').forEach(function(b){
+      bubbles++;var mid=b.dataset?b.dataset.mid:null;
+      if(mid&&seen[mid])dupBubbles++;else if(mid)seen[mid]=1;});
+    var sb=null,anim=null;
+    try{if(th){var cs=getComputedStyle(th);
+      sb=cs.scrollBehavior;
+      var b=th.querySelector('.bubble');
+      if(b)anim=getComputedStyle(b).animationName;}}catch(_){}
+    var pauseFits=!pr||(pr.left>=-1&&
+      pr.right<=window.innerWidth+1&&pr.width>0);
+    return{version:'213.0',viewport:window.innerWidth,
+      chatOpen:document.body.classList.contains('sw-chat-open'),
+      threadCount:dupThreads,bubbles:bubbles,dupBubbles:dupBubbles,
+      scrollBehavior:sb,bubbleAnimation:anim,
+      pauseRight:pr?Math.round(pr.right):null,pauseFits:pauseFits,
+      rendersDeferred:stats.rendersDeferred,
+      ok:window.innerWidth>820||
+        (dupThreads<=1&&dupBubbles===0&&pauseFits&&
+         (sb==='auto'||sb===null))};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V213_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V213_OVERLAY + "</body>"
+APP_VERSION = "213.0"
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -71384,7 +71625,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v212';"
+    "const C='servewisely-v213';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -74588,7 +74829,7 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "212.0"
+APP_VERSION = "213.0"
 
 if __name__ == "__main__":
     init_db()
