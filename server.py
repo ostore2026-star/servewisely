@@ -4520,7 +4520,7 @@ body.sw-booting #loginWrap,body.sw-booting #login,body.sw-booting #shell{display
       <div class="chat-layout">
         <div class="card" style="padding:10px"><div id="convList"></div></div>
         <div class="card" id="threadCard">
-          <div class="empty" id="threadEmpty"><div class="big">💬</div>Select a guest conversation to view the thread, reply manually, or pause the AI.</div>
+          <div class="empty" id="threadEmpty"><div class="big">💬</div>Select a guest chat to read and reply.</div>
           <div id="threadWrap" class="hidden">
             <div class="row" style="justify-content:space-between">
               <div><b id="threadTitle"></b><div id="guestInfo" style="color:var(--muted);font-size:13px;margin-top:3px"></div></div>
@@ -53636,14 +53636,24 @@ function syncAdminHeader(){
     return x.business_id===c.bid&&x.guest_number===c.guest;})||{};}
   catch(_){row={};}
   var av=$('sw135ThAvatar');
-  if(av){var ini=(window.swInitials?swInitials(row.guest_name,c.guest)
+  if(av){/* v168: Portal header avatar = uploaded photo or initials, 46px */
+    var ini=(window.swInitials?swInitials(row.guest_name,c.guest)
       :String(c.guest).slice(-2));
-    if(av.textContent!==ini)av.textContent=ini;
-    if(window.swAvatarColor)av.style.background=
-      swAvatarColor(c.guest||row.guest_name||'');}
+    var avSig=(row.guest_avatar?row.guest_avatar.length:0)+'|'+ini;
+    if(av.dataset.sw168!==avSig){av.dataset.sw168=avSig;
+      if(row.guest_avatar){av.innerHTML='<img src="'+esc135(row.guest_avatar)+
+        '" alt="" style="width:100%;height:100%;object-fit:cover;'+
+        'border-radius:50%;display:block">';av.style.background='transparent';}
+      else{av.textContent=ini;
+        if(window.swAvatarColor)av.style.background=
+          swAvatarColor(c.guest||row.guest_name||'');}}
+    av.style.width='46px';av.style.height='46px';}
   var t=$('threadTitle');
-  if(t){var name=(row.guest_name?row.guest_name+' · ':'')+'+'+c.guest;
-    if(t.textContent!==name)t.textContent=name;}
+  if(t){/* v168: Portal title order = guest name, then +phone */
+    var nameHtml=(row.guest_name?'<span id="swThreadName">'+
+      esc135(row.guest_name)+'</span>':'')+
+      '<span class="sw168-phone">+'+esc135(c.guest)+'</span>';
+    if(t.innerHTML!==nameHtml)t.innerHTML=nameHtml;}
   var rb=$('thRisk');
   if(rb&&typeof riskBadge==='function'){
     var rh=riskBadge(row.latest_risk);
@@ -53724,7 +53734,7 @@ function ensureAdminInbox(){
       'onkeydown="if(event.key===\'Enter\'&&!event.shiftKey){event.preventDefault();manualReply();}"></textarea>'+
       '<button type="button" class="btn" onclick="manualReply()">Send</button></div>'+
     '<p class="sw135-hint">Enter to send · Shift+Enter for new line. '+
-    'Manual replies send from the business WhatsApp number. '+
+    'Manual replies send from your business WhatsApp number. '+
     'Radar keeps monitoring even when AI is paused.</p>';
     var nb=$('manualText');
     if(nb&&draft)nb.value=draft;
@@ -59987,6 +59997,631 @@ window.__sw166={version:'166.0',stats:stats,fixTeam:fixTeam,
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V166_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V166_OVERLAY + "</body>"
 
+V167_OVERLAY = r"""<style>
+/* v167: Admin unselected chat = Portal clean module. Later inbox CSS
+   (body.sw-inbox #threadWrap{display:flex!important}) outranked
+   .hidden, so Admin showed the empty placeholder AND Details/Pause/
+   search/quick/composer together. Two-ID selector wins that cascade:
+   hidden thread wrapper (all selected-chat controls) stays hidden
+   until a guest is actually selected. */
+#view-conversations #threadCard #threadWrap.hidden,
+body.sw-inbox #view-conversations #threadCard #threadWrap.hidden,
+body.sw162-chat-fs #view-conversations #threadCard #threadWrap.hidden,
+#page #threadCard #threadWrap.hidden{display:none!important}
+</style>
+<script>
+/* ServeWisely v167: one selection-state truth for the chat centre.
+   Unselected (Admin + Portal): clean Portal placeholder only, no
+   Details/Pause/Search-in-chat/quick replies/composer. Selected:
+   full controls. Business context stays in Admin guest rows (and the
+   selected header), never in the unselected centre. */
+(function(){"use strict";
+if(window.__sw167)return;
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var stats={syncs:0,unselected:0,selected:0};
+function $(id){return document.getElementById(id);}
+function curGuest(){try{return (typeof current!=='undefined'&&current&&
+  current.guest)?String(current.guest):null;}catch(_){return null;}}
+function sync(){
+  var wrap=$('threadWrap'),empty=$('threadEmpty');
+  if(!wrap&&!empty)return false;
+  stats.syncs++;
+  if(curGuest()){
+    stats.selected++;
+    if(empty)empty.classList.add('hidden');
+    if(wrap)wrap.classList.remove('hidden');
+  }else{
+    stats.unselected++;
+    if(wrap)wrap.classList.add('hidden');
+    if(empty){
+      empty.classList.remove('hidden');
+      if(!/Select a guest chat to read and reply/.test(
+          empty.textContent||''))
+        empty.innerHTML='<div class="big">💬</div>'+
+          'Select a guest chat to read and reply.';
+    }
+    /* right column: Portal placeholder when nothing selected */
+    var gp=$('rtGuestPanel');
+    if(gp&&!/Select a guest chat — assignment/.test(
+        gp.textContent||''))
+      gp.innerHTML='<div class="empty">Select a guest chat — '+
+        'assignment and guest details will appear here.</div>';
+    var slot=$('assignSlot');if(slot&&slot.innerHTML)slot.innerHTML='';
+  }
+  return true;
+}
+/* Re-assert on navigation/return and if any layer toggles the
+   wrapper against the selection truth (class-only observer on the
+   wrapper itself; sync writes only on mismatch, so no loop). */
+window.addEventListener('hashchange',function(){setTimeout(sync,0);});
+document.addEventListener('click',function(e){
+  var g=e.target&&e.target.closest&&e.target.closest('.guest');
+  if(g)setTimeout(sync,0);
+},true);
+function watch(){
+  var wrap=$('threadWrap');if(!wrap||wrap.dataset.sw167)return;
+  wrap.dataset.sw167='1';
+  try{new MutationObserver(function(){
+    var wantHidden=!curGuest();
+    if(wrap.classList.contains('hidden')!==wantHidden)sync();
+  }).observe(wrap,{attributes:true,attributeFilter:['class']});}catch(_){}
+}
+sync();watch();
+var tries=0,iv=setInterval(function(){
+  sync();watch();if(++tries>20)clearInterval(iv);
+},500);
+window.__sw167={version:'167.0',stats:stats,sync:sync,
+  verify:function(){var w=$('threadWrap'),e=$('threadEmpty');
+    return{version:'167.0',admin:IS_ADMIN,guest:curGuest(),
+      wrapHidden:w?w.classList.contains('hidden'):null,
+      emptyVisible:e?!e.classList.contains('hidden'):null,
+      emptyText:e?e.textContent.trim():null,stats:stats};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V167_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V167_OVERLAY + "</body>"
+APP_VERSION = "167.0"
+
+
+# ------------------------------------------------------------ v168 admin selected inbox = portal
+# User: selected chat module Admin exactly same as Portal (same), like
+# the unselected state fixed in v167. Admin thread was close (v135
+# rebuild) but not identical: wrap padding/gap, header was
+# .sw135-th-head (missed Portal .row compact padding/min-height),
+# title "name \u00b7 +phone", initials-only avatar, hint text/spacing
+# differed (not a direct #threadCard>p). v168: Portal spacing/order/
+# header/hint for Admin selected chat; business name stays only as a
+# subtle suffix in the meta line + guest rows. Unselected v167 clean
+# placeholder preserved (hidden wrap cascade untouched).
+V168_OVERLAY = r"""<style>
+/* v168 Admin selected chat = Portal module: same spacing/order */
+#view-conversations #threadWrap.sw135-thread{padding:0!important;gap:0!important}
+#view-conversations .sw135-th-head{display:flex!important;
+  align-items:flex-start!important;justify-content:flex-start!important;
+  gap:12px!important;flex-wrap:wrap!important;padding:6px 12px!important;
+  min-height:52px!important;flex:0 0 auto!important;box-sizing:border-box}
+#view-conversations .sw135-th-head .avatar{width:46px!important;
+  height:46px!important;flex:0 0 auto!important;overflow:hidden}
+#view-conversations .sw135-th-meta{flex:0 1 auto!important;min-width:0}
+#view-conversations #threadTitle{font-size:17px!important;font-weight:800}
+#view-conversations #swThreadName{font-weight:800;font-size:15px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  max-width:46vw;display:inline-block;vertical-align:bottom}
+#view-conversations .sw168-phone{font-size:17px;font-weight:800}
+#view-conversations .sw135-th-head>span.row{margin-left:auto!important;
+  flex-wrap:wrap;justify-content:flex-end}
+#view-conversations #guestInfo{color:var(--muted);font-size:13px}
+#view-conversations .sw135-hint{margin:0!important;
+  padding:2px 12px 6px!important;font-size:11.5px!important;
+  line-height:1.3!important;white-space:nowrap!important;
+  overflow:hidden!important;text-overflow:ellipsis!important;
+  flex:0 0 auto!important;color:var(--muted)}
+body.sw162-chat-fs #view-conversations .sw135-th-head{
+  padding:6px 12px!important;min-height:52px!important}
+body.sw162-chat-fs #view-conversations .sw135-hint{
+  margin:0!important;padding:2px 12px 6px!important;font-size:11.5px!important;
+  white-space:nowrap!important;overflow:hidden!important;
+  text-overflow:ellipsis!important}
+@media(max-width:820px){
+  #view-conversations .sw135-th-head{padding:6px 10px!important;
+    min-height:50px!important}
+  #view-conversations .sw135-hint{display:none!important}
+  body.sw162-chat-fs #view-conversations .sw135-hint{display:none!important}
+}
+</style>
+<script>
+/* ServeWisely v168: Admin selected chat order/actions = Portal.
+   Header -> thread -> search-in-chat -> quick replies -> composer
+   (emoji/attach/mic + textarea + Send, shared decorators) -> hint;
+   assignment button before Details, then Pause/Resume. Business
+   context only in meta line/guest rows. Unselected stays v167. */
+(function(){"use strict";
+if(window.__sw168)return;
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var stats={syncs:0,reorders:0,selected:0,unselected:0};
+function $(id){return document.getElementById(id);}
+function curGuest(){try{return (typeof current!=='undefined'&&current&&
+  current.guest)?String(current.guest):null;}catch(_){return null;}}
+var HINT='Enter to send \u00b7 Shift+Enter for new line. '+
+  'Manual replies send from your business WhatsApp number. '+
+  'Radar keeps monitoring even when AI is paused.';
+function sync(){
+  if(!IS_ADMIN)return false;
+  var wrap=$('threadWrap');if(!wrap)return false;
+  stats.syncs++;
+  if(!curGuest()){stats.unselected++;
+    if(window.__sw167)__sw167.sync();return true;}
+  stats.selected++;
+  if(window.__sw135&&__sw135.syncAdminHeader)__sw135.syncAdminHeader();
+  if(window.__sw167)__sw167.sync();
+  /* exact Portal child order, only moving nodes when out of order */
+  var head=wrap.querySelector('.sw135-th-head');
+  var thread=$('thread'),bar=$('v13ComposerBar');
+  var quick=wrap.querySelector(':scope > .quick');
+  var composer=wrap.querySelector(':scope > .sw135-composer')||
+    wrap.querySelector(':scope > .row:has(>textarea)');
+  var hint=wrap.querySelector(':scope > .sw135-hint')||
+    wrap.querySelector(':scope > p');
+  var want=[head,thread,bar,quick,composer,hint].filter(Boolean);
+  var kids=Array.prototype.slice.call(wrap.children);
+  var ordered=want.length===kids.length&&
+    want.every(function(el,i){return kids[i]===el;});
+  if(!ordered){want.forEach(function(el){wrap.appendChild(el);});
+    stats.reorders++;}
+  if(hint){hint.classList.add('sw135-hint');
+    if(hint.textContent!==HINT)hint.textContent=HINT;}
+  /* assignment before Details before Pause/Resume, like Portal */
+  var actions=head?head.querySelector(':scope > span.row'):null;
+  var assign=$('assignHeadBtn');
+  var details=head?head.querySelector(
+    'button[onclick*="rtToggleDetails"]'):null;
+  var pause=$('pauseBtn');
+  if(actions&&details&&pause){
+    var wantA=[assign,details,pause].filter(Boolean);
+    var kidsA=Array.prototype.slice.call(actions.children);
+    if(!(wantA.length===kidsA.length&&
+        wantA.every(function(el,i){return kidsA[i]===el;})))
+      wantA.forEach(function(el){actions.appendChild(el);});
+  }
+  if(window.__swSyncPause)try{__swSyncPause();}catch(_){}
+  return true;
+}
+window.addEventListener('hashchange',function(){setTimeout(sync,0);});
+document.addEventListener('click',function(e){
+  var g=e.target&&e.target.closest&&e.target.closest('.guest');
+  if(g){setTimeout(sync,0);setTimeout(sync,350);}
+},true);
+sync();
+var tries=0,iv=setInterval(function(){
+  sync();if(++tries>20)clearInterval(iv);
+},500);
+window.__sw168={version:'168.0',stats:stats,sync:sync,
+  verify:function(){var w=$('threadWrap');
+    return{version:'168.0',admin:IS_ADMIN,guest:curGuest(),
+      order:w?Array.prototype.map.call(w.children,function(el){
+        return el.id||el.className;}):[],
+      title:$('threadTitle')?$('threadTitle').textContent.trim():null,
+      meta:$('guestInfo')?$('guestInfo').textContent.trim():null,
+      hint:(w&&w.querySelector('.sw135-hint'))
+        ?w.querySelector('.sw135-hint').textContent.trim():null,
+      wrapHidden:w?w.classList.contains('hidden'):null,
+      stats:stats};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V168_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V168_OVERLAY + "</body>"
+APP_VERSION = "168.0"
+
+
+
+# ------------------------------------------------------------ v170
+# T/D/T + Orders/Billing menu squeeze. Root cause: .sw-pos-grid is the
+# T/D/T board-card grid (repeat(auto-fill,150px)), but v131/v132 later
+# redefined it as a 2-column POS layout (1fr + clamp(340-440px)) at
+# <=1180px, crushing board cards into one narrow column on small
+# laptops/tablets. Orders menu also lost width to a 460-560px cart.
+# v170 restores the board grid and rebalances menu/cart per breakpoint.
+V170_OVERLAY = r"""<style>
+/* ===== v170 T/D/T board + Orders menu widths ===== */
+@media screen{
+#sw44Body,.sw44-tabpane,.sw47-layout,.sw-pos-layout,.sw47-menucol,
+.sw129-layout,.sw129-content{min-width:0!important;max-width:100%!important;
+  box-sizing:border-box!important}
+.sw47-layout,.sw-pos-layout{width:100%!important;display:grid!important;
+  align-items:start!important}
+/* T/D/T board cards: full-width auto-fill grid at every size */
+.sw-pos-grid{display:grid!important;width:100%!important;max-width:100%!important;
+  grid-template-columns:repeat(auto-fill,minmax(min(180px,100%),1fr))!important;
+  gap:12px!important;box-sizing:border-box!important}
+.sw-pos-grid>*{min-width:0!important;box-sizing:border-box!important}
+.sw-pos-table{width:100%!important;min-width:0!important;
+  word-break:normal!important;overflow-wrap:break-word!important}
+.sw-pos-table b,.sw-pos-table small{word-break:normal!important;
+  overflow-wrap:break-word!important;white-space:normal!important}
+@media(max-width:560px){
+  .sw-pos-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;
+    gap:9px!important}
+  .sw-pos-table{padding:12px!important;min-height:104px!important}}
+/* Orders/Billing: menu gets the space, cart sized to viewport */
+.sw47-menucol{width:100%!important}
+.sw47-menu,.sw-pos-menu{display:grid!important;width:100%!important;
+  max-width:100%!important;box-sizing:border-box!important;
+  grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr))!important;
+  gap:10px!important}
+.sw47-menu>*,.sw-pos-menu>*{min-width:0!important;box-sizing:border-box!important}
+.sw-pos-item b{word-break:normal!important;overflow-wrap:break-word!important;
+  white-space:normal!important}
+.sw-pos-item .pr,.sw-pos-item .price{white-space:nowrap!important}
+.sw47-cats,.sw-pos-cats{display:flex!important;width:100%!important;
+  max-width:100%!important;overflow-x:auto!important;flex-wrap:nowrap!important;
+  scrollbar-width:thin;box-sizing:border-box!important}
+.sw47-cats button,.sw-pos-cats button{flex:0 0 auto!important;
+  white-space:nowrap!important}
+.sw47-searchbar,.sw-pos-bar{width:100%!important;max-width:100%!important;
+  min-width:0!important;box-sizing:border-box!important;flex-wrap:wrap!important}
+.sw47-searchbar input,.sw-pos-bar input{flex:1 1 200px!important;
+  min-width:0!important}
+#swPosCart,.sw47-cart,.sw-pos-cart{width:100%!important;
+  max-width:100%!important;min-width:0!important;box-sizing:border-box!important;
+  justify-self:stretch!important}
+@media(min-width:1501px){
+  .sw47-layout,.sw-pos-layout{
+    grid-template-columns:minmax(0,1fr) clamp(460px,32%,540px)!important;
+    gap:16px!important}}
+@media(min-width:1201px) and (max-width:1500px){
+  .sw47-layout,.sw-pos-layout{
+    grid-template-columns:minmax(0,1fr) clamp(400px,34%,460px)!important;
+    gap:14px!important}}
+@media(min-width:1025px) and (max-width:1200px){
+  .sw47-layout,.sw-pos-layout{
+    grid-template-columns:minmax(0,1fr) 370px!important;gap:12px!important}
+  .sw47-menu,.sw-pos-menu{
+    grid-template-columns:repeat(auto-fill,minmax(min(148px,100%),1fr))!important}}
+@media(min-width:821px) and (max-width:1024px){
+  .sw47-layout,.sw-pos-layout{
+    grid-template-columns:minmax(0,1fr) 330px!important;gap:12px!important}
+  .sw47-menu,.sw-pos-menu{
+    grid-template-columns:repeat(auto-fill,minmax(min(140px,100%),1fr))!important}
+  #swPosCart .sw67-line{
+    grid-template-columns:minmax(0,1fr) 104px!important}
+  #swPosCart .sw67-line-main{min-width:0!important}
+  #swPosCart .sw67-line-side{width:104px!important;min-width:104px!important}}
+@media(max-width:820px){
+  .sw47-layout,.sw-pos-layout{
+    grid-template-columns:minmax(0,1fr)!important;gap:12px!important}
+  .sw47-menu,.sw-pos-menu{
+    grid-template-columns:repeat(auto-fill,minmax(min(140px,100%),1fr))!important}}
+@media(max-width:480px){
+  .sw47-menu,.sw-pos-menu{
+    grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px!important}}
+/* cart lines never squeeze the item name into vertical letters */
+#swPosCart .sw67-line-main{min-width:0!important}
+#swPosCart .sw67-line-name b{word-break:normal!important;
+  overflow-wrap:break-word!important;white-space:normal!important}
+/* Menu editor: category rail + full-width items */
+@media(min-width:1181px){
+  .sw129-layout{grid-template-columns:230px minmax(0,1fr)!important}}
+/* fullscreen POS: use the whole screen width */
+#sw44Shell:fullscreen,#page:fullscreen{width:100%!important;
+  max-width:none!important;box-sizing:border-box!important}
+body.sw-fullscreen main{max-width:none!important;width:100%!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v170: verify only (no timers, no observers) ===== */
+(function(){
+"use strict";
+if(window.__sw170)return;
+function w(el){return el?Math.round(el.getBoundingClientRect().width):0;}
+window.__sw170={version:'170.0',verify:function(){
+  var layout=document.querySelector('.sw47-layout,.sw-pos-layout');
+  var menu=document.querySelector('.sw47-menucol');
+  var cart=document.getElementById('swPosCart');
+  var grid=document.querySelector('.sw-pos-grid');
+  var stacked=window.innerWidth<=820;
+  return {version:'170.0',viewport:window.innerWidth,
+    layout:w(layout),menucol:w(menu),cart:w(cart),boardGrid:w(grid),
+    boardCards:grid?grid.children.length:0,
+    ok:(!layout||stacked||w(menu)>=280)&&
+       (!grid||w(grid)>=Math.min(320,window.innerWidth-40))};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V170_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V170_OVERLAY + "</body>"
+APP_VERSION = "170.0"
+
+
+# ------------------------------------------------------------ v171
+# Mobile complete responsive. Root causes: (1) mobile More sheet (v32/v48)
+# predated Templates/Broadcast/POS Backend and v48 rebuilds wiped the
+# data-more buttons those injectors appended, so sections were missing or
+# routed through show() which cannot open them; theme toggle lived only in
+# the hidden sidebar. (2) v48 scroll-lock treated ANY .overlay node in the
+# DOM (even display:none) as open, leaving body overflow:hidden = stuck
+# screen. (3) sticky POS cart + fixed chat heights hid content on phones.
+# v171 is the single mobile nav authority + proper lock sync + phone/tablet
+# layout for every section. Desktop (>1180px) untouched.
+V171_OVERLAY = r"""<style>
+/* ===== v171 mobile complete responsive ===== */
+@media screen and (max-width:1180px){
+  html,body{overflow-x:clip!important;max-width:100vw}
+  main,.card,#page,section{min-width:0!important;max-width:100%}
+  img,video,canvas,svg{max-width:100%}
+  .cols,.grid2,.grid3{grid-template-columns:minmax(0,1fr)!important}
+  table{display:block;max-width:100%;overflow-x:auto;
+    -webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+  [role="tablist"],.sw44-tabs,.sw44-main-tabs,.sw49-tabs,.sw-pos-tabs,
+  .sw47-cats,.sw-pos-cats,.quick,.sw161-toolbar{
+    display:flex;flex-wrap:nowrap!important;overflow-x:auto!important;
+    max-width:100%;scrollbar-width:none;-webkit-overflow-scrolling:touch;
+    overscroll-behavior-x:contain}
+  [role="tablist"]>*,.sw44-tabs>*,.sw49-tabs>*,.sw-pos-tabs>*,
+  .sw47-cats>*,.sw-pos-cats>*,.quick>*{flex:0 0 auto!important}
+  input,select,textarea{max-width:100%;min-width:0}
+  .row{flex-wrap:wrap}
+  .sw161-grid{grid-template-columns:minmax(0,1fr)!important}
+  .sw161-form{grid-template-columns:minmax(0,1fr)!important}
+  .sw161-table{display:block;overflow-x:auto;max-width:100%}
+  .sw161-actions{flex-wrap:wrap!important}
+  .sw161-actions button{flex:1 1 auto}
+}
+@media screen and (max-width:820px){
+  main{padding:62px 10px calc(92px + env(safe-area-inset-bottom))!important;
+    width:100%!important;max-width:100vw!important}
+  /* topbar: title, then search full row, filter/refresh/bell reachable */
+  .topbar{display:flex!important;flex-wrap:wrap!important;gap:8px!important;
+    align-items:center!important;width:100%}
+  .topbar h1{font-size:20px!important;flex:1 1 auto;min-width:0}
+  .topbar .search,.topbar input[type="search"]{
+    display:block!important;order:5;flex:1 1 100%!important;width:100%!important;
+    max-width:none!important}
+  .topbar select{flex:1 1 140px;min-width:0;max-width:100%}
+  .topbar button{min-height:44px}
+  #swMobileTop{z-index:900!important}
+  #swBottomNav{z-index:910!important;display:flex!important}
+  #swMoreBackdrop{z-index:920!important}
+  #swMoreSheet{z-index:930!important;max-height:88dvh!important;
+    overflow-y:auto!important;-webkit-overflow-scrolling:touch}
+  #swMoreSheet .sw171-more-grid{display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #swMoreSheet .sw171-more-grid button{margin:0!important;min-height:54px;
+    justify-content:flex-start;text-align:left;overflow-wrap:break-word}
+  #swMoreSheet button.active{outline:2px solid var(--brand,#14d3a2)}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:9px!important}
+  .card{padding:14px!important;border-radius:16px}
+  button,.btn,.chip{min-height:44px}
+  input,select,textarea{font-size:16px!important;min-height:46px}
+  /* forms: one column, full-width fields */
+  .sw-pos-form,.sw-pos-2,.form-grid,.field-row{
+    grid-template-columns:minmax(0,1fr)!important}
+  .sw-pos-form input,.sw-pos-form select,.sw-pos-form textarea,
+  .card input,.card select,.card textarea{width:100%}
+  /* modals/sheets: bottom sheet, own scroll, never wider than screen */
+  .overlay,.sw-pos-modal,.sw43-modal{align-items:flex-end!important;
+    padding:8px!important}
+  .modal,.drawer,.sw-pos-sheet,.sw161-sheet,.sw161-modal,[role="dialog"]{
+    width:100%!important;max-width:100%!important;max-height:92dvh!important;
+    overflow-y:auto!important;-webkit-overflow-scrolling:touch;
+    border-radius:18px 18px 0 0!important;margin:0!important}
+  /* chat: guest list full screen, thread full screen, composer visible */
+  body.sw-inbox main{height:auto!important;overflow:visible!important}
+  .chat-layout,.chatwrap{display:flex!important;flex-direction:column!important;
+    grid-template-columns:minmax(0,1fr)!important;height:auto!important;
+    min-height:0!important;width:100%}
+  .chat-layout>.card:first-child,.chatwrap>.card:first-child{
+    width:100%!important;max-width:100%!important;min-height:0!important}
+  body.sw-chat-open .chat-layout>.card:first-child,
+  body.sw-chat-open .chatwrap>.card:first-child{display:none!important}
+  body:not(.sw-chat-open) #threadCard{display:none!important}
+  body.sw-chat-open #threadCard{position:fixed!important;z-index:905!important;
+    top:calc(56px + env(safe-area-inset-top))!important;left:0!important;
+    right:0!important;bottom:calc(64px + env(safe-area-inset-bottom))!important;
+    height:auto!important;min-height:0!important;margin:0!important;
+    border-radius:0!important;display:flex!important;flex-direction:column!important;
+    overflow:hidden!important;width:100%!important;max-width:100vw!important}
+  body.sw-kb.sw-chat-open #threadCard{bottom:0!important}
+  body.sw-chat-open #threadWrap{flex:1 1 auto;min-height:0!important;
+    display:flex!important;flex-direction:column!important;overflow:hidden}
+  body.sw-chat-open #thread{flex:1 1 auto;min-height:0!important;
+    overflow-y:auto!important;-webkit-overflow-scrolling:touch;
+    overscroll-behavior:contain;padding:10px!important}
+  body.sw-chat-open .bubble{max-width:88%!important}
+  #threadCard textarea{max-height:110px}
+  #swBackBtn{display:inline-flex!important;min-width:46px;min-height:46px;
+    align-items:center;justify-content:center;flex:none}
+  #guestDetailsCard{position:fixed!important;top:0!important;right:0!important;
+    bottom:0!important;z-index:940!important;width:min(380px,94vw)!important;
+    height:100dvh!important;overflow-y:auto!important;margin:0!important;
+    transform:translateX(105%);transition:transform .25s ease}
+  body.sw-details-open #guestDetailsCard{transform:none!important}
+  /* POS: board/menu 2-col, cart static full width (sticky hid content) */
+  .sw-pos-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  .sw47-layout,.sw-pos-layout{grid-template-columns:minmax(0,1fr)!important}
+  .sw47-menu,.sw-pos-menu{
+    grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  #swPosCart,.sw47-cart,.sw-pos-cart{position:static!important;
+    width:100%!important;max-width:100%!important;max-height:none!important;
+    overflow:visible!important}
+  .sw129-layout{grid-template-columns:minmax(0,1fr)!important}
+  /* KDS / day / billing / team / customers cards stack */
+  .sw-kds-grid,.kds-grid,.sw-day-grid{
+    grid-template-columns:minmax(0,1fr)!important}
+  .sw161-stats{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  /* notifications + search results inside viewport */
+  #swNotifPanel,.sw-notif-panel{left:8px!important;right:8px!important;
+    width:auto!important;max-width:calc(100vw - 16px)!important;
+    top:calc(60px + env(safe-area-inset-top))!important;
+    max-height:calc(100dvh - 140px)!important;z-index:950!important}
+  #toasts,#toast{bottom:calc(84px + env(safe-area-inset-bottom))!important;
+    max-width:calc(100vw - 20px)!important;z-index:960!important}
+}
+@media screen and (max-width:430px){
+  main{padding-left:8px!important;padding-right:8px!important}
+  .topbar h1{font-size:18px!important}
+  #swBottomNav button{font-size:10px!important;padding:5px 1px!important}
+  .card{padding:12px!important}
+}
+@media screen and (max-width:360px){
+  .kpis{grid-template-columns:minmax(0,1fr)!important}
+  #swMoreSheet .sw171-more-grid{grid-template-columns:minmax(0,1fr)}
+  .sw-pos-grid{grid-template-columns:minmax(0,1fr)!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v171: mobile nav authority + stuck-scroll unlock ===== */
+(function(){
+"use strict";
+if(window.__sw171)return;
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+function $(id){return document.getElementById(id);}
+var PAGES=IS_ADMIN
+  ?[['overview','◈','Home'],['businesses','▤','Businesses'],
+    ['conversations','💬','Chats'],['customers','👥','Customers'],
+    ['alerts','⚠','Radar Alerts'],['templates','🧾','Templates'],
+    ['broadcast','📣','Broadcast'],['pos','🧾','POS'],
+    ['billing','💳','Billing'],['team','👥','Team'],
+    ['settings','⚙','Settings']]
+  :[['overview','◈','Home'],['inbox','💬','Inbox'],
+    ['customers','👥','Customers'],['alerts','⚠','Radar Alerts'],
+    ['templates','🧾','Templates'],['broadcast','📣','Broadcast'],
+    ['pos','🧾','POS Reception'],['posbackend','🗄','POS Backend'],
+    ['billing','💳','Billing'],['team','👥','Team'],
+    ['profile','▤','My Business'],['password','🔑','Password']];
+var PRIMARY=IS_ADMIN?['overview','conversations','businesses','pos']
+                    :['overview','inbox','pos','customers'];
+function sidebarBtn(p){
+  return document.querySelector(IS_ADMIN
+    ?'nav button[data-view="'+p+'"]':'nav button[data-page="'+p+'"]');
+}
+function allowed(p){
+  var b=sidebarBtn(p);
+  if(!b)return false; /* injector/permission has not provided it */
+  if(b.classList.contains('hidden'))return false;
+  if(b.style&&b.style.display==='none')return false;
+  return true;
+}
+function curPage(){
+  try{return IS_ADMIN?((typeof view!=='undefined')?view:'overview')
+                     :((typeof page!=='undefined')?page:'overview');}
+  catch(_){return 'overview';}
+}
+function closeMore(){
+  if(window.__swV32&&__swV32.closeMore)__swV32.closeMore();
+  var s=$('swMoreSheet'),b=$('swMoreBackdrop');
+  if(s)s.classList.remove('open');if(b)b.classList.remove('open');
+}
+function go(p){
+  closeMore();
+  document.body.classList.remove('sw-chat-open','sw-details-open');
+  if((p==='templates'||p==='broadcast')&&window.__sw161&&__sw161.showPage){
+    __sw161.showPage(p);
+  }else if(p==='posbackend'&&window.__sw49&&__sw49.backend){
+    __sw49.backend('reportcenter');
+  }else if(window.show){show(p);}
+  window.scrollTo(0,0);
+  setTimeout(sync,60);
+}
+function themeLabel(){
+  return document.documentElement.dataset.theme==='light'
+    ?'🌙 Dark mode':'☀️ Light mode';
+}
+var sig='';
+function build(){
+  var nav=$('swBottomNav'),sheet=$('swMoreSheet');
+  if(!nav||!sheet)return;
+  var pages=PAGES.filter(function(x){return allowed(x[0]);});
+  var cur=curPage();
+  var next=pages.map(function(x){return x[0];}).join(',')+'|'+cur+'|'+themeLabel();
+  if(next===sig&&nav.dataset.sw171)return;
+  sig=next;nav.dataset.sw171='1';
+  var by={};pages.forEach(function(x){by[x[0]]=x;});
+  nav.innerHTML=PRIMARY.filter(function(p){return by[p];}).map(function(p){
+    return '<button type="button" data-mpage171="'+p+'"'+
+      (p===cur?' class="active"':'')+'>'+
+      '<span class="sw-bn-ico">'+by[p][1]+'</span>'+by[p][2]+'</button>';
+  }).join('')+'<button type="button" data-mpage171="__more">'+
+    '<span class="sw-bn-ico">☰</span>More</button>';
+  nav.querySelectorAll('button[data-mpage171]').forEach(function(b){
+    b.addEventListener('click',function(){
+      if(b.dataset.mpage171==='__more'){
+        if(window.__swV32)__swV32.openMore();return;}
+      go(b.dataset.mpage171);
+    });
+  });
+  var rest=pages.filter(function(x){return PRIMARY.indexOf(x[0])<0;});
+  sheet.innerHTML='<h3>All sections</h3><div class="sw171-more-grid">'+
+    rest.map(function(x){
+      return '<button type="button" data-more171="'+x[0]+'"'+
+        (x[0]===cur?' class="active"':'')+'>'+x[1]+' '+x[2]+'</button>';
+    }).join('')+'</div>'+
+    '<button type="button" data-more171="__theme" style="margin-top:8px">'+
+      themeLabel()+'</button>'+
+    '<button type="button" data-more171="__logout">↩ Log out</button>';
+  sheet.querySelectorAll('button[data-more171]').forEach(function(b){
+    b.addEventListener('click',function(){
+      var p=b.dataset.more171;
+      if(p==='__logout'){closeMore();if(window.logout)logout();return;}
+      if(p==='__theme'){
+        if(window.__sw158&&__sw158.toggleTheme)__sw158.toggleTheme();
+        else{var t=document.querySelector(
+          '#shell>aside .sw55-theme-btn,#shell>aside [data-sw154-theme]');
+          if(t)t.click();}
+        sig='';setTimeout(build,80);return;
+      }
+      go(p);
+    });
+  });
+}
+/* stuck-scroll unlock: lock only while a VISIBLE overlay/sheet is open */
+function visible(el){
+  if(!el)return false;
+  var s=getComputedStyle(el);
+  return s.display!=='none'&&s.visibility!=='hidden'&&
+    el.getBoundingClientRect().height>0;
+}
+function anyVisibleOpen(){
+  var els=document.querySelectorAll(
+    '.overlay,.sw-pos-modal,.sw43-modal,#swMoreSheet.open');
+  for(var i=0;i<els.length;i++)if(visible(els[i]))return true;
+  return false;
+}
+function syncLock(){
+  var open=anyVisibleOpen();
+  document.body.classList.toggle('sw48-lock',open);
+  if(!open&&document.body.style.overflow==='hidden'&&
+     !document.body.classList.contains('sw-fullscreen'))
+    document.body.style.overflow='';
+}
+function sync(){build();syncLock();
+  /* legacy injectors append duplicate More buttons; v171 grid is complete */
+  var sheet=$('swMoreSheet');
+  if(sheet&&sheet.querySelector('.sw171-more-grid'))
+    sheet.querySelectorAll('[data-more],[data-more48]').forEach(
+      function(b){b.remove();});}
+sync();
+setInterval(sync,900);
+document.addEventListener('click',function(){setTimeout(sync,50);},true);
+window.addEventListener('resize',sync);
+window.__sw171={version:'171.0',build:build,go:go,syncLock:syncLock,
+  pages:function(){return PAGES.filter(function(x){
+    return allowed(x[0]);}).map(function(x){return x[0];});},
+  verify:function(){
+    return {version:'171.0',viewport:window.innerWidth,
+      admin:IS_ADMIN,page:curPage(),pages:window.__sw171.pages(),
+      moreButtons:document.querySelectorAll('[data-more171]').length,
+      locked:document.body.classList.contains('sw48-lock'),
+      overflowX:document.documentElement.scrollWidth>window.innerWidth+1};
+  }};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V171_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V171_OVERLAY + "</body>"
+APP_VERSION = "171.0"
+
 
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
@@ -63008,7 +63643,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v166';"
+    "const C='servewisely-v171';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -65657,9 +66292,283 @@ def _v166_do_get(self):
 Handler.do_GET = _v166_do_get
 
 
-APP_VERSION = "166.0"
+
+# ===== v169 public selling homepage: /homepage =====
+HOMEPAGE_HTML = r'''<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ServeWisely — Never miss a guest. Never miss an order.</title>
+<meta name="description" content="ServeWisely helps UAE restaurants, cafés and small hotels reply on WhatsApp instantly, rescue unhappy guests before bad reviews, run POS and KDS, and know their money every day.">
+<meta property="og:title" content="ServeWisely — WhatsApp AI + POS for restaurants">
+<meta property="og:description" content="Never miss a guest. Never miss an order. Always know your money.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#07111f">
+<link rel="icon" href="/favicon.ico">
+<style>
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;background:#07111f;color:#eef6ff;line-height:1.55}
+a{color:inherit;text-decoration:none}.wrap{width:min(1160px,calc(100% - 36px));margin:auto}
+header{position:sticky;top:0;z-index:20;background:rgba(7,17,31,.88);backdrop-filter:blur(14px);border-bottom:1px solid rgba(255,255,255,.09)}
+.nav{height:68px;display:flex;align-items:center;gap:26px}.logo{font-size:24px;font-weight:900;letter-spacing:-.04em}.logo b{color:#22e6a8}
+.nav nav{display:flex;gap:22px;margin-left:auto;color:#b9c9dd;font-weight:650;font-size:15px}.nav nav a:hover{color:#fff}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border-radius:999px;padding:13px 21px;font-weight:850;border:1px solid transparent;cursor:pointer;transition:.18s}
+.btn:hover{transform:translateY(-1px)}.primary{background:#22e6a8;color:#04251a}.ghost{border-color:rgba(255,255,255,.22);background:rgba(255,255,255,.04)}
+.small{padding:10px 16px;font-size:14px}
+.hero{position:relative;overflow:hidden;padding:76px 0 64px;background:radial-gradient(720px 420px at 82% 8%,rgba(34,230,168,.22),transparent 65%),radial-gradient(620px 420px at 8% 30%,rgba(56,150,255,.18),transparent 65%)}
+.hero-grid{display:grid;grid-template-columns:1.02fr .98fr;gap:48px;align-items:center}
+.eyebrow{display:inline-flex;gap:8px;align-items:center;color:#8ff5cf;background:rgba(34,230,168,.1);border:1px solid rgba(34,230,168,.28);padding:7px 12px;border-radius:999px;font-weight:800;font-size:13px}
+h1{font-size:clamp(42px,6vw,72px);line-height:.98;letter-spacing:-.055em;margin:20px 0}h1 .green{color:#22e6a8}
+.lead{font-size:20px;color:#c4d4e8;max-width:640px}.cta{display:flex;gap:12px;flex-wrap:wrap;margin:28px 0 18px}
+.trust{display:flex;gap:18px;flex-wrap:wrap;color:#9fb4cb;font-size:14px;font-weight:700}
+.mock{background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(255,255,255,.035));border:1px solid rgba(255,255,255,.14);border-radius:28px;padding:18px;box-shadow:0 30px 80px rgba(0,0,0,.38)}
+.mock-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}.live{color:#22e6a8;font-weight:900}
+.kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.kpi{background:rgba(3,10,20,.55);border:1px solid rgba(255,255,255,.09);border-radius:16px;padding:14px}.kpi small{color:#93a9c2}.kpi strong{display:block;font-size:23px;margin-top:2px}
+.chat{margin-top:12px;background:#0b1b2e;border:1px solid rgba(255,255,255,.09);border-radius:18px;padding:16px;min-height:218px}
+.bubble{max-width:86%;padding:11px 14px;border-radius:16px;margin:9px 0}.guest{background:#1d3049;border-bottom-left-radius:4px}.ai{background:#075e4b;margin-left:auto;border-bottom-right-radius:4px}
+.alert{margin-top:12px;background:rgba(255,176,32,.12);border:1px solid rgba(255,176,32,.38);color:#ffe1a1;border-radius:16px;padding:13px 15px;font-weight:750}
+section{padding:72px 0}.section-head{max-width:760px;margin:0 auto 34px;text-align:center}.section-head h2{font-size:clamp(32px,4.4vw,50px);line-height:1.05;letter-spacing:-.04em;margin:0 0 12px}.section-head p{color:#aec2d9;font-size:18px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.card{background:#0b1a2c;border:1px solid rgba(255,255,255,.1);border-radius:22px;padding:24px}.card .icon{font-size:30px}.card h3{margin:12px 0 7px;font-size:20px}.card p{color:#aebfd4;margin:0}
+.pain{font-size:15px;color:#ffcf87;font-weight:800;text-transform:uppercase;letter-spacing:.06em}
+.demo{background:#0a192b;border-block:1px solid rgba(255,255,255,.09)}
+.tabs{display:flex;justify-content:center;gap:9px;flex-wrap:wrap;margin-bottom:22px}.tab{border:1px solid rgba(255,255,255,.18);background:transparent;color:#dbeaff;border-radius:999px;padding:11px 18px;font-weight:850;cursor:pointer}.tab.active{background:#22e6a8;color:#04251a;border-color:#22e6a8}
+.panel{display:none;max-width:820px;margin:auto;background:#071423;border:1px solid rgba(255,255,255,.12);border-radius:24px;padding:24px}.panel.active{display:block}
+.panel h3{margin-top:0;font-size:25px}.actions{display:flex;gap:9px;flex-wrap:wrap;margin:16px 0}.chip{border:1px solid rgba(255,255,255,.2);background:#10243c;color:#fff;border-radius:999px;padding:10px 14px;cursor:pointer;font-weight:750}
+.result{background:#0d2138;border-radius:16px;padding:16px;min-height:76px;color:#d9ecff}.meter{height:12px;background:#24344c;border-radius:999px;overflow:hidden}.meter i{display:block;height:100%;width:24%;background:linear-gradient(90deg,#22e6a8,#ffb020,#ff5c5c);transition:.5s}
+.menu{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.menu button{background:#10243c;color:#fff;border:1px solid rgba(255,255,255,.14);border-radius:16px;padding:16px;text-align:left;cursor:pointer}.menu b{display:block}.menu span{color:#22e6a8;font-weight:900}
+.steps{counter-reset:step}.step{position:relative;padding-top:58px}.step:before{counter-increment:step;content:counter(step);position:absolute;top:20px;left:24px;width:34px;height:34px;border-radius:50%;background:#22e6a8;color:#04251a;display:grid;place-items:center;font-weight:950}
+.note{max-width:900px;margin:24px auto 0;background:rgba(56,150,255,.1);border:1px solid rgba(56,150,255,.3);border-radius:18px;padding:17px 20px;color:#cfe5ff}
+.price{position:relative}.price.pop{border-color:#22e6a8;box-shadow:0 18px 50px rgba(34,230,168,.12)}.tag{position:absolute;top:-13px;right:18px;background:#22e6a8;color:#04251a;border-radius:999px;padding:4px 11px;font-weight:900;font-size:12px}
+.price ul{padding-left:20px;color:#b9cadd}.price li{margin:8px 0}.price .btn{width:100%;margin-top:12px}
+.faq{max-width:820px;margin:auto}.faq details{background:#0b1a2c;border:1px solid rgba(255,255,255,.1);border-radius:16px;padding:17px 20px;margin:10px 0}.faq summary{font-weight:850;cursor:pointer}.faq p{color:#aec2d9}
+.final{text-align:center;background:radial-gradient(700px 360px at 50% 0,rgba(34,230,168,.2),transparent 70%)}.final h2{font-size:clamp(36px,5vw,58px);letter-spacing:-.045em;line-height:1.02;margin:0 0 14px}.final p{color:#b9cadd;font-size:19px}
+footer{border-top:1px solid rgba(255,255,255,.09);padding:30px 0;color:#91a7bf}.foot{display:flex;gap:20px;flex-wrap:wrap;align-items:center}.foot .links{margin-left:auto;display:flex;gap:18px;flex-wrap:wrap}
+.float{position:fixed;right:18px;bottom:18px;z-index:30;background:#22c55e;color:#fff;border-radius:999px;padding:14px 19px;font-weight:900;box-shadow:0 16px 40px rgba(0,0,0,.35)}
+@media(max-width:900px){.nav nav{display:none}.hero-grid,.grid3{grid-template-columns:1fr}.grid4{grid-template-columns:repeat(2,1fr)}section{padding:54px 0}.hero{padding-top:48px}}
+@media(max-width:560px){.grid4,.kpis,.menu{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(3,1fr)}.kpi{padding:10px}.kpi strong{font-size:17px}.nav .btn{display:none}.lead{font-size:18px}.float{left:14px;right:14px;text-align:center}body{padding-bottom:66px}}
+</style>
+</head>
+<body>
+<header><div class="wrap nav">
+<a class="logo" href="/homepage">Serve<b>Wisely</b></a>
+<nav><a href="#features">Features</a><a href="#demo">Live demo</a><a href="#pilot">Pilot</a><a href="#packages">Packages</a><a href="#faq">FAQ</a></nav>
+<a class="btn primary small" href="https://wa.me/971588090275?text=Hi%20ServeWisely%2C%20I%20want%20a%20demo%20for%20my%20restaurant." target="_blank" rel="noopener">Book a demo</a>
+</div></header>
+
+<main>
+<div class="hero"><div class="wrap hero-grid">
+<div>
+<span class="eyebrow">● For UAE restaurants, cafés &amp; small hotels</span>
+<h1>Never miss a guest.<br>Never miss an order.<br><span class="green">Always know your money.</span></h1>
+<p class="lead">ServeWisely replies to guests on WhatsApp, warns your manager before a bad review, runs your POS and kitchen, and shows the day’s money clearly — in one simple system.</p>
+<div class="cta">
+<a class="btn primary" href="https://wa.me/971588090275?text=Hi%20ServeWisely%2C%20I%20want%20a%20demo%20for%20my%20restaurant." target="_blank" rel="noopener">WhatsApp us for a demo</a>
+<a class="btn ghost" href="#demo">Try the 1-minute demo ↓</a>
+</div>
+<div class="trust"><span>✓ No app for guests</span><span>✓ Manual takeover anytime</span><span>✓ Pilot before full launch</span></div>
+</div>
+<div class="mock" aria-label="ServeWisely dashboard preview">
+<div class="mock-top"><strong>Today at your restaurant</strong><span class="live">● LIVE</span></div>
+<div class="kpis">
+<div class="kpi"><small>Sales</small><strong>AED 4,280</strong></div>
+<div class="kpi"><small>Open orders</small><strong>7</strong></div>
+<div class="kpi"><small>Guests rescued</small><strong>3</strong></div>
+</div>
+<div class="chat">
+<div class="bubble guest">Hi, table for 4 tonight at 8?</div>
+<div class="bubble ai">Of course. Your table for 4 is reserved for 8:00 PM. We look forward to seeing you.</div>
+<div class="bubble guest">Our food is taking too long.</div>
+</div>
+<div class="alert">⚠ Service Rescue Radar: unhappy guest detected. Manager alerted with the exact issue and next action.</div>
+</div>
+</div></div>
+
+<section><div class="wrap">
+<div class="section-head"><h2>Three problems. One calm system.</h2><p>Your team should serve guests — not chase messages, orders and cash reports all day.</p></div>
+<div class="grid3">
+<article class="card"><div class="pain">Slow replies lose bookings</div><h3>WhatsApp AI answers instantly</h3><p>Bookings, menu, location, timings and common questions — even after closing. Your team can take over any chat manually.</p></article>
+<article class="card"><div class="pain">One bad review hurts</div><h3>Radar rescues unhappy guests</h3><p>ServeWisely spots anger, delay and complaint risk, then alerts the manager with what happened and what to do next.</p></article>
+<article class="card"><div class="pain">End-of-day confusion</div><h3>POS + money report together</h3><p>Tables, delivery, takeaway, KDS, expenses and closing report stay connected, so the owner knows the real numbers.</p></article>
+</div></div></section>
+
+<section id="features" style="padding-top:10px"><div class="wrap">
+<div class="section-head"><h2>Everything your outlet needs</h2><p>Start with guest messaging. Add POS when ready. Grow without changing systems.</p></div>
+<div class="grid4">
+<article class="card"><div class="icon">💬</div><h3>WhatsApp AI + Inbox</h3><p>Instant replies, shared team inbox, assignment, notes and manual takeover.</p></article>
+<article class="card"><div class="icon">📡</div><h3>Service Rescue Radar</h3><p>Bad-review risk, manager alerts and a clear rescue action for every issue.</p></article>
+<article class="card"><div class="icon">📣</div><h3>Templates &amp; Broadcast</h3><p>Offers and updates to opted-in guests, with delivery, read and reply tracking.</p></article>
+<article class="card"><div class="icon">🧾</div><h3>Complete POS</h3><p>Dine-in, delivery and takeaway, modifiers, KOT, bills, split payments and history.</p></article>
+<article class="card"><div class="icon">👨‍🍳</div><h3>Kitchen Display</h3><p>Preparing, Ready and Done — with overdue alerts so food does not wait silently.</p></article>
+<article class="card"><div class="icon">🌙</div><h3>Day Open / Close</h3><p>Float, expenses, cash in/out, expected cash and a clean closing/Z report.</p></article>
+<article class="card"><div class="icon">📊</div><h3>Owner Money Report</h3><p>Sales, collection, open bills, expenses and rescued guests in plain language.</p></article>
+<article class="card"><div class="icon">👥</div><h3>Team &amp; Billing</h3><p>Roles, permissions, PIN switching, plans, invoices and renewal control.</p></article>
+</div></div></section>
+
+<section class="demo" id="demo"><div class="wrap">
+<div class="section-head"><h2>See it work in one minute</h2><p>This is a simple on-page demo. Your pilot uses your menu, timings and team.</p></div>
+<div class="tabs" role="tablist">
+<button class="tab active" data-panel="p-chat">💬 WhatsApp AI</button>
+<button class="tab" data-panel="p-radar">📡 Radar</button>
+<button class="tab" data-panel="p-pos">🧾 POS</button>
+</div>
+
+<div class="panel active" id="p-chat"><h3>Guest messages. ServeWisely replies.</h3>
+<div class="actions">
+<button class="chip" data-chat="booking">“Table for 4 tonight?”</button>
+<button class="chip" data-chat="late">“Food is very late”</button>
+<button class="chip" data-chat="hours">“What time do you close?”</button>
+</div><div class="result" id="chatResult">Choose a guest message above.</div></div>
+
+<div class="panel" id="p-radar"><h3>Catch the unhappy guest before the 1-star review.</h3>
+<p>Guest waited 25 minutes and writes: “This is unacceptable.”</p>
+<div class="meter"><i id="riskBar"></i></div>
+<p><strong id="riskText">Bad-review risk: 24%</strong></p>
+<div class="actions"><button class="chip" id="radarBtn">Run Radar</button><button class="chip" id="rescueBtn">Manager rescues guest</button></div>
+<div class="result" id="radarResult">Radar is watching the conversation.</div></div>
+
+<div class="panel" id="p-pos"><h3>Punch an order. Kitchen sees it instantly.</h3>
+<div class="menu">
+<button data-item="Chicken Shawarma" data-price="18"><b>Chicken Shawarma</b><span>AED 18</span></button>
+<button data-item="Butter Chicken" data-price="32"><b>Butter Chicken</b><span>AED 32</span></button>
+<button data-item="Fresh Mint Lemonade" data-price="14"><b>Fresh Mint Lemonade</b><span>AED 14</span></button>
+</div>
+<div class="result" id="posResult" style="margin-top:14px">Cart is empty. Tap an item.</div>
+<div class="actions"><button class="chip" id="kotBtn">Save &amp; send KOT</button><button class="chip" id="clearBtn">Clear</button></div>
+</div>
+</div></section>
+
+<section id="pilot"><div class="wrap">
+<div class="section-head"><h2>Start small. Prove it. Then go live.</h2><p>No confusing installation story — you see exactly what is demo, pilot and live.</p></div>
+<div class="grid3 steps">
+<article class="card step"><h3>1. Demo</h3><p>We show WhatsApp AI, Radar and POS using a sample restaurant flow.</p></article>
+<article class="card step"><h3>2. Pilot</h3><p>We add your menu, timings and team, then test with real staff and limited guests.</p></article>
+<article class="card step"><h3>3. Live</h3><p>Your production WhatsApp number and POS go live after Meta setup and approval.</p></article>
+</div>
+<div class="note"><strong>Honest setup:</strong> a demo is not a live installation. Full any-number WhatsApp sending needs a production number, permanent Meta token, approved templates and business/payment setup where Meta requires it. We explain each step before you commit.</div>
+</div></section>
+
+<section id="packages" style="padding-top:10px"><div class="wrap">
+<div class="section-head"><h2>Choose your starting point</h2><p>Final price depends on outlets and modules. You get a clear quote after a short demo — no surprise add-ons.</p></div>
+<div class="grid3">
+<article class="card price"><h3>Starter</h3><p>For guest messaging first.</p><ul><li>WhatsApp AI replies</li><li>Shared Inbox</li><li>Service Rescue Radar</li><li>Customers &amp; quick replies</li></ul><a class="btn ghost" href="https://wa.me/971588090275?text=Hi%20ServeWisely%2C%20please%20share%20Starter%20package%20details." target="_blank" rel="noopener">Ask for Starter</a></article>
+<article class="card price pop"><span class="tag">MOST POPULAR</span><h3>Growth</h3><p>Messaging + daily operations.</p><ul><li>Everything in Starter</li><li>Complete POS + KDS</li><li>Templates &amp; Broadcast</li><li>Day close, expenses &amp; reports</li></ul><a class="btn primary" href="https://wa.me/971588090275?text=Hi%20ServeWisely%2C%20please%20share%20Growth%20package%20details." target="_blank" rel="noopener">Ask for Growth</a></article>
+<article class="card price"><h3>Pro</h3><p>For busy and multi-outlet teams.</p><ul><li>Everything in Growth</li><li>Advanced reports &amp; controls</li><li>More team seats &amp; permissions</li><li>Priority setup support</li></ul><a class="btn ghost" href="https://wa.me/971588090275?text=Hi%20ServeWisely%2C%20please%20share%20Pro%20package%20details." target="_blank" rel="noopener">Ask for Pro</a></article>
+</div></div></section>
+
+<section id="faq" style="padding-top:10px"><div class="wrap">
+<div class="section-head"><h2>Questions owners ask</h2></div>
+<div class="faq">
+<details><summary>Will AI replace my staff?</summary><p>No. AI handles instant first replies and alerts. Your team can take over any conversation, and AI pauses while a human is handling the guest.</p></details>
+<details><summary>Can we keep our WhatsApp number?</summary><p>Often yes, subject to Meta eligibility and setup route. We check your number before promising. Some businesses prefer a new dedicated number.</p></details>
+<details><summary>Can I start without POS?</summary><p>Yes. Start with WhatsApp AI, Inbox and Radar. Add POS, KDS and day-close reports when your team is ready.</p></details>
+<details><summary>How do broadcasts avoid spam?</summary><p>Marketing messages go only to opted-in guests using approved templates. STOP opt-outs are respected and delivery/replies are tracked.</p></details>
+<details><summary>What happens after I message you?</summary><p>We ask your outlet type and current process, show a short demo, then give a clear pilot plan and quote.</p></details>
+</div></div></section>
+
+<section class="final"><div class="wrap">
+<h2>Your next guest is already<br>on WhatsApp.</h2>
+<p>Reply faster. Rescue unhappy guests. Run the outlet with clear money numbers.</p>
+<div class="cta" style="justify-content:center">
+<a class="btn primary" href="https://wa.me/971588090275?text=Hi%20ServeWisely%2C%20I%20want%20a%20demo%20for%20my%20restaurant." target="_blank" rel="noopener">Book my demo on WhatsApp</a>
+<a class="btn ghost" href="mailto:ostore2026@gmail.com?subject=ServeWisely%20demo%20request">Email us</a>
+</div>
+<p>+971 58 809 0275 · ostore2026@gmail.com</p>
+</div></section>
+</main>
+
+<footer><div class="wrap foot">
+<div><strong>ServeWisely</strong><br>WhatsApp AI + POS for hospitality.</div>
+<div class="links"><a href="#features">Features</a><a href="#demo">Demo</a><a href="#packages">Packages</a><a href="/portal">Customer login</a><a href="/admin">Admin</a></div>
+</div></footer>
+<a class="float" href="https://wa.me/971588090275?text=Hi%20ServeWisely%2C%20I%20want%20a%20demo." target="_blank" rel="noopener">💬 Book a demo</a>
+
+<script>
+(function(){
+"use strict";
+var tabs=document.querySelectorAll(".tab");
+tabs.forEach(function(tab){tab.addEventListener("click",function(){
+  tabs.forEach(function(t){t.classList.remove("active");});
+  document.querySelectorAll(".panel").forEach(function(p){p.classList.remove("active");});
+  tab.classList.add("active");
+  document.getElementById(tab.dataset.panel).classList.add("active");
+});});
+var replies={
+ booking:"<strong>Guest:</strong> Table for 4 tonight?<br><strong>ServeWisely AI:</strong> Of course. What time would you like, and may I have your name for the reservation?",
+ late:"<strong>Guest:</strong> Food is very late.<br><strong>ServeWisely AI:</strong> I’m sorry for the wait. I’ve alerted the manager now and we’ll update you immediately.<br><strong>Radar:</strong> Manager alert created with the exact issue.",
+ hours:"<strong>Guest:</strong> What time do you close?<br><strong>ServeWisely AI:</strong> We’re open until 2:00 AM today. Would you like me to reserve a table or help with an order?"
+};
+document.querySelectorAll("[data-chat]").forEach(function(btn){
+ btn.addEventListener("click",function(){
+  document.getElementById("chatResult").innerHTML=replies[btn.dataset.chat];
+ });
+});
+var risk=24;
+function setRisk(v,text){
+ risk=v;document.getElementById("riskBar").style.width=v+"%";
+ document.getElementById("riskText").textContent="Bad-review risk: "+v+"%";
+ document.getElementById("radarResult").innerHTML=text;
+}
+document.getElementById("radarBtn").addEventListener("click",function(){
+ setRisk(92,"<strong>Manager alert:</strong> Guest waited 25 minutes and is angry. Suggested action: apologise now, check kitchen status, offer a clear time and follow up before the guest leaves.");
+});
+document.getElementById("rescueBtn").addEventListener("click",function(){
+ setRisk(18,"<strong>Guest rescued.</strong> Manager replied, kitchen prioritised the order and the guest received a follow-up. Radar keeps monitoring.");
+});
+var cart=[];
+function renderCart(){
+ var total=cart.reduce(function(s,x){return s+x.price;},0);
+ document.getElementById("posResult").innerHTML=cart.length?
+  cart.map(function(x){return "• "+x.name+" — AED "+x.price;}).join("<br>")+
+  "<br><strong>Total: AED "+total+"</strong>":"Cart is empty. Tap an item.";
+}
+document.querySelectorAll("[data-item]").forEach(function(btn){
+ btn.addEventListener("click",function(){
+  cart.push({name:btn.dataset.item,price:Number(btn.dataset.price)});renderCart();
+ });
+});
+document.getElementById("kotBtn").addEventListener("click",function(){
+ if(!cart.length){document.getElementById("posResult").textContent="Add an item first.";return;}
+ var total=cart.reduce(function(s,x){return s+x.price;},0);
+ document.getElementById("posResult").innerHTML="<strong>KOT sent to kitchen.</strong><br>Order saved · Total AED "+total+" · KDS status: Preparing.";
+ cart=[];
+});
+document.getElementById("clearBtn").addEventListener("click",function(){cart=[];renderCart();});
+window.__sw169={version:"169.0",homepage:true};
+})();
+</script>
+</body>
+</html>'''
+
+_v169_orig_get = Handler.do_GET
+def _v169_do_get(self):
+    path = urlparse(self.path).path
+    if path in ("/homepage", "/home"):
+        self._v118_extra_headers = [
+            ("Cache-Control", "no-cache, must-revalidate"),
+            ("X-ServeWisely-Version", APP_VERSION)]
+        return self.send_bytes(200, HOMEPAGE_HTML,
+                               "text/html; charset=utf-8")
+    if path == "/":
+        self.send_response(302)
+        self.send_header("Location", "/homepage")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return
+    return _v169_orig_get(self)
+Handler.do_GET = _v169_do_get
+
+_v169_orig_head = Handler.do_HEAD
+def _v169_do_head(self):
+    if urlparse(self.path).path in ("/homepage", "/home"):
+        return _v169_do_get(self)
+    return _v169_orig_head(self)
+Handler.do_HEAD = _v169_do_head
+
+
+APP_VERSION = "171.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Full-System Audit Fixes) on port {PORT} — webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Mobile Complete) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
