@@ -20497,6 +20497,12 @@ function morphKeep115(el){
      el.classList.contains('sw129-tab')||el.classList.contains('sw129-row')||
      el.classList.contains('sw150-row')||
      el.classList.contains('sw150-section')))return false;
+  /* v177: children of a modifier row are core truth too. The row was
+     excluded above but its .sw150-item/.sw150-all children matched
+     the enhancer keep-list, so changing scope All items -> No item
+     inserted the unattached badge beside the kept old "All items"
+     wording. Exactly one Applies-to label must survive a repaint. */
+  if(el.closest&&el.closest('[data-sw150-row]'))return false;
   if(el.classList&&(el.classList.contains('sw-pos-line')||
      el.classList.contains('sw67-line')))return false;
   if(el.closest&&el.closest('#swCartLines,#swCartTotals,'+
@@ -20963,10 +20969,10 @@ function viewOrders(){
   var _modCount={};(S.modifiers||[]).forEach(function(m){
     var _ids=m.applies_none?[]:(m.applies_all?null:((m.item_ids&&m.item_ids.length)?
       m.item_ids:(m.item_id?[m.item_id]:null)));
-    if(_ids)_ids.forEach(function(x){
-      _modCount[x]=(_modCount[x]||0)+1;});
-    else (S.items||[]).forEach(function(i){
-      _modCount[i.id]=(_modCount[i.id]||0)+1;});});
+    if(_ids===null)(S.items||[]).forEach(function(i){
+      _modCount[i.id]=(_modCount[i.id]||0)+1;});
+    else _ids.forEach(function(x){
+      _modCount[x]=(_modCount[x]||0)+1;});});
   var _lastCat='__none';
   var items=_allItems.slice(0,MENU_LIMIT).map(function(i){
     var head='';
@@ -21372,7 +21378,7 @@ function viewMenu(){
   var modsByItem={};(S.modifiers||[]).forEach(function(m){
     var _ids=m.applies_none?[]:(m.applies_all?null:((m.item_ids&&m.item_ids.length)?
       m.item_ids:(m.item_id?[m.item_id]:null)));
-    var _targets=_ids||(S.items||[]).map(function(i){return i.id;});
+    var _targets=_ids===null?(S.items||[]).map(function(i){return i.id;}):_ids;
     _targets.forEach(function(x){
       (modsByItem[x]=modsByItem[x]||[]).push(m);});});
   function rowHtml(i,g){
@@ -21474,6 +21480,7 @@ function viewMenu(){
         _names.map(function(i){return i.name+' '+(i.name_ar||'');}).join(' ')))
       ).toLowerCase();
     return '<div class="sw150-row" data-sw150-row data-group="'+bucket+
+      '" data-scope="'+(m.applies_none?'none':(!_ids?'all':'items'))+
       '" data-search="'+E(search)+'">'+
       '<div class="sw150-opt"><b>'+E(m.name)+'</b>'+
       (m.name_ar?' <span class="sw150-ar" dir="rtl" lang="ar">'+
@@ -60968,6 +60975,121 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V175_OVERLAY + "</body>"
 APP_VERSION = "175.0"
 
 
+# ------------------------------------------------------------ v176
+# Checkbox focus border: global input:focus / :focus-visible rules
+# painted a tall brand-coloured outline around modifier checkboxes.
+# The checkbox itself stays clean; keyboard focus shows as a subtle
+# ring on the whole scope card / item row instead.
+V176_OVERLAY = r"""<style>
+/* ===== v176 clean checkbox focus (modifier scope + item rows) ===== */
+.sw175-scopeopt input[type="checkbox"],
+.sw175-list .sw151-itemrow input[type="checkbox"],
+#mdAll,#mdNone,.mdItemCb{
+  width:20px!important;height:20px!important;min-height:0!important;
+  flex:0 0 20px;margin:0!important;padding:0!important;
+  accent-color:var(--brand,#0e9f6e);cursor:pointer}
+.sw175-scopeopt input[type="checkbox"]:focus,
+.sw175-scopeopt input[type="checkbox"]:focus-visible,
+.sw175-list .sw151-itemrow input[type="checkbox"]:focus,
+.sw175-list .sw151-itemrow input[type="checkbox"]:focus-visible,
+#mdAll:focus,#mdAll:focus-visible,
+#mdNone:focus,#mdNone:focus-visible,
+.mdItemCb:focus,.mdItemCb:focus-visible{
+  outline:none!important;box-shadow:none!important;border-color:transparent}
+.sw175-scopeopt:has(input[type="checkbox"]:focus-visible){
+  border-color:var(--brand,#0e9f6e);
+  box-shadow:0 0 0 2px color-mix(in srgb,var(--brand,#0e9f6e) 35%,transparent)}
+.sw175-list .sw151-itemrow:has(input[type="checkbox"]:focus-visible){
+  box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--brand,#0e9f6e) 45%,transparent)}
+</style>
+<script>
+/* ===== ServeWisely v176: checkbox focus verify ===== */
+(function(){
+"use strict";
+if(window.__sw176)return;
+window.__sw176={version:'176.0',verify:function(){
+  var boxes=document.querySelectorAll(
+    '.sw175-scopeopt input[type="checkbox"],'+
+    '.sw175-list .sw151-itemrow input[type="checkbox"]');
+  var focused=document.activeElement;
+  var isBox=!!(focused&&focused.type==='checkbox'&&
+    focused.closest&&focused.closest('.sw175-scopeopt,.sw175-list'));
+  var cs=isBox?getComputedStyle(focused):null;
+  return {version:'176.0',checkboxes:boxes.length,
+    focusedCheckbox:isBox,
+    outline:cs?cs.outlineStyle+' '+cs.outlineWidth:null,
+    boxShadow:cs?cs.boxShadow:null,
+    clean:!cs||(cs.outlineStyle==='none'&&cs.boxShadow==='none')};
+}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V176_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V176_OVERLAY + "</body>"
+APP_VERSION = "176.0"
+
+
+# ------------------------------------------------------------ v177
+# Modifier list Applies-to wording: exactly one of No item /
+# All items / selected items. Source fix in morphKeep115 (row
+# children are core truth) + empty-scope counts; this overlay only
+# cleans any already-duplicated live DOM and exposes verify().
+V177_OVERLAY = r"""<script>
+/* ===== ServeWisely v177: one Applies-to label per modifier ===== */
+(function(){
+"use strict";
+if(window.__sw177)return;
+function clean(root){
+  var fixed=0;
+  (root||document).querySelectorAll('[data-sw150-row] .sw150-item')
+    .forEach(function(cell){
+      var none=cell.querySelector('.sw175-none');
+      if(none){
+        Array.prototype.slice.call(cell.childNodes).forEach(function(n){
+          if(n!==none){cell.removeChild(n);fixed++;}
+        });
+        return;
+      }
+      var all=cell.querySelector('.sw150-all');
+      if(all){
+        Array.prototype.slice.call(cell.childNodes).forEach(function(n){
+          if(n!==all){cell.removeChild(n);fixed++;}
+        });
+      }
+    });
+  return fixed;
+}
+function verify(){
+  var rows=document.querySelectorAll('[data-sw150-row]'),bad=0,scopes={};
+  rows.forEach(function(r){
+    var cell=r.querySelector('.sw150-item');
+    var t=cell?cell.textContent.trim():'';
+    var scope=r.getAttribute('data-scope')||'';
+    scopes[scope]=(scopes[scope]||0)+1;
+    if(t.indexOf('No item')>=0&&t.indexOf('All items')>=0)bad++;
+    if(scope==='none'&&t!=='No item · unattached')bad++;
+    if(scope==='all'&&t!=='All items')bad++;
+  });
+  return {version:'177.0',rows:rows.length,scopes:scopes,
+    duplicateWording:bad,clean:bad===0};
+}
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(function(){queued=false;clean(document);});
+}
+new MutationObserver(queue).observe(document.documentElement,
+  {childList:true,subtree:true});
+queue();
+window.__sw177={version:'177.0',clean:clean,verify:verify};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V177_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V177_OVERLAY + "</body>"
+APP_VERSION = "177.0"
+
+
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
         data = data.encode()
@@ -63988,7 +64110,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v175';"
+    "const C='servewisely-v177';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -66911,9 +67033,9 @@ def _v169_do_head(self):
 Handler.do_HEAD = _v169_do_head
 
 
-APP_VERSION = "175.0"
+APP_VERSION = "177.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Modifier No Item + Picker Layout) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Modifier List Wording) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
