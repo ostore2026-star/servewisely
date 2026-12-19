@@ -60622,6 +60622,116 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V171_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V171_OVERLAY + "</body>"
 APP_VERSION = "171.0"
 
+# ------------------------------------------------------------ v172
+# Topbar clipped controls. Root cause: v130 readability set body
+# line-height:1.62 and input/select padding:12px vertical; v164 inbox
+# compact chrome then forced topbar search/select height:38px without
+# resetting padding/line-height, leaving ~11px content box so select text
+# ("Karachi Darbar" / "All chats") clipped at the bottom. Refresh (.btn
+# padding 12px + inherited 1.62 line-height > 46px min-height) clipped too.
+# v172 is one topbar control contract, all pages, both panels: equal
+# height, line-height 1.25, vertical padding that fits, centred content.
+V172_OVERLAY = r"""<style>
+/* ===== v172 topbar controls: no clipped text ===== */
+@media screen{
+  main .topbar{align-items:center!important;overflow:visible!important}
+  main .topbar .search input,
+  main .topbar select,
+  main .topbar #bizFilter,
+  main .topbar #sw135Filter,
+  main .topbar button,
+  main .topbar #sw135Refresh,
+  main .topbar .btn{
+    box-sizing:border-box!important;
+    height:48px!important;min-height:48px!important;max-height:none!important;
+    line-height:1.25!important;
+    padding-top:8px!important;padding-bottom:8px!important;
+    vertical-align:middle!important;overflow:visible!important}
+  main .topbar select,
+  main .topbar #bizFilter,
+  main .topbar #sw135Filter{
+    padding-left:14px!important;padding-right:38px!important;
+    font-size:15.5px!important;font-weight:700!important;
+    text-overflow:ellipsis}
+  main .topbar .search input{
+    padding-left:14px!important;padding-right:14px!important;
+    font-size:15.5px!important}
+  main .topbar button,
+  main .topbar #sw135Refresh,
+  main .topbar .btn{
+    display:inline-flex!important;align-items:center!important;
+    justify-content:center!important;gap:7px;
+    padding-left:16px!important;padding-right:16px!important;
+    font-size:15.5px!important;white-space:nowrap!important}
+  main .topbar .sw-notif-wrap{display:inline-flex!important;
+    align-items:center!important;height:48px!important;flex:none!important}
+  main .topbar .sw-notif-wrap button{width:48px!important;
+    padding-left:0!important;padding-right:0!important}
+  /* inbox compact chrome keeps thread space but controls stay readable */
+  body.sw-inbox main>.topbar{min-height:48px!important}
+  body.sw-inbox main>.topbar .search input,
+  body.sw-inbox main>.topbar select,
+  body.sw-inbox main>.topbar #bizFilter,
+  body.sw-inbox main>.topbar #sw135Filter,
+  body.sw-inbox main>.topbar button,
+  body.sw-inbox main>.topbar #sw135Refresh{height:44px!important;
+    min-height:44px!important;padding-top:6px!important;
+    padding-bottom:6px!important;line-height:1.25!important}
+  body.sw-inbox main>.topbar .sw-notif-wrap{height:44px!important}
+  body.sw-inbox main>.topbar .sw-notif-wrap button{width:44px!important}
+}
+@media screen and (max-width:820px){
+  /* phone: 48px touch targets, 16px font (no iOS zoom), wrap cleanly */
+  main .topbar .search input,
+  main .topbar select,
+  main .topbar #bizFilter,
+  main .topbar #sw135Filter,
+  main .topbar button,
+  main .topbar #sw135Refresh,
+  main .topbar .btn{height:48px!important;min-height:48px!important;
+    font-size:16px!important;line-height:1.25!important;
+    padding-top:8px!important;padding-bottom:8px!important}
+  body.sw-inbox main>.topbar .search input,
+  body.sw-inbox main>.topbar select,
+  body.sw-inbox main>.topbar button,
+  body.sw-inbox main>.topbar #sw135Refresh{height:48px!important;
+    min-height:48px!important}
+  main .topbar select,main .topbar #bizFilter,
+  main .topbar #sw135Filter{flex:1 1 150px!important;min-width:0!important;
+    max-width:100%!important}
+  main .topbar #sw135Refresh{flex:0 1 auto!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v172: topbar control verify ===== */
+(function(){
+"use strict";
+if(window.__sw172)return;
+function controls(){
+  var top=document.querySelector('main .topbar');
+  if(!top)return [];
+  return Array.prototype.slice.call(top.querySelectorAll(
+    '.search input,select,#bizFilter,#sw135Filter,button,#sw135Refresh'));
+}
+window.__sw172={version:'172.0',verify:function(){
+  var cs=controls().map(function(el){
+    var s=getComputedStyle(el),r=el.getBoundingClientRect();
+    return {id:el.id||el.tagName,height:Math.round(r.height),
+      lineHeight:s.lineHeight,paddingTop:s.paddingTop,
+      paddingBottom:s.paddingBottom,
+      fits:r.height>=44&&parseFloat(s.paddingTop)+
+        parseFloat(s.paddingBottom)+parseFloat(s.fontSize)*1.25<=r.height+1};
+  });
+  return {version:'172.0',viewport:window.innerWidth,controls:cs,
+    ok:cs.length>0&&cs.every(function(c){return c.fits;})};
+}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V172_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V172_OVERLAY + "</body>"
+APP_VERSION = "172.0"
+
 
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
@@ -63643,7 +63753,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v171';"
+    "const C='servewisely-v172';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -66566,9 +66676,9 @@ def _v169_do_head(self):
 Handler.do_HEAD = _v169_do_head
 
 
-APP_VERSION = "171.0"
+APP_VERSION = "172.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Mobile Complete) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Topbar Controls) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
