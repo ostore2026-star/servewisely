@@ -59931,7 +59931,7 @@ V160_OVERLAY = r"""<style>
 @media screen{
 html,body{width:100%!important;max-width:100%!important;
   overflow-x:clip!important}
-#shell{display:flex!important;width:100%!important;max-width:100vw!important;
+#shell:not(.hidden){display:flex!important;width:100%!important;max-width:100vw!important;
   min-height:100dvh!important;align-items:stretch!important;
   box-sizing:border-box!important}
 #shell>main{flex:1 1 auto!important;min-width:0!important;
@@ -60004,7 +60004,7 @@ html,body{width:100%!important;max-width:100%!important;
     height:auto!important;min-height:0!important}
 }
 @media(max-width:820px){
-  #shell{display:block!important}
+  #shell:not(.hidden){display:block!important}
   #shell>main{width:100%!important;max-width:100vw!important;
     padding:64px 12px calc(92px + env(safe-area-inset-bottom))!important}
   .grid2,.grid3{grid-template-columns:minmax(0,1fr)!important}
@@ -67359,7 +67359,144 @@ window.__sw207={version:'207.0',stats:stats,
 """
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V207_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V207_OVERLAY + "</body>"
-APP_VERSION = "207.0"
+APP_VERSION = "208.0"
+
+
+# ------------------------------------------------------------ v208
+# Login ghost + sidebar clean. Root cause: v160 shell contract
+# the v160 shell display-flex !important rule (ID specificity) beat
+# .hidden{display:none!important} (class), so the logged-in shell
+# always rendered in flow below the login card (scroll down =
+# Overview ghost, sidebar messed/duplicated-looking). Source fix
+# above (#shell:not(.hidden)); v208 adds the authority layer:
+# hidden always wins for shell/login, login and shell are mutually
+# exclusive (token decides if both somehow show), duplicate
+# shell/login roots and duplicate sidebar nav buttons are removed,
+# sidebar labels single-line clean.
+V208_OVERLAY = r"""<style>
+/* ===== v208 login ghost: hidden always wins, mutual exclusion ===== */
+#shell.hidden,#login.hidden,#loginWrap.hidden{display:none!important}
+body.sw208-authed #login,body.sw208-authed #loginWrap{display:none!important}
+body.sw208-login #shell{display:none!important}
+/* ===== v208 sidebar clean: single labels, no overlap ===== */
+#shell>aside #nav button{white-space:nowrap!important;overflow:hidden!important;
+  text-overflow:ellipsis!important;position:relative!important;
+  min-height:44px!important;box-sizing:border-box!important}
+#shell>aside #nav button .count{flex:none!important;margin-left:auto!important}
+#shell>aside .logo{white-space:nowrap!important;overflow:hidden!important;
+  text-overflow:ellipsis!important}
+#shell>aside .bizhead{overflow:hidden!important}
+#shell>aside .bizhead b,#shell>aside .bizhead div{
+  white-space:nowrap!important;overflow:hidden!important;
+  text-overflow:ellipsis!important;display:block!important}
+</style>
+<script>
+/* ===== ServeWisely v208: login/shell mutual exclusion + nav dedupe ===== */
+(function(){
+"use strict";
+if(window.__sw208)return;
+var stats={checks:0,ghostFixed:0,navDupesRemoved:0,rootsRemoved:0,
+  restored:0,scrollResets:0};
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var TOKEN_KEY=IS_ADMIN?'sw_admin_token':'sw_portal_token';
+function $(id){return document.getElementById(id);}
+function token(){try{return localStorage.getItem(TOKEN_KEY)||'';}
+  catch(_){return '';}}
+function loginEl(){return $('loginWrap')||$('login');}
+function visible(el){return !!el&&!el.classList.contains('hidden');}
+function dedupeRoots(){
+  ['shell','login','loginWrap','nav'].forEach(function(id){
+    var all=document.querySelectorAll('#'+id);
+    for(var i=1;i<all.length;i++){
+      if(all[i].remove){all[i].remove();stats.rootsRemoved++;}}});}
+function navKey(b){
+  return (b.dataset&&(b.dataset.page||b.dataset.view))||
+    ('txt:'+(b.textContent||'').trim().replace(/\s+/g,' '));}
+function dedupeNav(){
+  var nav=$('nav');if(!nav)return 0;
+  var seen={},removed=0;
+  Array.prototype.slice.call(nav.querySelectorAll('button'))
+  .forEach(function(b){
+    var k=navKey(b);
+    if(!k||k==='txt:')return;
+    if(seen[k]){
+      if(b.classList.contains('active'))
+        seen[k].classList.add('active');
+      if(b.remove)b.remove();
+      removed++;stats.navDupesRemoved++;
+    }else seen[k]=b;});
+  return removed;}
+function navDupes(){
+  var nav=$('nav');if(!nav)return 0;
+  var seen={},dup=0;
+  Array.prototype.slice.call(nav.querySelectorAll('button'))
+  .forEach(function(b){var k=navKey(b);
+    if(seen[k])dup++;else seen[k]=b;});
+  return dup;}
+var enforcing=false;
+function enforce(){
+  if(enforcing)return;
+  enforcing=true;
+  try{
+    stats.checks++;
+    dedupeRoots();dedupeNav();
+    var shell=$('shell'),login=loginEl();
+    var shellOn=visible(shell),loginOn=visible(login);
+    if(shellOn&&loginOn){
+      /* ghost state: token decides which one is real */
+      stats.ghostFixed++;
+      if(token()){login.classList.add('hidden');loginOn=false;
+        if(window.scrollY>0&&window.scrollTo){
+          window.scrollTo(0,0);stats.scrollResets++;}}
+      else{shell.classList.add('hidden');shellOn=false;
+        if(window.scrollY>0&&window.scrollTo){
+          window.scrollTo(0,0);stats.scrollResets++;}}
+    }
+    if(!shellOn&&!loginOn){
+      var booting=document.body.classList.contains('sw-booting')||
+        document.body.classList.contains('sw100-pending')||
+        !!$('swSplash')||!!$('sw100Splash');
+      if(!booting&&(shell||login)){
+        stats.restored++;
+        if(token()&&shell)shell.classList.remove('hidden');
+        else if(login)login.classList.remove('hidden');
+        shellOn=visible(shell);loginOn=visible(login);
+      }
+    }
+    document.body.classList.toggle('sw208-authed',!!shellOn);
+    document.body.classList.toggle('sw208-login',!!loginOn&&!shellOn);
+  }catch(_){}
+  enforcing=false;}
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  setTimeout(function(){queued=false;enforce();},60);}
+try{
+  var mo=new MutationObserver(queue);
+  var shell=$('shell'),login=loginEl(),nav=$('nav');
+  [shell,login].forEach(function(el){
+    if(el)mo.observe(el,{attributes:true,attributeFilter:['class']});});
+  if(nav)mo.observe(nav,{childList:true});
+}catch(_){}
+setInterval(enforce,900);
+enforce();
+window.__sw208={version:'208.0',stats:stats,enforce:enforce,
+  dedupeNav:dedupeNav,
+  verify:function(){
+    var shell=$('shell'),login=loginEl();
+    var shellOn=visible(shell),loginOn=visible(login);
+    var dup=navDupes();
+    return {version:'208.0',shellVisible:shellOn,
+      loginVisible:loginOn,bothVisible:shellOn&&loginOn,
+      navButtons:$('nav')?$('nav').querySelectorAll('button').length:0,
+      navDupes:dup,authed:document.body.classList.contains('sw208-authed'),
+      ok:!(shellOn&&loginOn)&&dup===0};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V208_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V208_OVERLAY + "</body>"
+APP_VERSION = "208.0"
 
 def _v46_entry(data, ctype, cache):
     if isinstance(data, str):
@@ -70350,7 +70487,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v207';"
+    "const C='servewisely-v208';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -73554,9 +73691,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "207.0"
+APP_VERSION = "208.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Mobile/tablet complete review, Expand print-hold with one-tap return) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Login ghost + sidebar clean) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
