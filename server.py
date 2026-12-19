@@ -21341,13 +21341,13 @@ function viewOrders(){
     '<div class="sw47-open-strip"><div class="sw47-open-head">'+
     '<h3>🔴 Open orders</h3><span>'+(S.orders||[]).length+
     ' live · tap an order to load it in the cart</span>'+
-    '<button type="button" class="btn sm sw78-newbtn" '+
+    '<button type="button" class="btn sw47-newbtn sw78-newbtn" '+
     'onclick="__swPos.newOrder()">+ New order</button></div>'+
     (open?'<div class="sw47-open-row">'+open+'</div>':
       '<p class="sw78-open-empty">No open orders. Tap a table on T/D/T or '+
       'start a new order, add items, then Save.</p>')+'</div>'+
     '<div class="sw-pos-layout sw47-layout"><div class="sw47-menucol sw186-menucol"><div class="sw-pos-bar sw47-searchbar">'+
-    '<input id="sw179MenuSearch" type="search" autocomplete="off" placeholder="🔍 Search menu, Arabic, category…" value="'+E(SEARCH)+'" oninput="__swPos.search(this.value)" style="flex:1 1 100%;width:100%;min-width:0"></div>'+
+    '<input id="sw179MenuSearch" type="search" autocomplete="off" placeholder="🔍 Search menu, Arabic, category…" value="'+E(SEARCH)+'" oninput="__swPos.search(this.value)" style="flex:1;min-width:180px"></div>'+
     '<div class="sw-pos-cats sw47-cats sw186-cats">'+cats+'</div>'+
     '<div class="sw-pos-menu sw47-menu sw186-menu">'+(items||
       '<div class="card empty sw179-nomatch">No items found — '+
@@ -21551,6 +21551,24 @@ function cartHtml(){
         'ondblclick="__sw192.newOrder(\''+d[0]+'\')">'+
         d[1]+'</button>';
     }).join('')+'</div>';
+  /* v193: dine-in available table auto-selects (first free table)
+     on a new/unsaved cart. Free = status available AND no open
+     order on it. A saved bill's table is never changed, and a
+     manual "No table" choice (_noTable193) is respected until a
+     new order / type switch. If every table is full, the cart
+     tells the user and offers Create new table (banner below +
+     __sw193 prompt on new order / dine-in tab). */
+  var _openTbl193={};
+  (S.orders||[]).forEach(function(o){
+    if(o.table_id!=null)_openTbl193[String(o.table_id)]=1;});
+  var _free193=(S.tables||[]).filter(function(tb){
+    return tb.status==='available'&&!_openTbl193[String(tb.id)];});
+  if(CART.order_type==='dine_in'&&!CART.id&&!CART.table_id&&
+     !CART._noTable193&&_free193.length){
+    CART.table_id=_free193[0].id;CART.table_name=_free193[0].name;
+    CART._autoTable193=_free193[0].id;}
+  var _allFull193=CART.order_type==='dine_in'&&!CART.id&&
+    !CART.table_id&&!_free193.length;
   var tables='<option value="">No table</option>'+(S.tables||[]).map(function(tb){
     return '<option value="'+tb.id+'"'+(CART.table_id===tb.id?' selected':'')+'>'+
       E(tb.name)+' ('+E(tb.status)+')</option>';
@@ -21605,6 +21623,14 @@ function cartHtml(){
       '<input id="posGuests" type="number" min="0" value="'+
       (CART.guest_count||0)+'" onchange="__swPos.cartField('+
       '\'guest_count\',this.value)"></div></div>'+
+      (CART._autoTable193&&CART.table_id===CART._autoTable193
+        ?'<p class="sw189-hint sw193-autohint">\u2713 '+E(CART.table_name)+
+         ' auto-selected \u2014 first available table. Change it above if needed.</p>':'')+
+      (_allFull193
+        ?'<div class="sw193-full" role="alert"><b>\u26a0 All tables are full.</b> '+
+         'Create a new table to take this dine-in order.'+
+         '<button type="button" class="btn sm sw193-createbtn" '+
+         'onclick="__sw193.createTable()">+ Create new table</button></div>':'')+
       (waiter?'<p class="sw189-hint">Waiter / cashier: <b>'+E(waiter)+
         '</b> (logged-in user)</p>':'')+'</div>';
   }else if(CART.order_type==='takeaway'){
@@ -22796,6 +22822,8 @@ window.__swPos={
   cartField:function(k,v){if(CART){CART[k]=k==='guest_count'?parseInt(v,10)||0:v;
     if(window.__sw82)__sw82.enforce();}},
   cartTable:function(v){if(!CART)return;CART.table_id=v?parseInt(v,10):null;
+    CART._noTable193=!v; /* v193: manual No table respected, no auto fight */
+    if(CART._autoTable193!==CART.table_id)CART._autoTable193=null;
     var t=(S.tables||[]).filter(function(x){return x.id===CART.table_id;})[0];
     CART.table_name=t?t.name:'';if(t)CART.order_type='dine_in';if(!patchCartOnly())render();}, /* v188 no full repaint */
   lineNote:async function(idx){var n=await __swPrompt('Item note (e.g. less spicy, no onion):',
@@ -29049,6 +29077,7 @@ V47_OVERLAY = r"""<style>
 .sw47-layout{grid-template-columns:1fr 400px}
 .sw47-searchbar{position:sticky;top:0;z-index:5;background:var(--bg,#0a1120);padding:8px 0}
 .sw47-searchbar input{font-size:16px;padding:13px 16px;border-radius:14px}
+.sw47-newbtn{padding:13px 18px;font-size:15px;font-weight:800;border-radius:14px}
 .sw47-cats{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 10px;scrollbar-width:thin}
 .sw47-cats button{flex:0 0 auto;padding:10px 16px;border-radius:999px;font-weight:700;font-size:14px}
 .sw47-menu{grid-template-columns:repeat(auto-fill,minmax(148px,1fr))}
@@ -30764,11 +30793,8 @@ function fsActive(){
     document.body.classList.contains('sw54-fs');
 }
 function paintExpand(){
-  /* v192: compact icon button only (words in title/aria-label) */
   document.querySelectorAll('.sw51-expand').forEach(function(b){
-    b.textContent='⛶';
-    b.title=fsActive()?'Exit expand':'Expand POS to full screen';
-    b.setAttribute('aria-label',b.title);
+    b.textContent=fsActive()?'⛶ Exit expand':'⛶ Expand';
   });
 }
 function exitFallbackFs(){
@@ -64321,20 +64347,7 @@ V192_OVERLAY = r"""<style>
 @media(max-width:480px){
   .sw192-custwrap{margin-bottom:10px;padding-top:8px}
   .sw192-custhead{font-size:11.5px}}
-/* ===== v192 duplicate/oversized button cleanup ===== */
-.sw51-expand{flex:0 0 auto!important;width:42px!important;
-  height:42px!important;min-height:42px!important;
-  padding:0!important;font-size:18px!important;line-height:1!important}
-.sw47-open-head{flex-wrap:wrap}
-.sw47-open-head .sw78-newbtn{flex:0 0 auto!important;
-  margin-left:auto;min-height:42px;padding:9px 16px;
-  font-weight:800;white-space:nowrap}
-.sw47-searchbar input{flex:1 1 100%!important;width:100%!important;
-  min-width:0!important;box-sizing:border-box}
-.sw-pos-bar .btn{flex:0 0 auto!important}
-@media(max-width:560px){
-  .sw-pos-bar .btn{flex:0 0 auto!important;min-height:44px!important}
-  .sw47-open-head .sw78-newbtn{margin-left:0}}
+/* v194: v192 button-cleanup styling undone — previous button style/size restored (see V194_OVERLAY) */
 </style>
 <script>
 /* ===== ServeWisely v192: customer details bottom verify ===== */
@@ -64464,6 +64477,346 @@ window.__sw192={version:'192.0',stats:stats,newOrder:newOrder,
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V192_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V192_OVERLAY + "</body>"
 APP_VERSION = "192.0"
+
+
+# ------------------------------------------------------------ v193
+# Dine-in available table auto-selects already (Usama: "In table
+# tab, available table should auto select already. When all tables
+# are full it auto should tell create new table"). Source cartHtml
+# picks the first free table (status available + no open order) for
+# a new/unsaved dine-in cart, shows an auto-selected hint, and when
+# every table is full shows an "All tables are full" banner with a
+# Create new table button. This overlay adds the auto prompt on
+# starting a new dine-in order / switching to the Dine-in tab when
+# all tables are full, plus the create flow (name prefilled with
+# the next T-number, seats, area -> Create & select). Creating uses
+# a scoped table_create_quick action (create only, available) so
+# order-taking staff (pos.order) can add a table when full without
+# full menu-management rights; edit/delete still need manage_menu.
+V193_OVERLAY = r"""<style>
+/* ===== v193 auto table / all tables full ===== */
+.sw193-full{box-sizing:border-box;max-width:100%;margin:8px 0 2px;
+  padding:10px 12px;border:1px solid #b45309;border-radius:12px;
+  background:rgba(245,158,11,.12);color:inherit;font-size:13.5px;
+  line-height:1.5;overflow:hidden}
+.sw193-full .sw193-createbtn{margin:8px 0 0;display:block;
+  min-height:42px;font-weight:800}
+.sw193-autohint{color:#14d3a2!important;font-weight:700}
+.sw193-modal{position:fixed;inset:0;z-index:9999;display:flex;
+  align-items:center;justify-content:center;padding:16px;
+  background:rgba(2,6,17,.62);box-sizing:border-box}
+.sw193-sheet{box-sizing:border-box;width:min(480px,100%);
+  max-height:92dvh;overflow:auto;border-radius:18px;padding:20px;
+  background:var(--card,#0f1a2e);color:var(--text,#e8eefc);
+  border:1px solid var(--line,#24344f)}
+.sw193-sheet h3{margin:0 0 6px;font-size:19px}
+.sw193-sheet p{margin:0 0 14px;color:var(--muted,#93a4c4);
+  line-height:1.55;font-size:14px}
+.sw193-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.sw193-grid .wide{grid-column:1/-1}
+.sw193-sheet label{display:block;font-size:12px;font-weight:800;
+  letter-spacing:.04em;text-transform:uppercase;
+  color:var(--muted,#93a4c4);margin:0 0 6px}
+.sw193-sheet input{box-sizing:border-box;width:100%;min-height:46px;
+  padding:10px 12px;border-radius:12px;font:inherit;
+  border:1px solid var(--line,#24344f);
+  background:transparent;color:inherit}
+.sw193-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+.sw193-actions .btn{flex:1 1 160px;min-height:48px;font-weight:800}
+@media(max-width:480px){.sw193-grid{grid-template-columns:1fr}}
+</style>
+<script>
+/* ===== ServeWisely v193: auto table + create when full ===== */
+(function(){
+"use strict";
+if(window.__sw193)return;
+var stats={prompts:0,created:0,selected:0,cancelled:0};
+var promptFor=null,creating=false;
+function $(id){return document.getElementById(id);}
+function cart(){try{return window.__swPos&&__swPos._cart&&
+  __swPos._cart();}catch(_){return null;}}
+function state(){try{return window.__swPos&&__swPos._state&&
+  __swPos._state();}catch(_){return null;}}
+function freeTables(st){
+  st=st||state();if(!st)return[];
+  var open={};
+  (st.orders||[]).forEach(function(o){
+    if(o.table_id!=null)open[String(o.table_id)]=1;});
+  return (st.tables||[]).filter(function(t){
+    return t.status==='available'&&!open[String(t.id)];});}
+function allFull(){
+  var k=cart(),st=state();
+  return !!(k&&st&&k.order_type==='dine_in'&&!k.id&&!k.table_id&&
+    !freeTables(st).length);}
+function suggestedName(st){
+  st=st||state();
+  var names={},max=0;
+  ((st&&st.tables)||[]).forEach(function(t){
+    var n=String(t.name||'').trim();
+    names[n.toLowerCase()]=1;
+    var m=/^T\s*(\d+)$/i.exec(n);
+    if(m)max=Math.max(max,parseInt(m[1],10)||0);});
+  var n=max+1;
+  while(names[('T'+n).toLowerCase()])n++;
+  return 'T'+n;}
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,
+  function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;',
+    '"':'&quot;'}[c];});}
+function closeCreate(){var m=$('sw193Modal');if(m)m.remove();}
+function posAction(data){
+  var isAdmin=!!document.querySelector('nav button[data-view]');
+  if(isAdmin&&window.ADMIN_BID)data.business_id=window.ADMIN_BID;
+  var path=isAdmin?'/admin/api/pos/action':'/portal/api/pos/action';
+  if(typeof window.api==='function')
+    return window.api(path,{method:'POST',
+      body:JSON.stringify(data)});
+  return fetch(path,{method:'POST',credentials:'same-origin',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(data)}).then(function(r){
+      return r.json().catch(function(){return{};})
+        .then(function(d){
+          if(!r.ok)throw new Error(d.error||('HTTP '+r.status));
+          return d;});});}
+function createTable(){
+  if(creating||$('sw193Modal'))return Promise.resolve(false);
+  var name=suggestedName();
+  var m=document.createElement('div');
+  m.className='sw193-modal';m.id='sw193Modal';
+  m.innerHTML='<div class="sw193-sheet" role="dialog" '+
+    'aria-label="Create new table">'+
+    '<h3>\\u2795 Create new table</h3>'+
+    '<p>All tables are full. Create a new table and it will be '+
+    'selected for this dine-in order automatically.</p>'+
+    '<div class="sw193-grid">'+
+    '<div class="wide"><label>Table name / number</label>'+
+    '<input id="sw193Name" autocomplete="off" value="'+
+    esc(name)+'"></div>'+
+    '<div><label>Seats</label><input id="sw193Seats" '+
+    'type="number" min="1" max="100" value="4"></div>'+
+    '<div><label>Area / zone</label><input id="sw193Area" '+
+    'autocomplete="off" value="Main"></div></div>'+
+    '<div class="sw193-actions">'+
+    '<button type="button" class="btn" id="sw193CreateBtn" '+
+    'onclick="__sw193.submitCreate()">\\u2713 Create &amp; select</button>'+
+    '<button type="button" class="btn ghost" '+
+    'onclick="__sw193.closeCreate()">Cancel</button>'+
+    '</div></div>';
+  m.addEventListener('click',function(e){
+    if(e.target===m)closeCreate();});
+  document.body.appendChild(m);
+  var inp=$('sw193Name');
+  if(inp){inp.focus();inp.select();}
+  return Promise.resolve(true);}
+function submitCreate(){
+  if(creating)return Promise.resolve(false);
+  var name=(($('sw193Name')||{}).value||'').trim();
+  var seats=parseInt((($('sw193Seats')||{}).value||'4'),10)||4;
+  var area=(($('sw193Area')||{}).value||'Main').trim()||'Main';
+  if(!name){
+    if(window.toast)toast('Table name is required',true);
+    return Promise.resolve(false);}
+  creating=true;
+  var btn=$('sw193CreateBtn');
+  if(btn){btn.disabled=true;btn.textContent='Creating\\u2026';}
+  return posAction({action:'table_create_quick',name:name,
+    seats:seats,area:area}).then(function(r){
+    creating=false;stats.created++;
+    closeCreate();
+    var st=r.state||null;
+    if(st&&window.__swPos&&__swPos._setState)__swPos._setState(st);
+    var tables=(st&&st.tables)||
+      ((state()||{}).tables)||[];
+    var t=r.table||tables.filter(function(x){
+      return String(x.name).toLowerCase()===
+        name.toLowerCase();})[0];
+    var k=cart();
+    if(t&&k&&k.order_type==='dine_in'&&!k.id){
+      k.table_id=t.id;k.table_name=t.name;
+      k._noTable193=false;k._autoTable193=t.id;
+      stats.selected++;}
+    if(window.__swPos&&__swPos._render)__swPos._render();
+    if(window.toast)toast('\\u2713 Table '+name+
+      ' created and selected \\u2014 add items, then Save');
+    return true;
+  }).catch(function(e){
+    creating=false;
+    if(btn){btn.disabled=false;
+      btn.innerHTML='\\u2713 Create &amp; select';}
+    if(window.toast)toast(e.message||'Could not create table',true);
+    return false;});}
+function maybePrompt(){
+  /* auto tell, once per cart: all full on new dine-in order or
+     switching to Dine-in. Banner stays in the cart either way. */
+  var k=cart();
+  if(!allFull()||promptFor===k)return Promise.resolve(false);
+  promptFor=k;stats.prompts++;
+  if(typeof window.__swConfirm!=='function'){
+    if(window.toast)toast(
+      '\\u26a0 All tables are full \\u2014 create a new table',true);
+    return Promise.resolve(false);}
+  return window.__swConfirm(
+    'All tables are full. Create a new table for this '+
+    'dine-in order?','All tables full',
+    'Create new table','Not now').then(function(ok){
+      if(ok)return createTable();
+      stats.cancelled++;return false;
+    }).catch(function(){return false;});}
+function wrap(){
+  var done=true;
+  if(window.__swPos&&!__swPos.__sw193){
+    var origNew=__swPos.newOrder;
+    if(typeof origNew==='function'){
+      __swPos.newOrder=function(type){
+        var r=origNew.apply(this,arguments);
+        if((type||'dine_in')==='dine_in')
+          setTimeout(maybePrompt,60);
+        return r;};
+      __swPos.__sw193=true;
+    }else done=false;
+  }
+  if(window.__sw190&&!__sw190.__sw193){
+    var origSet=__sw190.setType;
+    __sw190.setType=function(type){
+      var k=cart();
+      var r=origSet.apply(this,arguments);
+      if(type==='dine_in'&&k){
+        k._noTable193=false; /* fresh entry: auto-select again */
+        if(!k.table_id&&window.__swPos&&__swPos._patchCart)
+          __swPos._patchCart();
+        setTimeout(maybePrompt,60);}
+      return r;};
+    __sw190.__sw193=true;
+  }
+  return done&&!!(window.__swPos&&__swPos.__sw193)&&
+    !!(window.__sw190&&__sw190.__sw193);}
+var tries=0;
+var iv=setInterval(function(){
+  if(wrap()||++tries>60)clearInterval(iv);},200);
+wrap();
+window.__sw193={version:'193.0',stats:stats,freeTables:freeTables,
+  allFull:allFull,suggestedName:suggestedName,
+  createTable:createTable,submitCreate:submitCreate,
+  closeCreate:closeCreate,maybePrompt:maybePrompt,
+  verify:function(){
+    var k=cart(),st=state();
+    var free=freeTables(st);
+    var sel=$('posTable');
+    var banner=document.querySelector('.sw193-full');
+    var full=allFull();
+    return {version:'193.0',
+      orderType:k?k.order_type:null,
+      tableId:k?(k.table_id||null):null,
+      tableName:k?(k.table_name||''):null,
+      autoTableId:k?(k._autoTable193||null):null,
+      selectValue:sel?sel.value:null,
+      freeTables:free.map(function(t){return t.name;}),
+      allFull:full,fullBanner:!!banner,
+      createButton:!!document.querySelector('.sw193-createbtn'),
+      suggestedName:suggestedName(st),stats:stats,
+      ok:(!k||k.order_type!=='dine_in'||!!k.id)||
+        (full?!!banner:!!k.table_id||!!k._noTable193)};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V193_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V193_OVERLAY + "</body>"
+APP_VERSION = "193.0"
+
+_v193_orig_pos_action = pos_action
+def pos_action(bid, actor, data):
+    """v193: table_create_quick — create-only table for order-taking
+    staff when all tables are full (pos.order). Edit/delete/status
+    of existing tables keep their existing permissions."""
+    data = dict(data or {})
+    if str(data.get("action") or "") != "table_create_quick":
+        return _v193_orig_pos_action(bid, actor, data)
+    allowed, reason, _st, _ent = pos_access(bid)
+    if not allowed:
+        return 403, {"error": reason, "code": "pos_locked"}
+    if not (has_perm(actor, "pos.order")
+            or has_perm(actor, "pos.manage_menu")):
+        return 403, {"error": "You need the 'pos.order' permission "
+                               "for this POS action.",
+                     "code": "permission_denied"}
+    name = str(data.get("name") or "").strip()[:40]
+    if not name:
+        return _pos_err("Table name is required")
+    try:
+        seats = max(1, min(100, int(data.get("seats") or 4)))
+    except Exception:
+        seats = 4
+    area = str(data.get("area") or "Main").strip()[:40] or "Main"
+    with _db_lock, db() as conn:
+        pos_init(conn); pos_seed(conn, bid)
+        dup = conn.execute(
+            "SELECT id,name,status FROM pos_tables WHERE business_id=? "
+            "AND is_active=1 AND lower(name)=lower(?)",
+            (bid, name)).fetchone()
+        if dup:
+            return 409, {"error": f"Table {dup['name']} already exists "
+                                  f"({dup['status']}). Choose another name.",
+                         "code": "table_exists"}
+        nxt = conn.execute(
+            "SELECT COALESCE(MAX(sort_order),0)+1 n FROM pos_tables "
+            "WHERE business_id=? AND is_active=1", (bid,)).fetchone()["n"]
+        cur = conn.execute(
+            "INSERT INTO pos_tables (business_id,name,seats,area,status,"
+            "guest_count,waiter,reservation_note,reservation_time,"
+            "sort_order,created_at,updated_at) "
+            "VALUES (?,?,?,?,'available',0,'','','',?,?,?)",
+            (bid, name, seats, area, nxt, now_iso(), now_iso()))
+        conn.commit()
+        row = conn.execute("SELECT * FROM pos_tables WHERE id=?",
+                           (cur.lastrowid,)).fetchone()
+    return 200, {"ok": True, "table": dict(row),
+                 "state": pos_state(bid, actor)}
+
+
+# ------------------------------------------------------------ v194
+# Previous button style/size restored (Usama: "Buttons previous
+# style was okay, restore previous button style/size from v191,
+# undo v192 button cleanup styling"). Undone: compact 42px
+# icon-only Expand (back to labelled "⛶ Expand" ghost sm button),
+# 42px New order sizing (back to previous big .sw47-newbtn
+# padding 13px 18px / 15px / radius 14), search full-width forcing
+# (back to flex:1), and .sw-pos-bar buttons flex:0 (back to
+# previous flex:1 1 auto, mobile 46%). Kept: customer details at
+# cart bottom, double-click type tab new order, v193 auto table,
+# and only ONE + New order button (no duplicate).
+V194_OVERLAY = r"""<script>
+/* ===== ServeWisely v194: previous button style restored ===== */
+(function(){
+"use strict";
+if(window.__sw194)return;
+window.__sw194={version:'194.0',verify:function(){
+  var expand=Array.prototype.slice.call(
+    document.querySelectorAll('.sw51-expand'));
+  var newBtns=Array.prototype.slice.call(
+    document.querySelectorAll('button')).filter(function(b){
+      return (b.textContent||'').trim()==='+ New order';});
+  var search=document.getElementById('sw179MenuSearch');
+  return {version:'194.0',
+    expandButtons:expand.length,
+    expandLabel:expand.length?expand[0].textContent.trim():null,
+    expandIconOnly:expand.some(function(b){
+      return b.textContent.trim()==='\\u26f6';}),
+    newOrderButtons:newBtns.length,
+    newOrderPrevStyle:newBtns.some(function(b){
+      return b.classList.contains('sw47-newbtn');}),
+    searchFlex:search?search.style.flex:null,
+    custBottom:!!document.getElementById('sw192CustWrap'),
+    autoTable:!!window.__sw193,
+    ok:expand.length<=1&&
+      !expand.some(function(b){
+        return b.textContent.trim()==='\\u26f6';})&&
+      newBtns.length<=1};
+}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V194_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V194_OVERLAY + "</body>"
+APP_VERSION = "194.0"
 
 
 def _v46_entry(data, ctype, cache):
@@ -67484,7 +67837,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v192';"
+    "const C='servewisely-v194';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -70685,9 +71038,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "192.0"
+APP_VERSION = "194.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (customer details at cart bottom for dine-in/takeaway/delivery) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (previous button style restored; auto table; customer details bottom) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
