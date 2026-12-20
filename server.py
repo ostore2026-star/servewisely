@@ -9902,14 +9902,11 @@ setInterval(function(){
 
 /* ---------- fullscreen + collapsible filters (more chat height) ---------- */
 function ensureChrome(){
- var bar=$('rtBar');
- if(bar&&!$('swFsBtn')){
-   var b=document.createElement('button');b.id='swFsBtn';b.className='btn ghost sm';
-   b.textContent='⛶ Fullscreen chat';b.title='Expand inbox to full screen';
-   b.onclick=function(){document.body.classList.toggle('sw-fullscreen');
-     b.textContent=document.body.classList.contains('sw-fullscreen')?'⛶ Exit fullscreen':'⛶ Fullscreen chat';};
-   bar.appendChild(b);
- }
+ /* v256: no Fullscreen button (Usama: no need of it) - never
+    create it, remove any legacy copy. POS Expand / floating Exit
+    pill are separate and untouched. */
+ document.querySelectorAll('#swFsBtn,#swFullscreen,.sw223-fs')
+   .forEach(function(el){el.remove();});
  var f=$('v16Filters');
  if(f&&!$('swFilterToggle')){
    var t=document.createElement('button');t.id='swFilterToggle';
@@ -10403,19 +10400,12 @@ function dedupeHeader(){
   document.querySelectorAll('main .topbar .sub, main #swInboxHead span').forEach(function(el){
     if(el.textContent.trim()===sub){if(seen)el.remove();else seen=true;}
   });
-  var bar=$('rtBar');
-  if(bar&&!$('swFsBtn')){
-    var b=document.createElement('button');b.id='swFsBtn';b.className='btn ghost sm';
-    b.textContent='⛶ Fullscreen chat';b.title='Expand inbox to full screen';
-    b.onclick=function(){document.body.classList.toggle('sw-fullscreen');
-      b.textContent=document.body.classList.contains('sw-fullscreen')?'⛶ Exit fullscreen':'⛶ Fullscreen chat';};
-    bar.appendChild(b);
-  }
-  var kept=false;
-  document.querySelectorAll('#swInboxHead button, #rtBar button').forEach(function(btn){
-    if(/fullscreen/i.test(btn.textContent)){
-      if(kept)btn.remove();else kept=true;
-    }
+  /* v256: no Fullscreen button anywhere in the inbox chrome */
+  document.querySelectorAll('#swFsBtn,#swFullscreen,.sw223-fs')
+    .forEach(function(el){el.remove();});
+  document.querySelectorAll('#swInboxHead button, #rtBar button,'+
+    ' .sw135-guests-head button').forEach(function(btn){
+    if(/fullscreen/i.test(btn.textContent))btn.remove();
   });
 }
 /* ---- fit inbox to viewport: thread scrolls, composer never cut off ---- */
@@ -71573,14 +71563,10 @@ function fixGuestsHead(){
   if(head&&!head.classList.contains('sw135-guests-head')){
     head.classList.add('sw135-guests-head');
     stats.guestsHeadsFixed++;}
-  if(head&&!head.querySelector('.sw223-fs')){
-    var fs=document.createElement('button');
-    fs.type='button';fs.className='btn ghost sm sw223-fs';
-    fs.textContent='⛶ Fullscreen';
-    fs.onclick=function(){
-      if(window.__sw162&&__sw162.enterFs)__sw162.enterFs();
-      else document.body.classList.add('sw162-chat-fs');};
-    head.appendChild(fs);stats.fsButtons++;}
+  /* v256: Guests head has no Fullscreen button (Usama: no need
+     of it) - remove any legacy copy, never recreate it */
+  if(head)all('#swFsBtn,#swFullscreen,.sw223-fs',head)
+    .forEach(function(el){el.remove();});
 }
 function fixThreadHead(){
   var card=$('threadCard');if(!card)return;
@@ -78627,6 +78613,303 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V255_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V255_OVERLAY + "</body>"
 APP_VERSION = "255.0"
 
+# ------------------------------------------------------------ v256 remove Fullscreen button
+# Usama screenshot 2026-12-20 22:34 Dubai, Portal Inbox laptop:
+# Guests head shows a "Fullscreen" button under Guests/count,
+# above the All chip - "Where here this showing? No need of it."
+# Root: three creators injected it - ensureChrome + v19
+# dedupeHeader made #swFsBtn in the inbox bar, and v223
+# fixGuestsHead appended .sw223-fs into the Guests head (the one
+# in the screenshot; it wrapped to its own row at laptop width).
+# Source fix above: none of them create it any more, each removes
+# legacy copies. This final overlay is the authority, identical
+# Admin+Portal, all screens: entry button hidden pre-paint and
+# removed if any legacy layer re-adds it (microtask, before
+# paint); Guests head stays one stable row - Guests + count left,
+# New chat right, no wrap, no shift. POS Expand (.sw51-expand)
+# and the floating fullscreen Exit pill (#sw220Exit) are separate
+# features and are NOT touched. Idle = zero writes.
+# Video follow-up same evening (Portal laptop, chat open): the
+# "Fullscreen chat" row sat above the thread header, the header
+# action row (Unassigned/Details/Resume AI) could clip at the
+# card edge, and in Chat assignment "Internal note" / "Join chat"
+# wrapped to two lines with the second line clipped at the fixed
+# 56px button bottom, Priority showed "norma" (normal clipped).
+# Root: v254 set assign-actions buttons white-space:normal at
+# fixed height while v235 enlarged fonts; selects kept large
+# font + arrow padding in a narrow column; header r2 buttons were
+# flex 0 1 170px on desktop so the row could overflow the card.
+# v256: header r2 is a 3-column grid inside the card, labels one
+# line; assignment buttons one line centred, selects/file input
+# sized so their text fully shows. Same both panels/screens.
+# Filter chips follow-up: count "(1)"/"(0)" was wrapping under
+# the label in the tall 56px boxes. Chips are now shorter
+# (40px, 38px mobile) with label + count on ONE line, count
+# natural width (no 36px reserved slot forcing the wrap).
+# Guest rows follow-up: each chat row is its own bordered card
+# with clear separation; the selected chat is unmistakable -
+# business-colour border + left accent bar + tinted background,
+# same border width as unselected so nothing shifts on select.
+V256_OVERLAY = r"""<style>
+/* ===== ServeWisely v256: remove Fullscreen button ===== */
+html body #swFsBtn,html body #swFullscreen,html body .sw223-fs{
+  display:none!important;visibility:hidden!important;
+  opacity:0!important;pointer-events:none!important}
+/* Guests head: one stable row, Guests + count left, New chat
+   right - same on laptop, tablet and mobile, never wraps */
+html body .sw135-guests-head{display:flex!important;
+  align-items:center!important;flex-wrap:nowrap!important;
+  gap:8px!important;min-width:0!important;max-width:100%!important;
+  box-sizing:border-box!important;overflow:hidden!important;
+  transition:none!important;animation:none!important}
+html body .sw135-guests-head>*{min-width:0!important;
+  box-sizing:border-box!important;flex:0 0 auto!important}
+html body .sw135-guests-head .btn{margin-left:auto!important;
+  flex:0 0 auto!important;white-space:nowrap!important;
+  overflow:visible!important;text-overflow:clip!important;
+  text-align:center!important;transform:none!important}
+/* Chat-open header: stable, nothing clips at the card edge.
+   Row1 back | avatar | name/badges/info (ellipsis), row2 three
+   equal action columns inside the card on every screen. */
+html body #threadCard .sw224-head,html body #threadCard .sw241-head{
+  max-width:100%!important;box-sizing:border-box!important;
+  overflow:hidden!important;transition:none!important;
+  animation:none!important;transform:none!important}
+html body #threadCard .sw224-r1,html body #threadCard .sw241-r1{
+  display:flex!important;align-items:center!important;
+  flex-wrap:nowrap!important;gap:8px!important;width:100%!important;
+  min-width:0!important;max-width:100%!important;
+  box-sizing:border-box!important;overflow:hidden!important}
+html body #threadCard .sw224-meta{flex:1 1 auto!important;
+  min-width:0!important;overflow:hidden!important}
+html body #threadCard .sw224-title,html body #threadCard .sw224-info{
+  white-space:nowrap!important;overflow:hidden!important;
+  text-overflow:ellipsis!important;max-width:100%!important}
+html body #threadCard .sw224-badges{display:flex!important;
+  flex-wrap:nowrap!important;overflow:hidden!important;
+  max-width:100%!important}
+html body #threadCard .sw224-r2,html body #threadCard .sw241-r2{
+  display:grid!important;
+  grid-template-columns:repeat(3,minmax(0,1fr))!important;
+  gap:6px!important;width:100%!important;min-width:0!important;
+  max-width:100%!important;box-sizing:border-box!important;
+  overflow:hidden!important;transform:none!important}
+html body #threadCard .sw224-r2 .btn,
+html body #threadCard .sw241-r2 .btn{
+  width:100%!important;min-width:0!important;max-width:100%!important;
+  flex:none!important;margin:0!important;padding:0 8px!important;
+  font-size:14px!important;font-weight:750!important;
+  line-height:1.15!important;white-space:nowrap!important;
+  overflow:hidden!important;text-overflow:ellipsis!important;
+  display:inline-flex!important;align-items:center!important;
+  justify-content:center!important;box-sizing:border-box!important;
+  transform:none!important;transition:none!important}
+/* Chat assignment: Join chat / Internal note one line, fully
+   showing, centred in their fixed-height buttons; Status /
+   Priority / Assign selects and the photo file input sized so
+   "normal" and "No file chosen" never clip. */
+html body #guestDetailsCard #assignBar .assign-actions .btn{
+  white-space:nowrap!important;overflow:hidden!important;
+  text-overflow:ellipsis!important;font-size:13.5px!important;
+  font-weight:750!important;line-height:1.15!important;
+  padding:0 6px!important;display:inline-flex!important;
+  align-items:center!important;justify-content:center!important;
+  gap:4px!important;box-sizing:border-box!important}
+html body #guestDetailsCard #assignBar select{
+  font-size:14px!important;padding:6px 26px 6px 10px!important;
+  text-overflow:clip!important;box-sizing:border-box!important}
+html body #guestDetailsCard input[type="file"]{
+  font-size:13px!important;box-sizing:border-box!important}
+/* Filter chips: shorter boxes, label + count (1)/(0) one line */
+html body #v16Filters .chip{
+  display:inline-flex!important;align-items:center!important;
+  justify-content:center!important;flex-wrap:nowrap!important;
+  gap:2px!important;height:40px!important;min-height:40px!important;
+  max-height:40px!important;padding:0 3px!important;
+  font-size:11px!important;font-weight:750!important;
+  letter-spacing:-.2px!important;
+  line-height:1.15!important;white-space:nowrap!important;
+  overflow:hidden!important;text-overflow:clip!important;
+  box-sizing:border-box!important;transform:none!important}
+html body #v16Filters .chip .cnt{
+  display:inline-block!important;flex:0 0 auto!important;
+  min-width:0!important;margin:0!important;padding:0!important;
+  font-size:11px!important;white-space:nowrap!important}
+@media(min-width:1280px){
+  html body #v16Filters .chip{font-size:13px!important;
+    padding:0 8px!important;gap:4px!important}
+  html body #v16Filters .chip .cnt{font-size:12px!important}
+}
+html body #v16Filters #swFilterToggle{
+  height:36px!important;min-height:36px!important;
+  max-height:36px!important;padding:0 10px!important;
+  white-space:nowrap!important;box-sizing:border-box!important}
+@media(max-width:820px){
+  html body #v16Filters .chip{height:38px!important;
+    min-height:38px!important;max-height:38px!important;
+    flex:0 0 auto!important;width:auto!important}
+}
+/* Guest chat rows: bordered cards, clear separation, selected
+   clear in the business colour (border width never changes) */
+html body #convList>.guest{
+  border:2px solid var(--line)!important;border-radius:14px!important;
+  background:var(--panel,#101a2e)!important;
+  margin:0 0 8px!important;box-sizing:border-box!important;
+  max-width:100%!important;box-shadow:none!important;
+  transition:none!important;animation:none!important;
+  transform:none!important}
+html body #convList>.guest:last-child{margin-bottom:0!important}
+html body #convList>.guest:hover{
+  border-color:var(--muted,#93a4c4)!important}
+html body #convList>.guest.sel,
+html body #convList>.guest.selected,
+html body #convList>.guest[aria-selected="true"]{
+  border-width:2px!important;border-style:solid!important;
+  border-color:var(--brand-button,var(--teal,#14d3a2))!important;
+  background:var(--panel2,var(--panel,#101a2e))!important;
+  box-shadow:inset 4px 0 0 var(--brand-button,var(--teal,#14d3a2)),
+    0 0 0 1px var(--brand-button,var(--teal,#14d3a2))!important}
+</style>
+<script>
+/* ===== ServeWisely v256: remove Fullscreen button ===== */
+(function(){
+'use strict';
+if(window.__sw256)return;
+var IS_ADMIN=/\/admin/.test(location.pathname);
+var stats={removed:0,checks:0};
+function $(id){return document.getElementById(id);}
+var SEL='#swFsBtn,#swFullscreen,.sw223-fs';
+function removeFs(root){
+  var scope=root&&root.querySelectorAll?root:document;
+  var els=scope.querySelectorAll(SEL),n=0;
+  for(var i=0;i<els.length;i++){els[i].remove();n++;}
+  /* any other button labelled Fullscreen inside the Guests head
+     or inbox chrome (never POS Expand / Exit pill: different
+     ids/classes and labels) */
+  var zones=scope.querySelectorAll(
+    '.sw135-guests-head,#swInboxHead,#rtBar');
+  for(var z=0;z<zones.length;z++){
+    var btns=zones[z].querySelectorAll('button');
+    for(var j=0;j<btns.length;j++){
+      if(/fullscreen/i.test(btns[j].textContent||'')&&
+         btns[j].id!=='sw220Exit'&&
+         !btns[j].classList.contains('sw51-expand')){
+        btns[j].remove();n++;}}}
+  stats.removed+=n;
+  return n;}
+function fix(){stats.checks++;return removeFs();}
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  var run=function(){queued=false;try{fix();}catch(_){}};
+  if(window.queueMicrotask)queueMicrotask(run);
+  else Promise.resolve().then(run);}
+try{
+  new MutationObserver(function(muts){
+    for(var i=0;i<muts.length;i++){
+      var added=muts[i].addedNodes||[];
+      for(var j=0;j<added.length;j++){
+        var node=added[j];
+        if(node&&node.nodeType===1&&
+           ((node.matches&&node.matches(SEL))||
+            (node.querySelector&&node.querySelector(SEL)))){
+          queue();return;}}
+    }
+  }).observe(document.body,{childList:true,subtree:true});
+}catch(_){}
+fix();queue();
+function rect(el){if(!el)return null;var r=el.getBoundingClientRect();
+  return {l:Math.round(r.left),r:Math.round(r.right),
+    t:Math.round(r.top),b:Math.round(r.bottom),
+    w:Math.round(r.width),h:Math.round(r.height)};}
+function verify(){
+  var head=document.querySelector('.sw135-guests-head');
+  var fs=document.querySelectorAll(SEL).length;
+  var labelled=0;
+  if(head){
+    var btns=head.querySelectorAll('button');
+    for(var i=0;i<btns.length;i++)
+      if(/fullscreen/i.test(btns[i].textContent||''))labelled++;}
+  var newChat=null;
+  if(head){
+    var bs=head.querySelectorAll('button');
+    for(var k=0;k<bs.length;k++)
+      if(/new chat/i.test(bs[k].textContent||''))newChat=bs[k];}
+  var headR=rect(head),ncR=rect(newChat);
+  var oneRow=!head||!newChat||
+    (ncR.t>=headR.t-1&&ncR.b<=headR.b+1&&ncR.r<=headR.r+1);
+  /* chat header actions inside the thread card, labels one line */
+  var card=$('threadCard'),cardR=rect(card);
+  var r2=card?card.querySelector('.sw224-r2,.sw241-r2'):null;
+  var actBtns=r2?Array.prototype.slice.call(
+    r2.querySelectorAll('.btn')):[];
+  var headerOk=actBtns.every(function(b){
+    var r=rect(b);
+    return r&&cardR&&r.l>=cardR.l-1&&r.r<=cardR.r+1&&
+      b.scrollWidth<=b.clientWidth+1;});
+  /* assignment buttons: one line, text fully inside the button */
+  var note=$('noteBtn'),join=$('joinBtn');
+  function oneLine(b){
+    return !b||(b.scrollWidth<=b.clientWidth+1&&
+      b.scrollHeight<=b.clientHeight+1);}
+  var assignOk=oneLine(note)&&oneLine(join);
+  var pri=$('chatPriority');
+  var priOk=!pri||pri.scrollWidth<=pri.clientWidth+1;
+  /* filter chips: shorter box, count on the label's line */
+  var chips=Array.prototype.slice.call(
+    document.querySelectorAll('#v16Filters .row1 .chip'));
+  var chipsOk=chips.every(function(c){
+    var r=rect(c),cnt=c.querySelector('.cnt'),cr=rect(cnt);
+    return r&&r.h<=40&&c.scrollWidth<=c.clientWidth+1&&
+      (!cnt||!cr||Math.abs((cr.t+cr.b)/2-(r.t+r.b)/2)<=6);});
+  /* guest rows: bordered cards, separated, selected clear */
+  var rows=Array.prototype.slice.call(
+    document.querySelectorAll('#convList>.guest'));
+  function borderW(el){
+    try{return parseFloat(getComputedStyle(el).borderTopWidth)||0;}
+    catch(_){return 0;}}
+  var rowsOk=rows.every(function(r,i){
+    if(borderW(r)<1)return false;
+    if(i===0)return true;
+    var prev=rect(rows[i-1]),cur=rect(r);
+    return !prev||!cur||cur.t-prev.b>=4;});
+  var selRow=rows.filter(function(r){
+    return r.classList.contains('sel')||
+      r.classList.contains('selected');})[0]||null;
+  var selOk=!selRow||borderW(selRow)>=1;
+  try{
+    if(selRow&&rows.length>1){
+      var other=rows.filter(function(r){return r!==selRow;})[0];
+      selOk=getComputedStyle(selRow).borderTopColor!==
+        getComputedStyle(other).borderTopColor||
+        getComputedStyle(selRow).boxShadow!=='none';}
+  }catch(_){}
+  return {ok:fs===0&&labelled===0&&oneRow&&headerOk&&assignOk&&priOk&&chipsOk&&rowsOk&&selOk,
+    version:'256.0',
+    isAdmin:IS_ADMIN,fullscreenButtons:fs,labelledInHead:labelled,
+    guestsHead:headR,newChat:ncR,oneRow:oneRow,
+    headerActions:actBtns.map(function(b){
+      return {text:(b.textContent||'').trim(),rect:rect(b),
+        scrollW:b.scrollWidth,clientW:b.clientWidth};}),
+    headerOk:headerOk,assignOk:assignOk,priOk:priOk,chipsOk:chipsOk,
+    rowsOk:rowsOk,selOk:selOk,guestRows:rows.length,
+    chips:chips.map(function(c){return {q:c.dataset.q||'',
+      text:(c.textContent||'').replace(/\s+/g,' ').trim(),
+      rect:rect(c),scrollW:c.scrollWidth,clientW:c.clientWidth};}),
+    note:note?{rect:rect(note),scrollW:note.scrollWidth,
+      clientW:note.clientWidth,scrollH:note.scrollHeight,
+      clientH:note.clientHeight}:null,
+    stats:stats};}
+window.__sw256={version:'256.0',isAdmin:IS_ADMIN,verify:verify,
+  fix:fix,removeFs:removeFs,stats:stats};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V256_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V256_OVERLAY + "</body>"
+APP_VERSION = "256.0"
+
+
 
 
 def _v46_split(html, name):
@@ -81613,7 +81896,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v255';"
+    "const C='servewisely-v256';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -84817,9 +85100,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "255.0"
+APP_VERSION = "256.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Filter ghost fix: no tooltip duplicate, fixed chip geometry, stable Details sidebar) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (No Fullscreen button in Guests head, stable one-row head) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
