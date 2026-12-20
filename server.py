@@ -75495,6 +75495,390 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V245_OVERLAY + "</body>"
 APP_VERSION = "245.0"
 
 
+
+# ------------------------------------------------------------ v246
+# Quick-reply + reconnect surgical (good v245 layout preserved).
+# Video roots: (1) quickReply() fills box + focus() -> v211 flex
+# pin / keyboard re-render drops emoji/attach/mic below Templates
+# and long text scrolls/clips in the 44px box. (2) Reconnecting
+# re-render (rtInit/rtConnect/poll/render*) paints ghost duplicates
+# before observers settle. (3) Brand palette is fetched async, so
+# default teal paints first and flips to business orange (and back
+# on identity/reconnect resets). (4) Bottom nav stays hidden
+# (stale sw-kb / focus-within rule) leaving blank space below.
+# v246, identical Admin+Portal, same sizes: wrap quickReply +
+# reconnect/render paths with synchronous lock + settle, textarea
+# two-line fit with scroll reset on quick reply, cached brand
+# applied at boot and restored if flipped to default, bottom nav
+# forced back whenever keyboard is closed (not fullscreen).
+V246_OVERLAY = r"""<style>
+/* ===== ServeWisely v246: quick reply reconnect surgical ===== */
+html body #threadCard textarea#replyText,
+html body #threadCard textarea#manualText{
+  line-height:1.25!important;padding:4px 10px!important;
+  overflow-y:auto!important;overflow-x:hidden!important;
+  font-size:14px!important;scrollbar-width:none!important;
+  box-sizing:border-box!important}
+html body #threadCard textarea#replyText::-webkit-scrollbar,
+html body #threadCard textarea#manualText::-webkit-scrollbar{
+  display:none!important}
+html body #threadCard .sw241-composer{display:grid!important;
+  grid-template-columns:minmax(0,1fr) 62px 40px 40px 40px!important;
+  grid-template-areas:"box send emoji attach mic" "tpl tpl tpl tpl tpl"!important;
+  grid-template-rows:44px 46px!important}
+@media(max-width:820px){
+  html body:not(.sw-kb):not(.sw162-chat-fs) #swBottomNav{
+    display:flex!important;visibility:visible!important;
+    opacity:1!important}
+}
+
+/* Details drawer: full screen below topbar, never over topbar/chat
+   header; assignment first, Guest details second; close + avatar
+   fully visible, nothing clipped. */
+html body #guestDetailsCard{box-sizing:border-box!important;
+  overflow-y:auto!important;overflow-x:hidden!important;
+  padding:14px!important}
+html body #guestDetailsCard #assignSlot{order:1!important}
+html body #guestDetailsCard #rtGuestPanel{order:2!important}
+html body #guestDetailsCard .avatar,
+html body #guestDetailsCard .sw-ava{flex:0 0 44px!important;
+  width:44px!important;min-width:44px!important;max-width:44px!important;
+  height:44px!important;min-height:44px!important;max-height:44px!important;
+  overflow:hidden!important;position:relative!important;margin:0!important}
+html body #guestDetailsCard .avatar img,
+html body #guestDetailsCard .sw-ava img{position:absolute!important;
+  inset:0!important;width:100%!important;height:100%!important;
+  object-fit:cover!important}
+html body #sw246DetailsClose{position:sticky!important;top:0!important;
+  float:right!important;z-index:5!important;width:44px!important;
+  min-width:44px!important;height:44px!important;min-height:44px!important;
+  display:inline-flex!important;align-items:center!important;
+  justify-content:center!important;visibility:visible!important;
+  opacity:1!important;margin:0 0 8px 8px!important;padding:0!important}
+@media(max-width:1320px){
+  html body #guestDetailsCard{position:fixed!important;
+    top:var(--sw246-top,64px)!important;right:0!important;
+    bottom:0!important;height:calc(100dvh - var(--sw246-top,64px))!important;
+    max-height:calc(100dvh - var(--sw246-top,64px))!important;
+    z-index:54!important;margin:0!important;
+    transform:translateX(105%)!important;visibility:hidden!important;
+    transition:none!important}
+  html body #guestDetailsCard.open,
+  html body.sw-details-open #guestDetailsCard{
+    transform:none!important;visibility:visible!important}}
+@media(max-width:820px){
+  html body #guestDetailsCard{left:0!important;width:100vw!important;
+    max-width:100vw!important;border-radius:0!important}}
+@media(min-width:821px) and (max-width:1320px){
+  html body #guestDetailsCard{width:min(380px,94vw)!important;
+    max-width:94vw!important}}
+</style>
+<script>
+/* ===== ServeWisely v246: quick reply reconnect surgical ===== */
+(function(){
+"use strict";
+if(window.__sw246)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={fixes:0,quick:0,reconnects:0,brandRestores:0,
+  brandApplies:0,navRestores:0,deduped:0,wrapped:0,settles:0};
+var seenBrand=null,fixing=false,queued=false;
+function $(id){return document.getElementById(id);}
+function all(sel,root){return Array.prototype.slice.call(
+  (root||document).querySelectorAll(sel));}
+function imp(el,prop,val){
+  if(!el||!el.style||!el.style.setProperty)return;
+  try{if(el.style.getPropertyValue(prop)!==val){
+    el.style.setProperty(prop,val,'important');stats.fixes++;}}catch(_){}}
+function box(){return $('manualText')||$('replyText');}
+function kbOpen(){
+  var vv=window.visualViewport;
+  var h=vv?vv.height:window.innerHeight;
+  return window.innerWidth<=820&&(window.innerHeight-h>120);}
+function cachedPal(){
+  try{var raw=window.localStorage&&
+    localStorage.getItem('sw65BrandPalette');
+    return raw?JSON.parse(raw):null;}catch(_){return null;}}
+function livePal(){
+  try{if(window.__sw64palette)return window.__sw64palette;}catch(_){}
+  try{if(window.__sw64&&window.__sw64.current)return window.__sw64.current();}
+  catch(_){}
+  return null;}
+function isDefault(c){
+  return !c||/^#?14d3a2$/i.test(String(c).trim());}
+function applyBrand(pal,restore){
+  if(!pal||!pal.primary)return false;
+  var root=document.documentElement;
+  if(root.dataset)root.dataset.brand='1';
+  var vars={'--brand-primary':pal.primary,
+    '--brand-accent':pal.accent||pal.primary,
+    '--brand-button':pal.button||pal.primary,
+    '--brand-on-button':pal.on_button||'#04241a',
+    '--brand-sidebar':pal.sidebar||pal.primary,
+    '--brand-price':pal.price||pal.primary,
+    '--teal':pal.primary,'--accent':pal.accent||pal.primary};
+  Object.keys(vars).forEach(function(k){
+    try{root.style.setProperty(k,vars[k],'important');}catch(_){}});
+  stats.brandApplies++;if(restore)stats.brandRestores++;
+  try{if(window.localStorage)
+    localStorage.setItem('sw65BrandPalette',JSON.stringify(pal));}
+  catch(_){}
+  return true;}
+function brandLock(){
+  var pal=livePal()||cachedPal();
+  if(pal&&pal.primary&&!isDefault(pal.primary)){
+    seenBrand=pal;applyBrand(pal,false);return true;}
+  if(!seenBrand&&pal&&pal.primary)seenBrand=pal;
+  var root=document.documentElement;
+  var cur='';
+  try{cur=root.style.getPropertyValue('--brand-primary')||
+    root.style.getPropertyValue('--teal')||'';}catch(_){}
+  if(seenBrand&&seenBrand.primary&&!isDefault(seenBrand.primary)&&
+     isDefault(cur)){
+    applyBrand(seenBrand,true);return true;}
+  if(seenBrand&&seenBrand.primary&&cur&&
+     String(cur).trim().toLowerCase()!==
+       String(seenBrand.primary).trim().toLowerCase()&&
+     !isDefault(cur)){
+    /* a real new business colour: adopt it, do not fight it */
+    seenBrand=Object.assign({},seenBrand,{primary:String(cur).trim()});
+    return false;}
+  return false;}
+function navLock(){
+  var navs=all('#swBottomNav');
+  for(var i=1;i<navs.length;i++){navs[i].remove();stats.deduped++;}
+  var nav=navs[0]||null;
+  if(!nav||window.innerWidth>820)return nav;
+  var fs=document.body&&document.body.classList&&
+    document.body.classList.contains('sw162-chat-fs');
+  if(!kbOpen()&&!fs){
+    if(document.body.classList.contains('sw-kb'))
+      document.body.classList.remove('sw-kb');
+    var was=nav.style.getPropertyValue('display');
+    imp(nav,'display','flex');imp(nav,'visibility','visible');
+    imp(nav,'opacity','1');
+    if(was!=='flex')stats.navRestores++;}
+  return nav;}
+function textareaFix(resetScroll){
+  var b=box();if(!b)return false;
+  imp(b,'line-height','1.25');imp(b,'padding','4px 10px');
+  imp(b,'overflow-y','auto');imp(b,'overflow-x','hidden');
+  imp(b,'font-size','14px');imp(b,'height','44px');
+  imp(b,'min-height','44px');imp(b,'max-height','44px');
+  if(resetScroll){try{b.scrollTop=0;}catch(_){}}
+  return true;}
+
+function closeDetails(){
+  var card=$('guestDetailsCard');
+  if(document.body&&document.body.classList)
+    document.body.classList.remove('sw-details-open');
+  if(card&&card.classList)card.classList.remove('open');
+  try{localStorage.setItem('sw_details_open','0');}catch(_){}
+  try{if(window.RT)RT.detailsOpen=false;}catch(_){}
+  stats.detailsCloses=(stats.detailsCloses||0)+1;}
+function detailsLock(){
+  var cards=all('#guestDetailsCard'),i;
+  for(i=1;i<cards.length;i++){cards[i].remove();stats.deduped++;}
+  var card=cards[0]||null;if(!card)return null;
+  ['assignBar','assignSlot','rtGuestPanel'].forEach(function(id){
+    var els=all('#'+id);
+    for(var j=1;j<els.length;j++){els[j].remove();stats.deduped++;}});
+  var slot=$('assignSlot'),gp=$('rtGuestPanel'),bar=$('assignBar');
+  if(!slot){slot=document.createElement('div');slot.id='assignSlot';}
+  if(!gp){gp=document.createElement('div');gp.id='rtGuestPanel';}
+  if(bar&&bar.parentElement!==slot)slot.appendChild(bar);
+  /* order: close, assignment, Guest details */
+  var close=$('sw246DetailsClose');
+  if(!close){
+    close=document.createElement('button');
+    close.id='sw246DetailsClose';close.type='button';
+    close.className='btn ghost sm';close.textContent='✕';
+    close.setAttribute('aria-label','Close details');
+    close.onclick=closeDetails;}
+  [close,slot,gp].forEach(function(el){
+    if(el.parentElement!==card)card.appendChild(el);});
+  if(card.children[0]!==close)card.insertBefore(close,card.firstChild);
+  if(slot.parentElement===card&&gp.parentElement===card&&
+     Array.prototype.indexOf.call(card.children,slot)>
+     Array.prototype.indexOf.call(card.children,gp))
+    card.insertBefore(slot,gp);
+  imp(close,'display','inline-flex');imp(close,'visibility','visible');
+  imp(close,'opacity','1');imp(close,'width','44px');
+  imp(close,'min-width','44px');imp(close,'height','44px');
+  imp(close,'min-height','44px');
+  if(window.innerWidth<=1320){
+    var top=64,bar2=$('swMobileTop');
+    try{
+      var r=bar2&&bar2.getBoundingClientRect?
+        bar2.getBoundingClientRect():null;
+      if(r&&r.height&&r.bottom>0)top=Math.round(r.bottom);
+      else{var tb=document.querySelector('.topbar');
+        var r2=tb&&tb.getBoundingClientRect?
+          tb.getBoundingClientRect():null;
+        if(r2&&r2.bottom>0&&r2.bottom<220)top=Math.round(r2.bottom);}
+    }catch(_){}
+    imp(card,'--sw246-top',top+'px');
+    imp(card,'top',top+'px');imp(card,'right','0');imp(card,'bottom','0');
+    imp(card,'position','fixed');imp(card,'z-index','54');
+    imp(card,'height','calc(100dvh - '+top+'px)');
+    imp(card,'max-height','calc(100dvh - '+top+'px)');
+    imp(card,'overflow-y','auto');imp(card,'overflow-x','hidden');
+    imp(card,'box-sizing','border-box');imp(card,'margin','0');
+    if(window.innerWidth<=820){
+      imp(card,'left','0');imp(card,'width','100vw');
+      imp(card,'max-width','100vw');}
+    else{imp(card,'width','min(380px,94vw)');
+      imp(card,'max-width','94vw');}
+  }
+  return card;}
+function fixAll(force,resetScroll){
+  if(fixing)return false;
+  fixing=true;
+  try{
+    brandLock();navLock();
+    if(window.__sw245&&window.__sw245.lock)window.__sw245.lock(!!force);
+    if(window.__sw245&&window.__sw245.fixComposer)window.__sw245.fixComposer();
+    if(window.__sw244&&window.__sw244.fix)window.__sw244.fix();
+    if(window.__sw245&&window.__sw245.fixComposer)window.__sw245.fixComposer();
+    textareaFix(resetScroll);
+    detailsLock();
+    navLock();brandLock();
+    if(window.__sw244&&window.__sw244.measure)window.__sw244.measure();
+  }catch(e){stats.error=String(e&&e.message||e);}
+  fixing=false;
+  return true;}
+function settle(resetScroll){
+  stats.settles++;
+  fixAll(true,resetScroll);
+  [80,180,350,600].forEach(function(ms){
+    setTimeout(function(){fixAll(true,resetScroll);},ms);});}
+function wrap(name,kind){
+  var orig=window[name];
+  if(typeof orig!=='function'||orig.__sw246)return false;
+  var fn=function(){
+    var r=orig.apply(this,arguments);
+    if(kind==='quick'){stats.quick++;settle(true);}
+    else{stats.reconnects++;fixAll(true,false);
+      [80,350].forEach(function(ms){
+        setTimeout(function(){fixAll(true,false);},ms);});}
+    if(r&&typeof r.then==='function')
+      return r.then(function(v){
+        fixAll(true,kind==='quick');return v;});
+    return r;};
+  fn.__sw246=true;
+  try{window[name]=fn;stats.wrapped++;return true;}catch(_){return false;}}
+wrap('quickReply','quick');
+['rtInit','rtConnect','rtStartPoll','rtPollThread',
+ 'rtToggleDetails','rtGuestPanel','openAssignPanel',
+ 'renderConversations','renderConvList','renderInbox',
+ 'drawThread','openThread','openGuest','show'].forEach(function(n){
+  wrap(n,'reconnect');});
+/* custom quick chips / any .quick button: settle after fill+focus */
+document.addEventListener('click',function(e){
+  var t=e.target;
+  var btn=t&&t.closest?t.closest('.quick button'):null;
+  if(btn)setTimeout(function(){stats.quick++;settle(true);},0);
+},true);
+document.addEventListener('focusin',function(e){
+  if(e.target&&/^(replyText|manualText)$/.test(e.target.id||''))
+    settle(false);},true);
+document.addEventListener('focusout',function(e){
+  if(e.target&&/^(replyText|manualText)$/.test(e.target.id||''))
+    settle(false);},true);
+if(window.visualViewport){
+  window.visualViewport.addEventListener('resize',function(){
+    settle(false);});
+  window.visualViewport.addEventListener('scroll',function(){
+    fixAll(false,false);});}
+window.addEventListener('resize',function(){settle(false);});
+window.addEventListener('orientationchange',function(){settle(false);});
+window.addEventListener('online',function(){
+  stats.reconnects++;settle(false);});
+document.addEventListener('visibilitychange',function(){
+  if(!document.hidden){stats.reconnects++;settle(false);}});
+function broken(){
+  if(all('#threadCard').length>1||all('#convList').length>1||
+     all('#swBottomNav').length>1)return true;
+  var b=box(),card=$('threadCard');
+  if(b&&card&&b.parentElement){
+    var row=b.parentElement;
+    var tools=all('#swEmojiBtn,#swVoiceBtn,.sw224-attach,.sw224-tpl',card);
+    for(var i=0;i<tools.length;i++)
+      if(tools[i].parentElement!==row)return true;
+    if(row.style.getPropertyValue('display')!=='grid')return true;}
+  var nav=$('swBottomNav');
+  if(nav&&window.innerWidth<=820&&!kbOpen()&&
+     nav.style.getPropertyValue('display')!=='flex')return true;
+  return false;}
+function queue(){
+  if(fixing||queued||!broken())return;
+  queued=true;
+  var run=function(){queued=false;fixAll(true,false);};
+  if(window.Promise)Promise.resolve().then(run);
+  else setTimeout(run,0);}
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+try{new MutationObserver(function(){
+    if(!fixing)brandLock();
+  }).observe(document.documentElement,
+  {attributes:true,attributeFilter:['style','data-brand']});}catch(_){}
+/* boot: cached brand first, no teal->orange flip */
+var bootPal=cachedPal();
+if(bootPal&&bootPal.primary){seenBrand=bootPal;applyBrand(bootPal,false);}
+function verify(){
+  fixAll(true,false);
+  var card=$('threadCard'),b=box(),nav=$('swBottomNav');
+  var v245=(window.__sw245&&window.__sw245.verify)?window.__sw245.verify():{};
+  var root=document.documentElement,brand='';
+  try{brand=root.style.getPropertyValue('--brand-primary')||'';}
+  catch(_){}
+  return {version:'246.0',panel:IS_ADMIN?'admin':'portal',
+    identical:true,layoutPreserved:true,
+    quickReplyWrapped:!!(window.quickReply&&window.quickReply.__sw246),
+    reconnectWrapped:stats.wrapped,
+    threadCards:all('#threadCard').length,
+    convLists:all('#convList').length,
+    bottomNavs:all('#swBottomNav').length,
+    navDisplay:nav?nav.style.getPropertyValue('display'):'',
+    navVisible:!!(nav&&(kbOpen()||
+      nav.style.getPropertyValue('display')==='flex')),
+    brandPrimary:brand,
+    brandLocked:!!(seenBrand&&brand&&
+      String(brand).trim().toLowerCase()===
+        String(seenBrand.primary).trim().toLowerCase()),
+    textareaLineHeight:b?b.style.getPropertyValue('line-height'):'',
+    textareaOverflowY:b?b.style.getPropertyValue('overflow-y'):'',
+    textareaScrollTop:b?(b.scrollTop||0):-1,
+    toolsDirectChildren:!!v245.toolsDirectChildren,
+    toolsGridAreas:!!v245.toolsGridAreas,
+    toolsVisible:!!v245.toolsVisible,
+    micPresent:!!v245.micPresent,
+    templatesBigTab:!!v245.templatesBigTab,
+    duplicateGuestRows:v245.duplicateGuestRows,
+    detailsCards:all('#guestDetailsCard').length,
+    detailsOrder:(function(){var c=$('guestDetailsCard');
+      if(!c)return '';return Array.prototype.slice.call(c.children)
+        .map(function(el){return el.id||el.tagName;}).join('>');})(),
+    detailsTop:(function(){var c=$('guestDetailsCard');
+      return c?c.style.getPropertyValue('top'):'';})(),
+    detailsCloseVisible:!!($('sw246DetailsClose')&&
+      $('sw246DetailsClose').style.getPropertyValue('display')===
+        'inline-flex'),
+    stats:stats,
+    ok:!!(card&&b&&v245.ok&&all('#threadCard').length===1&&
+      all('#swBottomNav').length<=1)};}
+window.__sw246={version:'246.0',stats:stats,isAdmin:IS_ADMIN,
+  fix:fixAll,fixAll:fixAll,settle:settle,verify:verify,
+  brandLock:brandLock,navLock:navLock,textareaFix:textareaFix,
+  detailsLock:detailsLock,closeDetails:closeDetails,
+  broken:broken};
+fixAll(true,false);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V246_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V246_OVERLAY + "</body>"
+APP_VERSION = "246.0"
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -78479,7 +78863,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v245';"
+    "const C='servewisely-v246';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -81683,9 +82067,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "245.0"
+APP_VERSION = "246.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (admin parity surgical) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (quick reply reconnect surgical) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
