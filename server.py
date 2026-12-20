@@ -73487,6 +73487,344 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V236_OVERLAY + "</body>"
 APP_VERSION = "236.0"
 
 
+# ------------------------------------------------------------ v237 closing report TMBill format
+# Usama reference Format_closing_report.pdf: full Start Close Day
+# report for WhatsApp PDF + print. Same sections/order everywhere:
+# header, Sales/Z, Cash Audit, Order Type, Payment Type, Expense,
+# Bill, Kitchen Dept, Category, Sold Items, Powered by ServeWisely.
+# Real data only; aligned tables/rows, readable, no overlap/clip.
+def _v237_qty(v):
+    try:
+        f = float(v or 0)
+    except Exception:
+        return str(v or 0)
+    return str(int(f)) if f == int(f) else ("%.2f" % f).rstrip("0").rstrip(".")
+
+def _v237_model(report, m):
+    sm, ca = report["summary"], report["cash_audit"]
+    def dash(v):
+        return m(v) if _v236_nz(v) else "-"
+    sales = [
+        ("Printed by", report.get("printed_by") or "-", ""),
+        ("Revenue ID", report.get("revenue_id") or "-", ""),
+        ("Start Day Time", _p43_dt(report.get("start_time"), "%d-%m-%Y %H:%M"), ""),
+        ("End Day Time", _p43_dt(report.get("end_time"), "%d-%m-%Y %H:%M"), ""),
+        ("Net Sale Amt", m(sm["net_sale_fils"]), ""),
+        ("Total Tax", m(sm["total_tax_fils"]), ""),
+        ("Total Sales", m(sm["total_sales_fils"]), ""),
+        ("Total Collection", m(sm["total_collection_fils"]), ""),
+        ("Total Tips Collected", m(sm.get("tips_fils") or 0), ""),
+        ("Total Discount", m(sm.get("discount_fils") or 0), ""),
+        ("Total Charges", dash(sm.get("charges_fils")), ""),
+        ("Tax on Charges", dash(sm.get("tax_on_charges_fils")), ""),
+        ("Total Cancelled Order Charges", dash(sm.get("cancelled_charges_fils")), ""),
+        ("Complimentary Order", dash(sm.get("complimentary_fils")),
+         (str(sm.get("complimentary_count") or 0) + " orders") if _v236_nz(sm.get("complimentary_count")) else ""),
+        ("Pending Order", dash(sm.get("pending_fils")),
+         (str(sm.get("pending_count") or 0) + " orders") if _v236_nz(sm.get("pending_count")) else ""),
+        ("Cancelled Order", dash(sm.get("cancelled_fils")),
+         (str(sm.get("cancelled_count") or 0) + " orders") if _v236_nz(sm.get("cancelled_count")) else ""),
+        ("Deleted Order", dash(sm.get("deleted_fils")),
+         (str(sm.get("deleted_count") or 0) + " orders") if _v236_nz(sm.get("deleted_count")) else ""),
+        ("Total Due Payments Receivable", dash(sm.get("due_receivable_fils")), ""),
+        ("Total Due Payments Received", dash(sm.get("due_received_fils")), ""),
+        ("Wallet Debited", dash(sm.get("wallet_debited_fils")), ""),
+        ("Wallet Credited", dash(sm.get("wallet_credited_fils")), ""),
+        ("Total Bills", str(sm.get("total_bills") or 0),
+         "Bill no: " + str(sm.get("bill_range") or "-")),
+        ("Username", report.get("username") or report.get("printed_by") or "-", ""),
+        ("Opening Balance", m(sm.get("opening_balance_fils") or 0), ""),
+        ("Closing Balance", m(sm.get("closing_balance_fils") or 0), ""),
+        ("Total Expenses", m(sm.get("total_expenses_fils") or 0), ""),
+        ("Start Day Comment", str(sm.get("start_comment") or "-"), ""),
+        ("Close Day Comment", str(sm.get("close_comment") or "-"), ""),
+        ("Close Day Amount", m(sm["counted_fils"]) if sm.get("counted_fils") is not None else "-", ""),
+        ("Cash Difference", m(sm["cash_difference_fils"]) if sm.get("cash_difference_fils") else "-", ""),
+    ]
+    cash = [
+        ("Opening Cash", m(ca["opening_cash_fils"]), ""),
+        ("Cash Sales", m(ca["cash_sales_fils"]), ""),
+        ("Cancel Charges (cash collected)", "+ " + m(ca.get("cancel_charges_cash_fils") or 0), ""),
+        ("Cash In", "+ " + m(ca.get("cash_in_fils") or 0), ""),
+        ("Due Bill Settlements", "+ " + m(ca.get("due_settlements_fils") or 0), ""),
+        ("POS Wallet Credits", "+ " + m(ca.get("wallet_credits_fils") or 0), ""),
+        ("Cash Out", "- " + m(ca.get("cash_out_fils") or 0), ""),
+        ("Expenses", "- " + m(ca.get("expenses_fils") or 0), ""),
+        ("Expected Cash", m(ca["expected_cash_fils"]), ""),
+    ]
+    # Tables: (title, headers, rows, widths) widths are fractions.
+    tables = []
+    tables.append(("Order Type Summary",
+        ["Order Type", "Orders", "Charges", "Discount", "Net Sale", "Total Sale"],
+        [[r["label"], str(r.get("orders") or 0), _p43_money(r.get("charges_fils") or 0),
+          _p43_money(r.get("discount_fils") or 0), _p43_money(r.get("net_fils") or 0),
+          _p43_money(r.get("total_fils") or 0)]
+         for r in report.get("order_type_summary") or []],
+        [0.28, 0.12, 0.15, 0.15, 0.15, 0.15]))
+    pay_rows = [[r["label"], str(r.get("count") or 0), m(r.get("amount_fils") or 0)]
+                for r in report.get("payment_summary") or []]
+    pt = report.get("payment_total") or {}
+    pay_rows.append(["Total", str(pt.get("count") or 0), m(pt.get("amount_fils") or 0)])
+    tables.append(("Payment Type Summary", ["Payment", "Count", "Amount"],
+                   pay_rows, [0.5, 0.2, 0.3]))
+    exp_rows = [[str(r.get("category") or ""), str(r.get("subcategory") or "-"),
+                 str(r.get("pay_mode") or "-"), m(r.get("amount_fils") or 0)]
+                for r in report.get("expense_summary") or []]
+    exp_rows.append(["Total", "", "", m(sm.get("total_expenses_fils") or 0)])
+    tables.append(("Expense Summary", ["Category", "Sub-category", "Pay Mode", "Amount"],
+                   exp_rows, [0.34, 0.34, 0.16, 0.16]))
+    bill_rows = [[str(r.get("bill_no") or r.get("bill") or ""), _v237_qty(r.get("qty")),
+                  _p43_money(r.get("tax_fils") or 0), _p43_money(r.get("discount_fils") or 0),
+                  _p43_money(r.get("amount_fils") or 0), str(r.get("status") or "-"),
+                  str(r.get("pay_mode") or "-")]
+                 for r in report.get("bill_summary") or []]
+    tables.append(("Bill Summary", ["Bill", "Qty", "Tax", "Disc", "Amt", "Status", "Pay Mode"],
+                   bill_rows, [0.10, 0.10, 0.13, 0.13, 0.16, 0.20, 0.18]))
+    tables.append(("Kitchen Department Summary", ["Kitchen Dept", "Sold Items", "Amount"],
+        [[r["name"], _v237_qty(r.get("qty")), m(r.get("amount_fils") or 0)]
+         for r in report.get("kitchen_summary") or []], [0.5, 0.2, 0.3]))
+    tables.append(("Category Summary", ["Category", "Sold Items", "Amount"],
+        [[r["name"], _v237_qty(r.get("qty")), m(r.get("amount_fils") or 0)]
+         for r in report.get("category_summary") or []], [0.5, 0.2, 0.3]))
+    sold_rows = [[r["name"], _v237_qty(r.get("qty")), m(r.get("amount_fils") or 0)]
+                 for r in report.get("sold_items") or []]
+    stot = report.get("sold_total") or {
+        "qty": sum(float(r.get("qty") or 0) for r in report.get("sold_items") or []),
+        "amount_fils": sum(int(r.get("amount_fils") or 0) for r in report.get("sold_items") or [])}
+    sold_rows.append(["Total", _v237_qty(stot.get("qty")), m(stot.get("amount_fils") or 0)])
+    tables.append(("Sold Items Summary", ["Item Name", "Qty", "Amount"],
+                   sold_rows, [0.62, 0.13, 0.25]))
+    return sales, cash, tables
+
+def _v237_pdf(biz, address, report, m):
+    """A4 full-format PDF, aligned tables, readable 10-11pt, wraps."""
+    W, H, M = 595, 842, 42
+    pages, cur, y = [], [], [H - M]
+    def esc(s):
+        return _v72_pdf_escape(str(s if s is not None else ""))
+    def tw(t, size):
+        return len(str(t)) * size * 0.52
+    def wrap(t, size, width):
+        return _v72_wrap.wrap(str(t or ""), max(6, int(width / (size * 0.52)))) or [""]
+    def new_page():
+        pages.append(cur.copy()); cur.clear(); y[0] = H - M
+    def need(h):
+        if y[0] - h < M + 18:
+            new_page()
+    def text(t, x, yy, size=10.5, bold=False, color="0.07 0.09 0.13"):
+        cur.append(f"{color} rg BT {'/F2' if bold else '/F1'} {size} Tf "
+                   f"{x:.1f} {yy:.1f} Td ({esc(t)}) Tj ET")
+    def center(t, size, bold=True):
+        for ln in wrap(t, size, W - 2 * M):
+            need(size + 7); y[0] -= size + 5
+            text(ln, max(M, (W - tw(ln, size)) / 2), y[0], size, bold)
+    def rule():
+        need(12); y[0] -= 8
+        cur.append(f"0.2 0.28 0.36 rg {M} {y[0]:.1f} {W-2*M} 1 re f")
+        y[0] -= 5
+    def section(title):
+        need(34); y[0] -= 10
+        cur.append(f"0.05 0.22 0.16 rg {M} {y[0]-4:.1f} {W-2*M} 24 re f")
+        text(title, M + 10, y[0] + 3, 12.5, True, "1 1 1")
+        y[0] -= 16
+    def kv(label, value, sub=""):
+        size = 10.5
+        lines = wrap(label, size, 300)
+        vals = wrap(value, size, 190)
+        h = (size + 5) * max(len(lines), len(vals)) + (12 if sub else 0)
+        need(h + 2)
+        top = y[0]
+        for ln in lines:
+            y[0] -= size + 5; text(ln, M, y[0], size)
+        vy = top
+        for ln in vals:
+            vy -= size + 5; text(ln, W - M - tw(ln, size), vy, size, True)
+        y[0] = min(y[0], vy)
+        if sub:
+            for ln in wrap(sub, 9, W - 2 * M - 12):
+                y[0] -= 12; text(ln, M + 12, y[0], 9, color="0.35 0.42 0.52")
+    def table(headers, rows, widths):
+        cols = [(W - 2 * M) * w for w in widths]
+        def draw(cells, bold, bg=None):
+            wrapped = [wrap(c, 10, cols[i] - 8) for i, c in enumerate(cells)]
+            n = max(len(x) for x in wrapped)
+            h = n * 14 + 6
+            need(h + 2)
+            if bg:
+                cur.append(f"{bg} rg {M} {y[0]-h+12:.1f} {W-2*M} {h:.1f} re f")
+            x = M
+            for i, lines in enumerate(wrapped):
+                for j, ln in enumerate(lines):
+                    tx = x + 4 if i == 0 else x + cols[i] - 4 - tw(ln, 10)
+                    text(ln, max(x + 2, tx), y[0] - 2 - j * 14, 10, bold)
+                x += cols[i]
+            y[0] -= h
+            cur.append(f"0.82 0.86 0.9 rg {M} {y[0]+10:.1f} {W-2*M} 0.6 re f")
+        draw(headers, True, "0.88 0.95 0.92")
+        if not rows:
+            draw(["-"] + [""] * (len(headers) - 1), False)
+        for r in rows:
+            draw(r, r and r[0] == "Total")
+    sales, cash, tables = _v237_model(report, m)
+    center(biz, 17)
+    center("Start Close Day report", 13)
+    if address:
+        center(address, 10.5, bold=False)
+    kv("Printed Report on", _p43_dt(report.get("printed_at"), "%d/%m/%Y %H:%M:%S"))
+    kv("Between", f"{_p43_dt(report.get('start_time'), '%d %b %Y %I:%M %p')} to "
+                  f"{_p43_dt(report.get('end_time'), '%d %b %Y %I:%M %p')}")
+    section("Sales Summary / Z Report Summary")
+    for label, value, sub in sales:
+        kv(label, value, sub)
+    section("Cash Audit Summary")
+    for label, value, sub in cash:
+        kv(label, value, sub)
+    for title, headers, rows, widths in tables:
+        section(title)
+        table(headers, rows, widths)
+    rule()
+    center("Powered by ServeWisely", 10, bold=False)
+    pages.append(cur)
+    objects = []
+    def obj(body):
+        objects.append(body if isinstance(body, bytes) else body.encode("cp1252", "replace"))
+        return len(objects)
+    font_r = obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    font_b = obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+    content_ids = []
+    for stream_lines in pages:
+        data = "\n".join(stream_lines).encode("cp1252", "replace")
+        content_ids.append(obj(b"<< /Length " + str(len(data)).encode() +
+                               b" >>\nstream\n" + data + b"\nendstream"))
+    pages_placeholder = len(objects) + len(content_ids) + 1
+    real = [obj(f"<< /Type /Page /Parent {pages_placeholder} 0 R /MediaBox [0 0 {W} {H}] "
+                f"/Resources << /Font << /F1 {font_r} 0 R /F2 {font_b} 0 R >> >> "
+                f"/Contents {cid} 0 R >>") for cid in content_ids]
+    pages_id = obj("<< /Type /Pages /Kids [" + " ".join(f"{i} 0 R" for i in real) +
+                   f"] /Count {len(real)} >>")
+    catalog = obj(f"<< /Type /Catalog /Pages {pages_id} 0 R >>")
+    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = [0]
+    for i, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects)+1}\n0000000000 65535 f \n".encode()
+    for off in offsets[1:]:
+        out += f"{off:010d} 00000 n \n".encode()
+    out += (f"trailer\n<< /Size {len(objects)+1} /Root {catalog} 0 R >>\n"
+            f"startxref\n{xref}\n%%EOF\n").encode()
+    return bytes(out)
+
+_v237_orig_report_pdf = _v158_report_pdf
+def _v237_report_pdf(conn, bid, kind, actor_name="staff", day_id=None,
+                     date_from=None, date_to=None):
+    if kind not in ("closing", "z", "daily", "day"):
+        return _v237_orig_report_pdf(conn, bid, kind, actor_name, day_id,
+                                     date_from, date_to)
+    st = pos_settings(conn, bid)
+    biz = st.get("legal_name") or st.get("business_name") or "ServeWisely"
+    address = " ".join(x for x in [st.get("address"), st.get("city")] if x)
+    cur = st.get("currency") or "AED"
+    m = lambda v: cur + " " + _p43_money(v)  # noqa: E731
+    day = None
+    if day_id:
+        day = conn.execute("SELECT * FROM pos_days WHERE id=? AND business_id=?",
+                           (day_id, bid)).fetchone()
+    rep = pos43_day_report(conn, bid, day, actor_name)
+    return (_v237_pdf(biz, address, rep, m), "ServeWisely-Closing-Report.pdf")
+
+_v158_report_pdf = _v237_report_pdf
+_v72_report_pdf = _v237_report_pdf
+
+def _v237_table_rows(headers, rows):
+    out = []
+    for r in rows or [["-"]]:
+        label = str(r[0])
+        value = str(r[-1])
+        sub = " · ".join(f"{headers[i]} {r[i]}" for i in range(1, len(r) - 1)
+                         if str(r[i]).strip())
+        out.append((label, value, sub))
+    return out
+
+def pos43_report_html(conn, bid, report, duplicate=False):
+    st = pos_settings(conn, bid)
+    cur = st.get("currency") or "AED"
+    m = lambda v: cur + " " + _p43_money(v)  # noqa: E731
+    sales, cash, tables = _v237_model(report, m)
+    html = _p43_thermal_head(st, "Start Close Day report", duplicate)
+    html += _v236_html_rows([
+        ("Printed Report on", _p43_dt(report.get("printed_at"), "%d/%m/%Y %H:%M:%S"), ""),
+        ("Between", f"{_p43_dt(report.get('start_time'), '%d %b %Y %I:%M %p')} to "
+                    f"{_p43_dt(report.get('end_time'), '%d %b %Y %I:%M %p')}", "")])
+    html += _p43_section("Sales Summary / Z Report Summary")
+    html += _v236_html_rows(sales)
+    html += _p43_section("Cash Audit Summary")
+    html += _v236_html_rows(cash)
+    for title, headers, rows, widths in tables:
+        html += _p43_section(title)
+        html += _v236_html_rows(_v237_table_rows(headers, rows))
+    html += ('<div class="rule"></div><div class="c b" '
+             'style="margin-top:3mm">Powered by ServeWisely</div></div>')
+    return html
+
+def pos43_report_text(report):
+    b = report.get("business") or {}
+    m = lambda v: "AED " + _p43_money(v)  # noqa: E731
+    sales, cash, tables = _v237_model(report, m)
+    L = [f"*{b.get('legal_name') or b.get('name') or 'ServeWisely'}*",
+         "*Start Close Day report*"]
+    if b.get("address"):
+        L.append(str(b["address"]))
+    L += [f"Printed Report on: {_p43_dt(report.get('printed_at'), '%d/%m/%Y %H:%M:%S')}",
+          f"Between {_p43_dt(report.get('start_time'), '%d %b %Y %I:%M %p')} to "
+          f"{_p43_dt(report.get('end_time'), '%d %b %Y %I:%M %p')}"]
+    for title, rows in (("Sales Summary / Z Report Summary", sales),
+                        ("Cash Audit Summary", cash)):
+        L += ["", f"*{title}*", "------------------------------"]
+        for label, value, sub in rows:
+            L.append(f"{label}: *{value}*")
+            if sub:
+                L.append(f"  {sub}")
+    for title, headers, rows, widths in tables:
+        L += ["", f"*{title}*", "------------------------------"]
+        for label, value, sub in _v237_table_rows(headers, rows):
+            L.append(f"{label}: *{value}*")
+            if sub:
+                L.append(f"  {sub}")
+    L += ["------------------------------", "Powered by ServeWisely"]
+    return "\n".join(L)
+
+V237_OVERLAY = r"""<style>
+/* ===== ServeWisely v237: closing report TMBill format ===== */
+.sw-thermal{font-weight:650}
+.sw-thermal .b{font-weight:900}
+</style>
+<script>
+/* ===== ServeWisely v237: closing report TMBill format ===== */
+(function(){
+"use strict";
+if(window.__sw237)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={checks:0};
+function verify(){
+  stats.checks++;
+  return {version:'237.0',panel:IS_ADMIN?'admin':'portal',
+    reportFormat:'tmbill-full',sections:['Sales Summary / Z Report Summary',
+    'Cash Audit Summary','Order Type Summary','Payment Type Summary',
+    'Expense Summary','Bill Summary','Kitchen Department Summary',
+    'Category Summary','Sold Items Summary'],stats:stats,ok:true};
+}
+window.__sw237={version:'237.0',stats:stats,isAdmin:IS_ADMIN,verify:verify};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V237_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V237_OVERLAY + "</body>"
+APP_VERSION = "237.0"
+
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -76471,7 +76809,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v236';"
+    "const C='servewisely-v237';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -79675,9 +80013,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "236.0"
+APP_VERSION = "237.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (concise thermal report) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (closing report TMBill format) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
