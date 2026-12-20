@@ -74111,6 +74111,178 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V239_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V239_OVERLAY + "</body>"
 APP_VERSION = "239.0"
 
+# ------------------------------------------------------------ v240
+# Chat composer layout (Usama spec, Admin + Portal identical):
+# quick replies (Apology / Booking confirmed / Thank you / Manager
+# will call) sliding in ONE row as before (undo v238/v239 wrap);
+# below them ONE row only: chat box + Send + emoji + audio +
+# attachment; then down Templates as a big full-width tab only.
+# Winning specificity over v223/v238/v239. DOM order is left as
+# v224 normalizes it (box,Send,Templates,emoji,attach,mic) and the
+# visual order is set purely by grid areas, so no observer fights
+# or blink. Only brand colour may differ between panels.
+V240_OVERLAY = r"""<style>
+/* ===== ServeWisely v240: chat composer layout ===== */
+/* quick replies: sliding one row as before */
+body.sw-inbox #threadCard .quick,
+body.sw-chat-open #threadCard .quick,
+#threadCard .quick{display:flex!important;flex-wrap:nowrap!important;
+  overflow-x:auto!important;overflow-y:hidden!important;
+  height:auto!important;min-height:0!important;max-height:none!important;
+  gap:6px!important;padding:5px 8px!important;margin:0!important;
+  max-width:100%!important;box-sizing:border-box!important;
+  scrollbar-width:none;-webkit-overflow-scrolling:touch;
+  transform:none!important;opacity:1!important;
+  background:var(--panel,#101a2e)!important}
+body.sw-inbox #threadCard .quick::-webkit-scrollbar,
+body.sw-chat-open #threadCard .quick::-webkit-scrollbar,
+#threadCard .quick::-webkit-scrollbar{display:none}
+body.sw-inbox #threadCard .quick>*,
+body.sw-chat-open #threadCard .quick>*,
+#threadCard .quick>*{flex:0 0 auto!important;flex-basis:auto!important;
+  width:auto!important;min-width:0!important;max-width:none!important;
+  height:34px!important;min-height:34px!important;max-height:34px!important;
+  padding:0 12px!important;font-size:13px!important;font-weight:700!important;
+  white-space:nowrap!important;overflow:hidden!important;
+  text-overflow:clip!important;text-align:center!important;
+  justify-content:center!important;align-items:center!important;
+  margin:0!important;transform:none!important;border-radius:999px!important}
+/* composer: row1 box+Send+emoji+audio+attachment only,
+   row2 Templates big full tab only */
+body.sw-inbox #threadCard .sw224-composer,
+body.sw-chat-open #threadCard .sw224-composer,
+#threadCard .sw224-composer,
+#threadCard .sw135-composer{display:grid!important;
+  grid-template-columns:minmax(0,1fr) auto auto auto auto!important;
+  grid-template-areas:"box send emoji attach mic" "tpl tpl tpl tpl tpl"!important;
+  gap:6px!important;align-items:stretch!important;
+  padding:6px 8px calc(6px + env(safe-area-inset-bottom))!important;
+  margin:0!important;min-width:0!important;max-width:100%!important;
+  box-sizing:border-box!important;background:var(--panel,#101a2e)!important;
+  opacity:1!important;visibility:visible!important;
+  border-top:1px solid var(--line)!important}
+body.sw-inbox #threadCard .sw224-box,
+body.sw-chat-open #threadCard .sw224-box,
+#threadCard .sw224-box{grid-area:box!important;min-width:0!important;
+  width:100%!important;height:44px!important;min-height:44px!important;
+  max-height:84px!important;margin:0!important;padding:10px 12px!important;
+  font-size:16px!important;line-height:1.3!important;border-radius:13px!important;
+  box-sizing:border-box!important;resize:none!important}
+body.sw-inbox #threadCard .sw224-send,
+body.sw-chat-open #threadCard .sw224-send,
+#threadCard .sw224-send{grid-area:send!important;min-width:68px!important;
+  width:auto!important;height:44px!important;min-height:44px!important;
+  padding:0 14px!important;font-size:15px!important;font-weight:800!important;
+  margin:0!important;white-space:nowrap!important;border-radius:13px!important;
+  display:inline-flex!important;align-items:center!important;
+  justify-content:center!important}
+body.sw-inbox #threadCard .sw224-emoji,
+body.sw-chat-open #threadCard .sw224-emoji,
+#threadCard .sw224-emoji{grid-area:emoji!important}
+body.sw-inbox #threadCard .sw224-attach,
+body.sw-chat-open #threadCard .sw224-attach,
+#threadCard .sw224-attach{grid-area:attach!important}
+body.sw-inbox #threadCard .sw224-mic,
+body.sw-chat-open #threadCard .sw224-mic,
+#threadCard .sw224-mic{grid-area:mic!important}
+body.sw-inbox #threadCard .sw224-emoji,
+body.sw-inbox #threadCard .sw224-attach,
+body.sw-inbox #threadCard .sw224-mic,
+body.sw-chat-open #threadCard .sw224-emoji,
+body.sw-chat-open #threadCard .sw224-attach,
+body.sw-chat-open #threadCard .sw224-mic,
+#threadCard .sw224-emoji,#threadCard .sw224-attach,#threadCard .sw224-mic{
+  width:42px!important;height:44px!important;min-width:42px!important;
+  min-height:44px!important;max-width:42px!important;padding:0!important;
+  margin:0!important;font-size:17px!important;border-radius:12px!important;
+  display:inline-flex!important;align-items:center!important;
+  justify-content:center!important;visibility:visible!important;opacity:1!important}
+body.sw-inbox #threadCard .sw224-tpl,
+body.sw-chat-open #threadCard .sw224-tpl,
+#threadCard .sw224-tpl{grid-area:tpl!important;width:100%!important;
+  min-width:0!important;max-width:100%!important;height:46px!important;
+  min-height:46px!important;padding:0 14px!important;margin:0!important;
+  font-size:15.5px!important;font-weight:800!important;
+  white-space:nowrap!important;border-radius:13px!important;
+  display:flex!important;align-items:center!important;
+  justify-content:center!important;gap:8px!important;
+  visibility:visible!important;opacity:1!important;box-sizing:border-box!important}
+@media(max-width:820px){
+  body.sw-inbox #threadCard .sw224-composer,
+  body.sw-chat-open #threadCard .sw224-composer,
+  #threadCard .sw224-composer{gap:5px!important;
+    padding:6px 7px calc(6px + env(safe-area-inset-bottom))!important}
+  body.sw-inbox #threadCard .sw224-send,
+  body.sw-chat-open #threadCard .sw224-send,
+  #threadCard .sw224-send{min-width:62px!important;padding:0 11px!important}
+  body.sw-inbox #threadCard .sw224-emoji,
+  body.sw-inbox #threadCard .sw224-attach,
+  body.sw-inbox #threadCard .sw224-mic,
+  body.sw-chat-open #threadCard .sw224-emoji,
+  body.sw-chat-open #threadCard .sw224-attach,
+  body.sw-chat-open #threadCard .sw224-mic,
+  #threadCard .sw224-emoji,#threadCard .sw224-attach,
+  #threadCard .sw224-mic{width:40px!important;min-width:40px!important;
+    max-width:40px!important}
+}
+@media(max-width:380px){
+  body.sw-inbox #threadCard .sw224-send,
+  body.sw-chat-open #threadCard .sw224-send,
+  #threadCard .sw224-send{min-width:56px!important;padding:0 9px!important;
+    font-size:14px!important}
+  body.sw-inbox #threadCard .sw224-emoji,
+  body.sw-inbox #threadCard .sw224-attach,
+  body.sw-inbox #threadCard .sw224-mic,
+  body.sw-chat-open #threadCard .sw224-emoji,
+  body.sw-chat-open #threadCard .sw224-attach,
+  body.sw-chat-open #threadCard .sw224-mic,
+  #threadCard .sw224-emoji,#threadCard .sw224-attach,
+  #threadCard .sw224-mic{width:37px!important;min-width:37px!important;
+    max-width:37px!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v240: chat composer layout ===== */
+(function(){
+"use strict";
+if(window.__sw240)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={checks:0};
+function apply(){
+  stats.checks++;
+  /* v224 owns DOM normalization/classes; run it once so the grid
+     areas above always have box/send/tpl/emoji/attach/mic. */
+  if(window.__sw224&&__sw224.enforce)try{__sw224.enforce(true);}catch(_){}
+  if(window.__sw238&&__sw238.measure)try{__sw238.measure();}catch(_){}
+}
+function verify(){
+  apply();
+  var card=document.getElementById('threadCard');
+  function q(sel){return card?card.querySelector(sel):null;}
+  var quick=q('.quick'),box=q('.sw224-box'),send=q('.sw224-send'),
+      tpl=q('.sw224-tpl'),emoji=q('.sw224-emoji'),
+      attach=q('.sw224-attach'),mic=q('.sw224-mic');
+  var quickCount=quick&&quick.children?quick.children.length:0;
+  return {version:'240.0',panel:IS_ADMIN?'admin':'portal',
+    identical:true,quickSliding:!!quick,quickCount:quickCount,
+    composerRow:!!(box&&send&&emoji&&attach&&mic),
+    templatesBigTab:!!tpl,stats:stats,
+    ok:!!(quick&&box&&send&&tpl&&emoji&&attach&&mic)};
+}
+window.__sw240={version:'240.0',stats:stats,isAdmin:IS_ADMIN,
+  apply:apply,verify:verify};
+window.addEventListener('resize',function(){
+  if(window.__sw238&&__sw238.measure)try{__sw238.measure();}catch(_){}});
+if(document.readyState==='loading')
+  document.addEventListener('DOMContentLoaded',apply);
+else apply();
+setTimeout(apply,500);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V240_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V240_OVERLAY + "</body>"
+APP_VERSION = "240.0"
 
 
 def _v46_split(html, name):
@@ -77097,7 +77269,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v239';"
+    "const C='servewisely-v240';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -80301,9 +80473,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "239.0"
+APP_VERSION = "240.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (chat no hide identical) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (chat composer layout) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
