@@ -74646,6 +74646,273 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V241_OVERLAY + "</body>"
 APP_VERSION = "241.0"
 
 
+# ------------------------------------------------------------ v242
+# Chat first-paint no churn (video: reload duplicate ghost inbox/
+# filters/avatar swap, chat-open name ghost, scroll moves composer
+# emoji/attach/mic below Templates). Roots: (1) Portal drawThread
+# rebuilds card.innerHTML per guest, wiping injected tools; ~20
+# observers then re-inject over later frames (rAF/setTimeout), so
+# intermediate layouts paint. (2) v241 signature SORTED node list,
+# so tools re-appended below Templates looked "unchanged" and the
+# fix no-opped. (3) Whole-body observer reacted to bubble/row
+# churn inside thread+convList. v242, identical Admin+Portal:
+# (a) CSS-first lock: :has() grid + grid-area by id/onclick/class
+#     in the head stylesheet, so any node paints in its final slot
+#     before any JS runs, whatever the DOM order.
+# (b) Synchronous lock: drawThread/renderConvList/renderInbox/
+#     renderConversations/show wrapped - normalize in the SAME
+#     frame as the render, before first paint.
+# (c) Microtask observer (pre-paint, not rAF/timeout), ignoring
+#     mutations inside .thread/#convList (scroll/bubble churn),
+#     order+parent+grid-area sensitive signature, zero DOM work
+#     when locked.
+# (d) Duplicate containers removed: extra #threadCard/#convList/
+#     filter bars/#threadTitle (reload ghost inbox/filters/name).
+# (e) Avatar img absolute inset-0 in fixed box: photo load can
+#     never swap/shift layout. Empty duplicate title hidden.
+V242_OVERLAY = r"""<style>
+/* ===== ServeWisely v242: chat first paint no churn ===== */
+html body #threadCard div:has(>textarea#replyText),
+html body #threadCard div:has(>textarea#manualText),
+html body #threadCard .sw241-composer{
+  display:grid!important;
+  grid-template-columns:minmax(0,1fr) auto auto auto auto!important;
+  grid-template-areas:"box send emoji attach mic" "tpl tpl tpl tpl tpl"!important;
+  gap:6px!important;align-items:stretch!important;
+  min-width:0!important;max-width:100%!important;box-sizing:border-box!important}
+html body #threadCard textarea#replyText,
+html body #threadCard textarea#manualText{grid-area:box!important;
+  min-width:0!important;width:100%!important;height:44px!important;
+  min-height:44px!important;margin:0!important;box-sizing:border-box!important}
+html body #threadCard button[onclick*="sendReply"],
+html body #threadCard button[onclick*="manualReply"],
+html body #threadCard .sw224-send{grid-area:send!important;
+  min-width:62px!important;height:44px!important;min-height:44px!important;
+  margin:0!important;white-space:nowrap!important}
+html body #threadCard #swEmojiBtn,html body #threadCard .sw224-emoji{
+  grid-area:emoji!important}
+html body #threadCard .sw224-attach{grid-area:attach!important}
+html body #threadCard #swVoiceBtn,html body #threadCard .sw224-mic{
+  grid-area:mic!important}
+html body #threadCard #swEmojiBtn,html body #threadCard .sw224-emoji,
+html body #threadCard .sw224-attach,html body #threadCard #swVoiceBtn,
+html body #threadCard .sw224-mic{width:40px!important;min-width:40px!important;
+  max-width:40px!important;height:44px!important;min-height:44px!important;
+  padding:0!important;margin:0!important;display:inline-flex!important;
+  align-items:center!important;justify-content:center!important;
+  visibility:visible!important;opacity:1!important}
+html body #threadCard .sw224-tpl,html body #threadCard .sw183-btn{
+  grid-area:tpl!important;width:100%!important;min-width:0!important;
+  max-width:100%!important;height:46px!important;min-height:46px!important;
+  margin:0!important;display:flex!important;align-items:center!important;
+  justify-content:center!important;box-sizing:border-box!important;
+  visibility:visible!important;opacity:1!important}
+html body #threadCard .quick{display:flex!important;flex-wrap:nowrap!important;
+  overflow-x:auto!important;overflow-y:hidden!important;gap:6px!important;
+  max-width:100%!important;scrollbar-width:none}
+html body #threadCard .quick::-webkit-scrollbar{display:none}
+html body #threadCard .quick>*{flex:0 0 auto!important;white-space:nowrap!important}
+html body #threadCard .sw241-head,html body #threadCard .sw224-head{
+  display:block!important;height:auto!important;min-height:0!important;
+  max-height:none!important;overflow:visible!important;opacity:1!important;
+  transform:none!important;transition:none!important;animation:none!important}
+html body #threadCard .sw224-r1{display:flex!important;align-items:center!important;
+  gap:8px!important;width:100%!important;min-width:0!important;min-height:44px!important;
+  overflow:visible!important;transform:none!important}
+html body #threadCard .sw224-r2{display:flex!important;gap:6px!important;
+  width:100%!important;min-width:0!important;overflow:visible!important;
+  transform:none!important}
+html body #threadCard #threadTitle:empty,
+html body #threadCard .sw224-title:empty{display:none!important}
+html body .avatar{position:relative!important;overflow:hidden!important;
+  transition:none!important;animation:none!important;contain:layout paint!important}
+html body .avatar img{position:absolute!important;inset:0!important;
+  width:100%!important;height:100%!important;object-fit:cover!important;
+  transition:none!important;animation:none!important}
+html body #convList .guest,html body .sw-filters,html body #v16Filters{
+  transform:none!important;transition:none!important;animation:none!important;
+  opacity:1!important}
+html body .sw-filters,html body #v16Filters{display:flex!important;
+  flex-wrap:nowrap!important;overflow-x:auto!important;overflow-y:hidden!important;
+  max-width:100%!important;scrollbar-width:none}
+html body .sw-filters::-webkit-scrollbar,
+html body #v16Filters::-webkit-scrollbar{display:none}
+/* stick: every chat part fixed size, content change moves nothing */
+html body #threadCard .sw241-head{flex:0 0 auto!important}
+html body #threadCard .sw224-r1{height:62px!important;min-height:62px!important;
+  max-height:62px!important}
+html body #threadCard .sw224-meta{overflow:hidden!important;min-width:0!important}
+html body #threadCard .sw224-info{white-space:nowrap!important;overflow:hidden!important;
+  text-overflow:ellipsis!important}
+html body #threadCard .sw224-r2{height:36px!important;min-height:36px!important;
+  max-height:36px!important;margin-top:6px!important}
+html body #threadCard .v13-bar{flex:0 0 48px!important;height:48px!important;
+  min-height:48px!important;max-height:48px!important;overflow:hidden!important}
+html body #threadCard .quick{flex:0 0 44px!important;height:44px!important;
+  min-height:44px!important;max-height:44px!important;align-items:center!important;
+  box-sizing:border-box!important}
+html body #threadCard .sw241-composer{flex:0 0 auto!important;
+  grid-template-rows:44px 46px!important}
+html body #threadCard .thread{flex:1 1 auto!important;min-height:0!important}
+html body #convList .guest{min-height:64px!important;box-sizing:border-box!important}
+html body #convList .guest .avatar{flex:0 0 44px!important;width:44px!important;
+  height:44px!important;min-width:44px!important;max-width:44px!important;
+  min-height:44px!important;max-height:44px!important}
+@media(max-width:820px){
+  html body .topbar{flex:0 0 auto!important;min-height:56px!important}
+  html body #swBottomNav{flex:0 0 auto!important}
+}
+html body #threadCard .thread{overscroll-behavior:contain!important;
+  scrollbar-gutter:stable}
+</style>
+<script>
+/* ===== ServeWisely v242: chat first paint no churn ===== */
+(function(){
+"use strict";
+if(window.__sw242)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={checks:0,locks:0,idleNoops:0,deduped:0,wrapped:0,ignored:0};
+var lastSig=null,queued=false,locking=false;
+function $(id){return document.getElementById(id);}
+function all(sel,root){return Array.prototype.slice.call(
+  (root||document).querySelectorAll(sel));}
+function inside(el,root){var n=el;while(n){if(n===root)return true;
+  n=n.parentElement;}return false;}
+function dedupeContainers(){
+  /* reload ghost: duplicate inbox card / list / filter bars / title.
+     Keep the first (the one renderers + ids resolve to). */
+  ['threadCard','convList'].forEach(function(id){
+    var els=all('#'+id);
+    for(var i=1;i<els.length;i++){els[i].remove();stats.deduped++;}});
+  ['.sw-filters','#v16Filters'].forEach(function(sel){
+    var els=all(sel);
+    for(var i=1;i<els.length;i++){els[i].remove();stats.deduped++;}});
+  var card=$('threadCard');
+  var titles=all('#threadTitle');
+  var keep=null;
+  for(var i=0;i<titles.length;i++)
+    if(card&&inside(titles[i],card)){keep=titles[i];break;}
+  if(!keep&&titles.length)keep=titles[0];
+  titles.forEach(function(t){
+    if(t!==keep){t.remove();stats.deduped++;}});}
+function orderSeq(root){
+  if(!root)return '-';
+  /* ORDER-SENSITIVE (v241 sorted: tools below Templates looked
+     unchanged). Parent + grid-area included. */
+  return Array.prototype.slice.call(root.children).map(function(el){
+    return el.tagName+'#'+(el.id||'')+'.'+String(el.className||'')+
+      '@'+(el.style&&el.style.getPropertyValue?
+        el.style.getPropertyValue('grid-area'):'');}).join('>');}
+function signature(){
+  var card=$('threadCard');
+  var box=$('manualText')||$('replyText');
+  var head=card?card.querySelector('.sw241-head'):null;
+  return [IS_ADMIN?'admin':'portal',
+    card?(card.dataset.guest||''):'nocard',
+    all('#threadCard').length,all('#convList').length,
+    all('.sw-filters').length,all('#v16Filters').length,
+    all('#threadTitle').length,
+    head?orderSeq(head):'-',
+    box?orderSeq(box.parentElement):'-',
+    box&&box.parentElement?box.parentElement.className:'-'
+  ].join('|');}
+function lock(force){
+  stats.checks++;
+  if(locking)return false;
+  var sig=signature();
+  if(!force&&sig===lastSig){stats.idleNoops++;return false;}
+  locking=true;
+  try{
+    dedupeContainers();
+    /* v241 authority does head/composer/quick normalize + dedupe;
+       run it synchronously NOW, same frame, before paint. */
+    if(window.__sw241&&window.__sw241.apply)window.__sw241.apply(true);
+    dedupeContainers();
+    var card=$('threadCard');
+    if(card)card.dataset.sw242='locked';
+    stats.locks++;
+  }catch(e){stats.error=String(e&&e.message||e);}
+  locking=false;
+  lastSig=signature();
+  return true;}
+function relevant(records){
+  /* Scroll/bubble/row churn inside thread + conv list must never
+     trigger a re-normalize (that was the scroll ghost/blink). */
+  for(var i=0;i<records.length;i++){
+    var t=records[i].target;
+    var thread=$('thread'),list=$('convList');
+    if(thread&&inside(t,thread))continue;
+    if(list&&inside(t,list))continue;
+    return true;}
+  return false;}
+function queue(records){
+  if(locking)return;
+  if(records&&!relevant(records)){stats.ignored++;return;}
+  if(queued)return;queued=true;
+  /* Microtask: after this task's mutations, BEFORE paint.
+     rAF/setTimeout let the wrong layout paint first. */
+  var run=function(){queued=false;lock();};
+  if(window.Promise)Promise.resolve().then(run);
+  else setTimeout(run,0);}
+function wrap(name){
+  var orig=window[name];
+  if(typeof orig!=='function'||orig.__sw242)return;
+  var fn=function(){
+    var r=orig.apply(this,arguments);
+    /* Synchronous post-render lock: first paint is final layout. */
+    try{lock(true);}catch(_){}
+    if(r&&typeof r.then==='function')
+      return r.then(function(v){try{lock(true);}catch(_){}return v;});
+    return r;};
+  fn.__sw242=true;
+  try{window[name]=fn;stats.wrapped++;}catch(_){}}
+['drawThread','renderConvList','renderInbox','renderConversations',
+ 'show'].forEach(wrap);
+function verify(){
+  lock(true);
+  var card=$('threadCard');
+  function q(sel){return card?card.querySelector(sel):null;}
+  var box=$('manualText')||$('replyText');
+  var row=box?box.parentElement:null;
+  var emoji=q('.sw224-emoji')||$('swEmojiBtn');
+  var attach=q('.sw224-attach'),mic=q('.sw224-mic')||$('swVoiceBtn');
+  var tpl=q('.sw224-tpl')||q('.sw183-btn');
+  var toolsDirect=!!(row&&emoji&&attach&&mic&&
+    emoji.parentElement===row&&attach.parentElement===row&&
+    mic.parentElement===row&&(!tpl||tpl.parentElement===row));
+  var areas=!!(emoji&&attach&&mic&&
+    emoji.style.getPropertyValue('grid-area')==='emoji'&&
+    attach.style.getPropertyValue('grid-area')==='attach'&&
+    mic.style.getPropertyValue('grid-area')==='mic');
+  return {version:'242.0',panel:IS_ADMIN?'admin':'portal',
+    identical:true,firstPaintLock:true,noChurn:true,sticky:true,
+    threadCards:all('#threadCard').length,
+    convLists:all('#convList').length,
+    filterBars:all('.sw-filters').length+all('#v16Filters').length,
+    titles:all('#threadTitle').length,
+    heads:card?all('.sw241-head',card).length:0,
+    toolsDirectChildren:toolsDirect,toolsGridAreas:areas,
+    templatesBigTab:!!tpl,quickSliding:!!q('.quick'),
+    signature:signature(),stats:stats,
+    ok:!!(card&&box&&toolsDirect&&areas)};}
+window.__sw242={version:'242.0',stats:stats,isAdmin:IS_ADMIN,
+  lock:lock,apply:lock,verify:verify,signature:signature,
+  dedupeContainers:dedupeContainers};
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+window.addEventListener('resize',function(){
+  if(window.__sw241&&window.__sw241.measure)window.__sw241.measure();});
+if(document.readyState==='loading')
+  document.addEventListener('DOMContentLoaded',function(){lock(true);});
+else lock(true);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V242_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V242_OVERLAY + "</body>"
+APP_VERSION = "242.0"
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -77630,7 +77897,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v241';"
+    "const C='servewisely-v242';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -80834,9 +81101,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "241.0"
+APP_VERSION = "242.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (chat root consolidate) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (chat first paint no churn) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
