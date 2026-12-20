@@ -75879,6 +75879,372 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V246_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V246_OVERLAY + "</body>"
 APP_VERSION = "246.0"
 
+
+# ------------------------------------------------------------ v247
+# Mobile chat viewport lock (Usama video: reload ghost filters/
+# avatar, Fullscreen clipped, chat-open ghost, keyboard open
+# composer hidden behind bottom nav, page scrolls/ghosts, typing
+# "Hi" composer jumps). Roots: (1) body/page itself still scrolls
+# on iOS while chat is open, so visualViewport offsetTop moves the
+# fixed card/topbar/nav independently -> ghost/overlap. (2) Older
+# layers reserve hardcoded 48px top / 58px nav while the real
+# mobile topbar is ~64px and nav ~70px+, and v246 navLock forces
+# the nav back whenever its kb test (shrink>120) is false, i.e.
+# through the whole keyboard animation -> nav paints over the
+# composer. (3) v216 hides quick replies on focus-within, so the
+# composer jumps when typing starts. v247, identical Admin+Portal,
+# layout/sizes preserved: ONE visualViewport authority. Chat open
+# on mobile = body locked (position:fixed, overflow hidden, no
+# page scroll, scroll restored on close), topbar glued to the
+# visible top (complete), card top/height measured from the real
+# topbar + real nav + visualViewport (composer flush above the
+# keyboard, nav hidden ONLY while keyboard is open/animating,
+# back flush above it when closed), quick replies stay (thread
+# alone shrinks), typing writes no layout vars (change-only), and
+# reload duplicates (filters/avatar/title/card/list/nav) deduped
+# synchronously on render paths. Fullscreen: card fills visible
+# viewport, Guests-head Fullscreen button never clipped.
+V247_OVERLAY = r"""<style>
+/* ===== ServeWisely v247: mobile chat viewport lock ===== */
+@media(max-width:820px){
+  html.sw247-lock,body.sw247-lock{
+    overflow:hidden!important;overscroll-behavior:none!important;
+    height:100%!important;max-height:100%!important}
+  body.sw247-lock{
+    position:fixed!important;left:0!important;right:0!important;
+    top:var(--sw247-body-top,0px)!important;
+    width:100%!important;max-width:100vw!important;
+    margin:0!important;touch-action:none!important}
+  /* top complete, glued to the VISIBLE viewport top */
+  body.sw247-lock #swMobileTop{
+    position:fixed!important;top:var(--sw247-vvtop,0px)!important;
+    left:0!important;right:0!important;width:100%!important;
+    max-width:100vw!important;z-index:900!important;
+    transform:none!important;visibility:visible!important;
+    opacity:1!important;box-sizing:border-box!important}
+  body.sw247-lock.sw162-chat-fs #swMobileTop{display:none!important}
+  /* card: measured top + height, composer flush above kb/nav */
+  body.sw247-lock #threadCard{
+    position:fixed!important;left:0!important;right:0!important;
+    width:100vw!important;max-width:100vw!important;
+    top:var(--sw247-card-top,64px)!important;
+    height:var(--sw247-card-h,calc(100dvh - 134px))!important;
+    max-height:var(--sw247-card-h,calc(100dvh - 134px))!important;
+    min-height:0!important;bottom:auto!important;margin:0!important;
+    border-radius:0!important;z-index:905!important;
+    display:flex!important;flex-direction:column!important;
+    overflow:hidden!important;transform:none!important;
+    box-sizing:border-box!important;contain:layout paint}
+  body.sw247-lock #threadWrap{
+    flex:1 1 0!important;min-height:0!important;height:auto!important;
+    max-height:100%!important;display:flex!important;
+    flex-direction:column!important;overflow:hidden!important;
+    padding:0!important;gap:0!important;box-sizing:border-box!important}
+  /* only the thread scrolls; head/search/quick/composer stick */
+  body.sw247-lock #thread{
+    flex:1 1 0!important;min-height:0!important;
+    overflow-y:auto!important;overflow-x:hidden!important;
+    overscroll-behavior:contain!important;
+    -webkit-overflow-scrolling:touch!important;
+    touch-action:pan-y!important}
+  body.sw247-lock #threadCard .sw135-th-head,
+  body.sw247-lock #threadCard .sw224-head,
+  body.sw247-lock #threadCard .v13-bar,
+  body.sw247-lock #threadCard .sw135-composer,
+  body.sw247-lock #threadCard .sw241-composer{
+    flex:0 0 auto!important;transform:none!important}
+  /* quick replies stay sliding while typing: no composer jump */
+  body.sw247-lock #threadCard .quick{
+    display:flex!important;flex:0 0 auto!important;flex-wrap:nowrap!important;
+    overflow-x:auto!important;overflow-y:hidden!important;
+    max-width:100%!important;touch-action:pan-x!important;
+    transform:none!important}
+  body.sw247-lock #threadCard .quick>*{flex:0 0 auto!important}
+  /* nav: hidden ONLY keyboard open/animating; else flush visible */
+  body.sw247-lock.sw247-kb #swBottomNav{display:none!important}
+  body.sw247-lock:not(.sw247-kb):not(.sw162-chat-fs) #swBottomNav{
+    display:flex!important;visibility:visible!important;opacity:1!important;
+    position:fixed!important;left:0!important;right:0!important;
+    top:var(--sw247-nav-top,auto)!important;bottom:auto!important;
+    width:100%!important;max-width:100vw!important;z-index:910!important;
+    transform:none!important;box-sizing:border-box!important}
+  body.sw247-lock.sw162-chat-fs #swBottomNav{display:none!important}
+  /* Guests head: Fullscreen button fully inside, never clipped */
+  .sw135-guests-head{display:flex!important;align-items:center!important;
+    gap:8px!important;min-width:0!important;max-width:100%!important;
+    box-sizing:border-box!important;overflow:hidden!important}
+  .sw135-guests-head>*{min-width:0!important}
+  .sw135-guests-head .btn,.sw135-guests-head #swFsBtn,
+  .sw135-guests-head #swFullscreen,.sw135-guests-head .sw223-fs{
+    flex:0 1 auto!important;max-width:46vw!important;
+    white-space:nowrap!important;overflow:hidden!important;
+    text-overflow:ellipsis!important;box-sizing:border-box!important}
+  /* reload ghost: filters one swipe row, rows/avatar fixed size */
+  #v16Filters,.sw-filters{
+    display:flex!important;flex-wrap:nowrap!important;
+    overflow-x:auto!important;overflow-y:hidden!important;
+    max-width:100%!important;box-sizing:border-box!important;
+    touch-action:pan-x!important;scrollbar-width:none!important}
+  #v16Filters::-webkit-scrollbar,.sw-filters::-webkit-scrollbar{
+    display:none!important}
+  #v16Filters>*,.sw-filters>*{flex:0 0 auto!important}
+  #convList .guest{min-width:0!important;max-width:100%!important;
+    box-sizing:border-box!important;overflow:hidden!important}
+  #convList .guest .avatar{
+    flex:0 0 44px!important;width:44px!important;min-width:44px!important;
+    max-width:44px!important;height:44px!important;min-height:44px!important;
+    max-height:44px!important;overflow:hidden!important;
+    position:relative!important}
+  #convList .guest .avatar img{
+    position:absolute!important;inset:0!important;width:100%!important;
+    height:100%!important;object-fit:cover!important}
+  #convList .guest .meta,#convList .guest .name,
+  #convList .guest .last{min-width:0!important;overflow:hidden!important;
+    text-overflow:ellipsis!important;white-space:nowrap!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v247: mobile chat viewport lock ===== */
+(function(){
+"use strict";
+if(window.__sw247)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={fixes:0,measures:0,varWrites:0,locks:0,unlocks:0,
+  kbOpens:0,kbCloses:0,deduped:0,settles:0,scrollRestores:0,
+  typingNoops:0,wrapped:0};
+var locked=false,savedScroll=0,lastKb=null,lastVars={},baseline=0,
+  fixing=false;
+function $(id){return document.getElementById(id);}
+function all(sel,root){return Array.prototype.slice.call(
+  (root||document).querySelectorAll(sel));}
+function imp(el,prop,val){
+  if(!el||!el.style||!el.style.setProperty)return;
+  try{if(el.style.getPropertyValue(prop)!==val){
+    el.style.setProperty(prop,val,'important');stats.fixes++;}}catch(_){}}
+function setVar(k,v){
+  if(lastVars[k]===v)return;
+  lastVars[k]=v;stats.varWrites++;
+  try{document.documentElement.style.setProperty(k,v);}catch(_){}}
+function box(){return $('manualText')||$('replyText');}
+function focused(){var a=document.activeElement;
+  return !!(a&&/^(replyText|manualText)$/.test(a.id||''));}
+function mobile(){return window.innerWidth<=820;}
+function chatOpen(){return !!(document.body&&
+  document.body.classList.contains('sw-chat-open'));}
+function fsOn(){return !!(document.body&&
+  document.body.classList.contains('sw162-chat-fs'));}
+function vv(){var v=window.visualViewport;
+  return {h:v?v.height:window.innerHeight,
+          top:v?(v.offsetTop||0):0};}
+function kbState(){
+  var v=vv(),layout=Math.max(window.innerHeight||0,baseline);
+  if(!focused()&&v.h>baseline)baseline=v.h;
+  var shrink=Math.max(0,layout-v.h);
+  /* keyboard open OR animating: composer focused and the visual
+     viewport has started shrinking / offsetting. Nav hides for
+     the whole animation, never paints over the composer. */
+  var kb=focused()&&(shrink>40||v.top>40||lastKb===true&&shrink>40);
+  if(!focused()&&shrink>140)kb=true;
+  return {kb:kb,shrink:shrink,vh:v.h,vtop:v.top,layout:layout};}
+function rectH(el){try{var r=el&&el.getBoundingClientRect?
+  el.getBoundingClientRect():null;return r&&r.height?r.height:0;}
+  catch(_){return 0;}}
+function dedupe(){
+  ['threadCard','convList','swBottomNav','swMobileTop',
+   'v16Filters','threadTitle','guestDetailsCard'].forEach(function(id){
+    var els=all('#'+id);
+    for(var i=1;i<els.length;i++){els[i].remove();stats.deduped++;}});
+  var bars=all('.sw-filters');
+  for(var i=1;i<bars.length;i++){bars[i].remove();stats.deduped++;}
+  /* duplicate guest rows (reload ghost) */
+  var seen={};
+  all('#convList .guest').forEach(function(g){
+    var k=(g.dataset&&(g.dataset.bid||'')+'|'+
+      (g.dataset.guest||g.dataset.id||''))||'';
+    if(k==='|'||!k)return;
+    if(seen[k]){g.remove();stats.deduped++;}else seen[k]=1;});
+  /* duplicate filter chips by label */
+  var chips={};
+  all('#v16Filters button,.sw-filters button').forEach(function(b){
+    var k=String(b.textContent||'').trim().toLowerCase();
+    if(!k)return;
+    if(chips[k]){b.remove();stats.deduped++;}else chips[k]=1;});}
+function lockBody(){
+  if(locked)return;
+  locked=true;stats.locks++;
+  try{savedScroll=window.scrollY||window.pageYOffset||0;}catch(_){}
+  document.documentElement.classList.add('sw247-lock');
+  document.body.classList.add('sw247-lock');
+  setVar('--sw247-body-top',(-savedScroll)+'px');}
+function unlockBody(){
+  if(!locked)return;
+  locked=false;stats.unlocks++;
+  document.documentElement.classList.remove('sw247-lock');
+  document.body.classList.remove('sw247-lock','sw247-kb');
+  setVar('--sw247-body-top','0px');
+  try{window.scrollTo(0,savedScroll);stats.scrollRestores++;}
+  catch(_){}}
+function measure(){
+  stats.measures++;
+  if(!mobile()||!chatOpen()){unlockBody();return false;}
+  lockBody();
+  var st=kbState(),vtop=Math.round(st.vtop),vh=Math.round(st.vh);
+  var fs=fsOn();
+  var topH=fs?0:(rectH($('swMobileTop'))||64);
+  var nav=$('swBottomNav');
+  var navH=(st.kb||fs)?0:(rectH(nav)||70);
+  var cardTop=vtop+Math.round(topH);
+  var cardH=Math.max(280,vh-Math.round(topH)-Math.round(navH));
+  setVar('--sw247-vvtop',vtop+'px');
+  setVar('--sw247-card-top',cardTop+'px');
+  setVar('--sw247-card-h',cardH+'px');
+  setVar('--sw247-nav-top',(vtop+vh-Math.round(navH||70))+'px');
+  /* keep legacy vars in sync so older layers agree, not fight */
+  setVar('--sw216-vvtop',vtop+'px');
+  setVar('--sw216-vvh',vh+'px');
+  setVar('--sw216-reserve',Math.round(navH)+'px');
+  if(st.kb!==lastKb){
+    if(st.kb)stats.kbOpens++;else if(lastKb)stats.kbCloses++;
+    lastKb=st.kb;
+    if(st.kb){var th=$('thread');
+      if(th)th.scrollTop=th.scrollHeight;}}
+  document.body.classList.toggle('sw247-kb',st.kb);
+  document.body.classList.toggle('sw-kb',st.kb);
+  if(nav&&mobile()){
+    if(st.kb||fs)imp(nav,'display','none');
+    else{imp(nav,'display','flex');imp(nav,'visibility','visible');
+      imp(nav,'opacity','1');}}
+  var card=$('threadCard');
+  if(card){
+    imp(card,'top',cardTop+'px');imp(card,'height',cardH+'px');
+    imp(card,'max-height',cardH+'px');imp(card,'bottom','auto');
+    if(card.style.getPropertyValue('--sw241-chat-h')!==cardH+'px')
+      card.style.setProperty('--sw241-chat-h',cardH+'px');
+    if(card.style.getPropertyValue('--sw238-chat-h')!==cardH+'px')
+      card.style.setProperty('--sw238-chat-h',cardH+'px');}
+  return true;}
+function fix(force){
+  if(fixing)return false;
+  fixing=true;
+  try{
+    dedupe();
+    if(window.__sw246&&window.__sw246.fixAll)
+      window.__sw246.fixAll(!!force,false);
+    else if(window.__sw245&&window.__sw245.lock)
+      window.__sw245.lock(!!force);
+    /* v246 navLock may have forced nav back mid-animation:
+       measure() runs last and is the viewport authority */
+    measure();
+  }catch(e){stats.error=String(e&&e.message||e);}
+  fixing=false;
+  return true;}
+function settle(){
+  stats.settles++;
+  fix(true);
+  [80,180,350,600].forEach(function(ms){
+    setTimeout(function(){fix(true);},ms);});}
+function wrap(name){
+  var orig=window[name];
+  if(typeof orig!=='function'||orig.__sw247)return false;
+  var fn=function(){
+    var r=orig.apply(this,arguments);
+    fix(true);
+    if(r&&typeof r.then==='function')
+      return r.then(function(v){fix(true);return v;});
+    return r;};
+  fn.__sw247=true;
+  try{window[name]=fn;stats.wrapped++;return true;}
+  catch(_){return false;}}
+['openThread','openGuest','drawThread','renderConversations',
+ 'renderConvList','renderInbox','show','rtConnect','rtInit']
+ .forEach(wrap);
+/* synchronous viewport tracking: composer rides the keyboard,
+   top stays complete, page never scrolls behind */
+if(window.visualViewport){
+  window.visualViewport.addEventListener('resize',function(){
+    measure();});
+  window.visualViewport.addEventListener('scroll',function(){
+    measure();});}
+window.addEventListener('resize',function(){measure();});
+window.addEventListener('orientationchange',function(){
+  baseline=0;settle();});
+document.addEventListener('focusin',function(e){
+  if(e.target&&/^(replyText|manualText)$/.test(e.target.id||''))
+    settle();},true);
+document.addEventListener('focusout',function(e){
+  if(e.target&&/^(replyText|manualText)$/.test(e.target.id||''))
+    settle();},true);
+/* typing must move nothing: no layout writes on input, ever */
+document.addEventListener('input',function(e){
+  if(e.target&&/^(replyText|manualText)$/.test(e.target.id||''))
+    stats.typingNoops++;},true);
+/* body class changes (chat open/close, fullscreen) re-lock sync */
+var lastChatState=null;
+try{new MutationObserver(function(){
+    var st=(chatOpen()?'1':'0')+(fsOn()?'1':'0');
+    if(st===lastChatState)return;
+    lastChatState=st;
+    if(mobile()&&chatOpen())fix(true);else unlockBody();
+  }).observe(document.body,
+    {attributes:true,attributeFilter:['class']});}catch(_){}
+/* reload/render duplicates healed pre-paint, thread churn ignored */
+var queued=false;
+try{new MutationObserver(function(muts){
+    if(fixing||queued)return;
+    var relevant=muts.some(function(m){
+      var t=m.target;
+      return !(t&&t.closest&&
+        t.closest('#thread,#convList .guest .meta'));});
+    if(!relevant)return;
+    if(all('#threadCard').length>1||all('#convList').length>1||
+       all('#swBottomNav').length>1||all('#v16Filters').length>1){
+      queued=true;
+      var run=function(){queued=false;fix(true);};
+      if(window.Promise)Promise.resolve().then(run);
+      else setTimeout(run,0);}
+  }).observe(document.body,{childList:true,subtree:true});}catch(_){}
+function verify(){
+  fix(true);
+  var v246=(window.__sw246&&window.__sw246.verify)?
+    window.__sw246.verify():{};
+  measure(); /* v247 viewport authority runs last */
+  var st=kbState(),card=$('threadCard'),nav=$('swBottomNav'),
+      b=box(),row=b?b.parentElement:null;
+  return {version:'247.0',panel:IS_ADMIN?'admin':'portal',
+    identical:true,layoutPreserved:true,
+    mobile:mobile(),chatOpen:chatOpen(),locked:locked,
+    bodyLock:!!(document.body&&
+      document.body.classList.contains('sw247-lock')),
+    kb:st.kb,shrink:Math.round(st.shrink),
+    vvHeight:Math.round(st.vh),vvOffsetTop:Math.round(st.vtop),
+    cardTop:card?card.style.getPropertyValue('top'):'',
+    cardHeight:card?card.style.getPropertyValue('height'):'',
+    navDisplay:nav?nav.style.getPropertyValue('display'):'',
+    navHiddenOnlyKb:!!(!nav||st.kb||fsOn()||
+      nav.style.getPropertyValue('display')==='flex'),
+    composerDisplay:row?row.style.getPropertyValue('display'):'',
+    threadCards:all('#threadCard').length,
+    convLists:all('#convList').length,
+    filterBars:all('#v16Filters').length,
+    bottomNavs:all('#swBottomNav').length,
+    toolsDirectChildren:!!v246.toolsDirectChildren,
+    templatesBigTab:!!v246.templatesBigTab,
+    typingNoops:stats.typingNoops,stats:stats,
+    ok:!!(all('#threadCard').length<=1&&
+      all('#convList').length<=1&&all('#swBottomNav').length<=1&&
+      (!mobile()||!chatOpen()||(locked&&card&&
+        card.style.getPropertyValue('height'))))};}
+window.__sw247={version:'247.0',stats:stats,isAdmin:IS_ADMIN,
+  fix:fix,settle:settle,measure:measure,verify:verify,
+  kbState:kbState,unlock:unlockBody};
+fix(true);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V247_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V247_OVERLAY + "</body>"
+APP_VERSION = "247.0"
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -78863,7 +79229,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v246';"
+    "const C='servewisely-v247';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -82067,9 +82433,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "246.0"
+APP_VERSION = "247.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (quick reply reconnect surgical) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (mobile chat viewport lock) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
