@@ -39768,6 +39768,162 @@ async function confirmKotPrint(orderId,res){
     token:res.kot_confirm_token});}
   catch(e){console.warn('[ServeWisely v74 KOT confirm]',e);}
 }
+
+/* ===== v235 raster KOT/bill: render the browser slip (boxed icon,
+   graphic font, joined Arabic) to a 1-bit image and send ESC/POS
+   GS v 0 through bridge/USB, identical to the photo. Any raster
+   failure falls back to the ESC text payload. ===== */
+function _rasterCss235(cssW){
+  return 'html,body{margin:0;padding:0;background:#fff}'+
+  '.sw-thermal{background:#fff;color:#000;width:'+cssW+'px;'+
+  'box-sizing:border-box;padding:11px 9px;font-family:Arial,"Segoe UI",'+
+  'Tahoma,Helvetica,sans-serif;font-size:14px;line-height:1.45}'+
+  '.sw-thermal.w58{font-size:12px}'+
+  '.sw-thermal .c{text-align:center}.sw-thermal .b{font-weight:800}'+
+  '.sw-thermal .big{font-size:22px;font-weight:900}'+
+  '.sw-thermal .logo{max-width:113px;max-height:91px;object-fit:contain;'+
+  'filter:grayscale(1) contrast(1.25);display:block;margin:0 auto 6px}'+
+  '.sw-thermal .rule{border-top:1.5px solid #000;margin:6px 0}'+
+  '.sw-thermal table{width:100%;border-collapse:collapse;table-layout:fixed}'+
+  '.sw-thermal th,.sw-thermal td{vertical-align:top;padding:2px 1.5px;'+
+  'text-align:left;overflow-wrap:break-word}'+
+  '.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;'+
+  'padding-bottom:4px}'+
+  '.sw-thermal .r{text-align:right;white-space:nowrap}'+
+  '.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;'+
+  'font-weight:800}'+
+  '.sw227-top{display:flex;align-items:center;gap:8px;text-align:left;'+
+  'margin:0 0 6px}'+
+  '.sw227-icon{display:inline-flex;align-items:center;justify-content:center;'+
+  'width:42px;height:42px;box-sizing:border-box;padding:0;font-size:26px;'+
+  'line-height:1;border:2.5px solid #000;border-radius:8px}'+
+  '.sw-thermal.w58 .sw227-icon{width:34px;height:34px;font-size:21px}'+
+  '.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}'+
+  '.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}'+
+  '.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}'+
+  '.sw227-typeline{font-size:16px}'+
+  '.sw227-ar-item{font-size:17px;line-height:1.5;margin:1.5px 0}'+
+  '.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:11px}'+
+  '.sw227-ar-biz{font-size:17px;line-height:1.5}'+
+  '.sw227-kot .sw227-ar-item,.sw227-kot .sw227-ar-mod,'+
+  '.sw227-bill .sw227-ar-item,.sw227-bill .sw227-ar-mod{'+
+  'text-align:center;padding-right:0}'+
+  '.sw227-kot .sw227-title{font-size:16px;font-weight:900}'+
+  '.sw227-kot .big{font-size:22px;font-weight:900}'+
+  '.sw227-kot .sw227-token{font-size:20px;font-weight:900}'+
+  '.sw227-kot th{font-size:14px;font-weight:800}'+
+  '.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;'+
+  'line-height:1.35}'+
+  '.sw227-kot .sw67-item-name{font-size:17px;font-weight:900}'+
+  '.sw227-kot .sw67-qty{font-size:17px;font-weight:900}'+
+  '.sw227-kot .sw227-ar-item{font-size:18px}'+
+  '.sw227-kot .tot td{font-size:15px;font-weight:800}'+
+  '.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:8px;'+
+  'margin-top:2px}.sw227-mod-one{font-weight:800;padding-left:11px}'+
+  '.sw-thermal .sw67-qty{font-size:16px;font-weight:900}'+
+  '.sw-thermal .sw67-item-row td{padding:6px 1.5px;'+
+  'border-bottom:1px dashed #666}'+
+  '.sw-thermal .grand{font-size:20px;font-weight:900}'+
+  '.sw-thermal .tot td{padding:4px 0;font-size:14px}'+
+  '.sw-thermal .dup{border:2px solid #000;text-align:center;'+
+  'font-weight:900;padding:4px;margin:8px 0;letter-spacing:.12em}'+
+  '.sw-thermal .sw82-strike{text-decoration:line-through;'+
+  'text-decoration-thickness:2px}'+
+  '.sw83-added,.sw83-removed{font-weight:900}';
+}
+function _bytesB64_235(bytes){
+  var bin='',CH=8192;
+  for(var i=0;i<bytes.length;i+=CH)
+    bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+CH));
+  return btoa(bin);
+}
+function _gsv0_235(imgData,w,h,cut){
+  var rowBytes=Math.ceil(w/8),out=[27,64,27,97,0],CHUNK=256;
+  for(var y0=0;y0<h;y0+=CHUNK){
+    var rows=Math.min(CHUNK,h-y0);
+    out.push(29,118,48,0,rowBytes&255,(rowBytes>>8)&255,
+      rows&255,(rows>>8)&255);
+    for(var y=y0;y<y0+rows;y++){
+      for(var xb=0;xb<rowBytes;xb++){
+        var byte=0;
+        for(var bit=0;bit<8;bit++){
+          var x=xb*8+bit;if(x>=w)break;
+          var i=(y*w+x)*4;
+          var lum=0.299*imgData[i]+0.587*imgData[i+1]+
+            0.114*imgData[i+2];
+          if(imgData[i+3]>128&&lum<170)byte|=(128>>bit);
+        }
+        out.push(byte);
+      }
+    }
+  }
+  out.push(10,10,10);
+  if(cut!==false)out.push(29,86,66,0);
+  return new Uint8Array(out);
+}
+async function rasterEsc235(html,paper,cut){
+  var dots=(paper===58)?384:576;
+  var cssW=(paper===58)?219:302;
+  var scale=dots/cssW;
+  var frame=document.createElement('iframe');
+  frame.setAttribute('aria-hidden','true');frame.tabIndex=-1;
+  frame.style.cssText='position:fixed;left:-10000px;top:0;width:'+dots+
+    'px;height:400px;border:0;visibility:hidden;pointer-events:none';
+  document.body.appendChild(frame);
+  try{
+    var doc=frame.contentWindow.document;
+    doc.open();
+    doc.write('<!DOCTYPE html><html><head><meta charset="utf-8"><style>'+
+      _rasterCss235(cssW)+
+      '.sw235-scale{transform:scale('+scale+');transform-origin:0 0;'+
+      'width:'+cssW+'px;background:#fff}</style></head><body>'+
+      '<div class="sw235-scale" id="sw235Slip">'+html+'</div>'+
+      '</body></html>');
+    doc.close();
+    /* external images would taint the canvas: keep data: logos only */
+    var imgs=doc.images||[];
+    for(var ii=imgs.length-1;ii>=0;ii--){
+      var s=imgs[ii].getAttribute('src')||'';
+      if(s.indexOf('data:')!==0)imgs[ii].remove();
+    }
+    try{await Promise.race([doc.fonts.ready,
+      new Promise(function(r){setTimeout(r,700);})]);}catch(_){}
+    await new Promise(function(r){setTimeout(r,30);});
+    var slip=doc.getElementById('sw235Slip');
+    var slipH=slip?slip.scrollHeight:0;
+    if(!slipH||slipH>8000)throw new Error('raster slip height '+slipH);
+    var H=Math.ceil(slipH*scale);
+    var xhtml=new XMLSerializer().serializeToString(doc.documentElement);
+    var svg='<svg xmlns="http://www.w3.org/2000/svg" width="'+dots+
+      '" height="'+H+'"><foreignObject width="100%" height="100%">'+
+      xhtml+'</foreignObject></svg>';
+    var img=await new Promise(function(resolve,reject){
+      var im=new Image();
+      var to=setTimeout(function(){
+        reject(new Error('raster image timeout'));},4000);
+      im.onload=function(){clearTimeout(to);resolve(im);};
+      im.onerror=function(){clearTimeout(to);
+        reject(new Error('raster image failed'));};
+      im.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
+    });
+    var canvas=document.createElement('canvas');
+    canvas.width=dots;canvas.height=H;
+    var ctx=canvas.getContext('2d');
+    ctx.fillStyle='#fff';ctx.fillRect(0,0,dots,H);
+    ctx.drawImage(img,0,0,dots,H);
+    var data=ctx.getImageData(0,0,dots,H).data;
+    var bytes=_gsv0_235(data,dots,H,cut);
+    return {bytes:bytes,b64:_bytesB64_235(bytes),width:dots,height:H};
+  }finally{
+    try{frame.remove();}catch(_){}
+  }
+}
+async function _rasterPayload235(kind,res,opts,cfg){
+  if(['kot','bill','cancel'].indexOf(kind)<0)return null;
+  var html=(opts&&opts.html)||buildSlipHtml72(kind,res);
+  return rasterEsc235(html,cfg.printer_paper_width,
+    cfg.printer_cut!==false);
+}
 async function directPrint(kind,orderId,opts){
   opts=opts||{};
   var cfg=await loadCfg();
@@ -39777,14 +39933,22 @@ async function directPrint(kind,orderId,opts){
     res=await printPayload(kind,orderId,opts);
     cfg=res.printer||cfg;mode=cfg.printer_mode||mode;
     if(mode==='usb'){
-      await usbSend(b64bytes(res.escpos_b64),res.copies||1);
+      var _raster235=null;
+      try{_raster235=await _rasterPayload235(kind,res,opts,cfg);}
+      catch(re){console.warn('[ServeWisely v235 raster fallback]',re);}
+      await usbSend(_raster235?_raster235.bytes:b64bytes(res.escpos_b64),
+        res.copies||1);
       await confirmKotPrint(orderId,res);
       if(!opts.quiet)toast72('🖨 Print sent');
       return res;
     }
     if(mode==='bridge'){
+      var _rasterB235=null;
+      try{_rasterB235=await _rasterPayload235(kind,res,opts,cfg);}
+      catch(re){console.warn('[ServeWisely v235 raster fallback]',re);}
       try{
-        await bridgeSend(res.escpos_b64,res.copies||1,
+        await bridgeSend(_rasterB235?_rasterB235.b64:res.escpos_b64,
+          res.copies||1,
           cfg.bridge_printer||'',kind==='kot'?'ServeWisely KOT':
           kind==='bill'?'ServeWisely bill':
           kind==='cancel'?'ServeWisely cancelled bill':'ServeWisely print');
@@ -40353,6 +40517,7 @@ window.__sw72={version:'72.0',directPrint:directPrint,
   downloadReportPdf:downloadReportPdf,selectUsb:selectUsb,
   testPrint:testPrint,saveSetup:saveSetup,loadCfg:loadCfg,
   bridgeSend:bridgeSend,bridgeHealth:bridgeHealth,testBridge:testBridge,
+  rasterEsc235:rasterEsc235,
   usbSend:usbSend,_cfg:function(){return CFG;}};
 })();
 </script>
@@ -72765,6 +72930,152 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V234_OVERLAY + "</body>"
 APP_VERSION = "234.0"
 
 
+# ------------------------------------------------------------ v235 system font eye catching
+# Usama: system fonts still small/thin everywhere. Whole-system type
+# layer (Admin+Portal identical): stronger font stack, bigger base,
+# heavier weights, clear hierarchy, stronger muted contrast, tabular
+# numbers. No width/padding/grid changes; responsive steps down on
+# small screens so nothing squeezes/clips. Thermal print untouched.
+V235_OVERLAY = r"""<style>
+/* ===== ServeWisely v235: system font eye catching ===== */
+html{font-size:16.5px}
+body,main,aside,nav,.topbar,.card,.modal,.overlay,.sheet,.drawer,
+input,select,textarea,button{
+  font-family:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,
+    Roboto,"Helvetica Neue",Arial,sans-serif!important;
+  text-rendering:optimizeLegibility;-webkit-font-smoothing:auto}
+body{font-size:16.5px!important;font-weight:560!important;line-height:1.5!important;
+  letter-spacing:.004em}
+html[data-theme="dark"]{--muted:#b9c9e4!important;--text:#f4f8ff!important}
+html[data-theme="light"]{--muted:#3d5170!important;--text:#0b1d38!important}
+/* headings: clear hierarchy */
+h1,.topbar h1{font-size:29px!important;font-weight:900!important;
+  line-height:1.18!important;letter-spacing:-.015em;overflow-wrap:break-word}
+h2{font-size:23px!important;font-weight:900!important;line-height:1.25!important;
+  letter-spacing:-.01em;overflow-wrap:break-word}
+h3,.card h3{font-size:19px!important;font-weight:850!important;
+  line-height:1.3!important;overflow-wrap:break-word}
+h4,.modal .section h4{font-size:16px!important;font-weight:850!important;
+  line-height:1.35!important}
+.topbar .sub{font-size:15px!important;font-weight:650!important;line-height:1.45}
+/* body copy */
+p,li{font-size:15.5px!important;font-weight:580;line-height:1.55!important;
+  overflow-wrap:break-word}
+small,.muted,.card small,.side-foot{font-size:13.5px!important;
+  font-weight:680!important;line-height:1.45!important;opacity:1!important}
+b,strong{font-weight:850}
+label{font-size:13.5px!important;font-weight:850!important;
+  letter-spacing:.045em;line-height:1.35}
+/* navigation + topbar */
+nav button,aside button,.side-nav button{font-size:16px!important;
+  font-weight:760!important;line-height:1.3}
+nav button.active,aside button.active{font-weight:900!important}
+.brand,.logo,.biz-name{font-weight:900!important;letter-spacing:-.01em}
+/* buttons, chips, badges */
+.btn,button.btn{font-size:15.5px!important;font-weight:850!important;
+  line-height:1.3;letter-spacing:.01em}
+.btn.sm,.btn.small{font-size:14px!important;font-weight:850!important}
+.chip,.badge,.tag,.pill{font-size:13px!important;font-weight:850!important;
+  line-height:1.35}
+button{font-weight:760}
+/* fields: 16px also stops iOS focus zoom */
+input,select,textarea{font-size:16px!important;font-weight:650!important;
+  line-height:1.4}
+input::placeholder,textarea::placeholder{font-weight:600;opacity:.85}
+/* tables */
+table{font-variant-numeric:tabular-nums}
+th{font-size:13.5px!important;font-weight:900!important;
+  letter-spacing:.055em;line-height:1.35}
+td{font-size:15.5px!important;font-weight:600;line-height:1.45;
+  overflow-wrap:break-word}
+td b,td strong{font-weight:850}
+/* cards + KPIs */
+.card{font-size:15.5px;font-weight:580;line-height:1.5}
+.kpi .label{font-size:13px!important;font-weight:900!important;
+  letter-spacing:.06em}
+.kpi .value{font-size:37px!important;font-weight:900!important;
+  letter-spacing:-.025em;font-variant-numeric:tabular-nums}
+.kpi .delta{font-size:14px!important;font-weight:750!important}
+.price,.amount,.total,.grand{font-weight:900!important;
+  font-variant-numeric:tabular-nums}
+/* chat / inbox */
+.guest,.chat-row,.conv-row,.thread-row{font-size:15.5px!important;
+  font-weight:650!important;line-height:1.45}
+.guest b,.chat-row b,.conv-row b{font-size:16.5px!important;font-weight:850!important}
+.bubble,.sw161-bubble,.sw183-bubble{font-size:16px!important;
+  font-weight:600!important;line-height:1.55!important;overflow-wrap:break-word}
+.chat-head,.thread-head{font-size:17px!important;font-weight:850!important}
+/* POS: one step above v233 */
+.sw47-cats button,.sw-pos-cats button,.sw-pos-tabs button,
+.sw44-main-tabs button,.sw-pos-subtabs button{
+  font-size:17.5px!important;font-weight:850!important}
+.sw-pos-item b,.sw47-item b,.sw129-name{
+  font-size:17.5px!important;font-weight:850!important}
+.sw-pos-item .pr,.sw47-item .pr,.sw-pos-item .price,.sw129-price{
+  font-size:20px!important;font-weight:900!important}
+#swPosCart,.sw47-cart,.sw-pos-cart{font-size:17px!important}
+#swPosCart .sw-pos-line b,#swPosCart .sw67-line b{
+  font-size:18px!important;font-weight:850!important}
+.sw-pos-total.grand b,.sw47-grand span:last-child{font-size:25px!important}
+/* thermal slips keep their exact v234 print style */
+.sw-thermal,.sw-thermal *{
+  font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif!important}
+@media(max-width:1100px){
+  html{font-size:16px}body{font-size:16px!important}
+  h1,.topbar h1{font-size:26px!important}h2{font-size:21px!important}
+  .kpi .value{font-size:33px!important}}
+@media(max-width:820px){
+  html{font-size:15.5px}body{font-size:15.5px!important}
+  h1,.topbar h1{font-size:24px!important}h2{font-size:20px!important}
+  h3,.card h3{font-size:17.5px!important}
+  p,li,td,.card{font-size:15px!important}
+  nav button{font-size:12.5px!important;font-weight:800!important}
+  .btn,button.btn{font-size:15px!important}
+  .bubble,.sw161-bubble,.sw183-bubble{font-size:15.5px!important}
+  .kpi .value{font-size:30px!important}
+  .sw47-cats button,.sw-pos-cats button,.sw-pos-tabs button{
+    font-size:16px!important}
+  .sw-pos-item b,.sw47-item b,.sw129-name{font-size:16px!important}
+  .sw-pos-item .pr,.sw47-item .pr{font-size:18.5px!important}}
+@media(max-width:480px){
+  h1,.topbar h1{font-size:22px!important}
+  .topbar .sub{font-size:14px!important}
+  th{font-size:12.5px!important}td{font-size:14.5px!important}
+  .btn.sm,.btn.small{font-size:13.5px!important}}
+</style>
+<script>
+/* ===== ServeWisely v235: system font eye catching ===== */
+(function(){
+"use strict";
+if(window.__sw235)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={checks:0};
+function fontOf(sel){
+  var el=document.querySelector(sel);
+  if(!el)return '';
+  var cs=getComputedStyle(el);
+  return cs.fontWeight+'/'+cs.fontSize;
+}
+function verify(){
+  stats.checks++;
+  return {version:'235.0',panel:IS_ADMIN?'admin':'portal',
+    bodyFont:fontOf('body'),headingFont:fontOf('h1'),
+    buttonFont:fontOf('.btn'),navFont:fontOf('nav button'),
+    chatFont:fontOf('.bubble,.guest'),
+    raster:!!(window.__sw72&&window.__sw72.rasterEsc235),
+    overflowX:document.documentElement.scrollWidth>
+      document.documentElement.clientWidth+1,
+    stats:stats,ok:true};
+}
+window.__sw235={version:'235.0',stats:stats,isAdmin:IS_ADMIN,verify:verify};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V235_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V235_OVERLAY + "</body>"
+APP_VERSION = "235.0"
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -75749,7 +76060,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v234';"
+    "const C='servewisely-v235';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -78953,9 +79264,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "234.0"
+APP_VERSION = "235.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (KOT exact style) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (system font eye catching) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
