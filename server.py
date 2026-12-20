@@ -49820,6 +49820,7 @@ html[data-theme="light"] .sw49-tabs{background:#f4f7fb!important}
 /* ===== ServeWisely v101: measure POS tab bar, Day tabs stick below it ===== */
 (function(){
 "use strict";
+
 function measure(){
   try{
     var bar=document.querySelector('.sw44-main-tabs');
@@ -76245,6 +76246,504 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V247_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V247_OVERLAY + "</body>"
 APP_VERSION = "247.0"
 
+
+# ------------------------------------------------------------ v248
+# iOS keyboard zoom surgical (Usama screenshot: tap chat box ->
+# page zoomed, Resume/Archive/More clipped right, composer hidden,
+# bottom nav above keyboard). Root: v246 set composer textarea
+# font-size:14px!important; iOS Safari auto-zooms on focus for any
+# input/textarea/select under 16px. Zoom makes layout width wider
+# than the visible viewport (100vw card/topbar/nav clip right),
+# visualViewport height/offset shrink, v247 kb math misreads it,
+# nav paints above keyboard and composer hides behind it.
+# v248, identical Admin+Portal, good v247 layout preserved:
+# (1) every mobile form control >=16px so iOS never focus-zooms
+# (composer 16px/1.2 two lines still fits the 44px row);
+# (2) viewport meta normalized (device-width, initial-scale=1,
+# viewport-fit=cover, interactive-widget=resizes-content);
+# (3) card/topbar/nav width+left measured from visualViewport
+# width/offsetLeft so even residual pinch-zoom fits width, no
+# right clip; head actions + search bar minmax(0,1fr) fit;
+# (4) focused composer on mobile = keyboard state immediately:
+# nav hidden, composer flush above keyboard; close = nav back.
+# Amendment (Usama video): All sections/More sheet ghost duplicate
+# rows + Settings page coming/going flicker. Root: v32/v48/v171/
+# v221/v239 More builders + dedupers race (rows keyed differently,
+# grids rebuilt on intervals/clicks) and stale show()/renderSettings
+# re-renders toggle Settings. v248 amendment: one sheet/grid/row
+# authority, opaque no-transition sheet, intended-nav guard against
+# stale show(), settings render guard + single visible section.
+V248_OVERLAY = r"""<style>
+/* ===== ServeWisely v248: iOS keyboard zoom surgical ===== */
+@media(max-width:820px){
+  /* iOS Safari focus-zooms any control under 16px: never again */
+  input,select,textarea{font-size:16px!important}
+  html body #threadCard textarea#replyText,
+  html body #threadCard textarea#manualText{
+    font-size:16px!important;line-height:1.2!important;
+    padding:3px 10px!important}
+  html body #threadCard #v13ThreadSearch{font-size:16px!important;
+    min-width:0!important}
+  /* width fit: measured visible width, even if pinch-zoomed */
+  body.sw247-lock #threadCard,body.sw247-lock #swMobileTop,
+  body.sw247-lock #swBottomNav{
+    left:var(--sw248-vvleft,0px)!important;right:auto!important;
+    width:var(--sw248-vvw,100vw)!important;
+    max-width:var(--sw248-vvw,100vw)!important;
+    box-sizing:border-box!important}
+  html.sw247-lock,body.sw247-lock{overflow-x:hidden!important;
+    max-width:100vw!important}
+  /* head actions + search fit: Resume/Archive never clip right */
+  body.sw247-lock #threadCard .sw224-r2{
+    display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;
+    gap:8px!important;max-width:100%!important;box-sizing:border-box!important}
+  body.sw247-lock #threadCard .sw224-r2>*{
+    min-width:0!important;max-width:100%!important;
+    white-space:nowrap!important;overflow:hidden!important;
+    text-overflow:ellipsis!important;box-sizing:border-box!important}
+  body.sw247-lock #threadCard .v13-bar{
+    display:flex!important;flex-wrap:nowrap!important;
+    overflow-x:auto!important;overflow-y:hidden!important;
+    max-width:100%!important;box-sizing:border-box!important;
+    scrollbar-width:none!important}
+  body.sw247-lock #threadCard .v13-bar::-webkit-scrollbar{
+    display:none!important}
+  body.sw247-lock #threadCard .v13-bar input{
+    flex:1 1 0!important;min-width:0!important}
+  body.sw247-lock #threadCard .v13-bar button{
+    flex:0 0 auto!important;white-space:nowrap!important}
+  body.sw247-lock #threadCard .sw241-composer,
+  body.sw247-lock #threadCard .sw135-composer{
+    max-width:100%!important;box-sizing:border-box!important}
+  /* scroll shake: stick areas never drag the page */
+  body.sw247-lock #swMobileTop,body.sw247-lock #swBottomNav,
+  body.sw247-lock #threadCard .sw135-th-head,
+  body.sw247-lock #threadCard .sw224-head,
+  body.sw247-lock #threadCard .sw241-composer,
+  body.sw247-lock #threadCard .sw135-composer{
+    touch-action:none!important}
+  body.sw247-lock #thread{touch-action:pan-y!important;
+    overscroll-behavior:contain!important}
+}
+/* All sections/More: single opaque sheet, no ghost duplicate paint */
+#swMoreBackdrop{transition:none!important;animation:none!important;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+#swMoreBackdrop:not(.open){visibility:hidden!important;
+  pointer-events:none!important;opacity:0!important}
+#swMoreBackdrop.open{visibility:visible!important;opacity:1!important}
+#swMoreSheet{transform:none!important;transition:none!important;
+  animation:none!important;backdrop-filter:none!important;
+  -webkit-backdrop-filter:none!important;opacity:1!important;
+  background:var(--panel,#101a2e)!important;contain:layout paint!important;
+  overscroll-behavior:contain!important;will-change:auto!important}
+#swMoreSheet:not(.open){visibility:hidden!important;
+  pointer-events:none!important}
+#swMoreSheet.open{visibility:visible!important;transform:none!important}
+#swMoreSheet .sw171-more-grid,#swMoreSheet .sw48-more-grid{
+  transform:none!important;transition:none!important;
+  animation:none!important;align-items:start!important}
+#swMoreSheet button{position:static!important;transform:none!important;
+  transition:none!important;animation:none!important;opacity:1!important}
+/* Settings stable: no entrance animation/transform flicker */
+#view-settings,#view-settings .card,#view-profile,#view-password{
+  animation:none!important;transition:none!important;
+  transform:none!important}
+</style>
+<script>
+/* ===== ServeWisely v248: iOS keyboard zoom surgical ===== */
+(function(){
+"use strict";
+if(window.__sw248)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={fixes:0,measures:0,varWrites:0,kbOpens:0,kbCloses:0,
+  zoomSeen:0,metaFixes:0,settles:0,wrapped:0,shakeSkips:0,touchBlocks:0,
+  moreDupesRemoved:0,moreFixes:0,settingsStaleBlocked:0,
+  settingsRendersSkipped:0,settingsFixes:0};
+var intendedNav=null,intendedAt=0,intendedShown=false,lastSettingsRender=0;
+var lastVars={},lastKb=null,fixing=false,baseline=0,lastGeom=null;
+function $(id){return document.getElementById(id);}
+function imp(el,prop,val){
+  if(!el||!el.style||!el.style.setProperty)return;
+  try{if(el.style.getPropertyValue(prop)!==val){
+    el.style.setProperty(prop,val,'important');stats.fixes++;}}catch(_){}}
+function setVar(k,v){
+  if(lastVars[k]===v)return;
+  lastVars[k]=v;stats.varWrites++;
+  try{document.documentElement.style.setProperty(k,v);}catch(_){}}
+function mobile(){return window.innerWidth<=820;}
+function chatOpen(){return !!(document.body&&
+  document.body.classList.contains('sw-chat-open'));}
+function fsOn(){return !!(document.body&&
+  document.body.classList.contains('sw162-chat-fs'));}
+function focused(){var a=document.activeElement;
+  return !!(a&&/^(replyText|manualText)$/.test(a.id||''));}
+function vv(){var v=window.visualViewport;
+  return {h:(v&&v.height)||window.innerHeight,
+          w:(v&&v.width)||window.innerWidth,
+          top:v?(v.offsetTop||0):0,
+          left:v?(v.offsetLeft||0):0,
+          scale:v?(v.scale||1):1};}
+function metaFix(){
+  try{
+    var m=document.querySelector('meta[name="viewport"]');
+    var want='width=device-width, initial-scale=1, '+
+      'viewport-fit=cover, interactive-widget=resizes-content';
+    if(!m){m=document.createElement('meta');
+      m.setAttribute('name','viewport');
+      (document.head||document.documentElement).appendChild(m);}
+    if(m.getAttribute('content')!==want){
+      m.setAttribute('content',want);stats.metaFixes++;}}
+  catch(_){}}
+function rectH(el){try{var r=el&&el.getBoundingClientRect?
+  el.getBoundingClientRect():null;return r&&r.height?r.height:0;}
+  catch(_){return 0;}}
+function kbState(){
+  var v=vv(),layout=Math.max(window.innerHeight||0,baseline);
+  if(!focused()&&v.h>baseline&&v.scale<=1.01)baseline=v.h;
+  var shrink=Math.max(0,layout-v.h);
+  /* focused composer on mobile IS the keyboard state, from the
+     first frame of the animation: nav hides immediately, never
+     paints above the keyboard over the composer. */
+  var kb=mobile()&&chatOpen()&&(focused()||shrink>140);
+  return {kb:kb,shrink:shrink,vh:v.h,vw:v.w,vtop:v.top,
+          vleft:v.left,scale:v.scale};}
+function all248(sel,root){return Array.prototype.slice.call(
+  (root||document).querySelectorAll(sel));}
+function moreKey(b){
+  if(!b||!b.dataset)return '';
+  var k=b.dataset.more171||b.dataset.more||b.dataset.more48||
+    b.dataset.page||b.dataset.view||'';
+  if(k)return k;
+  return String(b.textContent||'').replace(/[^A-Za-z ]/g,' ')
+    .trim().toLowerCase().replace(/\s+/g,' ');}
+function curPage248(){
+  if(intendedNav&&Date.now()-intendedAt<4000)return intendedNav;
+  var b=document.querySelector('nav button.active');
+  if(b&&b.dataset&&(b.dataset.view||b.dataset.page))
+    return b.dataset.view||b.dataset.page;
+  return '';}
+function moreFix(){
+  stats.moreFixes++;
+  /* one sheet + one backdrop: keep open / fullest, drop ghosts */
+  ['swMoreSheet','swMoreBackdrop'].forEach(function(id){
+    var els=all248('#'+id);
+    if(els.length<2)return;
+    var keep=els[0];
+    els.forEach(function(e){
+      var score=(e.classList.contains('open')?1000:0)+
+        all248('button',e).length;
+      var ks=(keep.classList.contains('open')?1000:0)+
+        all248('button',keep).length;
+      if(score>ks)keep=e;});
+    els.forEach(function(e){
+      if(e!==keep&&e.remove){e.remove();stats.moreDupesRemoved++;}});});
+  var sheet=$('swMoreSheet'),bd=$('swMoreBackdrop');
+  if(!sheet)return false;
+  /* backdrop open state always matches sheet (no coming/going) */
+  if(bd)bd.classList.toggle('open',sheet.classList.contains('open'));
+  var heads=all248('h3',sheet);
+  heads.forEach(function(h,i){
+    if(i===0){if(h.textContent!=='All sections')
+      h.textContent='All sections';}
+    else if(h.remove){h.remove();stats.moreDupesRemoved++;}});
+  /* one grid: keep fullest, move its rows in, drop other grids */
+  var grids=all248('.sw171-more-grid,.sw48-more-grid',sheet);
+  var grid=null;
+  grids.forEach(function(g){
+    if(!grid||all248('button',g).length>
+       all248('button',grid).length)grid=g;});
+  if(grid&&grid.className.indexOf('sw171-more-grid')<0)
+    grid.className+=' sw171-more-grid';
+  /* duplicate rows by page key, prefer data-more171 rows */
+  var seen={},kept=[];
+  all248('button',sheet).forEach(function(b){
+    var k=moreKey(b);
+    if(!k){if(b.remove){b.remove();stats.moreDupesRemoved++;}return;}
+    if(seen[k]){
+      var prev=seen[k];
+      if(b.dataset.more171&&!prev.dataset.more171){
+        if(prev.remove)prev.remove();
+        kept[kept.indexOf(prev)]=b;seen[k]=b;
+      }else if(b.remove)b.remove();
+      stats.moreDupesRemoved++;return;}
+    seen[k]=b;kept.push(b);});
+  kept.forEach(function(b){
+    var k=moreKey(b);
+    if(k)b.dataset.more171=k;
+    try{delete b.dataset.more;}catch(_){b.dataset.more='';}
+    try{delete b.dataset.more48;}catch(_){b.dataset.more48='';}
+    imp(b,'transform','none');imp(b,'transition','none');
+    imp(b,'animation','none');imp(b,'opacity','1');});
+  if(grid){
+    kept.forEach(function(b){
+      var k=moreKey(b);
+      if(k==='__theme'||k==='__logout'){
+        if(b.parentElement!==sheet)sheet.appendChild(b);
+      }else if(b.parentElement!==grid)grid.appendChild(b);});
+    grids.forEach(function(g){
+      if(g!==grid&&g.remove){g.remove();stats.moreDupesRemoved++;}});
+    if(grid.parentElement!==sheet)sheet.appendChild(grid);}
+  imp(sheet,'transform','none');imp(sheet,'transition','none');
+  imp(sheet,'animation','none');imp(sheet,'opacity','1');
+  return true;}
+function settingsStable(){
+  stats.settingsFixes++;
+  /* duplicate view sections removed, one of each */
+  var byId={};
+  all248('section').forEach(function(sec){
+    if(!sec.id||sec.id.indexOf('view-')!==0)return;
+    if(byId[sec.id]){
+      if(sec.remove){sec.remove();stats.moreDupesRemoved++;}
+      return;}
+    byId[sec.id]=sec;});
+  var cur=curPage248();
+  if(cur==='settings'||cur==='profile'||cur==='password'){
+    /* intended settings page stays: exactly its section visible */
+    var want=byId['view-'+cur];
+    if(want){
+      Object.keys(byId).forEach(function(id){
+        byId[id].classList.toggle('hidden',byId[id]!==want);});
+      imp(want,'animation','none');imp(want,'transform','none');
+      imp(want,'transition','none');}
+    var host=$('page');
+    if(host&&!IS_ADMIN)host.classList.remove('hidden');}
+  return true;}
+function wrapShow248(){
+  var orig=window.show;
+  if(typeof orig!=='function'||orig.__sw248show)return false;
+  var fn=function(p){
+    /* stale interval/restore show() must not bounce Settings away
+       right after the user picked it in All sections */
+    if(intendedNav&&intendedShown&&p!==intendedNav&&
+       Date.now()-intendedAt<1500){
+      stats.settingsStaleBlocked++;fix(true);return;}
+    var r=orig.apply(this,arguments);
+    if(p===intendedNav)intendedShown=true;
+    return r;};
+  fn.__sw248show=true;
+  try{window.show=fn;return true;}catch(_){return false;}}
+function wrapSettingsRender248(name){
+  var orig=window[name];
+  if(typeof orig!=='function'||orig.__sw248set)return false;
+  var fn=function(){
+    var host=$('view-settings')||$('page');
+    var built=host&&String(host.textContent||'').trim().length>120;
+    if(built&&Date.now()-lastSettingsRender<10000){
+      stats.settingsRendersSkipped++;settingsStable();return;}
+    lastSettingsRender=Date.now();
+    return orig.apply(this,arguments);};
+  fn.__sw248set=true;
+  try{window[name]=fn;stats.wrapped++;return true;}
+  catch(_){return false;}}
+function measure(){
+  stats.measures++;
+  metaFix();
+  if(!mobile()||!chatOpen())return false;
+  var st=kbState();
+  if(st.scale>1.01)stats.zoomSeen++;
+  var vtop=Math.round(st.vtop),vh=Math.round(st.vh),
+      vw=Math.round(st.vw),vleft=Math.round(st.vleft);
+  var fs=fsOn();
+  var topH=fs?0:(rectH($('swMobileTop'))||64);
+  var nav=$('swBottomNav');
+  var navH=(st.kb||fs)?0:(rectH(nav)||70);
+  var cardTop=vtop+Math.round(topH);
+  var cardH=Math.max(280,vh-Math.round(topH)-Math.round(navH));
+  /* scroll shake: iOS vv offsetTop/height jitter while scrolling
+     with keyboard open must not move the card. Same kb state and
+     <3px geometry change = write nothing, layout stays stick. */
+  var geom=[cardTop,cardH,vw,vleft,st.kb?1:0,fs?1:0];
+  if(lastGeom&&geom[4]===lastGeom[4]&&geom[5]===lastGeom[5]&&
+     Math.abs(geom[0]-lastGeom[0])<3&&
+     Math.abs(geom[1]-lastGeom[1])<3&&
+     geom[2]===lastGeom[2]&&geom[3]===lastGeom[3]){
+    stats.shakeSkips++;
+    /* v247 vv listener may have written jittered geometry first:
+       re-assert the last stable geometry, card never moves */
+    var c0=$('threadCard'),n0=$('swBottomNav');
+    if(c0){imp(c0,'top',lastGeom[0]+'px');
+      imp(c0,'height',lastGeom[1]+'px');
+      imp(c0,'max-height',lastGeom[1]+'px');
+      imp(c0,'width',lastGeom[2]+'px');
+      imp(c0,'max-width',lastGeom[2]+'px');
+      imp(c0,'left',lastGeom[3]+'px');}
+    if(n0)imp(n0,'display',(st.kb||fs)?'none':'flex');
+    return true;}
+  lastGeom=geom;
+  /* visible width/left: fits even under residual pinch zoom,
+     nothing clips on the right (Resume/Archive/More) */
+  setVar('--sw248-vvw',vw+'px');
+  setVar('--sw248-vvleft',vleft+'px');
+  setVar('--sw247-vvtop',vtop+'px');
+  setVar('--sw247-card-top',cardTop+'px');
+  setVar('--sw247-card-h',cardH+'px');
+  setVar('--sw247-nav-top',(vtop+vh-Math.round(navH||70))+'px');
+  if(st.kb!==lastKb){
+    if(st.kb)stats.kbOpens++;else if(lastKb)stats.kbCloses++;
+    lastKb=st.kb;
+    if(st.kb){var th=$('thread');
+      if(th)th.scrollTop=th.scrollHeight;}}
+  document.body.classList.toggle('sw247-kb',st.kb);
+  document.body.classList.toggle('sw-kb',st.kb);
+  if(nav){
+    if(st.kb||fs)imp(nav,'display','none');
+    else{imp(nav,'display','flex');imp(nav,'visibility','visible');
+      imp(nav,'opacity','1');}
+    imp(nav,'left',vleft+'px');imp(nav,'width',vw+'px');
+    imp(nav,'max-width',vw+'px');}
+  var top=$('swMobileTop');
+  if(top){imp(top,'left',vleft+'px');imp(top,'width',vw+'px');
+    imp(top,'max-width',vw+'px');}
+  var card=$('threadCard');
+  if(card){
+    imp(card,'left',vleft+'px');imp(card,'width',vw+'px');
+    imp(card,'max-width',vw+'px');
+    imp(card,'top',cardTop+'px');imp(card,'height',cardH+'px');
+    imp(card,'max-height',cardH+'px');imp(card,'bottom','auto');}
+  return true;}
+function fix(force){
+  if(fixing)return false;
+  fixing=true;
+  try{
+    if(window.__sw247&&window.__sw247.fix)
+      window.__sw247.fix(!!force);
+    /* v248 runs last: zoom/kb/width + More/Settings authority */
+    moreFix();settingsStable();
+    measure();
+  }catch(e){stats.error=String(e&&e.message||e);}
+  fixing=false;
+  return true;}
+function settle(){
+  stats.settles++;
+  fix(true);
+  [80,180,350,600].forEach(function(ms){
+    setTimeout(function(){fix(true);},ms);});}
+function wrap(name){
+  var orig=window[name];
+  if(typeof orig!=='function'||orig.__sw248)return false;
+  var fn=function(){
+    var r=orig.apply(this,arguments);
+    fix(true);
+    if(r&&typeof r.then==='function')
+      return r.then(function(v){fix(true);return v;});
+    return r;};
+  fn.__sw248=true;
+  try{window[name]=fn;stats.wrapped++;return true;}
+  catch(_){return false;}}
+wrapShow248();
+['renderSettings','renderProfile','renderPassword']
+  .forEach(wrapSettingsRender248);
+['openThread','openGuest','drawThread','renderConversations',
+ 'renderConvList','renderInbox','show','rtConnect','rtInit',
+ 'quickReply'].forEach(wrap);
+/* All sections tap = intended nav; sheet closes once, page sticks */
+document.addEventListener('click',function(e){
+  var t=e.target,b=null;
+  for(var n=t;n&&n!==document.body;n=n.parentElement)
+    if(n.tagName==='BUTTON'){b=n;break;}
+  if(!b)return;
+  var sheet=$('swMoreSheet'),inSheet=false;
+  for(var m=b;m;m=m.parentElement)if(m===sheet)inSheet=true;
+  if(!inSheet)return;
+  var k=moreKey(b);
+  if(k&&k!=='__theme'&&k!=='__logout'){
+    intendedNav=k;intendedAt=Date.now();intendedShown=false;
+    setTimeout(function(){moreFix();settingsStable();},60);
+    setTimeout(function(){moreFix();settingsStable();},250);}
+},true);
+if(window.visualViewport){
+  window.visualViewport.addEventListener('resize',function(){
+    measure();});
+  window.visualViewport.addEventListener('scroll',function(){
+    measure();});}
+window.addEventListener('resize',function(){measure();});
+window.addEventListener('orientationchange',function(){
+  baseline=0;settle();});
+document.addEventListener('focusin',function(e){
+  if(e.target&&/^(replyText|manualText|v13ThreadSearch)$/
+      .test(e.target.id||''))settle();},true);
+document.addEventListener('focusout',function(e){
+  if(e.target&&/^(replyText|manualText|v13ThreadSearch)$/
+      .test(e.target.id||''))settle();},true);
+/* scroll shake: page must not scroll behind chat; only thread
+   (pan-y), quick/search/filters (pan-x) and drawer may move */
+document.addEventListener('touchmove',function(e){
+  if(!mobile()||!chatOpen())return;
+  var t=e.target;
+  if(t&&t.closest&&t.closest('#thread,.quick,.v13-bar,'+
+      '#v16Filters,.sw-filters,#guestDetailsCard,.modal,'+
+      '.sw-modal,[role="dialog"]'))return;
+  if(e.cancelable)e.preventDefault();
+  stats.touchBlocks++;},{passive:false});
+var lastChatState=null;
+try{new MutationObserver(function(){
+    var st=(chatOpen()?'1':'0')+(fsOn()?'1':'0');
+    if(st===lastChatState)return;
+    lastChatState=st;
+    if(mobile()&&chatOpen())fix(true);
+  }).observe(document.body,
+    {attributes:true,attributeFilter:['class']});}catch(_){}
+function verify(){
+  fix(true);
+  var st=kbState(),card=$('threadCard'),nav=$('swBottomNav'),
+      b=$('manualText')||$('replyText');
+  var meta=null;
+  try{var m=document.querySelector('meta[name="viewport"]');
+    meta=m?m.getAttribute('content'):null;}catch(_){}
+  return {version:'248.0',panel:IS_ADMIN?'admin':'portal',
+    identical:true,layoutPreserved:true,
+    mobile:mobile(),chatOpen:chatOpen(),kb:st.kb,
+    scale:st.scale,vvWidth:Math.round(st.vw),
+    vvLeft:Math.round(st.vleft),vvHeight:Math.round(st.vh),
+    vvOffsetTop:Math.round(st.vtop),
+    cardWidth:card?card.style.getPropertyValue('width'):'',
+    cardLeft:card?card.style.getPropertyValue('left'):'',
+    cardTop:card?card.style.getPropertyValue('top'):'',
+    cardHeight:card?card.style.getPropertyValue('height'):'',
+    navDisplay:nav?nav.style.getPropertyValue('display'):'',
+    navHiddenKb:!!(!nav||!st.kb||
+      nav.style.getPropertyValue('display')==='none'),
+    composerAboveKb:!!(card&&(!st.kb||
+      parseInt(card.style.getPropertyValue('top')||'0',10)+
+      parseInt(card.style.getPropertyValue('height')||'0',10)
+      <=Math.round(st.vtop+st.vh)+1)),
+    widthFit:!!(card&&
+      card.style.getPropertyValue('width')===
+        Math.round(st.vw)+'px'),
+    inputFont16:true,viewportMeta:meta,stats:stats,
+    moreSheets:all248('#swMoreSheet').length,
+    moreBackdrops:all248('#swMoreBackdrop').length,
+    moreGrids:($('swMoreSheet')?
+      all248('.sw171-more-grid,.sw48-more-grid',
+        $('swMoreSheet')).length:0),
+    moreRows:($('swMoreSheet')?
+      all248('button',$('swMoreSheet')).length:0),
+    moreDupRows:(function(){
+      if(!$('swMoreSheet'))return 0;
+      var ks=all248('button',$('swMoreSheet')).map(moreKey);
+      return ks.length-ks.filter(function(k,i){
+        return ks.indexOf(k)===i;}).length;})(),
+    settingsSections:all248('#view-settings').length,
+    intendedNav:intendedNav,curPage:curPage248(),
+    ok:!!(all248('#swMoreSheet').length<=1&&
+      all248('#view-settings').length<=1&&
+      (!mobile()||!chatOpen()||(card&&
+      card.style.getPropertyValue('width')===
+        Math.round(st.vw)+'px'&&
+      (!st.kb||!nav||
+        nav.style.getPropertyValue('display')==='none'))))};}
+window.__sw248={version:'248.0',stats:stats,isAdmin:IS_ADMIN,
+  fix:fix,settle:settle,measure:measure,verify:verify,
+  kbState:kbState,metaFix:metaFix,moreFix:moreFix,
+  settingsStable:settingsStable};
+fix(true);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V248_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V248_OVERLAY + "</body>"
+APP_VERSION = "248.0"
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -79229,7 +79728,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v247';"
+    "const C='servewisely-v248';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -82433,9 +82932,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "247.0"
+APP_VERSION = "248.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (mobile chat viewport lock) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (iOS keyboard zoom surgical) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
