@@ -5872,7 +5872,7 @@ async function rtGuestPanel(bid,guest){
   const layout=host.closest('.chat-layout,.chatwrap');
   let panel=rtEl('guestDetailsCard');
   if(!panel){panel=document.createElement('div');panel.id='guestDetailsCard';
-    panel.className='card';panel.innerHTML='<div id="rtGuestPanel"></div>';
+    panel.className='card';panel.innerHTML='<div id="assignSlot"></div><div id="rtGuestPanel"></div>';
     if(layout)layout.appendChild(panel);else host.appendChild(panel);}
   else if(layout&&panel.parentElement!==layout)layout.appendChild(panel);
   rtApplyDetails(); /* saved open/closed state survives every refresh */
@@ -7920,7 +7920,7 @@ async function rtGuestPanel(bid,guest){
   const layout=host.closest('.chat-layout,.chatwrap');
   let panel=rtEl('guestDetailsCard');
   if(!panel){panel=document.createElement('div');panel.id='guestDetailsCard';
-    panel.className='card';panel.innerHTML='<div id="rtGuestPanel"></div>';
+    panel.className='card';panel.innerHTML='<div id="assignSlot"></div><div id="rtGuestPanel"></div>';
     if(layout)layout.appendChild(panel);else host.appendChild(panel);}
   else if(layout&&panel.parentElement!==layout)layout.appendChild(panel);
   rtApplyDetails(); /* saved open/closed state survives every refresh */
@@ -9028,10 +9028,20 @@ function ensureAssignHost(){
   let panel=$('guestDetailsCard');
   if(!panel){
     panel=document.createElement('div');panel.id='guestDetailsCard';
-    panel.className='card';panel.innerHTML='<div id="rtGuestPanel"></div>';
+    panel.className='card';panel.innerHTML='<div id="assignSlot"></div><div id="rtGuestPanel"></div>';
     if(layout)layout.appendChild(panel);else return null;
     if(window.rtApplyDetails)rtApplyDetails();
   }else if(layout&&panel.parentElement!==layout)layout.appendChild(panel);
+  /* v255: #assignSlot is the ONE home of #assignBar. refreshMeta used
+     to insert the bar as panel.firstChild while v18/v246 moved it
+     into the slot on their timers - the sidebar content jumped
+     up/down every tick. Never move it anywhere else. */
+  if(!$('assignSlot')){
+    const slot=document.createElement('div');slot.id='assignSlot';
+    panel.insertBefore(slot,panel.firstChild);}
+  if(!$('rtGuestPanel')){
+    const gp=document.createElement('div');gp.id='rtGuestPanel';
+    panel.appendChild(gp);}
   return panel;
 }
 function openAssignPanel(){
@@ -9115,14 +9125,20 @@ async function refreshMeta(force){
   }
   if(sig===META_SIG&&!force&&$('assignBar')){
     const host0=ensureAssignHost();const bar0=$('assignBar');
-    if(host0&&bar0&&bar0.parentElement!==host0)host0.insertBefore(bar0,host0.firstChild);
+    const slot0=$('assignSlot');
+    if(bar0&&slot0&&bar0.parentElement!==slot0)slot0.appendChild(bar0);
+    else if(host0&&bar0&&!slot0&&bar0.parentElement!==host0)
+      host0.insertBefore(bar0,host0.firstChild);
     ensureAssignHeadBtn(meta.assignment||{});
     if(!$('assignFilterBar'))decorateConvList();return;}
   META_SIG=sig;
   let bar=$('assignBar');
   const host=ensureAssignHost();
   if(!bar){bar=document.createElement('div');bar.id='assignBar';bar.className='assign-bar';}
-  if(host&&bar.parentElement!==host)host.insertBefore(bar,host.firstChild);
+  const slot=$('assignSlot');
+  if(bar&&slot&&bar.parentElement!==slot)slot.appendChild(bar);
+  else if(host&&bar&&!slot&&bar.parentElement!==host)
+    host.insertBefore(bar,host.firstChild);
   else if(!host&&bar.parentElement!==card)card.appendChild(bar);
   const a=meta.assignment||{};
   const meKey=ME&&ME.actor?ME.actor.key:(IS_ADMIN?'admin':null);
@@ -78413,6 +78429,206 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V254_OVERLAY + "</body>"
 APP_VERSION = "254.0"
 
 
+# ------------------------------------------------------------ v255 filter ghost + details stable
+# Usama videos 2026-12-20 22:19 Dubai, Portal Inbox laptop + Details
+# sidebar. WHY the glitches:
+# 1) Ghost/double chip + tooltip overlay: v139 label() overwrote every
+#    filter chip's title (its definition) with the chip's own text
+#    ("High risk >60%(1)"), so Chrome's native tooltip painted a
+#    duplicate chip floating under the cursor on hover. Selects /
+#    toggle / summary remove buttons carried long titles too.
+# 2) Layout shift clicking Filters/chips: chip rows had unequal
+#    heights (49px vs 65px - the count wraps on High risk), .on
+#    font-weight 800 widened text and could re-wrap, the mobile
+#    Filters toggle grew 83px -> 147px when "(1 active)" appeared,
+#    row2 had a translateY animation, summary height varied.
+# 3) Details sidebar content up/down: refreshMeta (2.5s tick + every
+#    click) inserted #assignBar as #guestDetailsCard.firstChild while
+#    v18 ensureSlots (2.5s) and v246 detailsLock moved it back into
+#    #assignSlot - two owners fighting, content jumped each tick.
+#    Source fix above: #assignSlot is the bar's one home. This overlay
+#    is the final authority, identical Admin+Portal, laptop+mobile:
+#    no title attributes inside the filter bar (aria-label kept),
+#    fixed chip/toggle/select/summary geometry, no transitions, and a
+#    pre-paint guard that keeps assignment first / Guest details
+#    second with scroll position preserved. Idle = zero writes.
+V255_OVERLAY = r"""<style>
+/* ===== ServeWisely v255: filter ghost fix ===== */
+html body #v16Filters,html body #v16Filters *,
+html body #guestDetailsCard{transition:none!important;
+  animation:none!important}
+html body #v16Filters .chip{height:56px!important;
+  min-height:56px!important;max-height:56px!important;
+  font-weight:750!important;align-items:center!important;
+  justify-content:center!important;text-align:center!important;
+  transform:none!important;box-sizing:border-box!important}
+html body #v16Filters .chip.on{font-weight:750!important}
+html body #v16Filters .chip:hover{transform:none!important}
+html body #v16Filters .cnt{display:inline-block!important;
+  min-width:36px!important;text-align:center!important;
+  white-space:nowrap!important}
+html body #v16Filters #swFilterToggle{height:44px!important;
+  min-height:44px!important;max-height:44px!important;
+  white-space:nowrap!important;overflow:hidden!important;
+  text-overflow:ellipsis!important;transform:none!important;
+  box-sizing:border-box!important}
+html body #v16Filters .row2 select{height:46px!important;
+  min-height:46px!important;max-height:46px!important;
+  font-size:13px!important;padding:6px 22px 6px 8px!important;
+  text-overflow:ellipsis!important}
+html body #v16Filters #v16Clear{height:44px!important;
+  min-height:44px!important;max-height:44px!important}
+html body #v16Filters #v24Summary{min-height:44px!important;
+  align-items:center!important}
+html body #v16Filters #v24Summary:empty{display:none!important;
+  min-height:0!important}
+html body #v16Filters .v24chip{height:36px!important;
+  min-height:36px!important;max-height:36px!important;
+  box-sizing:border-box!important;white-space:nowrap!important}
+html body #v16Filters #v24Summary .btn{height:36px!important;
+  min-height:36px!important;max-height:36px!important;
+  white-space:nowrap!important}
+/* Details sidebar: stable, no jump. Reserved slot height while the
+   assignment bar lives there, stable scrollbar gutter so width never
+   shifts when the scrollbar appears. */
+html body #guestDetailsCard{scrollbar-gutter:stable!important;
+  overflow-anchor:none!important}
+html body #guestDetailsCard #assignSlot{flex:0 0 auto!important;
+  width:100%!important;max-width:100%!important;
+  box-sizing:border-box!important}
+html body #guestDetailsCard #assignSlot:has(>#assignBar){
+  min-height:332px!important}
+html body #guestDetailsCard #rtGuestPanel{flex:0 0 auto!important;
+  width:100%!important;max-width:100%!important;
+  box-sizing:border-box!important}
+@media(max-width:820px){
+  /* mobile preserve swipe row; fixed sizes so nothing shifts */
+  html body #v16Filters .chip{height:44px!important;
+    min-height:44px!important;max-height:44px!important;
+    white-space:nowrap!important}
+  html body #v16Filters #swFilterToggle{flex:0 0 148px!important;
+    width:148px!important;min-width:148px!important;
+    max-width:148px!important;text-align:center!important}
+  html body #v16Filters #v24Summary{min-height:44px!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v255: filter ghost fix ===== */
+(function(){
+'use strict';
+if(window.__sw255)return;
+var IS_ADMIN=/\/admin/.test(location.pathname);
+var stats={titlesStripped:0,detailsMoves:0,checks:0};
+function $(id){return document.getElementById(id);}
+/* 1) No title inside the filter bar: a title IS the ghost tooltip.
+   aria-label keeps the meaning for assistive tech. v139 re-adds
+   chip titles on mutations, so strip on attribute change too. */
+function stripTitles(root){
+  var bar=root&&root.id==='v16Filters'?root:$('v16Filters');
+  if(!bar)return 0;
+  var n=0;
+  var els=bar.querySelectorAll('[title]');
+  for(var i=0;i<els.length;i++){
+    var el=els[i];
+    if(el.classList&&el.classList.contains('chip')&&
+       !el.getAttribute('aria-label')){
+      var t=(el.textContent||'').replace(/\s+/g,' ').trim();
+      if(t)el.setAttribute('aria-label',t);}
+    el.removeAttribute('title');n++;}
+  if(bar.hasAttribute&&bar.hasAttribute('title')){
+    bar.removeAttribute('title');n++;}
+  stats.titlesStripped+=n;
+  return n;}
+/* 2) Details sidebar: assignment in its slot, Guest details after
+   it, close first. Move only when wrong, preserve scroll, and do
+   it in a microtask so it lands before paint - no visible jump. */
+function detailsGuard(){
+  var card=$('guestDetailsCard');if(!card)return false;
+  var slot=$('assignSlot'),gp=$('rtGuestPanel'),bar=$('assignBar');
+  if(!slot||!gp)return false;
+  var wrong=(bar&&bar.parentElement!==slot)||
+    slot.parentElement!==card||gp.parentElement!==card||
+    (slot.parentElement===card&&gp.parentElement===card&&
+     Array.prototype.indexOf.call(card.children,slot)>
+     Array.prototype.indexOf.call(card.children,gp));
+  if(!wrong)return false;
+  var st=card.scrollTop;
+  if(bar&&bar.parentElement!==slot)slot.appendChild(bar);
+  if(slot.parentElement!==card)card.appendChild(slot);
+  if(gp.parentElement!==card)card.appendChild(gp);
+  if(Array.prototype.indexOf.call(card.children,slot)>
+     Array.prototype.indexOf.call(card.children,gp))
+    card.insertBefore(slot,gp);
+  var close=$('sw246DetailsClose');
+  if(close&&close.parentElement===card&&card.children[0]!==close)
+    card.insertBefore(close,card.firstChild);
+  if(card.scrollTop!==st)card.scrollTop=st;
+  stats.detailsMoves++;
+  return true;}
+function fix(){
+  stats.checks++;
+  stripTitles();
+  detailsGuard();}
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  var run=function(){queued=false;try{fix();}catch(_){}};
+  if(window.queueMicrotask)queueMicrotask(run);
+  else Promise.resolve().then(run);}
+try{
+  new MutationObserver(function(muts){
+    for(var i=0;i<muts.length;i++){
+      var m=muts[i],t=m.target;
+      if(m.type==='attributes'&&m.attributeName==='title'&&t&&
+         t.closest&&t.closest('#v16Filters')){queue();return;}
+      if(m.type==='childList'&&t&&t.closest&&
+         (t.closest('#v16Filters')||t.closest('#guestDetailsCard')||
+          t.id==='guestDetailsCard'||t.id==='v16Filters')){
+        queue();return;}
+    }
+  }).observe(document.body,{childList:true,subtree:true,
+    attributes:true,attributeFilter:['title']});
+}catch(_){}
+document.addEventListener('click',queue,true);
+fix();queue();
+function rect(el){if(!el)return null;var r=el.getBoundingClientRect();
+  return {l:Math.round(r.left),r:Math.round(r.right),
+    t:Math.round(r.top),b:Math.round(r.bottom),
+    w:Math.round(r.width),h:Math.round(r.height)};}
+function verify(){
+  var bar=$('v16Filters'),card=$('guestDetailsCard');
+  var titles=bar?bar.querySelectorAll('[title]').length:0;
+  var chips=bar?Array.prototype.slice.call(
+    bar.querySelectorAll('.row1 .chip')):[];
+  var chipGeom=chips.map(function(c){var r=rect(c);
+    return {q:c.dataset.q||'',w:r.w,h:r.h,title:c.getAttribute('title')};});
+  var chipH=chipGeom.map(function(c){return c.h;});
+  var uniform=chipH.length>0&&chipH.every(function(h){
+    return h===chipH[0];});
+  var slot=$('assignSlot'),gp=$('rtGuestPanel'),assign=$('assignBar');
+  var parent=assign&&assign.parentElement?assign.parentElement.id:null;
+  var orderOk=!!(card&&slot&&gp&&slot.parentElement===card&&
+    gp.parentElement===card&&
+    Array.prototype.indexOf.call(card.children,slot)<
+    Array.prototype.indexOf.call(card.children,gp));
+  var ok=titles===0&&(!bar||uniform)&&
+    (!assign||parent==='assignSlot')&&(!card||!slot||!gp||orderOk);
+  return {ok:ok,version:'255.0',isAdmin:IS_ADMIN,
+    titles:titles,chipGeom:chipGeom,chipUniform:uniform,
+    assignParent:parent,detailsOrderOk:orderOk,
+    assign:rect(assign),stats:stats};}
+window.__sw255={version:'255.0',isAdmin:IS_ADMIN,verify:verify,
+  fix:fix,stripTitles:stripTitles,detailsGuard:detailsGuard,
+  stats:stats};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V255_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V255_OVERLAY + "</body>"
+APP_VERSION = "255.0"
+
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -81397,7 +81613,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v254';"
+    "const C='servewisely-v255';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -84601,9 +84817,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "254.0"
+APP_VERSION = "255.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Filters squeeze fix: stacked chips/summary/dropdowns) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Filter ghost fix: no tooltip duplicate, fixed chip geometry, stable Details sidebar) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
