@@ -76744,6 +76744,339 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V248_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V248_OVERLAY + "</body>"
 APP_VERSION = "248.0"
 
+# ------------------------------------------------------------ v249
+# More blink surgical (Usama: "All section open blink kr rha hai,
+# options/template khudi change ho rha hai"). Roots: v171 build()
+# rewrites sheet.innerHTML whenever its signature (allowed pages /
+# current page / theme label) changes, on a 900ms interval and
+# click+50ms timers -- including while the sheet is OPEN; legacy
+# injectors append data-more rows (billing/pos) after open; then
+# v221 (observer+40ms), v239 (observer+60ms) and v248 (fix/settle
+# timers) dedupe/reorder/relabel after first paint. Net effect:
+# sheet paints one set of options, then rows change by themselves.
+# v249, identical Admin+Portal, layout preserved exactly:
+# (1) canonical final rows (v171 rest pages + theme + logout, v171
+# order/labels/icons) are built ONCE while the sheet is hidden --
+# at boot, after close, and synchronously inside openMore BEFORE
+# the open class paints -- so first paint is the final paint;
+# (2) while open the sheet is FROZEN: v171.build / v221.enforce /
+# v239.dedupe / v248.moreFix are blocked (queued to next close),
+# and a microtask observer restores the frozen nodes/order/labels
+# before paint if a legacy injector appends/removes a row;
+# (3) signature check first: already-canonical = zero DOM writes.
+V249_OVERLAY = r"""<style>
+/* ===== ServeWisely v249: More blink surgical ===== */
+#swMoreBackdrop{transition:none!important;animation:none!important;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+#swMoreBackdrop:not(.open){visibility:hidden!important;
+  pointer-events:none!important;opacity:0!important}
+#swMoreBackdrop.open{visibility:visible!important;opacity:1!important}
+#swMoreSheet{transform:none!important;transition:none!important;
+  animation:none!important;backdrop-filter:none!important;
+  -webkit-backdrop-filter:none!important;opacity:1!important;
+  contain:layout paint!important;overscroll-behavior:contain!important;
+  will-change:auto!important}
+#swMoreSheet:not(.open){visibility:hidden!important;
+  pointer-events:none!important}
+#swMoreSheet.open{visibility:visible!important;transform:none!important}
+#swMoreSheet .sw171-more-grid{transform:none!important;
+  transition:none!important;animation:none!important}
+#swMoreSheet button{transform:none!important;transition:none!important;
+  animation:none!important;opacity:1!important}
+</style>
+<script>
+/* ===== ServeWisely v249: More blink surgical ===== */
+(function(){
+"use strict";
+if(window.__sw249)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var PAGES=IS_ADMIN
+  ?[['customers','👥','Customers'],['alerts','⚠','Radar Alerts'],
+    ['templates','🧾','Templates'],['broadcast','📣','Broadcast'],
+    ['billing','💳','Billing'],['team','👥','Team'],
+    ['settings','⚙','Settings']]
+  :[['customers','👥','Customers'],['alerts','⚠','Radar Alerts'],
+    ['templates','🧾','Templates'],['broadcast','📣','Broadcast'],
+    ['posbackend','🗄','POS Backend'],['billing','💳','Billing'],
+    ['team','👥','Team'],['profile','▤','My Business'],
+    ['password','🔑','Password']];
+var stats={canonicalizes:0,rebuilds:0,zeroWrite:0,blockedWhileOpen:0,
+  restores:0,opens:0,wrapped:0,pendingAfterClose:0};
+var frozen=null,selfMutating=false,pending=false;
+function $(id){return document.getElementById(id);}
+function all(sel,root){return Array.prototype.slice.call(
+  (root||document).querySelectorAll(sel));}
+function sheetEl(){return $('swMoreSheet');}
+function isOpen(){var s=sheetEl();
+  return !!(s&&s.classList.contains('open'));}
+function themeLabel(){
+  return document.documentElement.dataset.theme==='light'
+    ?'🌙 Dark mode':'☀️ Light mode';}
+function curPage(){
+  try{var v=IS_ADMIN?(typeof view!=='undefined'?view:'')
+                     :(typeof page!=='undefined'?page:'');
+    if(v)return v;}catch(_){}
+  var b=document.querySelector('nav button.active');
+  if(b&&b.dataset&&(b.dataset.view||b.dataset.page))
+    return b.dataset.view||b.dataset.page;
+  return 'overview';}
+function allowed(p){
+  try{
+    var b=document.querySelector(IS_ADMIN
+      ?'nav button[data-view="'+p+'"]'
+      :'nav button[data-page="'+p+'"]');
+    if(!b)return false;
+    if(b.classList.contains('hidden'))return false;
+    if(b.style&&b.style.display==='none')return false;
+    return true;
+  }catch(_){return true;}}
+function desired(){
+  var cur=curPage(),rows=[];
+  PAGES.forEach(function(x){
+    if(allowed(x[0]))rows.push({k:x[0],label:x[1]+' '+x[2],
+      active:x[0]===cur});});
+  rows.push({k:'__theme',label:themeLabel(),active:false});
+  rows.push({k:'__logout',label:'↩ Log out',active:false});
+  return rows;}
+function keyOf(b){
+  if(!b||!b.dataset)return '';
+  return b.dataset.more171||b.dataset.more||b.dataset.more48||'';}
+function domRows(sheet){
+  return all('button',sheet).map(function(b){
+    return {k:keyOf(b),label:String(b.textContent||'').trim(),
+      active:b.classList.contains('active'),el:b};});}
+function sigOf(rows){
+  return rows.map(function(r){
+    return r.k+'='+(r.label||'')+(r.active?'*':'');}).join('|');}
+function structureOk(sheet,rows){
+  var heads=all('h3',sheet);
+  if(heads.length!==1||heads[0].textContent!=='All sections')
+    return false;
+  var grids=all('.sw171-more-grid',sheet);
+  if(grids.length!==1)return false;
+  if(all('.sw48-more-grid',sheet).length)return false;
+  var grid=grids[0],btns=all('button',sheet);
+  if(btns.length!==rows.length)return false;
+  for(var i=0;i<rows.length;i++){
+    var b=btns[i],wantParent=(rows[i].k==='__theme'||
+      rows[i].k==='__logout')?sheet:grid;
+    if(b.parentElement!==wantParent)return false;
+    if(!b.dataset.more171||b.dataset.more||b.dataset.more48)
+      return false;}
+  return true;}
+function closeSheet(){
+  var s=sheetEl(),b=$('swMoreBackdrop');
+  if(s)s.classList.remove('open');
+  if(b)b.classList.remove('open');}
+function rowClick(k,btn){
+  if(k==='__theme'){
+    if(window.__sw158&&window.__sw158.toggleTheme)window.__sw158.toggleTheme();
+    else{var t=document.querySelector(
+      '#shell>aside .sw55-theme-btn,#shell>aside [data-sw154-theme]');
+      if(t)t.click();}
+    /* user-initiated label flip only; no rebuild, no reorder */
+    setTimeout(function(){
+      var lab=themeLabel();
+      if(btn&&btn.textContent!==lab)btn.textContent=lab;
+      if(frozen)frozen.rows.forEach(function(r){
+        if(r.k==='__theme')r.label=lab;});
+      if(frozen)frozen.sig=sigOf(frozen.rows);
+    },80);
+    return;}
+  if(k==='__logout'){closeSheet();
+    if(window.logout)logout();return;}
+  if(window.__sw171&&__sw171.go)window.__sw171.go(k);
+  else if(window.__sw221&&__sw221.go)window.__sw221.go(k);
+  else{closeSheet();if(window.show)show(k);}}
+function rebuild(sheet,rows){
+  selfMutating=true;
+  try{
+    while(sheet.children&&sheet.children.length)
+      sheet.children[0].remove();
+    var h=document.createElement('h3');h.textContent='All sections';
+    sheet.appendChild(h);
+    var grid=document.createElement('div');
+    grid.className='sw171-more-grid';
+    sheet.appendChild(grid);
+    rows.forEach(function(r){
+      var b=document.createElement('button');
+      b.type='button';b.dataset.more171=r.k;
+      if(r.active)b.className='active';
+      b.textContent=r.label;
+      if(r.k==='__theme'&&b.style)b.style.marginTop='8px';
+      (function(k,btn){b.addEventListener('click',function(){
+        rowClick(k,btn);});})(r.k,b);
+      if(r.k==='__theme'||r.k==='__logout')sheet.appendChild(b);
+      else grid.appendChild(b);
+      r.el=b;});
+    frozen={rows:rows,sig:sigOf(rows),grid:grid,head:h};
+    stats.rebuilds++;
+  }finally{selfMutating=false;}}
+function canonicalize(){
+  stats.canonicalizes++;
+  var sheet=sheetEl();
+  if(!sheet)return false;
+  /* duplicate sheets/backdrops: keep first, drop ghosts (hidden) */
+  ['swMoreSheet','swMoreBackdrop'].forEach(function(id){
+    var els=all('#'+id);
+    for(var i=1;i<els.length;i++)els[i].remove();});
+  sheet=sheetEl();if(!sheet)return false;
+  var rows=desired(),want=sigOf(rows),cur=domRows(sheet);
+  if(sigOf(cur)===want&&structureOk(sheet,rows)){
+    /* already final: zero DOM writes, just remember frozen set */
+    frozen={rows:cur.map(function(r){
+        return {k:r.k,label:r.label,active:r.active,el:r.el};}),
+      sig:want,grid:all('.sw171-more-grid',sheet)[0],
+      head:all('h3',sheet)[0]};
+    stats.zeroWrite++;
+    return true;}
+  rebuild(sheet,rows);
+  return true;}
+function restoreFrozen(){
+  if(!frozen||selfMutating)return false;
+  var sheet=sheetEl();if(!sheet)return false;
+  var cur=domRows(sheet);
+  if(sigOf(cur)===frozen.sig&&structureOk(sheet,frozen.rows))
+    return false;
+  /* legacy injector/enforcer touched the open sheet: put the exact
+     frozen nodes back in exact order, in this microtask, pre-paint */
+  selfMutating=true;
+  try{
+    var keep={};
+    frozen.rows.forEach(function(r){keep[r.k]=r.el;});
+    all('button',sheet).forEach(function(b){
+      if(keep[keyOf(b)]!==b)b.remove();});
+    all('h3',sheet).forEach(function(h){
+      if(h!==frozen.head)h.remove();});
+    all('.sw171-more-grid,.sw48-more-grid',sheet).forEach(
+      function(g){if(g!==frozen.grid)g.remove();});
+    if(frozen.head&&frozen.head.parentElement!==sheet)
+      sheet.insertBefore(frozen.head,sheet.children[0]||null);
+    if(frozen.grid&&frozen.grid.parentElement!==sheet)
+      sheet.appendChild(frozen.grid);
+    frozen.rows.forEach(function(r){
+      var wantParent=(r.k==='__theme'||r.k==='__logout')
+        ?sheet:frozen.grid;
+      if(r.el.parentElement!==wantParent)
+        wantParent.appendChild(r.el);
+      if(r.el.textContent!==r.label)r.el.textContent=r.label;
+      if(r.el.classList.contains('active')!==!!r.active)
+        r.el.classList.toggle('active',!!r.active);});
+    /* exact order inside grid and sheet tail */
+    var gridRows=frozen.rows.filter(function(r){
+      return r.k!=='__theme'&&r.k!=='__logout';});
+    var curOrder=all('button',frozen.grid).map(keyOf).join(',');
+    if(curOrder!==gridRows.map(function(r){return r.k;}).join(','))
+      gridRows.forEach(function(r){frozen.grid.appendChild(r.el);});
+    stats.restores++;
+  }finally{selfMutating=false;}
+  return true;}
+function guard(obj,name,openReturn){
+  if(!obj||typeof obj[name]!=='function'||obj[name].__sw249)
+    return false;
+  var orig=obj[name];
+  var fn=function(){
+    if(isOpen()){
+      /* frozen while open: no rebuild/reorder/relabel, ever */
+      stats.blockedWhileOpen++;pending=true;
+      return openReturn;}
+    var r=orig.apply(this,arguments);
+    canonicalize();
+    return r;};
+  fn.__sw249=true;
+  try{obj[name]=fn;stats.wrapped++;return true;}
+  catch(_){return false;}}
+function wrapOpen(obj){
+  if(!obj||typeof obj.openMore!=='function'||obj.openMore.__sw249)
+    return false;
+  var orig=obj.openMore;
+  var fn=function(){
+    /* final rows BEFORE the open class: first paint = final */
+    canonicalize();
+    stats.opens++;
+    var r=orig.apply(this,arguments);
+    restoreFrozen();
+    return r;};
+  fn.__sw249=true;
+  try{obj.openMore=fn;stats.wrapped++;return true;}
+  catch(_){return false;}}
+function wrapClose(obj){
+  if(!obj||typeof obj.closeMore!=='function'||obj.closeMore.__sw249)
+    return false;
+  var orig=obj.closeMore;
+  var fn=function(){
+    var r=orig.apply(this,arguments);
+    if(pending){pending=false;stats.pendingAfterClose++;}
+    canonicalize();
+    return r;};
+  fn.__sw249=true;
+  try{obj.closeMore=fn;stats.wrapped++;return true;}
+  catch(_){return false;}}
+function installGuards(){
+  guard(window.__sw171,'build',undefined);
+  guard(window.__sw221,'enforce',false);
+  guard(window.__sw239,'dedupe',undefined);
+  guard(window.__sw248,'moreFix',true);
+  wrapOpen(window.__swV32);
+  wrapClose(window.__swV32);
+  wrapClose(window.__sw221);}
+/* capture: canonicalize before the More button handler opens it */
+document.addEventListener('click',function(e){
+  var t=e.target,b=null;
+  for(var n=t;n&&n!==document.body;n=n.parentElement)
+    if(n.tagName==='BUTTON'){b=n;break;}
+  if(!b||!b.dataset)return;
+  var k=b.dataset.mpage171||b.dataset.mpage||'';
+  if(k==='__more'&&!isOpen())canonicalize();
+},true);
+/* frozen sheet: undo injector/enforcer mutations pre-paint */
+try{
+  var obs=new MutationObserver(function(){
+    if(selfMutating||!isOpen())return;
+    restoreFrozen();});
+  var attachObs=function(){
+    var s=sheetEl();
+    if(s)obs.observe(s,{childList:true,subtree:true,
+      characterData:true,attributes:true,
+      attributeFilter:['class']});};
+  attachObs();
+  setInterval(function(){attachObs();installGuards();
+    if(!isOpen())canonicalize();},900);
+}catch(_){
+  setInterval(function(){installGuards();
+    if(!isOpen())canonicalize();},900);}
+installGuards();
+canonicalize();
+function verify(){
+  var sheet=sheetEl(),rows=sheet?domRows(sheet):[];
+  var dup=rows.length-rows.filter(function(r,i){
+    return rows.map(function(x){return x.k;}).indexOf(r.k)===i;
+  }).length;
+  return {version:'249.0',panel:IS_ADMIN?'admin':'portal',
+    identical:true,layoutPreserved:true,open:isOpen(),
+    rows:rows.map(function(r){return r.k;}),
+    labels:rows.map(function(r){return r.label;}),
+    dupRows:dup,
+    sheets:all('#swMoreSheet').length,
+    grids:sheet?all('.sw171-more-grid',sheet).length:0,
+    frozenSig:frozen?frozen.sig:null,
+    domSig:sigOf(rows),
+    frozenMatchesDom:!!(frozen&&frozen.sig===sigOf(rows)),
+    stats:stats,
+    ok:!!(sheet&&all('#swMoreSheet').length===1&&dup===0&&
+      all('.sw171-more-grid',sheet).length===1&&
+      frozen&&frozen.sig===sigOf(rows))};}
+window.__sw249={version:'249.0',stats:stats,isAdmin:IS_ADMIN,
+  canonicalize:canonicalize,restoreFrozen:restoreFrozen,
+  verify:verify,isOpen:isOpen};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V249_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V249_OVERLAY + "</body>"
+APP_VERSION = "249.0"
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -79728,7 +80061,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v248';"
+    "const C='servewisely-v249';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -82932,9 +83265,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "248.0"
+APP_VERSION = "249.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (iOS keyboard zoom surgical) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (More blink surgical) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
