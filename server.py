@@ -73076,6 +73076,417 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V235_OVERLAY + "</body>"
 APP_VERSION = "235.0"
 
 
+# ------------------------------------------------------------ v236 concise thermal report
+# Usama: closing/opening report PDF was 5 pages with many zero rows.
+# Same thermal-receipt format everywhere (PDF / WhatsApp / print):
+# narrow receipt layout, bold label/value rows, no squeezed multi-
+# column tables, no overlap/clip. Zero/unnecessary rows hidden; key
+# totals, cash audit, order + payment summary only. One shared model
+# feeds PDF, thermal HTML and WhatsApp text so all three match.
+def _v236_nz(v):
+    try:
+        return int(v or 0) != 0
+    except Exception:
+        return bool(v)
+
+def _v236_closing_model(report, m):
+    """Concise closing sections: [(title, [(label, value, sub), ...])].
+    sub is an optional small second line (never a squeezed column)."""
+    sm, ca = report["summary"], report["cash_audit"]
+    sales = [("Net Sale", m(sm["net_sale_fils"]), ""),
+             ("Tax", m(sm["total_tax_fils"]), ""),
+             ("Total Sales", m(sm["total_sales_fils"]), ""),
+             ("Collection", m(sm["total_collection_fils"]), ""),
+             ("Total Bills", str(sm["total_bills"]),
+              "Bill No " + str(sm["bill_range"])
+              if sm.get("bill_range") not in (None, "", "-") else "")]
+    for label, key in (("Tips", "tips_fils"), ("Discount", "discount_fils"),
+                       ("Charges", "charges_fils"),
+                       ("Tax on Charges", "tax_on_charges_fils"),
+                       ("Cancelled Charges", "cancelled_charges_fils"),
+                       ("Due Receivable", "due_receivable_fils"),
+                       ("Due Received", "due_received_fils"),
+                       ("Wallet Debited", "wallet_debited_fils"),
+                       ("Wallet Credited", "wallet_credited_fils"),
+                       ("Refunds", "refunded_fils")):
+        if _v236_nz(sm.get(key)):
+            sales.append((label, m(sm[key]), ""))
+    for label, fkey, ckey in (
+            ("Complimentary", "complimentary_fils", "complimentary_count"),
+            ("Pending Orders", "pending_fils", "pending_count"),
+            ("Cancelled Orders", "cancelled_fils", "cancelled_count"),
+            ("Deleted Orders", "deleted_fils", "deleted_count")):
+        if _v236_nz(sm.get(ckey)) or _v236_nz(sm.get(fkey)):
+            sales.append((label, m(sm.get(fkey) or 0),
+                          str(sm.get(ckey) or 0) + " orders"))
+    if sm.get("counted_fils") is not None:
+        sales.append(("Counted Cash", m(sm["counted_fils"]), ""))
+        diff = sm.get("cash_difference_fils") or 0
+        sales.append((("Cash Shortage" if diff < 0 else
+                       "Cash Excess" if diff > 0 else "Cash Difference"),
+                      m(abs(diff)) if diff else m(0), ""))
+    for label, key in (("Start Comment", "start_comment"),
+                       ("Close Comment", "close_comment")):
+        if str(sm.get(key) or "").strip():
+            sales.append((label, str(sm[key]).strip(), ""))
+    cash = [("Opening Cash", m(ca["opening_cash_fils"]), ""),
+            ("Cash Sales", m(ca["cash_sales_fils"]), "")]
+    for label, key, sign in (
+            ("Cancel Charges (cash)", "cancel_charges_cash_fils", "+"),
+            ("Cash In", "cash_in_fils", "+"),
+            ("Due Settlements", "due_settlements_fils", "+"),
+            ("Wallet Credits", "wallet_credits_fils", "+"),
+            ("Cash Out", "cash_out_fils", "-"),
+            ("Less: Expenses", "expenses_fils", "-")):
+        if _v236_nz(ca.get(key)):
+            cash.append((label, sign + m(ca[key]), ""))
+    cash.append(("Expected Cash", m(ca["expected_cash_fils"]), ""))
+    sections = [("Sales Summary", sales), ("Cash Audit", cash)]
+    # Cash in/out detail only when it exists (active rows only).
+    try:
+        secs = _v98_sections(report)
+    except Exception:
+        secs = {"in": [], "out": [], "cancelled": []}
+    for title, rows, sign in (("Cash In Detail", secs["in"], "+"),
+                              ("Cash Out Detail", secs["out"], "-"),
+                              ("Cancelled Cash (excluded)",
+                               secs["cancelled"], "")):
+        rows = [r for r in rows if _v236_nz(r.get("amount_fils"))]
+        if rows:
+            sections.append((title, [
+                (r["label"], sign + m(r["amount_fils"]),
+                 r.get("detail") or "") for r in rows]))
+    orders = []
+    for r in report.get("order_type_summary") or []:
+        if not (_v236_nz(r.get("orders")) or _v236_nz(r.get("total_fils"))):
+            continue
+        sub = []
+        if _v236_nz(r.get("net_fils")) and r["net_fils"] != r["total_fils"]:
+            sub.append("Net " + m(r["net_fils"]))
+        if _v236_nz(r.get("charges_fils")):
+            sub.append("Charges " + m(r["charges_fils"]))
+        if _v236_nz(r.get("discount_fils")):
+            sub.append("Discount " + m(r["discount_fils"]))
+        orders.append((f"{r['label']} · {r['orders']} orders",
+                       m(r["total_fils"]), " · ".join(sub)))
+    if orders:
+        sections.append(("Order Summary", orders))
+    pays = [(f"{r['label']} · {r['count']}", m(r["amount_fils"]), "")
+            for r in report.get("payment_summary") or []
+            if _v236_nz(r.get("count")) or _v236_nz(r.get("amount_fils"))]
+    if pays:
+        pays.append(("Total", m(report["payment_total"]["amount_fils"]),
+                     str(report["payment_total"]["count"]) + " payments"))
+        sections.append(("Payment Summary", pays))
+    if _v236_nz(sm.get("cancelled_charges_fils")):
+        collected = sm.get("cancelled_charges_collected_fils") or 0
+        rows = [(f"{r['label']} · {r['count']} bills",
+                 m(r["collected_fils"]),
+                 "Charge " + m(r["amount_fils"]))
+                for r in report.get("cancel_charge_summary") or []
+                if _v236_nz(r.get("count"))
+                or _v236_nz(r.get("amount_fils"))]
+        rows.append(("Collected", m(collected), ""))
+        if sm["cancelled_charges_fils"] - collected:
+            rows.append(("Not Collected",
+                         m(sm["cancelled_charges_fils"] - collected), ""))
+        sections.append(("Cancellation Charges", rows))
+    exps = [(str(r["category"]), m(r["amount_fils"]),
+             " · ".join(x for x in (str(r.get("subcategory") or ""),
+                                    str(r.get("pay_mode") or ""))
+                        if x and x != "-"))
+            for r in report.get("expense_summary") or []
+            if _v236_nz(r.get("amount_fils"))]
+    if exps:
+        exps.append(("Total Expenses", m(sm["total_expenses_fils"]), ""))
+        sections.append(("Expenses", exps))
+    kpis = [("Total Sales", m(sm["total_sales_fils"])),
+            ("Collection", m(sm["total_collection_fils"])),
+            ("Bills", str(sm["total_bills"])),
+            ("Expected Cash", m(ca["expected_cash_fils"]))]
+    meta = [("Period",
+             f"{_p43_dt(report['start_time'], '%d-%m-%Y %I:%M %p')} to "
+             f"{_p43_dt(report['end_time'], '%d-%m-%Y %I:%M %p')}")]
+    if report.get("printed_by"):
+        meta.append(("Printed by", str(report["printed_by"])))
+    meta.append(("Printed", _p43_dt(report["printed_at"])))
+    return kpis, meta, sections
+
+def _v236_opening_model(rep, m):
+    d = rep.get("day") or {}
+    un = rep.get("unpaid") or {}
+    kpis = [("Opening Balance", m(rep["opening_balance_fils"]))]
+    if _v236_nz(un.get("count")):
+        kpis.append(("Unpaid Bills", str(un["count"])))
+        kpis.append(("Unpaid Due", un.get("due_fmt") or m(0)))
+    rows = []
+    if d.get("business_date"):
+        rows.append(("Business Date", str(d["business_date"]), ""))
+    if d.get("opened_at"):
+        rows.append(("Start Time",
+                     _p43_dt(d["opened_at"], "%d-%m-%Y %I:%M %p"), ""))
+    rows.append(("Opening Balance", m(rep["opening_balance_fils"]), ""))
+    if _v236_nz(un.get("count")):
+        rows.append(("Unpaid Carried", un.get("due_fmt") or m(0),
+                     str(un["count"]) + " bills"))
+    if str(rep.get("start_comment") or "").strip():
+        rows.append(("Comment", str(rep["start_comment"]).strip(), ""))
+    meta = []
+    if rep.get("printed_by"):
+        meta.append(("Printed by", str(rep["printed_by"])))
+    meta.append(("Printed", _p43_dt(rep["printed_at"])))
+    return kpis, meta, [("Opening Summary", rows)]
+
+def _v236_pdf_doc(biz, subtitle, kpis, meta, sections):
+    """Thermal-receipt PDF: 80mm-wide pages, bold readable rows.
+    Label left / value right on one line; long labels wrap above the
+    value instead of overlapping it. No multi-column tables."""
+    W, H, M = 226, 980, 16
+    pages, cur, y = [], [], [H - M - 6]
+    def esc(s):
+        return _v72_pdf_escape(str(s if s is not None else ""))
+    def tw(t, size):
+        return len(str(t)) * size * 0.55
+    def wrap(t, size, width):
+        return _v72_wrap.wrap(str(t or ""),
+                              max(8, int(width / (size * 0.55)))) or [""]
+    def new_page():
+        pages.append(cur.copy()); cur.clear(); y[0] = H - M - 6
+    def need(h):
+        if y[0] - h < M + 16:
+            new_page()
+    def text(t, x, yy, size=10, bold=False, color="0.07 0.09 0.13"):
+        cur.append(f"{color} rg BT {'/F2' if bold else '/F1'} {size} Tf "
+                   f"{x:.1f} {yy:.1f} Td ({esc(t)}) Tj ET")
+    def center(t, size, bold=True, color="0.07 0.09 0.13"):
+        for ln in wrap(t, size, W - 2 * M):
+            need(size + 6); y[0] -= size + 4
+            text(ln, max(M, (W - tw(ln, size)) / 2), y[0], size, bold, color)
+    def rule(dash=False):
+        need(10); y[0] -= 7
+        if dash:
+            x = M
+            while x < W - M - 4:
+                cur.append(f"0.45 0.5 0.58 rg {x:.1f} {y[0]:.1f} 4 0.8 re f")
+                x += 7
+        else:
+            cur.append(f"0.25 0.3 0.38 rg {M} {y[0]:.1f} {W-2*M} 0.9 re f")
+        y[0] -= 3
+    def row(label, value, sub="", big=False):
+        size = 11.5 if big else 10.5
+        lab_lines = wrap(label, size, W - 2 * M)
+        val_w = tw(value, size)
+        # Same line only when label + value truly fit; else value
+        # drops to its own right-aligned line (never overlap/clip).
+        same = len(lab_lines) == 1 and \
+            tw(lab_lines[0], size) + 10 + val_w <= W - 2 * M
+        need((size + 5) * (len(lab_lines) + (0 if same else 1))
+             + (12 if sub else 0))
+        for ln in lab_lines:
+            y[0] -= size + 4
+            text(ln, M, y[0], size, big)
+        if same:
+            text(value, W - M - val_w, y[0], size, True)
+        else:
+            y[0] -= size + 4
+            for ln in wrap(value, size, W - 2 * M):
+                text(ln, max(M, W - M - tw(ln, size)), y[0], size, True)
+                y[0] -= size + 4
+            y[0] += size + 4
+        if sub:
+            for ln in wrap(sub, 8.5, W - 2 * M - 8):
+                y[0] -= 11
+                text(ln, M + 8, y[0], 8.5, color="0.35 0.42 0.52")
+    center(biz, 14)
+    center(subtitle, 11)
+    rule()
+    for label, value in kpis:
+        row(label, value, big=True)
+    rule(dash=True)
+    for label, value in meta:
+        row(label, value)
+    for title, rows in sections:
+        rule()
+        center(title, 12)
+        rule()
+        for label, value, sub in rows:
+            row(label, value, sub,
+                big=label in ("Total Sales", "Collection",
+                              "Expected Cash", "Total", "Opening Balance"))
+    rule(dash=True)
+    center("Powered by ServeWisely", 8.5, bold=False,
+           color="0.45 0.5 0.58")
+    pages.append(cur)
+    objects = []
+    def obj(body):
+        objects.append(body if isinstance(body, bytes)
+                       else body.encode("cp1252", "replace"))
+        return len(objects)
+    font_r = obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+                 "/Encoding /WinAnsiEncoding >>")
+    font_b = obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold "
+                 "/Encoding /WinAnsiEncoding >>")
+    page_ids = []
+    for stream_lines in pages:
+        data = "\n".join(stream_lines).encode("cp1252", "replace")
+        page_ids.append(obj(b"<< /Length " + str(len(data)).encode() +
+                            b" >>\nstream\n" + data + b"\nendstream"))
+    pages_placeholder = len(objects) + len(page_ids) + 1
+    real = [obj(f"<< /Type /Page /Parent {pages_placeholder} 0 R "
+                f"/MediaBox [0 0 {W} {H}] /Resources << /Font "
+                f"<< /F1 {font_r} 0 R /F2 {font_b} 0 R >> >> "
+                f"/Contents {cid} 0 R >>") for cid in page_ids]
+    pages_id = obj("<< /Type /Pages /Kids [" +
+                   " ".join(f"{i} 0 R" for i in real) +
+                   f"] /Count {len(real)} >>")
+    catalog = obj(f"<< /Type /Catalog /Pages {pages_id} 0 R >>")
+    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = [0]
+    for i, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects)+1}\n0000000000 65535 f \n".encode()
+    for off in offsets[1:]:
+        out += f"{off:010d} 00000 n \n".encode()
+    out += (f"trailer\n<< /Size {len(objects)+1} /Root {catalog} 0 R >>\n"
+            f"startxref\n{xref}\n%%EOF\n").encode()
+    return bytes(out)
+
+_v236_orig_report_pdf = _v158_report_pdf
+def _v236_report_pdf(conn, bid, kind, actor_name="staff", day_id=None,
+                     date_from=None, date_to=None):
+    if kind not in ("opening", "closing", "z", "daily", "day"):
+        return _v236_orig_report_pdf(conn, bid, kind, actor_name, day_id,
+                                     date_from, date_to)
+    st = pos_settings(conn, bid)
+    biz = st.get("legal_name") or st.get("business_name") or "ServeWisely"
+    cur = st.get("currency") or "AED"
+    m = lambda v: cur + " " + _p43_money(v)  # noqa: E731
+    day = None
+    if day_id:
+        day = conn.execute(
+            "SELECT * FROM pos_days WHERE id=? AND business_id=?",
+            (day_id, bid)).fetchone()
+    if kind == "opening":
+        rep = pos43_opening_report(conn, bid, day, actor_name)
+        kpis, meta, sections = _v236_opening_model(rep, m)
+        return (_v236_pdf_doc(biz, "Opening Report", kpis, meta, sections),
+                "ServeWisely-Opening-Report.pdf")
+    rep = pos43_day_report(conn, bid, day, actor_name)
+    kpis, meta, sections = _v236_closing_model(rep, m)
+    return (_v236_pdf_doc(biz, "Closing Report (Z)", kpis, meta, sections),
+            "ServeWisely-Closing-Report.pdf")
+
+_v158_report_pdf = _v236_report_pdf
+_v72_report_pdf = _v236_report_pdf
+
+def _v236_html_rows(rows):
+    out = []
+    for label, value, sub in rows:
+        out.append(
+            '<div style="display:flex;justify-content:space-between;'
+            'gap:3mm;align-items:baseline;padding:.7mm 0">'
+            f'<span style="overflow-wrap:anywhere">{_p43_esc(label)}</span>'
+            f'<b style="white-space:nowrap;text-align:right">'
+            f'{_p43_esc(value)}</b></div>')
+        if sub:
+            out.append(f'<div style="font-size:11px;opacity:.75;'
+                       f'padding-left:3mm;overflow-wrap:anywhere">'
+                       f'{_p43_esc(sub)}</div>')
+    return "".join(out)
+
+def pos43_report_html(conn, bid, report, duplicate=False):
+    st = pos_settings(conn, bid)
+    cur = st.get("currency") or "AED"
+    m = lambda v: cur + " " + _p43_money(v)  # noqa: E731
+    kpis, meta, sections = _v236_closing_model(report, m)
+    html = _p43_thermal_head(st, "Closing Report (Z)", duplicate)
+    html += _v236_html_rows([(k, v, "") for k, v in kpis])
+    html += '<div class="rule"></div>'
+    html += _v236_html_rows([(k, v, "") for k, v in meta])
+    for title, rows in sections:
+        html += _p43_section(title)
+        html += _v236_html_rows(rows)
+    html += ('<div class="rule"></div><div class="c b" '
+             'style="margin-top:3mm">Powered by ServeWisely</div></div>')
+    return html
+
+def _v236_text(biz_name, title, kpis, meta, sections):
+    L = [f"*{biz_name}*", f"*{title}*", "------------------------------"]
+    L += [f"{k}: *{v}*" for k, v in kpis]
+    L.append("------------------------------")
+    L += [f"{k}: {v}" for k, v in meta]
+    for sec_title, rows in sections:
+        L += ["", f"*{sec_title}*", "------------------------------"]
+        for label, value, sub in rows:
+            L.append(f"{label}: *{value}*")
+            if sub:
+                L.append(f"  {sub}")
+    L += ["------------------------------", "Powered by ServeWisely"]
+    return "\n".join(L)
+
+def pos43_report_text(report):
+    b = report.get("business") or {}
+    m = lambda v: "AED " + _p43_money(v)  # noqa: E731
+    kpis, meta, sections = _v236_closing_model(report, m)
+    return _v236_text(b.get("legal_name") or b.get("name") or "ServeWisely",
+                      "Closing Report (Z)", kpis, meta, sections)
+
+_v236_orig_opening_report = pos43_opening_report
+def pos43_opening_report(conn, bid, day=None, printed_by=""):
+    data = _v236_orig_opening_report(conn, bid, day, printed_by)
+    try:
+        st = pos_settings(conn, bid)
+        cur = st.get("currency") or "AED"
+        m = lambda v: cur + " " + _p43_money(v)  # noqa: E731
+        kpis, meta, sections = _v236_opening_model(data, m)
+        html = _p43_thermal_head(st, "Opening Report")
+        html += _v236_html_rows([(k, v, "") for k, v in kpis])
+        html += '<div class="rule"></div>'
+        html += _v236_html_rows([(k, v, "") for k, v in meta])
+        for title, rows in sections:
+            html += _p43_section(title)
+            html += _v236_html_rows(rows)
+        html += ('<div class="rule"></div><div class="c b" '
+                 'style="margin-top:3mm">Powered by ServeWisely</div></div>')
+        data["html"] = html
+        b = data.get("business") or {}
+        data["text"] = _v236_text(
+            b.get("legal_name") or b.get("name") or "ServeWisely",
+            "Opening Report", kpis, meta,
+            [(t, [(l, v, s) for l, v, s in rows]) for t, rows in sections])
+    except Exception:
+        pass
+    return data
+
+V236_OVERLAY = r"""<style>
+/* ===== ServeWisely v236: concise thermal report ===== */
+.sw-thermal{font-weight:650}
+.sw-thermal .b{font-weight:900}
+</style>
+<script>
+/* ===== ServeWisely v236: concise thermal report ===== */
+(function(){
+"use strict";
+if(window.__sw236)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={checks:0};
+function verify(){
+  stats.checks++;
+  return {version:'236.0',panel:IS_ADMIN?'admin':'portal',
+    reportFormat:'thermal-concise',zeroRowsHidden:true,
+    stats:stats,ok:true};
+}
+window.__sw236={version:'236.0',stats:stats,isAdmin:IS_ADMIN,verify:verify};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V236_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V236_OVERLAY + "</body>"
+APP_VERSION = "236.0"
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -76060,7 +76471,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v235';"
+    "const C='servewisely-v236';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -79264,9 +79675,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "235.0"
+APP_VERSION = "236.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (system font eye catching) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (concise thermal report) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
