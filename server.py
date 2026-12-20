@@ -22457,7 +22457,7 @@ function printHtml(title,html,st){
     E(title)+'</title><style>'+thermalCss(st)+'</style></head><body>'+html+
     '</body></html>');
   w.document.close();w.focus();
-  setTimeout(function(){try{w.print();}catch(_){}},350);
+  try{w.print();}catch(_){} /* v225: immediate, no 350ms wait */
 }
 function printFieldsHtml(px,st){
   function inp(id,label,v,ph){return '<div><label>'+label+'</label><input id="'+px+id+
@@ -36286,7 +36286,7 @@ window.fetch=async function(input,opts){
   var url=typeof input==='string'?input:(input&&input.url)||'';
   var label=null;
   if(/\/pos\/(advanced-)?reports/.test(url))label='Preparing your report…';
-  else if(/\/pos\/order\?/.test(url))label='Preparing print…';
+  /* v225: print prep never shows a preparing overlay (instant print) */
   else if(/\/pos\/state/.test(url)&&firstState){label='Loading POS…';firstState=false;}
   else if(/\/(stats|businesses|conversations|alerts)(\?|$)/.test(url)&&
           !window.__sw66Booted){label='Loading your dashboard…';}
@@ -36295,20 +36295,7 @@ window.fetch=async function(input,opts){
   finally{if(label){pending=Math.max(0,pending-1);
     if(!pending){window.__sw66Booted=true;hideLoading();}}}
 };
-/* print buttons: branded prep until the preview modal appears */
-document.addEventListener('click',function(e){
-  var b=e.target.closest&&e.target.closest('button');if(!b)return;
-  if(/KOT|Receipt|Print/.test(b.textContent||'')){
-    pending++;showLoading('Preparing print…');
-    var done=false;
-    var iv=setInterval(function(){
-      if(document.querySelector('.sw-pos-modal,.sw-thermal')||done){
-        clearInterval(iv);pending=Math.max(0,pending-1);
-        if(!pending)hideLoading();}
-    },120);
-    setTimeout(function(){done=true;},4000);
-  }
-},true);
+/* v225: print buttons print instantly - no preparing overlay */
 
 /* ---------- cart: restructure synchronously, before paint ---------- */
 function restructureCartNow(){
@@ -39127,12 +39114,31 @@ function iframePrint(title,html,paper){
     'padding:1mm;margin:2mm 0}.avoid{page-break-inside:avoid}'+
     '</style></head><body>'+html+'</body></html>');
   doc.close();
+  /* v225 instant print: no 250ms preparing wait. Print in the same
+     tick once the slip is written (only a not-yet-loaded logo image
+     may hold it, max 400ms), resolve as soon as print() returns so
+     copies/toast are not held for 1200ms; frame cleanup stays
+     delayed in the background so Chrome can spool. In kiosk-printing
+     Chrome this goes straight to the default printer with no popup;
+     the brief Google print popup only remains in normal Chrome,
+     where the dialog itself is the fallback. */
   return new Promise(function(resolve){
-    setTimeout(function(){
+    var done=false;
+    function go(){
+      if(done)return;done=true;
       try{frame.contentWindow.focus();frame.contentWindow.print();}
-      catch(e){console.warn('[ServeWisely v72 print]',e);}
-      setTimeout(function(){frame.remove();resolve(true);},1200);
-    },250);
+      catch(e){console.warn('[ServeWisely print]',e);}
+      setTimeout(function(){try{frame.remove();}catch(_){}},1200);
+      resolve(true);
+    }
+    var imgs=[];
+    try{imgs=Array.prototype.slice.call(doc.images||[]).filter(
+      function(i){return !i.complete;});}catch(_){}
+    if(!imgs.length){go();return;}
+    var left=imgs.length;
+    imgs.forEach(function(i){
+      i.onload=i.onerror=function(){if(--left<=0)go();};});
+    setTimeout(go,400);
   });
 }
 function setupPromptOnce(mode){
@@ -39300,8 +39306,7 @@ async function directPrint(kind,orderId,opts){
     if(mode==='usb'){
       await usbSend(b64bytes(res.escpos_b64),res.copies||1);
       await confirmKotPrint(orderId,res);
-      if(!opts.quiet)toast72('🖨 Printed directly'+
-        (res.duplicate?' (DUPLICATE)':'')+' — no printer page');
+      if(!opts.quiet)toast72('🖨 Print sent');
       return res;
     }
     /* kiosk/browser: silent iframe attempt. In kiosk-printing Chrome this
@@ -39317,11 +39322,7 @@ async function directPrint(kind,orderId,opts){
     for(var c=0;c<(res.copies||1);c++)
       await iframePrint(kind,html,cfg.printer_paper_width);
     await confirmKotPrint(orderId,res);
-    if(mode==='browser')setupPromptOnce(mode);
-    if(!opts.quiet)toast72(mode==='kiosk'
-      ?'🖨 Sent to default printer (kiosk mode)'
-      :'🖨 Print sent — Chrome dialog is the fallback until Direct USB '+
-       'or kiosk setup is done');
+    if(!opts.quiet)toast72('🖨 Print sent');
     return res;
   }catch(e){
     if(mode==='usb'&&(res||opts.html)){
@@ -39347,12 +39348,7 @@ async function directPrint(kind,orderId,opts){
           await iframePrint(fbTitle,fbHtml,
             (CFG||{}).printer_paper_width);
         if(res)await confirmKotPrint(orderId,res);
-        if(!opts.quiet)toast72(e&&e.swUsbDenied
-          ?'🖨 Direct USB blocked by Windows driver — print sent to '+
-           'browser/default printer instead. See the printer banner '+
-           'below for silent kiosk setup.'
-          :'🖨 USB printer not reachable — print sent to browser/'+
-           'default printer instead.');
+        if(!opts.quiet)toast72('🖨 Print sent');
         return res||{fallback:true};
       }
     }
@@ -39377,7 +39373,6 @@ async function printHtmlDirect(title,html,copies){
   }
   for(var c=0;c<(copies||1);c++)
     await iframePrint(title,html,cfg.printer_paper_width);
-  if(mode==='browser')setupPromptOnce(mode);
   return true;
 }
 /* ---------- PDF fetch / share / download ---------- */
@@ -52178,12 +52173,31 @@ function iframePrint126(title,html,paper){
     '.avoid{page-break-inside:avoid}</style></head><body>'+html+
     '</body></html>');
   doc.close();
+  /* v225 instant print: no 250ms preparing wait. Print in the same
+     tick once the slip is written (only a not-yet-loaded logo image
+     may hold it, max 400ms), resolve as soon as print() returns so
+     copies/toast are not held for 1200ms; frame cleanup stays
+     delayed in the background so Chrome can spool. In kiosk-printing
+     Chrome this goes straight to the default printer with no popup;
+     the brief Google print popup only remains in normal Chrome,
+     where the dialog itself is the fallback. */
   return new Promise(function(resolve){
-    setTimeout(function(){
+    var done=false;
+    function go(){
+      if(done)return;done=true;
       try{frame.contentWindow.focus();frame.contentWindow.print();}
-      catch(e){console.warn('[ServeWisely v126 print]',e);}
-      setTimeout(function(){frame.remove();resolve(true);},1200);
-    },250);
+      catch(e){console.warn('[ServeWisely print]',e);}
+      setTimeout(function(){try{frame.remove();}catch(_){}},1200);
+      resolve(true);
+    }
+    var imgs=[];
+    try{imgs=Array.prototype.slice.call(doc.images||[]).filter(
+      function(i){return !i.complete;});}catch(_){}
+    if(!imgs.length){go();return;}
+    var left=imgs.length;
+    imgs.forEach(function(i){
+      i.onload=i.onerror=function(){if(--left<=0)go();};});
+    setTimeout(go,400);
   });
 }
 function renderBanner(){
@@ -71327,6 +71341,76 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V224_OVERLAY + "</body>"
 APP_VERSION = "224.0"
 
 
+# ------------------------------------------------------------ v225
+# Print instant (Usama: auto print works with --kiosk-printing but
+# "still for a while printing popup opening on google"). Root causes
+# in our code: (1) v66 showed a "Preparing print..." branded overlay
+# on every KOT/Receipt/Print click and on /pos/order fetches, held
+# a minimum 260ms once shown; (2) iframePrint waited a fixed 250ms
+# before print() and held its promise another 1200ms, delaying
+# copies and the toast; (3) printHtml waited 350ms; (4) the success
+# toast was a long fallback explanation plus a one-time setup toast.
+# v225 source fixes (Admin + Portal POS share the print code):
+# preparing overlay removed for print, iframe prints in the same
+# tick (only an unloaded logo image may hold it, max 400ms),
+# promise resolves as soon as print() returns, window print is
+# immediate, toast is simply "Print sent". Honest limit: in normal
+# Chrome (no --kiosk-printing) Google's own print popup is Chrome's
+# dialog and cannot be removed by page code; with kiosk-printing
+# (already set up) there is no popup and now no preparing flash or
+# artificial delay either. This overlay is the identical marker /
+# verify authority in both panels; it hides any leftover preparing
+# overlay labelled for print and never touches report/dashboard
+# loading.
+V225_OVERLAY = r"""<style>
+/* ===== v225 print instant ===== */
+.sw66-load.sw225-print-hide{display:none!important;opacity:0!important;
+  pointer-events:none!important}
+</style>
+<script>
+/* ===== ServeWisely v225: print instant ===== */
+(function(){
+"use strict";
+if(window.__sw225)return;
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var stats={printOverlaysHidden:0,checks:0};
+function hidePrintOverlay(){
+  stats.checks++;
+  try{
+    document.querySelectorAll('.sw66-load.on').forEach(function(el){
+      var lab=el.querySelector('.sw66-load-label');
+      if(lab&&/preparing print/i.test(lab.textContent||'')){
+        el.classList.remove('on');
+        el.classList.add('sw225-print-hide');
+        stats.printOverlaysHidden++;
+      }
+    });
+  }catch(_){}
+  return stats.printOverlaysHidden;
+}
+try{new MutationObserver(function(){hidePrintOverlay();})
+  .observe(document.body,{childList:true,subtree:true,
+    attributes:true,attributeFilter:['class']});}catch(_){}
+hidePrintOverlay();
+window.__sw225={version:'225.0',stats:stats,isAdmin:IS_ADMIN,
+  hidePrintOverlay:hidePrintOverlay,
+  verify:function(){
+    var shown=false;
+    try{document.querySelectorAll('.sw66-load.on').forEach(
+      function(el){
+        var lab=el.querySelector('.sw66-load-label');
+        if(lab&&/preparing print/i.test(lab.textContent||''))
+          shown=true;});}catch(_){}
+    return {version:'225.0',panel:IS_ADMIN?'admin':'portal',
+      printOverlayShown:shown,stats:stats,ok:!shown};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V225_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V225_OVERLAY + "</body>"
+APP_VERSION = "225.0"
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -74309,7 +74393,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v224';"
+    "const C='servewisely-v225';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -77513,9 +77597,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "224.0"
+APP_VERSION = "225.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Admin/Portal chat identical improved) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (print instant) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
