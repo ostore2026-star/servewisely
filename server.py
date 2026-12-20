@@ -20536,6 +20536,8 @@ V38_OVERLAY = r"""<style>
 .sw-thermal .tot td{padding:.7mm 0}.sw-thermal .grand{font-size:17px;font-weight:900}
 .sw-thermal .dup{border:2px solid #111;text-align:center;font-weight:900;padding:1mm;margin:2mm 0;letter-spacing:.12em}
 .sw-thermal .avoid{page-break-inside:avoid;break-inside:avoid}
+/* v227 KOT/bill readable + type icon */
+.sw-thermal{color:#000;font-size:14px;line-height:1.45;font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif}.sw-thermal.w58{font-size:12px}.sw227-top{display:flex;align-items:center;gap:2mm;text-align:left;margin:0 0 1.5mm}.sw227-icon{font-size:30px;line-height:1;border:2.5px solid #000;border-radius:2mm;padding:1mm 1.8mm}.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}.sw227-typeline{font-size:16px}.sw-thermal .big{font-size:22px}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;font-weight:800}.sw227-ar-item{font-size:17px;line-height:1.5;margin:.4mm 0}.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:3mm}.sw227-ar-biz{font-size:17px;line-height:1.5}.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;line-height:1.35}.sw227-kot .sw67-item-name{font-size:17px}.sw227-kot .sw227-ar-item{font-size:18px}.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:2mm;margin-top:.6mm}.sw227-mod-one{font-weight:800;padding-left:3mm}.sw-thermal .sw67-qty{font-size:16px;font-weight:900}.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;padding-bottom:1mm}.sw-thermal .sw67-item-row td{padding:1.6mm .4mm;border-bottom:1px dashed #666}.sw-thermal .grand{font-size:20px}.sw-thermal .tot td{padding:1mm 0;font-size:14px}.sw-thermal.w58 .sw227-icon{font-size:24px}.sw-thermal.w58 .sw227-type{font-size:13px}.sw-thermal.w58 .sw227-biz{font-size:16px}.sw-thermal.w58 .sw227-token{font-size:17px}.sw-thermal.w58 .sw67-item-name{font-size:13.5px}.sw-thermal.w58 .sw227-ar-item{font-size:15px}.sw-thermal.w58 .sw227-ar-mod{font-size:13.5px}.sw-thermal.w58 .grand{font-size:17px}
 .sw-pos-receipt{background:#fff;color:#111;font-family:ui-monospace,Menlo,monospace;font-size:13px;line-height:1.55;padding:18px;border-radius:8px;white-space:pre-wrap;max-width:340px;margin:auto}
 .sw-pos-chart{display:flex;align-items:flex-end;gap:3px;height:110px;padding-top:8px}
 .sw-pos-chart i{flex:1;background:linear-gradient(180deg,#38bdf8,#14d3a2);border-radius:4px 4px 0 0;min-height:2px}
@@ -22271,9 +22273,19 @@ function pDate(iso){
 }
 function typeLabel(t){return t==='takeaway'?'Pickup':t==='delivery'?'Delivery':'Dine-in';}
 function arHtml(st,text){return (st.show_arabic&&text)?
-  '<div class="ar" dir="rtl" lang="ar">'+E(text)+'</div>':'';}
-function arInline(st,text){return (st.show_arabic&&text)?
-  ' <span class="ar" dir="rtl" lang="ar">'+E(text)+'</span>':'';}
+  '<div class="ar sw227-ar-biz" dir="rtl" lang="ar">'+E(text)+'</div>':'';}
+/* v227: Arabic on its own RTL line, bigger/bold - inline Arabic after
+   English printed tiny with broken bidi order on thermal paper. */
+function arLine227(st,text,cls){return (st.show_arabic&&text)?
+  '<div class="ar '+(cls||'sw227-ar-item')+'" dir="rtl" lang="ar">'+
+  E(text)+'</div>':'';}
+function arInline(st,text){return arLine227(st,text);}
+function typeIcon227(t){return t==='delivery'?'🛵':
+  t==='takeaway'?'🛍':'🍽';}
+function typeBadge227(o){var t=o.order_type;
+  var lbl=t==='delivery'?'DELIVERY':t==='takeaway'?'TAKEAWAY':'DINE-IN';
+  return '<div class="sw227-top"><span class="sw227-icon">'+
+    typeIcon227(t)+'</span><span class="sw227-type">'+lbl+'</span></div>';}
 function qtyFmt(q){return Number(q||0).toFixed(2);}
 function modGroups67(i){
   var groups={},order=[];
@@ -22295,8 +22307,9 @@ function itemRowsKot(o,st){
     var _rm82=!!(i.removed||i._removed||i.cancelled);
     var mods=modGroups67(i).map(function(gr){
       return '<div class="mod sw67-mod"><span class="sw67-mod-tag">'+
-        E(modLabel67(gr.group))+':</span> '+gr.mods.map(function(m){
-          return E(m.name)+arInline(st,m.name_ar);}).join(', ')+'</div>';
+        E(modLabel67(gr.group))+':</span>'+gr.mods.map(function(m){
+          return '<div class="sw227-mod-one">'+E(m.name)+'</div>'+
+            arLine227(st,m.name_ar,'sw227-ar-mod');}).join('')+'</div>';
     }).join('');
     var _sec83='';
     if(_delta83&&!_rm82&&!_seen83.added){_seen83.added=1;
@@ -22305,7 +22318,7 @@ function itemRowsKot(o,st){
       _sec83='<tr class="sw83-section-row"><td colspan="2"><div class="b sw83-removed">✕ REMOVED / CANCELLED</div></td></tr>';}
     return _sec83+'<tr class="sw67-item-row'+(_rm82?' sw82-removed':'')+'"><td>'+
       '<div class="sw67-item-name'+(_rm82?' sw82-strike':'')+'">'+
-      E(i.name)+arInline(st,i.name_ar)+'</div>'+mods+
+      E(i.name)+'</div>'+arLine227(st,i.name_ar)+mods+
       (i.notes?'<div class="mod sw67-note-print">Note: '+E(i.notes)+'</div>':'')+
       '</td><td class="r b sw67-qty'+(_rm82?' sw82-strike':'')+'">'+
       (_delta83&&!_rm82?'+':'')+Number(i.qty||0)+'</td></tr>';}).join('');
@@ -22316,15 +22329,16 @@ function kotHtml(o,st,duplicate){
   var title=o.kot_title||(o.status&&o.status!=='open'&&o.status!=='new'?
     o.status.charAt(0).toUpperCase()+o.status.slice(1)+' Order':'New Order');
   var _cancelled86=['cancelled','void','refunded'].indexOf(o.status)>=0;
-  return '<div class="sw-thermal'+(st.paper_width===58?' w58':'')+'">'+
+  return '<div class="sw-thermal sw227-kot'+(st.paper_width===58?' w58':'')+'">'+
+    typeBadge227(o)+
     (duplicate?'<div class="dup">DUPLICATE</div>':'')+
     (_cancelled86?'<div class="dup sw86-cancel-watermark">✕ CANCELLED'+
       ((o.cancel_reason||o.void_reason)?'<div>Reason: '+
         E(o.cancel_reason||o.void_reason)+'</div>':'')+'</div>':'')+
-    '<div class="c"><div class="b">'+E(_cancelled86?'Cancelled Order':title)+
+    '<div class="c"><div class="b sw227-title">'+E(_cancelled86?'Cancelled Order':title)+
     ' · '+E(typeLabel(o.order_type))+'</div><div class="big">KOT '+
     E(o.kot_no||o.order_no||'—')+(o.bill_no?' · Bill '+E(o.bill_no):'')+'</div>'+
-    '<div class="b">'+E(o.token_code||o.table_name||'')+
+    '<div class="b sw227-token">'+E(o.token_code||o.table_name||'')+
     (o.guest_count?' · Guests '+E(o.guest_count):'')+'</div><div>'+
     E(pDate(o.created_at))+'</div></div><div class="rule"></div>'+
     '<table><colgroup><col style="width:82%"><col style="width:18%"></colgroup>'+
@@ -22341,13 +22355,14 @@ function billHtml(o,st,duplicate){
   var rows=(o.items||[]).map(function(i){
     var mods=modGroups67(i).map(function(gr){
       return '<div class="mod sw67-mod"><span class="sw67-mod-tag">'+
-        E(modLabel67(gr.group))+':</span> '+gr.mods.map(function(m){
+        E(modLabel67(gr.group))+':</span>'+gr.mods.map(function(m){
           var mp=Number(m.price_fils||0),q=Number(i.qty||0);
-          return E(m.name)+arInline(st,m.name_ar)+
-            (mp?' <b>+'+rate(mp*q)+'</b>':'');}).join(', ')+'</div>';
+          return '<div class="sw227-mod-one">'+E(m.name)+
+            (mp?' <b>+'+rate(mp*q)+'</b>':'')+'</div>'+
+            arLine227(st,m.name_ar,'sw227-ar-mod');}).join('')+'</div>';
     }).join('');
     return '<tr class="sw67-item-row"><td><div class="sw67-item-name">'+
-      E(i.name)+arInline(st,i.name_ar)+'</div>'+mods+
+      E(i.name)+'</div>'+arLine227(st,i.name_ar)+mods+
       (i.notes?'<div class="mod sw67-note-print">Note: '+E(i.notes)+'</div>':'')+
       '</td><td class="r sw67-qty">'+Number(i.qty||0)+'</td><td class="r">'+
       rate(i.unit_price_fils)+'</td><td class="r"><b>'+
@@ -22372,7 +22387,8 @@ function billHtml(o,st,duplicate){
       amt(o.net_refund_fils!=null?o.net_refund_fils:(o.refunded_total_fils||0))+
       '</b></td></tr>'
     :'';
-  return '<div class="sw-thermal'+(st.paper_width===58?' w58':'')+'">'+
+  return '<div class="sw-thermal sw227-bill'+(st.paper_width===58?' w58':'')+'">'+
+    typeBadge227(o)+
     (duplicate?'<div class="dup">DUPLICATE</div>':'')+(o.amended?'<div class="dup">AMENDED</div>':'')+
     (_cancelled86?'<div class="dup sw86-cancel-watermark">✕ CANCELLED'+
       ((o.cancel_reason||o.void_reason)?'<div>Reason: '+
@@ -22382,21 +22398,21 @@ function billHtml(o,st,duplicate){
     '<div class="c">'+
     (st.show_logo&&st.logo?'<img class="logo" src="'+E(st.logo)+'" alt="">':'')+
     arHtml(st,st.name_ar)+
-    '<div class="b" style="font-size:16px">'+E(st.legal_name||st.business_name)+'</div>'+
+    '<div class="b sw227-biz">'+E(st.legal_name||st.business_name)+'</div>'+
     (st.address?'<div>'+E(st.address)+(st.city&&st.address.indexOf(st.city)<0?
       ' '+E(st.city):'')+'</div>':'')+
     (st.contact_phone?'<div>Contact No: '+E(st.contact_phone)+'</div>':'')+
     (st.show_trn&&st.trn?'<div>TRN No: '+E(st.trn)+'</div>':'')+
     (st.receipt_header?'<div>'+E(st.receipt_header)+'</div>':'')+
     '<div>'+E(pDate(o.created_at))+'</div>'+
-    '<div class="b">'+E(typeLabel(o.order_type))+' · KOT '+
+    '<div class="b sw227-typeline">'+E(typeLabel(o.order_type))+' · KOT '+
     E(o.kot_no||o.order_no||'—')+(o.bill_no?' · Bill '+E(o.bill_no):'')+
     '</div></div>'+
     ((o.guest_name||o.guest_phone||o.customer_address)?
       '<div>'+E(o.guest_name||'')+(o.guest_phone?' · '+E(o.guest_phone):'')+'</div>'+
       (o.customer_address?'<div>'+E(o.customer_address)+(o.area?' ('+E(o.area)+')':'')+'</div>':''):'')+
     '<div class="rule"></div>'+(o.token_code||o.table_name?
-      '<div class="b">'+E(o.token_code||o.table_name)+'</div>':'')+
+      '<div class="b sw227-token">'+E(o.token_code||o.table_name)+'</div>':'')+
     '<table><colgroup><col style="width:54%"><col style="width:9%">'+
     '<col style="width:15%"><col style="width:22%"></colgroup>'+
     '<thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Rate</th>'+
@@ -22448,6 +22464,7 @@ function thermalCss(st){
     '.sw-thermal .dup{border:2px solid #111;text-align:center;font-weight:900;'+
     'padding:1mm;margin:2mm 0;letter-spacing:.12em}'+
     '.sw-thermal .avoid{page-break-inside:avoid;break-inside:avoid}'+'.sw-thermal .sw82-strike{text-decoration:line-through;text-decoration-thickness:2px}'+
+    '/* v227 KOT/bill readable + type icon */.sw-thermal{color:#000;font-size:14px;line-height:1.45;font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif}.sw-thermal.w58{font-size:12px}.sw227-top{display:flex;align-items:center;gap:2mm;text-align:left;margin:0 0 1.5mm}.sw227-icon{font-size:30px;line-height:1;border:2.5px solid #000;border-radius:2mm;padding:1mm 1.8mm}.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}.sw227-typeline{font-size:16px}.sw-thermal .big{font-size:22px}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;font-weight:800}.sw227-ar-item{font-size:17px;line-height:1.5;margin:.4mm 0}.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:3mm}.sw227-ar-biz{font-size:17px;line-height:1.5}.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;line-height:1.35}.sw227-kot .sw67-item-name{font-size:17px}.sw227-kot .sw227-ar-item{font-size:18px}.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:2mm;margin-top:.6mm}.sw227-mod-one{font-weight:800;padding-left:3mm}.sw-thermal .sw67-qty{font-size:16px;font-weight:900}.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;padding-bottom:1mm}.sw-thermal .sw67-item-row td{padding:1.6mm .4mm;border-bottom:1px dashed #666}.sw-thermal .grand{font-size:20px}.sw-thermal .tot td{padding:1mm 0;font-size:14px}.sw-thermal.w58 .sw227-icon{font-size:24px}.sw-thermal.w58 .sw227-type{font-size:13px}.sw-thermal.w58 .sw227-biz{font-size:16px}.sw-thermal.w58 .sw227-token{font-size:17px}.sw-thermal.w58 .sw67-item-name{font-size:13.5px}.sw-thermal.w58 .sw227-ar-item{font-size:15px}.sw-thermal.w58 .sw227-ar-mod{font-size:13.5px}.sw-thermal.w58 .grand{font-size:17px}'+
     '@media print{body{width:'+w+'mm}.sw-thermal{width:'+w+'mm}}';
 }
 function printHtml(title,html,st){
@@ -25889,7 +25906,16 @@ def _p43_dt(v, fmt="%d/%m/%Y %H:%M:%S"):
         return s[:16].replace("T", " ")
 
 
-def _p43_thermal_head(st, title, duplicate=False):
+def _v227_type_badge(order_type):
+    """v227: order-type icon top-left of KOT/bill (HTML slips)."""
+    icon, lbl = {"delivery": ("🛵", "DELIVERY"),
+                 "takeaway": ("🛍", "TAKEAWAY")}.get(
+                     order_type, ("🍽", "DINE-IN"))
+    return (f'<div class="sw227-top"><span class="sw227-icon">{icon}</span>'
+            f'<span class="sw227-type">{lbl}</span></div>')
+
+
+def _p43_thermal_head(st, title, duplicate=False, order_type=None):
     w = 58 if int(st.get("paper_width") or 80) == 58 else 80
     logo = ""
     if st.get("show_logo") and st.get("logo"):
@@ -25897,9 +25923,11 @@ def _p43_thermal_head(st, title, duplicate=False):
     addr = " ".join(x for x in [st.get("address"), st.get("city")] if x)
     return (f'<div class="sw-thermal{" w58" if w == 58 else ""}" '
             f'style="width:{w}mm;max-width:100%">'
-            f'<div class="c">{logo}'
+            + (_v227_type_badge(order_type) if order_type else "")
+            + f'<div class="c">{logo}'
             f'<div class="big">{_p43_esc(st.get("legal_name") or st.get("business_name"))}</div>'
-            + (f'<div dir="rtl" lang="ar">{_p43_esc(st["name_ar"])}</div>'
+            + (f'<div class="ar sw227-ar-biz" dir="rtl" lang="ar">'
+               f'{_p43_esc(st["name_ar"])}</div>'
                if st.get("show_arabic") and st.get("name_ar") else "")
             + (f'<div>{_p43_esc(addr)}</div>' if addr else "")
             + (f'<div>Contact No: {_p43_esc(st["contact_phone"])}</div>'
@@ -26024,14 +26052,31 @@ def pos43_cancel_slip(conn, bid, order_id, duplicate=False, mark_print=False):
                      "area": o.get("area") or ""},
         "order": o, "settings": st,
     }
-    items_html = _p43_table(
-        ["Item", "Qty", "Amount"],
-        [[i["name"] + ((" (" + ", ".join(
-            str(m.get("name") or "") for m in (i.get("modifiers") or [])
-            if m.get("name")) + ")") if i.get("modifiers") else ""),
-          _p43_qty(i.get("qty")), _p43_money(i.get("line_total_fils"))]
-         for i in o["items"]], right_from=1)
-    html = (_p43_thermal_head(st, "CANCELLED BILL", duplicate)
+    # v227: readable items - English bold, Arabic own RTL line bigger
+    _rows227 = []
+    for i in o["items"]:
+        cell = (f'<div class="sw67-item-name">{_p43_esc(i["name"])}</div>')
+        if st.get("show_arabic") and i.get("name_ar"):
+            cell += (f'<div class="ar sw227-ar-item" dir="rtl" lang="ar">'
+                     f'{_p43_esc(i["name_ar"])}</div>')
+        for m in i.get("modifiers") or []:
+            if m.get("name"):
+                cell += (f'<div class="sw227-mod-one">'
+                         f'{_p43_esc(m["name"])}</div>')
+            if st.get("show_arabic") and m.get("name_ar"):
+                cell += (f'<div class="ar sw227-ar-mod" dir="rtl" lang="ar">'
+                         f'{_p43_esc(m["name_ar"])}</div>')
+        _rows227.append(
+            f'<tr class="sw67-item-row"><td>{cell}</td>'
+            f'<td class="r sw67-qty">{_p43_qty(i.get("qty"))}</td>'
+            f'<td class="r b">{_p43_money(i.get("line_total_fils"))}</td></tr>')
+    items_html = ('<table><colgroup><col style="width:62%">'
+                  '<col style="width:13%"><col style="width:25%"></colgroup>'
+                  '<thead><tr><th>Item</th><th class="r">Qty</th>'
+                  '<th class="r">Amount</th></tr></thead><tbody>'
+                  + "".join(_rows227) + '</tbody></table>')
+    html = (_p43_thermal_head(st, "CANCELLED BILL", duplicate,
+                              order_type=o.get("order_type"))
             + '<div class="c b" style="font-size:22px;letter-spacing:.15em;'
               'border:2px solid #111;padding:1.5mm;margin:2mm 0">'
               '✕ CANCELLED</div>'
@@ -28292,6 +28337,7 @@ function printHtml43(title,html,copies){
    '.sw-thermal .rule{border-top:1.5px solid #111;margin:2.2mm 0}.sw-thermal table{width:100%;border-collapse:collapse;table-layout:fixed}'+
    '.sw-thermal th,.sw-thermal td{vertical-align:top;padding:.6mm .35mm;text-align:left;overflow-wrap:anywhere;word-break:break-word}.sw-thermal .r{text-align:right}'+
    '.sw-thermal .dup{border:2px solid #111;text-align:center;font-weight:900;padding:1mm;margin:2mm 0;letter-spacing:.12em}'+
+   '/* v227 KOT/bill readable + type icon */.sw-thermal{color:#000;font-size:14px;line-height:1.45;font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif}.sw-thermal.w58{font-size:12px}.sw227-top{display:flex;align-items:center;gap:2mm;text-align:left;margin:0 0 1.5mm}.sw227-icon{font-size:30px;line-height:1;border:2.5px solid #000;border-radius:2mm;padding:1mm 1.8mm}.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}.sw227-typeline{font-size:16px}.sw-thermal .big{font-size:22px}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;font-weight:800}.sw227-ar-item{font-size:17px;line-height:1.5;margin:.4mm 0}.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:3mm}.sw227-ar-biz{font-size:17px;line-height:1.5}.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;line-height:1.35}.sw227-kot .sw67-item-name{font-size:17px}.sw227-kot .sw227-ar-item{font-size:18px}.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:2mm;margin-top:.6mm}.sw227-mod-one{font-weight:800;padding-left:3mm}.sw-thermal .sw67-qty{font-size:16px;font-weight:900}.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;padding-bottom:1mm}.sw-thermal .sw67-item-row td{padding:1.6mm .4mm;border-bottom:1px dashed #666}.sw-thermal .grand{font-size:20px}.sw-thermal .tot td{padding:1mm 0;font-size:14px}.sw-thermal.w58 .sw227-icon{font-size:24px}.sw-thermal.w58 .sw227-type{font-size:13px}.sw-thermal.w58 .sw227-biz{font-size:16px}.sw-thermal.w58 .sw227-token{font-size:17px}.sw-thermal.w58 .sw67-item-name{font-size:13.5px}.sw-thermal.w58 .sw227-ar-item{font-size:15px}.sw-thermal.w58 .sw227-ar-mod{font-size:13.5px}.sw-thermal.w58 .grand{font-size:17px}'+
    '@media print{body{width:80mm}.sw-thermal{width:80mm}}'+
    '</style></head><body>'+body+'</body></html>';
   var f=document.createElement('iframe');
@@ -37653,15 +37699,16 @@ class _V72Esc:
         return self
     def rule(self, ch="-"):
         return self.line(ch * self.width, wrap=False)
-    def pair(self, left, right, bold=False, strike=False):
+    def pair(self, left, right, bold=False, strike=False, big=False):
         left, right = str(left or ""), str(right or "")
-        room = self.width - len(right) - 1
+        w = max(10, self.width // (2 if big else 1))
+        room = w - len(right) - 1
         if len(left) > room:
-            self.line(left, bold=bold, strike=strike)
-            return self.line(right.rjust(self.width), bold=bold, wrap=False,
-                             strike=strike)
-        return self.line(left + " " * (self.width - len(left) - len(right)) + right,
-                         bold=bold, wrap=False, strike=strike)
+            self.line(left, bold=bold, strike=strike, big=big)
+            return self.line(right.rjust(w), bold=bold, wrap=False,
+                             strike=strike, big=big)
+        return self.line(left + " " * (w - len(left) - len(right)) + right,
+                         bold=bold, wrap=False, strike=strike, big=big)
     def finish(self, cut=True):
         self.buf += b"\n\n\n"
         if cut:
@@ -37778,6 +37825,10 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
     width = 32 if cfg["printer_paper_width"] == 58 else 42
     esc = _V72Esc(width, arabic=cfg["printer_arabic"] and st.get("show_arabic", True))
     cur = st.get("currency") or "AED"
+    # v227: order-type badge top-left (ESC/POS has no emoji glyphs,
+    # so the same badge prints as a bold double-size text label)
+    esc.line({"delivery": "[DELIVERY]", "takeaway": "[TAKEAWAY]"}.get(
+        o.get("order_type"), "[DINE-IN]"), align=0, bold=True, big=True)
     if duplicate:
         esc.line("*** DUPLICATE ***", align=1, bold=True)
     if o.get("is_cancelled"):
@@ -37804,8 +37855,8 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
         if note_override:
             esc.line(note_override, align=1, bold=True)
     else:
-        if st.get("name_ar"):
-            esc.line(st["name_ar"], align=1)
+        if st.get("name_ar") and st.get("show_arabic", True):
+            esc.line(st["name_ar"], align=1, bold=True, big=True)
         esc.line(st.get("legal_name") or st.get("business_name") or "",
                  align=1, bold=True, big=True)
         addr = " ".join(x for x in [st.get("address"), st.get("city")] if x)
@@ -37861,20 +37912,22 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
             esc.pair(i.get("name") or "",
                      f"{qtxt} x {int(i.get('unit_price_fils') or 0)/100:.2f} = "
                      f"{int(i.get('line_total_fils') or 0)/100:.2f}", bold=True)
-        if i.get("name_ar"):
-            esc.line("  " + i["name_ar"], strike=_removed82)
+        if i.get("name_ar") and esc.arabic:
+            # v227: Arabic own line, right-aligned (RTL), bold double-size
+            esc.line(i["name_ar"], align=2, bold=True, big=True,
+                     strike=_removed82)
         for gname, mods in _v72_mod_groups(i):
-            parts = []
+            esc.line(f"  {_v72_mod_label(gname)}:", bold=True,
+                     strike=_removed82)
             for m in mods:
-                txt = str(m.get("name") or "")
-                if m.get("name_ar"):
-                    txt += f" {m['name_ar']}"
+                txt = "    " + str(m.get("name") or "")
                 mp = int(m.get("price_fils") or 0)
                 if kind != "kot" and mp:
                     txt += f" +{mp*qty/100:.2f}"
-                parts.append(txt)
-            esc.line(f"  {_v72_mod_label(gname)}: " + ", ".join(parts),
-                     strike=_removed82)
+                esc.line(txt, bold=True, strike=_removed82)
+                if m.get("name_ar") and esc.arabic:
+                    esc.line(m["name_ar"], align=2, bold=True,
+                             strike=_removed82)
         if i.get("notes"):
             esc.line("  Note: " + str(i["notes"]), bold=True,
                      strike=_removed82)
@@ -37894,7 +37947,8 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
                  + (" (incl.)" if st.get("tax_inclusive") else ""),
                  _v72_money(o.get("tax_fils"), cur))
         esc.rule("=")
-        esc.pair("Grand Total", _v72_money(o.get("total_fils"), cur), bold=True)
+        esc.pair("Grand Total", _v72_money(o.get("total_fils"), cur),
+                 bold=True, big=True)
         pays = [p for p in o.get("payments") or [] if p.get("kind") == "payment"]
         for p in pays:
             esc.pair(str(p.get("method") or "").title(),
@@ -38079,7 +38133,8 @@ def _v72_bill_pdf(conn, bid, order_row, duplicate=False):
     st = pos_settings(conn, bid)
     o = pos_order_view(conn, order_row)
     cur = st.get("currency") or "AED"
-    lines = []
+    lines = [({"delivery": "[DELIVERY]", "takeaway": "[TAKEAWAY]"}.get(
+        o.get("order_type"), "[DINE-IN]"), 13, True, "l")]
     if duplicate:
         lines.append(("*** DUPLICATE ***", 12, True, "c"))
     if o.get("is_cancelled"):
@@ -38106,7 +38161,7 @@ def _v72_bill_pdf(conn, bid, order_row, duplicate=False):
          + f" - Bill {o.get('bill_no') or o.get('order_no') or '-'}"
          + (f" - {o.get('token_code') or o.get('table_name')}"
             if o.get("token_code") or o.get("table_name") else ""),
-         11, True, "c"),
+         12.5, True, "c"),
     ]
     if o.get("guest_name") or o.get("guest_phone"):
         lines.append(("Customer: " + " · ".join(
@@ -38121,10 +38176,10 @@ def _v72_bill_pdf(conn, bid, order_row, duplicate=False):
     for i in o.get("items") or []:
         qty = float(i.get("qty") or 0)
         total_qty += qty
-        lines.append((f"{i.get('name') or ''}", 11, True, "l"))
+        lines.append((f"{i.get('name') or ''}", 12.5, True, "l"))
         lines.append((f"    {qty:g} x {int(i.get('unit_price_fils') or 0)/100:.2f}"
                       f"  =  {int(i.get('line_total_fils') or 0)/100:.2f} {cur}",
-                      10, False, "r"))
+                      11, False, "r"))
         for gname, mods in _v72_mod_groups(i):
             parts = []
             for m in mods:
@@ -38132,9 +38187,9 @@ def _v72_bill_pdf(conn, bid, order_row, duplicate=False):
                 parts.append(str(m.get("name") or "")
                              + (f" +{mp*qty/100:.2f}" if mp else ""))
             lines.append((f"    {_v72_mod_label(gname)}: "
-                          + ", ".join(parts), 10, False, "l"))
+                          + ", ".join(parts), 11, True, "l"))
         if i.get("notes"):
-            lines.append((f"    Note: {i['notes']}", 10, True, "l"))
+            lines.append((f"    Note: {i['notes']}", 11, True, "l"))
     lines.append(("-" * 72, 9, False, "c"))
     rows = [(f"Subtotal ({total_qty:g} items)", o.get("subtotal_fils"))]
     if o.get("discount_fils"):
@@ -38147,10 +38202,10 @@ def _v72_bill_pdf(conn, bid, order_row, duplicate=False):
                  + (" (incl.)" if st.get("tax_inclusive") else ""),
                  o.get("tax_fils")))
     for label, fils in rows:
-        lines.append((f"{label:<52} {_v72_money(fils, cur):>16}", 10, False, "l"))
+        lines.append((f"{label:<52} {_v72_money(fils, cur):>16}", 11, False, "l"))
     lines.append(("=" * 72, 9, False, "c"))
     lines.append((f"{'Grand Total':<52} {_v72_money(o.get('total_fils'), cur):>16}",
-                  14, True, "l"))
+                  16, True, "l"))
     pays = [p for p in o.get("payments") or [] if p.get("kind") == "payment"]
     for p in pays:
         lines.append((f"{str(p.get('method') or '').title():<52} "
@@ -38194,7 +38249,8 @@ def _v82_kot_pdf(conn, bid, order_row, items=None, title=None):
     st = pos_settings(conn, bid)
     o = pos_order_view(conn, order_row)
     rows = items if items is not None else (o.get("items") or [])
-    lines = []
+    lines = [({"delivery": "[DELIVERY]", "takeaway": "[TAKEAWAY]"}.get(
+        o.get("order_type"), "[DINE-IN]"), 13, True, "l")]
     if o.get("is_cancelled"):
         lines.append(("X CANCELLED", 18, True, "c"))
         if o.get("cancel_reason"):
@@ -38223,14 +38279,14 @@ def _v82_kot_pdf(conn, bid, order_row, items=None, title=None):
             lines.append(("X REMOVED / CANCELLED", 11, True, "l"))
         _sign83 = "+ " if (_delta83 and not removed) else "x "
         lines.append((f"{i.get('name') or ''}    {_sign83}{qty:g}",
-                      12, True, "l", removed))
+                      13.5, True, "l", removed))
         for gname, mods in _v72_mod_groups(i):
             lines.append((f"    {_v72_mod_label(gname)}: "
                           + ", ".join(str(m.get("name") or "")
                                       for m in mods),
-                          10, False, "l", removed))
+                          11, True, "l", removed))
         if i.get("notes"):
-            lines.append((f"    Note: {i['notes']}", 10, True, "l", removed))
+            lines.append((f"    Note: {i['notes']}", 11, True, "l", removed))
     lines.append(("-" * 72, 9, False, "c"))
     lines.append((f"Total Qty: {total_qty:g}", 12, True, "l"))
     fname = f"ServeWisely-KOT-{o.get('kot_no') or o.get('order_no') or o.get('id')}-Bill-{o.get('bill_no') or o.get('order_no') or o.get('id')}.pdf"
@@ -39125,6 +39181,7 @@ function iframePrint(title,html,paper){
     '.sw-thermal .tot td{padding:.7mm 0}.sw-thermal .grand{font-size:17px;font-weight:900}'+
     '.sw-thermal .dup{border:2px solid #111;text-align:center;font-weight:900;'+
     'padding:1mm;margin:2mm 0}.avoid{page-break-inside:avoid}'+
+    '/* v227 KOT/bill readable + type icon */.sw-thermal{color:#000;font-size:14px;line-height:1.45;font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif}.sw-thermal.w58{font-size:12px}.sw227-top{display:flex;align-items:center;gap:2mm;text-align:left;margin:0 0 1.5mm}.sw227-icon{font-size:30px;line-height:1;border:2.5px solid #000;border-radius:2mm;padding:1mm 1.8mm}.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}.sw227-typeline{font-size:16px}.sw-thermal .big{font-size:22px}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;font-weight:800}.sw227-ar-item{font-size:17px;line-height:1.5;margin:.4mm 0}.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:3mm}.sw227-ar-biz{font-size:17px;line-height:1.5}.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;line-height:1.35}.sw227-kot .sw67-item-name{font-size:17px}.sw227-kot .sw227-ar-item{font-size:18px}.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:2mm;margin-top:.6mm}.sw227-mod-one{font-weight:800;padding-left:3mm}.sw-thermal .sw67-qty{font-size:16px;font-weight:900}.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;padding-bottom:1mm}.sw-thermal .sw67-item-row td{padding:1.6mm .4mm;border-bottom:1px dashed #666}.sw-thermal .grand{font-size:20px}.sw-thermal .tot td{padding:1mm 0;font-size:14px}.sw-thermal.w58 .sw227-icon{font-size:24px}.sw-thermal.w58 .sw227-type{font-size:13px}.sw-thermal.w58 .sw227-biz{font-size:16px}.sw-thermal.w58 .sw227-token{font-size:17px}.sw-thermal.w58 .sw67-item-name{font-size:13.5px}.sw-thermal.w58 .sw227-ar-item{font-size:15px}.sw-thermal.w58 .sw227-ar-mod{font-size:13.5px}.sw-thermal.w58 .grand{font-size:17px}'+
     '</style></head><body>'+html+'</body></html>');
   doc.close();
   /* v225 instant print: no 250ms preparing wait. Print in the same
@@ -39183,7 +39240,16 @@ function buildSlipHtml72(kind,res){
   var cur=st.currency||'AED';
   function amt(f){return cur+' '+(Number(f||0)/100).toFixed(2);}
   function ar(t){return (st.show_arabic&&t)
-    ?'<div class="ar" dir="rtl" lang="ar">'+E(t)+'</div>':'';}
+    ?'<div class="ar sw227-ar-biz" dir="rtl" lang="ar">'+E(t)+'</div>':'';}
+  /* v227: Arabic own RTL line bigger/bold + type icon top-left */
+  function arLine(t,cls){return (st.show_arabic&&t)
+    ?'<div class="ar '+(cls||'sw227-ar-item')+'" dir="rtl" lang="ar">'+
+      E(t)+'</div>':'';}
+  function badge227(){var t=o.order_type;
+    var icon=t==='delivery'?'🛵':t==='takeaway'?'🛍':'🍽';
+    var lbl=t==='delivery'?'DELIVERY':t==='takeaway'?'TAKEAWAY':'DINE-IN';
+    return '<div class="sw227-top"><span class="sw227-icon">'+icon+
+      '</span><span class="sw227-type">'+lbl+'</span></div>';}
   var _items83=o.items||[];
   var _delta83=kind==='kot'&&_items83.some(function(i){
     return i.added||i.removed||i._removed||i.cancelled;});
@@ -39198,13 +39264,12 @@ function buildSlipHtml72(kind,res){
     var mods=order.map(function(g){
       var label=/variant/i.test(g)?'Variant':'Add-ons';
       return '<div class="mod"><span class="sw67-mod-tag">'+label+
-        ':</span> '+groups[g].map(function(m){
+        ':</span>'+groups[g].map(function(m){
           var mp=Number(m.price_fils||0),q=Number(i.qty||0);
-          return E(m.name)+
-            (st.show_arabic&&m.name_ar?' <span class="ar" dir="rtl" lang="ar">'+
-              E(m.name_ar)+'</span>':'')+
-            (kind!=='kot'&&mp?' <b>+'+(mp*q/100).toFixed(2)+'</b>':'');
-        }).join(', ')+'</div>';}).join('');
+          return '<div class="sw227-mod-one">'+E(m.name)+
+            (kind!=='kot'&&mp?' <b>+'+(mp*q/100).toFixed(2)+'</b>':'')+
+            '</div>'+arLine(m.name_ar,'sw227-ar-mod');
+        }).join('')+'</div>';}).join('');
     var _rm82=!!(i.removed||i._removed||i.cancelled);
     var _sec83='';
     if(_delta83&&!_rm82&&!_seen83.added){_seen83.added=1;
@@ -39215,8 +39280,7 @@ function buildSlipHtml72(kind,res){
         '"><div class="b sw83-removed">✕ REMOVED / CANCELLED</div></td></tr>';}
     return _sec83+'<tr class="sw67-item-row"><td>'+
       '<div class="sw67-item-name"'+(_rm82?' style="text-decoration:line-through;text-decoration-thickness:2px"':'')+'>'+
-      E(i.name)+(st.show_arabic&&i.name_ar?' <span class="ar" dir="rtl" lang="ar">'+
-        E(i.name_ar)+'</span>':'')+'</div>'+mods+
+      E(i.name)+'</div>'+arLine(i.name_ar)+mods+
       (i.notes?'<div class="mod sw67-note-print">Note: '+E(i.notes)+
         '</div>':'')+'</td><td class="r b sw67-qty"'+(_rm82?' style="text-decoration:line-through"':'')+'>'+(_delta83&&!_rm82?'+':'')+Number(i.qty||0)+
       '</td>'+((kind==='bill'||kind==='cancel')
@@ -39226,16 +39290,16 @@ function buildSlipHtml72(kind,res){
       '</tr>';}).join('');
   var head='';
   if(kind==='kot'){
-    head='<div class="c"><div class="b">'+E(res.kot_title||'New Order')+
+    head='<div class="c"><div class="b sw227-title">'+E(res.kot_title||'New Order')+
       ' · '+E({takeaway:'Pickup',delivery:'Delivery'}[o.order_type]||'Dine-in')+
       '</div>'+(res.kot_note?'<div class="b">'+E(res.kot_note)+'</div>':'')+
       '<div class="big">KOT '+E(o.kot_no||o.order_no||'')+
       (o.bill_no?' · Bill '+E(o.bill_no):'')+'</div>'+
-      '<div class="b">'+E(o.token_code||o.table_name||'')+
+      '<div class="b sw227-token">'+E(o.token_code||o.table_name||'')+
       (o.guest_count?' · Guests '+E(o.guest_count):'')+'</div></div>';
   }else{
     head='<div class="c">'+ar(st.name_ar)+
-      '<div class="b" style="font-size:16px">'+
+      '<div class="b sw227-biz">'+
       E(st.legal_name||st.business_name||'')+'</div>'+
       (st.address?'<div>'+E(st.address)+' '+E(st.city||'')+'</div>':'')+
       (st.contact_phone?'<div>Contact No: '+E(st.contact_phone)+'</div>':'')+
@@ -39246,10 +39310,10 @@ function buildSlipHtml72(kind,res){
         (o.cancelled_by?'<div>Cancelled by: '+E(o.cancelled_by)+
           '</div>':'')
         :'')+
-      '<div class="b">'+E({takeaway:'Pickup',delivery:'Delivery'}[o.order_type]||'Dine-in')+
+      '<div class="b sw227-typeline">'+E({takeaway:'Pickup',delivery:'Delivery'}[o.order_type]||'Dine-in')+
       ' · KOT '+E(o.kot_no||o.order_no||'')+
       (o.bill_no?' · Bill '+E(o.bill_no):'')+'</div>'+
-      (o.token_code||o.table_name?'<div class="b">'+
+      (o.token_code||o.table_name?'<div class="b sw227-token">'+
         E(o.token_code||o.table_name)+'</div>':'')+'</div>';
   }
   var totals='';
@@ -39291,7 +39355,8 @@ function buildSlipHtml72(kind,res){
       (st.receipt_footer?'<div class="rule"></div><div class="c">'+
         E(st.receipt_footer)+'</div>':'');
   }
-  return '<div class="sw-thermal'+(st.paper_width===58?' w58':'')+'">'+
+  return '<div class="sw-thermal '+(kind==='kot'?'sw227-kot':'sw227-bill')+
+    (st.paper_width===58?' w58':'')+'">'+badge227()+
     (res.duplicate?'<div class="dup">DUPLICATE</div>':'')+head+
     '<div class="rule"></div><table>'+((kind==='bill'||kind==='cancel')
       ?'<colgroup><col style="width:54%"><col style="width:9%">'+
@@ -52186,7 +52251,9 @@ function iframePrint126(title,html,paper){
     '.sw-thermal .grand{font-size:17px;font-weight:900}'+
     '.sw-thermal .dup{border:2px solid #111;text-align:center;'+
     'font-weight:900;padding:1mm;margin:2mm 0}'+
-    '.avoid{page-break-inside:avoid}</style></head><body>'+html+
+    '.avoid{page-break-inside:avoid}'+
+    '/* v227 KOT/bill readable + type icon */.sw-thermal{color:#000;font-size:14px;line-height:1.45;font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif}.sw-thermal.w58{font-size:12px}.sw227-top{display:flex;align-items:center;gap:2mm;text-align:left;margin:0 0 1.5mm}.sw227-icon{font-size:30px;line-height:1;border:2.5px solid #000;border-radius:2mm;padding:1mm 1.8mm}.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}.sw227-typeline{font-size:16px}.sw-thermal .big{font-size:22px}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;font-weight:800}.sw227-ar-item{font-size:17px;line-height:1.5;margin:.4mm 0}.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:3mm}.sw227-ar-biz{font-size:17px;line-height:1.5}.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;line-height:1.35}.sw227-kot .sw67-item-name{font-size:17px}.sw227-kot .sw227-ar-item{font-size:18px}.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:2mm;margin-top:.6mm}.sw227-mod-one{font-weight:800;padding-left:3mm}.sw-thermal .sw67-qty{font-size:16px;font-weight:900}.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;padding-bottom:1mm}.sw-thermal .sw67-item-row td{padding:1.6mm .4mm;border-bottom:1px dashed #666}.sw-thermal .grand{font-size:20px}.sw-thermal .tot td{padding:1mm 0;font-size:14px}.sw-thermal.w58 .sw227-icon{font-size:24px}.sw-thermal.w58 .sw227-type{font-size:13px}.sw-thermal.w58 .sw227-biz{font-size:16px}.sw-thermal.w58 .sw227-token{font-size:17px}.sw-thermal.w58 .sw67-item-name{font-size:13.5px}.sw-thermal.w58 .sw227-ar-item{font-size:15px}.sw-thermal.w58 .sw227-ar-mod{font-size:13.5px}.sw-thermal.w58 .grand{font-size:17px}'+
+    '</style></head><body>'+html+
     '</body></html>');
   doc.close();
   /* v225 instant print: no 250ms preparing wait. Print in the same
@@ -71518,6 +71585,62 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V226_OVERLAY + "</body>"
 APP_VERSION = "226.0"
 
 
+# ------------------------------------------------------------ v227
+# KOT/bill readable + order-type icon top-left (Usama photo: Arabic
+# very small/unreadable, text difficult; icon top-left dine-in/
+# delivery/takeaway). Source fixes in the shared POS builders:
+# Arabic on its own RTL line bigger/bold (item 17-18px, mods 15px,
+# business 17px), English item 15.5-17px bold, base 14px, token
+# 20px, grand 20px, spacing/line-height up - in preview CSS,
+# thermalCss print doc and printHtml43 cancel-slip CSS, so preview
+# and browser/kiosk print match. typeBadge227 puts the icon
+# (dine-in/delivery/takeaway) + label top-left of KOT and bill;
+# the Python cancel slip gets the same badge. ESC/POS: badge as
+# bold double-size [DINE-IN]/[DELIVERY]/[TAKEAWAY] top-left (no
+# emoji glyphs on thermal), Arabic own right-aligned bold line
+# (item double-size), mods each own line, Grand Total double-size.
+# PDF: same badge + bigger sizes; Helvetica PDF still cannot draw
+# Arabic glyphs (browser/kiosk + ESC keep full Arabic). This
+# overlay is the identical preview authority in both panels.
+V227_OVERLAY = r"""<style>
+/* ===== v227 KOT/bill readable + type icon ===== */
+.sw-thermal{color:#000;font-size:14px;line-height:1.45;font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif}.sw-thermal.w58{font-size:12px}.sw227-top{display:flex;align-items:center;gap:2mm;text-align:left;margin:0 0 1.5mm}.sw227-icon{font-size:30px;line-height:1;border:2.5px solid #000;border-radius:2mm;padding:1mm 1.8mm}.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}.sw227-typeline{font-size:16px}.sw-thermal .big{font-size:22px}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;font-weight:800}.sw227-ar-item{font-size:17px;line-height:1.5;margin:.4mm 0}.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:3mm}.sw227-ar-biz{font-size:17px;line-height:1.5}.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;line-height:1.35}.sw227-kot .sw67-item-name{font-size:17px}.sw227-kot .sw227-ar-item{font-size:18px}.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:2mm;margin-top:.6mm}.sw227-mod-one{font-weight:800;padding-left:3mm}.sw-thermal .sw67-qty{font-size:16px;font-weight:900}.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;padding-bottom:1mm}.sw-thermal .sw67-item-row td{padding:1.6mm .4mm;border-bottom:1px dashed #666}.sw-thermal .grand{font-size:20px}.sw-thermal .tot td{padding:1mm 0;font-size:14px}.sw-thermal.w58 .sw227-icon{font-size:24px}.sw-thermal.w58 .sw227-type{font-size:13px}.sw-thermal.w58 .sw227-biz{font-size:16px}.sw-thermal.w58 .sw227-token{font-size:17px}.sw-thermal.w58 .sw67-item-name{font-size:13.5px}.sw-thermal.w58 .sw227-ar-item{font-size:15px}.sw-thermal.w58 .sw227-ar-mod{font-size:13.5px}.sw-thermal.w58 .grand{font-size:17px}
+</style>
+<script>
+/* ===== ServeWisely v227: KOT/bill readable + type icon ===== */
+(function(){
+"use strict";
+if(window.__sw227)return;
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var stats={checks:0};
+function verify(){
+  stats.checks++;
+  var slip=document.querySelector('.sw-thermal');
+  var icon=slip?slip.querySelector('.sw227-icon'):null;
+  var type=slip?slip.querySelector('.sw227-type'):null;
+  var ar=slip?slip.querySelectorAll('.sw227-ar-item,.sw227-ar-mod'):[];
+  var arBlock=true;
+  ar.forEach(function(el){
+    if(el.tagName!=='DIV'||el.getAttribute('dir')!=='rtl')arBlock=false;});
+  var iconTopLeft=false;
+  if(slip&&icon){
+    var sr=slip.getBoundingClientRect(),ir=icon.getBoundingClientRect();
+    iconTopLeft=(ir.left-sr.left)<40&&(ir.top-sr.top)<40;}
+  return {version:'227.0',panel:IS_ADMIN?'admin':'portal',
+    slipShown:!!slip,icon:icon?icon.textContent:'',
+    type:type?type.textContent:'',iconTopLeft:iconTopLeft,
+    arabicLines:ar.length,arabicBlockRtl:arBlock,stats:stats,
+    ok:!slip||(!!icon&&!!type&&iconTopLeft&&arBlock)};}
+window.__sw227={version:'227.0',stats:stats,isAdmin:IS_ADMIN,
+  verify:verify};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V227_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V227_OVERLAY + "</body>"
+APP_VERSION = "227.0"
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -74500,7 +74623,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v226';"
+    "const C='servewisely-v227';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -77704,9 +77827,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "226.0"
+APP_VERSION = "227.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (print no blink) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (KOT readable icon) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
