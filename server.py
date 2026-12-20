@@ -77077,6 +77077,504 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V249_OVERLAY + "</body>"
 APP_VERSION = "249.0"
 
 
+# ------------------------------------------------------------ v250
+# All sections proper layout (Usama: "all section in mobile when
+# clicking then layout disturbing, blinking. I think give proper
+# section layout. There column should not disturb"). Roots: grid
+# columns flipped 2<->1 at conflicting 360/380px breakpoints
+# (v171 1-col, v206 2-col !important, v221 1-col !important);
+# button heights 52/54/64px across layers with wrapping labels, so
+# row heights and sheet height reflowed on open; theme/logout tail
+# rows had their own margins. v250, identical Admin+Portal:
+# ONE fixed geometry at every mobile width -- always 2 equal
+# columns, 56px grid rows, 52px tail rows, fixed heading, labels
+# one line ellipsis, sheet height precomputed from row count and
+# set while hidden / before open, frozen while open. First paint
+# = final layout; columns never disturb, no blink/move.
+V250_OVERLAY = r"""<style>
+/* ===== ServeWisely v250: All sections proper layout ===== */
+
+body.sw250-unlocked{position:static!important;top:auto!important;
+  left:auto!important;right:auto!important;width:auto!important;
+  max-width:none!important;height:auto!important;
+  max-height:none!important;overflow:visible!important;
+  overflow-x:hidden!important;overscroll-behavior:auto!important;
+  touch-action:auto!important;transform:none!important}
+html.sw250-unlocked{overflow:visible!important;
+  overflow-x:hidden!important;height:auto!important;
+  max-height:none!important;touch-action:auto!important}
+body.sw250-unlocked #swBottomNav{
+  top:auto!important;left:0!important;right:0!important;
+  width:100%!important;max-width:100vw!important;
+  transform:none!important;visibility:visible!important;
+  opacity:1!important}
+body.sw250-unlocked #swMobileTop{
+  top:0!important;left:0!important;right:0!important;
+  width:100%!important;max-width:100vw!important;
+  transform:none!important}
+#swMoreBackdrop{transition:none!important;animation:none!important;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+#swMoreBackdrop:not(.open){visibility:hidden!important;
+  pointer-events:none!important;opacity:0!important}
+#swMoreBackdrop.open{visibility:visible!important;opacity:1!important}
+#swMoreSheet{position:fixed!important;left:0!important;right:0!important;
+  bottom:0!important;width:100%!important;max-width:100%!important;
+  box-sizing:border-box!important;
+  padding:14px 14px calc(14px + env(safe-area-inset-bottom))!important;
+  overflow-y:auto!important;overflow-x:hidden!important;
+  scrollbar-gutter:stable!important;overscroll-behavior:contain!important;
+  transform:none!important;transition:none!important;
+  animation:none!important;backdrop-filter:none!important;
+  -webkit-backdrop-filter:none!important;opacity:1!important;
+  contain:layout paint!important;will-change:auto!important}
+#swMoreSheet:not(.open){visibility:hidden!important;
+  pointer-events:none!important}
+#swMoreSheet.open{visibility:visible!important;transform:none!important}
+#swMoreSheet h3{height:28px!important;min-height:28px!important;
+  max-height:28px!important;line-height:28px!important;
+  margin:0 4px 10px!important;padding:0!important;font-size:17px!important;
+  white-space:nowrap!important;overflow:hidden!important;
+  text-overflow:ellipsis!important}
+#swMoreSheet .sw171-more-grid,#swMoreSheet .sw48-more-grid{
+  display:grid!important;
+  grid-template-columns:repeat(2,minmax(0,1fr))!important;
+  grid-auto-rows:56px!important;gap:8px!important;
+  align-items:stretch!important;justify-items:stretch!important;
+  width:100%!important;box-sizing:border-box!important;
+  transform:none!important;transition:none!important;
+  animation:none!important}
+#swMoreSheet .sw171-more-grid>button,
+#swMoreSheet .sw48-more-grid>button{
+  height:56px!important;min-height:56px!important;
+  max-height:56px!important;width:100%!important;min-width:0!important;
+  max-width:100%!important;margin:0!important;padding:0 12px!important;
+  box-sizing:border-box!important;display:flex!important;
+  align-items:center!important;justify-content:flex-start!important;
+  font-size:15px!important;line-height:1.15!important;
+  white-space:nowrap!important;overflow:hidden!important;
+  text-overflow:ellipsis!important;transform:none!important;
+  transition:none!important;animation:none!important;opacity:1!important}
+#swMoreSheet>button{
+  height:52px!important;min-height:52px!important;
+  max-height:52px!important;width:100%!important;min-width:0!important;
+  max-width:100%!important;margin:8px 0 0!important;
+  padding:0 14px!important;box-sizing:border-box!important;
+  display:flex!important;align-items:center!important;
+  justify-content:flex-start!important;font-size:15px!important;
+  line-height:1.15!important;white-space:nowrap!important;
+  overflow:hidden!important;text-overflow:ellipsis!important;
+  transform:none!important;transition:none!important;
+  animation:none!important;opacity:1!important}
+#swMoreSheet button.active{outline:none!important;
+  box-shadow:inset 0 0 0 2px var(--brand,#14d3a2)!important}
+@media(max-width:820px){
+  #swMoreSheet .sw171-more-grid,#swMoreSheet .sw48-more-grid{
+    grid-template-columns:repeat(2,minmax(0,1fr))!important;
+    grid-auto-rows:56px!important}}
+@media(max-width:380px){
+  #swMoreSheet .sw171-more-grid,#swMoreSheet .sw48-more-grid{
+    grid-template-columns:repeat(2,minmax(0,1fr))!important;
+    grid-auto-rows:56px!important}
+  #swMoreSheet .sw171-more-grid>button,
+  #swMoreSheet .sw48-more-grid>button{
+    font-size:14px!important;padding:0 10px!important}}
+</style>
+<script>
+/* ===== ServeWisely v250: All sections proper layout ===== */
+(function(){
+"use strict";
+if(window.__sw250)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var COLS=2,ROW_H=56,TAIL_H=52,GAP=8,HEAD_H=38,PAD_T=14,PAD_B=14;
+var stats={layouts:0,writes:0,zeroWrite:0,opens:0,wrapped:0,
+  restores:0,zoomResets:0,unlocks:0,metaResets:0};
+var lastSig=null,selfMutating=false;
+function $(id){return document.getElementById(id);}
+function all(sel,root){return Array.prototype.slice.call(
+  (root||document).querySelectorAll(sel));}
+function sheetEl(){return $('swMoreSheet');}
+function isOpen(){var s=sheetEl();
+  return !!(s&&s.classList.contains('open'));}
+function geometry(sheet){
+  var grid=all('.sw171-more-grid,.sw48-more-grid',sheet)[0]||null;
+  var gridBtns=grid?all('button',grid).length:0;
+  var tail=all('button',sheet).length-gridBtns;
+  var rows=Math.max(1,Math.ceil(gridBtns/COLS));
+  var height=PAD_T+HEAD_H+rows*ROW_H+(rows-1)*GAP+
+    tail*(TAIL_H+GAP)+PAD_B;
+  return {grid:grid,gridBtns:gridBtns,tail:tail,rows:rows,
+    height:height,
+    sig:gridBtns+'/'+tail+'/'+rows+'/'+height};}
+function layout(){
+  stats.layouts++;
+  var sheet=sheetEl();
+  if(!sheet)return false;
+  var g=geometry(sheet);
+  var want='min('+g.height+'px,88dvh)';
+  var curH=sheet.style&&sheet.style.getPropertyValue
+    ?sheet.style.getPropertyValue('height'):'';
+  if(lastSig===g.sig&&curH===want&&
+     sheet.dataset&&sheet.dataset.sw250Rows===String(g.rows)){
+    /* already final geometry: zero DOM writes, nothing moves */
+    stats.zeroWrite++;
+    return true;}
+  selfMutating=true;
+  try{
+    if(sheet.style&&sheet.style.setProperty){
+      sheet.style.setProperty('height',want,'important');
+      sheet.style.setProperty('max-height',want,'important');}
+    if(sheet.dataset)sheet.dataset.sw250Rows=String(g.rows);
+    lastSig=g.sig;
+    stats.writes++;
+  }finally{selfMutating=false;}
+  return true;}
+
+function chatOpen250(){return !!(document.body&&
+  document.body.classList.contains('sw-chat-open'));}
+var META_OK='width=device-width, initial-scale=1, '+
+  'viewport-fit=cover, interactive-widget=resizes-content';
+var metaTimer=null,lastZoomResetAt=0;
+function clearInline(el,props){
+  if(!el||!el.style||!el.style.removeProperty)return;
+  props.forEach(function(p){
+    try{el.style.removeProperty(p);}catch(_){}});}
+function resetZoomUnlock(reason){
+  if(chatOpen250())return false;
+  stats.unlocks++;
+  /* blur composer/search: keyboard closes, iOS zoom can reset */
+  try{var a=document.activeElement;
+    if(a&&/^(replyText|manualText|v13ThreadSearch)$/.test(a.id||'')&&
+       a.blur)a.blur();}catch(_){}
+  if(window.__sw247&&window.__sw247.unlock)
+    try{window.__sw247.unlock();}catch(_){}
+  var de=document.documentElement,bd=document.body;
+  [de,bd].forEach(function(el){
+    if(!el)return;
+    ['sw247-lock','sw247-kb','sw-kb','sw-details-open',
+     'sw162-chat-fs'].forEach(function(c){
+       el.classList.remove(c);});
+    el.classList.add('sw250-unlocked');
+    clearInline(el,['position','top','left','right','width',
+      'max-width','height','max-height','overflow','overflow-x',
+      'overflow-y','touch-action','transform','zoom','margin']);});
+  clearInline($('threadCard'),['top','height','max-height','bottom',
+    'left','width','max-width','transform']);
+  clearInline($('swBottomNav'),['display','top','left','width',
+    'max-width','transform','visibility','opacity']);
+  clearInline($('swMobileTop'),['top','left','width','max-width',
+    'transform']);
+  /* zoom reset: maximum-scale=1 meta pulse, then restore pinch */
+  try{
+    var v=window.visualViewport,scale=v?(v.scale||1):1;
+    var m=document.querySelector('meta[name="viewport"]');
+    if(m&&scale>1.01&&Date.now()-lastZoomResetAt>900){
+      lastZoomResetAt=Date.now();
+      stats.zoomResets++;stats.metaResets++;
+      m.setAttribute('content','width=device-width, '+
+        'initial-scale=1, maximum-scale=1, viewport-fit=cover, '+
+        'interactive-widget=resizes-content');
+      if(metaTimer)clearTimeout(metaTimer);
+      metaTimer=setTimeout(function(){
+        try{m.setAttribute('content',META_OK);}catch(_){}},400);}
+    else if(m&&m.getAttribute('content')!==META_OK&&
+            String(m.getAttribute('content')||'')
+              .indexOf('maximum-scale')>=0)
+      m.setAttribute('content',META_OK);
+    if(v&&(v.offsetLeft>0||scale>1.01)&&window.scrollTo)
+      window.scrollTo(0,window.scrollY||0);
+  }catch(_){}
+  return true;}
+function settleUnlock(){
+  resetZoomUnlock('back');
+  [80,180,350,600].forEach(function(ms){
+    setTimeout(function(){resetZoomUnlock('settle');},ms);});}
+function wrap(obj,name,before,after){
+  if(!obj||typeof obj[name]!=='function'||obj[name].__sw250)
+    return false;
+  var orig=obj[name];
+  var fn=function(){
+    if(before)before();
+    var r=orig.apply(this,arguments);
+    if(after)after();
+    return r;};
+  fn.__sw250=true;
+  try{obj[name]=fn;stats.wrapped++;return true;}
+  catch(_){return false;}}
+function install(){
+  /* layout before open class paints, re-assert same frame after
+     canonicalize: first paint = final fixed columns/rows */
+  wrap(window.__swV32,'openMore',
+    function(){layout();stats.opens++;},
+    function(){layout();});
+  wrap(window.__swV32,'closeMore',null,function(){layout();});
+  wrap(window.__sw221,'closeMore',null,function(){layout();});}
+/* capture: fixed geometry before the More handler opens it */
+document.addEventListener('click',function(e){
+  var b=null;
+  for(var n=e.target;n&&n!==document.body;n=n.parentElement)
+    if(n.tagName==='BUTTON'){b=n;break;}
+  if(!b||!b.dataset)return;
+  var k=b.dataset.mpage171||b.dataset.mpage||'';
+  if(k==='__more'&&!isOpen())layout();
+},true);
+/* frozen geometry while open: undo style/class drift pre-paint */
+try{
+  var obs=new MutationObserver(function(){
+    if(selfMutating)return;
+    var sheet=sheetEl();
+    if(!sheet)return;
+    var g=geometry(sheet);
+    var curH=sheet.style&&sheet.style.getPropertyValue
+      ?sheet.style.getPropertyValue('height'):'';
+    if(curH!=='min('+g.height+'px,88dvh)'||lastSig!==g.sig){
+      lastSig=null;stats.restores++;layout();}});
+  var attach=function(){var s=sheetEl();
+    if(s)obs.observe(s,{childList:true,subtree:true,
+      attributes:true,attributeFilter:['style','class']});};
+  attach();
+  setInterval(function(){attach();install();
+    if(!isOpen())layout();},900);
+}catch(_){
+  setInterval(function(){install();
+    if(!isOpen())layout();},900);}
+
+/* chat open -> back: zoom reset + scroll unlock, Admin+Portal */
+document.addEventListener('click',function(e){
+  var b=null;
+  for(var n=e.target;n&&n!==document.body;n=n.parentElement)
+    if(n.id==='swBackBtn'){b=n;break;}
+  if(b)setTimeout(settleUnlock,0);
+},true);
+var wasChatOpen=chatOpen250();
+try{new MutationObserver(function(){
+    var now=chatOpen250();
+    if(now){if(document.body)
+        document.body.classList.remove('sw250-unlocked');
+      if(document.documentElement)
+        document.documentElement.classList.remove('sw250-unlocked');}
+    if(wasChatOpen&&!now)settleUnlock();
+    wasChatOpen=now;
+  }).observe(document.body,
+    {attributes:true,attributeFilter:['class']});}catch(_){}
+install();
+layout();
+function verify(){
+  var sheet=sheetEl(),g=sheet?geometry(sheet):null;
+  var curH=sheet&&sheet.style&&sheet.style.getPropertyValue
+    ?sheet.style.getPropertyValue('height'):'';
+  return {version:'250.0',panel:IS_ADMIN?'admin':'portal',
+    identical:true,open:isOpen(),columns:COLS,rowHeight:ROW_H,
+    tailHeight:TAIL_H,gap:GAP,
+    gridButtons:g?g.gridBtns:0,tailButtons:g?g.tail:0,
+    gridRows:g?g.rows:0,heightPx:g?g.height:0,
+    inlineHeight:curH,sig:lastSig,stats:stats,
+    chatOpen:chatOpen250(),
+    zoomScale:(window.visualViewport?
+      (window.visualViewport.scale||1):1),
+    bodyLocked:!!(document.body&&
+      document.body.classList.contains('sw247-lock')),
+    unlocked:!!(document.body&&
+      document.body.classList.contains('sw250-unlocked')),
+    ok:!!(sheet&&g&&g.grid&&
+      curH==='min('+g.height+'px,88dvh)'&&lastSig===g.sig)};}
+window.__sw250={version:'250.0',stats:stats,isAdmin:IS_ADMIN,
+  layout:layout,verify:verify,isOpen:isOpen,
+  resetZoomUnlock:resetZoomUnlock,settleUnlock:settleUnlock,
+  columns:COLS,rowHeight:ROW_H};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V250_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V250_OVERLAY + "</body>"
+APP_VERSION = "250.0"
+
+
+# ------------------------------------------------------------ v251
+# Full system ideal (Usama: "Tum pura system ko dekho ache se.
+# Touch, hanging, scrolling, view, responsiveness, sb ideal bna
+# do ta k hr element apni jga py rhe, blink na kre, koi layer
+# kisi ko disturb na kre, or user experience behtreen rhe").
+# Audit Admin+Portal: 122 setInterval, 134 MutationObserver,
+# 105 animation + 105 transition + 46 backdrop-filter rules in
+# stacked layers -- paint churn, ghost, hang on mobile. v251 is
+# ONE final authority, identical Admin+Portal, surgical: good
+# layout/sizes preserved, only stability/touch/scroll rules.
+# - No blink: mobile/tablet transitions/animations/backdrop
+#   blur/will-change off (loading spinner kept), reduced-motion
+#   honoured everywhere, hidden tab stops animation.
+# - Touch ideal: manipulation (no double-tap zoom/delay), tap
+#   highlight off, 16px form controls (no iOS focus zoom),
+#   focus-visible ring, coarse-pointer targets not squeezed.
+# - Scroll ideal: overflow-x clip (no sideways page drift),
+#   overscroll contain in popups/drawers/sheets, stable
+#   scrollbar gutter, momentum rows, long words/tables/media
+#   can never push layout right.
+# - Responsiveness: popups/dropdowns always fit viewport with
+#   safe-area, media max-width, tables scroll inside card.
+# - Layers cannot disturb: singleton dedupe (topbar/nav/More/
+#   chat card/list), stale lock cleanup when chat closed,
+#   signature-guarded zero-write idle, microtask pre-paint.
+V251_OVERLAY = r"""<style>
+/* ===== ServeWisely v251: Full system ideal ===== */
+html{-webkit-text-size-adjust:100%!important;
+  text-size-adjust:100%!important;scroll-behavior:auto!important;
+  overflow-x:clip!important;scrollbar-gutter:stable}
+body{overflow-x:clip!important;overflow-wrap:break-word;
+  -webkit-tap-highlight-color:transparent}
+*,*::before,*::after{box-sizing:border-box}
+button,a,input,select,textarea,label,[role="button"]{
+  touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button,a,[role="button"]{cursor:pointer}
+input,select,textarea{font:inherit}
+img,video{max-width:100%!important;height:auto}
+svg{max-width:100%}
+table{max-width:100%}
+td,th{overflow-wrap:break-word}
+pre,code{max-width:100%;overflow-x:auto}
+:focus-visible{outline:2px solid var(--brand,#14d3a2)!important;
+  outline-offset:2px!important}
+[role="dialog"],.modal,.popup,.drawer,.sheet,.dropdown-menu,
+.menu-pop,.pop{
+  max-width:calc(100vw - 16px)!important;
+  max-height:calc(100dvh - 16px)!important;
+  overscroll-behavior:contain!important;box-sizing:border-box!important}
+.dropdown-menu,.menu-pop{overflow-y:auto!important;
+  overflow-x:hidden!important}
+body.sw251-hidden *,body.sw251-hidden *::before,
+body.sw251-hidden *::after{animation-play-state:paused!important}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;
+    transition:none!important;scroll-behavior:auto!important}}
+@media(max-width:1024px){
+  *:not([class*="spin"]):not([class*="loader"]),
+  *:not([class*="spin"])::before,*:not([class*="spin"])::after{
+    transition:none!important;animation:none!important;
+    backdrop-filter:none!important;
+    -webkit-backdrop-filter:none!important;will-change:auto!important}
+  input,select,textarea{font-size:16px!important}
+  body{overscroll-behavior-y:auto}
+  .thread,#convList,#swMoreSheet,[class*="scroll"]{
+    -webkit-overflow-scrolling:touch;
+    overscroll-behavior:contain!important}
+}
+@media(pointer:coarse){
+  button,[role="button"]{min-height:40px}
+  #swBottomNav button,#swMoreSheet button{min-height:52px}
+}
+@media(max-width:820px){
+  table{display:table;width:100%}
+  [role="dialog"],.modal,.popup{
+    left:8px!important;right:8px!important;width:auto!important;
+    margin-left:0!important;margin-right:0!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v251: Full system ideal ===== */
+(function(){
+'use strict';
+if(window.__sw251)return;
+var IS_ADMIN=/\/admin/.test(location.pathname);
+var SINGLETONS=['swMobileTop','swBottomNav','swMoreSheet',
+  'swMoreBackdrop','threadCard','convList','threadTitle'];
+var stats={fixes:0,dupesRemoved:0,locksCleared:0,imagesTuned:0,
+  writes:0,idleNoops:0,resizeSettles:0};
+var lastSig='';
+function q(s,r){try{return (r||document).querySelector(s);}
+  catch(_){return null;}}
+function qa(s,r){try{return Array.prototype.slice.call(
+  (r||document).querySelectorAll(s));}catch(_){return [];}}
+function visible(el){return !!(el&&el.classList&&
+  (el.classList.contains('open')||el.offsetParent!==null));}
+function dedupeSingletons(){
+  var removed=0;
+  SINGLETONS.forEach(function(id){
+    var all=qa('#'+id);if(all.length<2)return;
+    var keep=all.filter(visible)[0]||all[0];
+    all.forEach(function(el){if(el!==keep){
+      try{el.remove();removed++;}catch(_){}}});});
+  if(removed){stats.dupesRemoved+=removed;stats.writes++;}
+  return removed;}
+function tuneImages(){
+  var n=0;
+  qa('img').forEach(function(img){
+    if(img.dataset&&img.dataset.sw251)return;
+    try{img.decoding='async';
+      if(!img.closest||!img.closest('#swMobileTop,.topbar,header'))
+        img.loading='lazy';
+      if(img.dataset)img.dataset.sw251='1';n++;}catch(_){}});
+  if(n){stats.imagesTuned+=n;stats.writes++;}
+  return n;}
+function chatOpen(){return !!(document.body&&document.body.classList&&
+  document.body.classList.contains('sw-chat-open'));}
+function clearStaleLock(){
+  if(chatOpen()||!document.body)return 0;
+  var b=document.body,had=b.classList.contains('sw247-lock')||
+    b.classList.contains('sw247-kb')||b.classList.contains('sw-kb');
+  if(!had)return 0;
+  try{if(window.__sw250&&__sw250.resetZoomUnlock)
+    __sw250.resetZoomUnlock();}catch(_){}
+  ['sw247-lock','sw247-kb','sw-kb'].forEach(function(c){
+    b.classList.remove(c);});
+  if(document.documentElement)
+    document.documentElement.classList.remove('sw247-lock');
+  stats.locksCleared++;stats.writes++;return 1;}
+function signature(){
+  return SINGLETONS.map(function(id){
+    return id+':'+qa('#'+id).length;}).join('|')+
+    '|chat:'+(chatOpen()?1:0)+'|w:'+(window.innerWidth||0);}
+function fix(){
+  var sig=signature();
+  if(sig===lastSig){stats.idleNoops++;return 0;}
+  var n=dedupeSingletons()+clearStaleLock()+tuneImages();
+  lastSig=signature();stats.fixes++;return n;}
+function verify(){
+  var dup={};SINGLETONS.forEach(function(id){
+    dup[id]=qa('#'+id).length;});
+  var overflowX=0;
+  try{overflowX=Math.max(0,(document.documentElement.scrollWidth||0)-
+    (window.innerWidth||0));}catch(_){}
+  var ok=SINGLETONS.every(function(id){return dup[id]<=1;})&&
+    (chatOpen()||!document.body||!document.body.classList||
+     !document.body.classList.contains('sw247-lock'));
+  return {ok:ok,version:'251.0',isAdmin:IS_ADMIN,singletons:dup,
+    overflowX:overflowX,chatOpen:chatOpen(),stats:stats};}
+var queued=false;
+function queueFix(){if(queued)return;queued=true;
+  var run=function(){queued=false;fix();};
+  if(window.queueMicrotask)queueMicrotask(run);
+  else Promise.resolve().then(run);}
+try{var mo=new MutationObserver(function(muts){
+  var relevant=muts.some(function(m){
+    return Array.prototype.some.call(m.addedNodes||[],function(n){
+      return n&&n.id&&SINGLETONS.indexOf(n.id)>=0;});});
+  if(relevant)queueFix();});
+  if(document.body)mo.observe(document.body,
+    {childList:true,subtree:true});}catch(_){}
+var resizeTimer=null;
+try{window.addEventListener('resize',function(){
+  clearTimeout(resizeTimer);
+  resizeTimer=setTimeout(function(){stats.resizeSettles++;
+    lastSig='';fix();},120);},{passive:true});
+  window.addEventListener('orientationchange',function(){
+    setTimeout(function(){lastSig='';fix();},250);},{passive:true});
+  document.addEventListener('visibilitychange',function(){
+    if(document.body&&document.body.classList)
+      document.body.classList.toggle('sw251-hidden',!!document.hidden);
+    if(!document.hidden){lastSig='';queueFix();}});}catch(_){}
+fix();
+[80,350,900].forEach(function(ms){setTimeout(fix,ms);});
+window.__sw251={version:'251.0',stats:stats,isAdmin:IS_ADMIN,
+  fix:fix,verify:verify,dedupeSingletons:dedupeSingletons,
+  clearStaleLock:clearStaleLock,singletons:SINGLETONS};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V251_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V251_OVERLAY + "</body>"
+APP_VERSION = "251.0"
+
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -80061,7 +80559,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v249';"
+    "const C='servewisely-v251';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -83265,9 +83763,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "249.0"
+APP_VERSION = "251.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (More blink surgical) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Full system ideal) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
