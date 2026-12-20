@@ -78233,6 +78233,185 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V253_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V253_OVERLAY + "</body>"
 APP_VERSION = "253.0"
 
+# ------------------------------------------------------------ v254
+# Filters squeeze (Usama videos 2026-12-20 22:09 Dubai, Admin
+# Conversations laptop narrow): opening Filters squeezes the quick
+# chips into a narrow vertical column, "Active filters:" overlaps
+# them, dropdowns sit beside instead of below. Root: v241/v245 set
+# #v16Filters{display:flex;flex-wrap:nowrap;overflow-x:auto} on the
+# whole container (no media query), so its three children (.row1
+# chips, #v24Summary, .row2 dropdowns) fight side-by-side inside
+# the ~340px guest column; .row2 appearing steals width from .row1.
+# Video A also: details Status/Priority/Assign selects clipped
+# ("op"/"no"/"Unassigne") - intrinsic select min-width in a narrow
+# column. v254, identical Admin+Portal: filter bar stacks vertically
+# (chips grid -> Active filters wrap -> dropdowns 2-col grid, Clear
+# + Filtering line full width), collapsed row2 stays hidden, mobile
+# keeps its one swipe row of chips + summary swipe (v210 look
+# preserved), details selects/file input full width min-width:0.
+V254_OVERLAY = r"""<style>
+/* ===== ServeWisely v254: filters squeeze fix ===== */
+html body #v16Filters{display:block!important;flex:none!important;
+  overflow:visible!important;max-width:100%!important;
+  box-sizing:border-box!important}
+html body #v16Filters>.row1,html body #v16Filters>#v24Summary,
+html body #v16Filters>.row2{width:100%!important;max-width:100%!important;
+  min-width:0!important;box-sizing:border-box!important}
+html body #v16Filters .row1{display:grid!important;
+  grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:6px!important;
+  margin:0!important;min-height:0!important;align-content:start!important}
+html body #v16Filters .chip{width:100%!important;min-width:0!important;
+  max-width:100%!important;box-sizing:border-box!important;
+  white-space:normal!important;overflow:visible!important;
+  text-overflow:clip!important;overflow-wrap:break-word!important}
+html body #v16Filters #swFilterToggle{grid-column:1/-1!important;
+  width:100%!important;min-width:0!important;max-width:100%!important;
+  box-sizing:border-box!important;white-space:normal!important}
+html body #v16Filters #v24Summary{display:flex!important;
+  flex-wrap:wrap!important;gap:6px!important;margin-top:8px!important;
+  align-items:center!important;overflow:visible!important}
+html body #v16Filters #v24Summary:empty{display:none!important;margin:0!important}
+html body #v16Filters #v24Summary>*{flex:0 1 auto!important;
+  min-width:0!important;max-width:100%!important;
+  white-space:normal!important;overflow-wrap:anywhere!important;
+  box-sizing:border-box!important}
+html body #v16Filters:not(.sw-collapsed) .row2{display:grid!important;
+  grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:6px!important;
+  margin-top:8px!important;align-items:start!important;
+  min-height:0!important;animation:none!important}
+html body #v16Filters.sw-collapsed .row2{display:none!important}
+html body #v16Filters .row2 select{width:100%!important;
+  min-width:0!important;max-width:100%!important;flex:none!important;
+  box-sizing:border-box!important}
+html body #v16Filters #v16Clear{grid-column:1/-1!important;
+  width:100%!important;min-width:0!important;max-width:100%!important;
+  box-sizing:border-box!important;white-space:normal!important}
+html body #v16Filters #v16Active{grid-column:1/-1!important;
+  min-width:0!important;max-width:100%!important;
+  overflow-wrap:anywhere!important}
+html body #v16Filters #v16Active:empty{display:none!important}
+/* details column: selects/file never clip in narrow column */
+html body #guestDetailsCard #assignBar{max-width:100%!important;
+  box-sizing:border-box!important;overflow:visible!important}
+html body #guestDetailsCard label{min-width:0!important;
+  max-width:100%!important;box-sizing:border-box!important}
+html body #guestDetailsCard select,
+html body #guestDetailsCard input[type="file"]{width:100%!important;
+  min-width:0!important;max-width:100%!important;
+  box-sizing:border-box!important}
+html body #guestDetailsCard .assign-grid,
+html body #guestDetailsCard .assign-actions{display:grid!important;
+  grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px!important;
+  max-width:100%!important;box-sizing:border-box!important}
+html body #guestDetailsCard .assign-actions .btn{width:100%!important;
+  min-width:0!important;max-width:100%!important;
+  box-sizing:border-box!important;white-space:normal!important;
+  overflow-wrap:break-word!important}
+/* Chat assignment section: one stable size, never auto big/small.
+   Fixed height + fixed row heights; long assigned names / Resolved /
+   priority tags ellipsis inside their row instead of growing it. */
+html body #guestDetailsCard #assignSlot{flex:0 0 auto!important;
+  width:100%!important;max-width:100%!important;box-sizing:border-box!important}
+html body #guestDetailsCard #assignBar{height:318px!important;
+  min-height:318px!important;max-height:318px!important;flex:0 0 auto!important;
+  width:100%!important;max-width:100%!important;box-sizing:border-box!important;
+  gap:8px!important;padding:14px!important;margin:0 0 14px!important;
+  overflow:hidden!important;transition:none!important;
+  animation:none!important;transform:none!important}
+html body #guestDetailsCard #assignBar h4{height:26px!important;
+  min-height:26px!important;max-height:26px!important;line-height:26px!important;
+  margin:0!important;flex:0 0 auto!important;white-space:nowrap!important;
+  overflow:hidden!important;text-overflow:ellipsis!important}
+html body #guestDetailsCard #assignBar>div:first-of-type{
+  height:26px!important;min-height:26px!important;max-height:26px!important;
+  line-height:26px!important;flex:0 0 auto!important;
+  white-space:nowrap!important;overflow:hidden!important;
+  text-overflow:ellipsis!important}
+html body #guestDetailsCard #assignBar>label,
+html body #guestDetailsCard #assignBar .assign-grid label{
+  height:72px!important;min-height:72px!important;max-height:72px!important;
+  flex:0 0 auto!important;gap:4px!important;line-height:18px!important;
+  overflow:hidden!important}
+html body #guestDetailsCard #assignBar select{height:46px!important;
+  min-height:46px!important;max-height:46px!important;flex:0 0 auto!important}
+html body #guestDetailsCard #assignBar .assign-grid{
+  height:72px!important;min-height:72px!important;max-height:72px!important;
+  flex:0 0 auto!important;align-items:start!important}
+html body #guestDetailsCard #assignBar .assign-actions{
+  height:56px!important;min-height:56px!important;max-height:56px!important;
+  flex:0 0 auto!important;align-items:stretch!important}
+html body #guestDetailsCard #assignBar .assign-actions .btn{
+  height:56px!important;min-height:56px!important;max-height:56px!important;
+  align-self:stretch!important}
+@media(max-width:820px){
+  /* mobile preserve: one swipe row of chips, summary swipe row */
+  html body #v16Filters .row1{display:flex!important;flex-wrap:nowrap!important;
+    overflow-x:auto!important;overflow-y:hidden!important;gap:6px!important;
+    scrollbar-width:none!important;-webkit-overflow-scrolling:touch}
+  html body #v16Filters .row1::-webkit-scrollbar{display:none!important}
+  html body #v16Filters .chip{flex:0 0 auto!important;width:auto!important;
+    white-space:nowrap!important}
+  html body #v16Filters #swFilterToggle{flex:0 0 auto!important;
+    width:auto!important;grid-column:auto!important;white-space:nowrap!important}
+  html body #v16Filters #v24Summary{flex-wrap:nowrap!important;
+    overflow-x:auto!important;overflow-y:hidden!important;
+    scrollbar-width:none!important}
+  html body #v16Filters #v24Summary::-webkit-scrollbar{display:none!important}
+  html body #v16Filters #v24Summary>*{flex:0 0 auto!important;
+    white-space:nowrap!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v254: filters squeeze fix ===== */
+(function(){
+'use strict';
+if(window.__sw254)return;
+var IS_ADMIN=/\/admin/.test(location.pathname);
+function $(id){return document.getElementById(id);}
+function rect(el){if(!el)return null;var r=el.getBoundingClientRect();
+  return {l:Math.round(r.left),r:Math.round(r.right),
+    t:Math.round(r.top),b:Math.round(r.bottom),
+    w:Math.round(r.width),h:Math.round(r.height)};}
+function overlap(a,b){return !!(a&&b&&a.l<b.r&&b.l<a.r&&a.t<b.b&&b.t<a.b);}
+function verify(){
+  var bar=$('v16Filters');
+  if(!bar)return {ok:true,version:'254.0',present:false};
+  var row1=bar.querySelector('.row1'),sum=$('v24Summary'),
+      row2=bar.querySelector('.row2');
+  var br=rect(bar),r1=rect(row1),rs=rect(sum),r2=rect(row2);
+  var collapsed=bar.classList.contains('sw-collapsed');
+  var sumShown=!!(sum&&sum.children.length&&rs&&rs.h>0);
+  var row2Shown=!!(!collapsed&&r2&&r2.h>0);
+  var chips=row1?Array.prototype.slice.call(
+    row1.querySelectorAll('.chip')):[];
+  var chipW=chips.map(function(c){return Math.round(
+    c.getBoundingClientRect().width);});
+  var selects=row2?Array.prototype.slice.call(
+    row2.querySelectorAll('select')):[];
+  var selInside=selects.every(function(s){
+    var r=s.getBoundingClientRect();
+    return r.left>=br.l-1&&r.right<=br.r+1;});
+  var stacked=(!sumShown||rs.t>=r1.b-1)&&(!row2Shown||r2.t>=r1.b-1)&&
+    (!sumShown||!row2Shown||r2.t>=rs.b-1);
+  var noOverlap=!overlap(r1,sumShown?rs:null)&&
+    !overlap(r1,row2Shown?r2:null)&&
+    !overlap(sumShown?rs:null,row2Shown?r2:null);
+  var ok=stacked&&noOverlap&&selInside&&
+    chipW.every(function(w){return w>=55;});
+  var assign=$('assignBar'),ar=rect(assign);
+  return {ok:ok,version:'254.0',isAdmin:IS_ADMIN,present:true,
+    collapsed:collapsed,stacked:stacked,noOverlap:noOverlap,
+    selInside:selInside,chipW:chipW,bar:br,row1:r1,
+    summary:sumShown?rs:null,row2:row2Shown?r2:null,
+    assign:ar,assignStable:!!(ar&&ar.h===318)};}
+window.__sw254={version:'254.0',isAdmin:IS_ADMIN,verify:verify};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V254_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V254_OVERLAY + "</body>"
+APP_VERSION = "254.0"
+
 
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
@@ -81218,7 +81397,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v253';"
+    "const C='servewisely-v254';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -84422,9 +84601,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "253.0"
+APP_VERSION = "254.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Mobile stable: cross, All sections, nav, chat) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Filters squeeze fix: stacked chips/summary/dropdowns) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
