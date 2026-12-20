@@ -39167,26 +39167,73 @@ async function usbSend(bytes,copies){
     }
   }
 }
-/* ---------- v228 local print bridge (127.0.0.1:17890) ---------- */
+/* ---------- v229 local print bridge (Chrome Local Network Access) ---------- */
+/* Chrome blocks https(public) -> http://127.0.0.1 fetches unless the
+   request declares targetAddressSpace and the bridge answers the PNA
+   preflight. Loopback is 'local'; some Chrome builds want 'private'.
+   Probe /health across host+space candidates once, cache the winner,
+   then POST /print exactly once (no duplicate prints on retry). */
 var BRIDGE_URL='http://127.0.0.1:17890';
-async function bridgeFetch(path,opts,timeoutMs){
+var _bridgeRoute=null;
+function _bridgeCandidates(){
+  var hosts=['http://127.0.0.1:17890','http://localhost:17890'];
+  var spaces=['local','private',null];var out=[];
+  spaces.forEach(function(sp){hosts.forEach(function(h){
+    out.push({base:h,space:sp});});});
+  return out;
+}
+async function _bridgeRaw(route,path,opts,timeoutMs){
   var ctrl=null,timer=null;
   try{ctrl=new AbortController();
     timer=setTimeout(function(){ctrl.abort();},timeoutMs||4000);}catch(_){}
   try{
-    var r=await fetch(BRIDGE_URL+path,Object.assign({},opts||{},
-      ctrl?{signal:ctrl.signal}:{}));
+    var init=Object.assign({mode:'cors',credentials:'omit',
+      cache:'no-store'},opts||{});
+    if(route.space)init.targetAddressSpace=route.space;
+    if(ctrl)init.signal=ctrl.signal;
+    var r=await fetch(route.base+path,init);
     var j=await r.json().catch(function(){return{};});
     if(!r.ok||j.ok===false)
       throw new Error(j.error||('Print bridge error ('+r.status+')'));
     return j;
+  }finally{if(timer)clearTimeout(timer);}
+}
+async function _bridgeResolve(){
+  if(_bridgeRoute)return _bridgeRoute;
+  var errs=[];
+  var cands=_bridgeCandidates();
+  for(var i=0;i<cands.length;i++){
+    try{
+      var health=await _bridgeRaw(cands[i],'/health',{},1800);
+      _bridgeRoute=cands[i];_bridgeRoute.health=health;
+      BRIDGE_URL=cands[i].base;
+      return _bridgeRoute;
+    }catch(e){
+      errs.push(cands[i].base.replace('http://','')+'/'+
+        (cands[i].space||'plain')+': '+((e&&e.name)||'Error')+
+        ((e&&e.message)?' '+e.message:''));
+    }
+  }
+  throw new Error('Local print bridge not reachable from Chrome. '+
+    'Keep the bridge window open, re-download the latest Bridge script '+
+    '(.py) + launcher (.bat) above and restart it, and allow Local '+
+    'network access for this site in Chrome (site settings) if asked. '+
+    'Detail: '+errs.join(' | '));
+}
+async function bridgeFetch(path,opts,timeoutMs){
+  var route=await _bridgeResolve();
+  if(path==='/health'&&route.health&&!(opts&&opts.method))
+    return route.health;
+  try{
+    return await _bridgeRaw(route,path,opts,timeoutMs);
   }catch(e){
     if(e&&/bridge error|printer|Windows|Empty|base64/i.test(e.message||''))
       throw e;
-    throw new Error('Local print bridge is offline. Double-click '+
-      'servewisely-print-bridge.bat on this computer and keep its '+
-      'window open, then try again.');
-  }finally{if(timer)clearTimeout(timer);}
+    _bridgeRoute=null;
+    throw new Error('Local print bridge connection failed ('+
+      ((e&&e.name)||'Error')+((e&&e.message)?': '+e.message:'')+
+      '). Keep the bridge window open and try Test bridge again.');
+  }
 }
 function bridgeHealth(){return bridgeFetch('/health',{},2500);}
 async function bridgeSend(escposB64,copies,printer,title){
@@ -39713,7 +39760,9 @@ function cardHtml(cfg){
       'set the thermal printer as computer default.'
     :'Browser dialog fallback until bridge, USB or kiosk setup is saved.')+'</p>'+
   '<p class="sw72-note"><b>Local print bridge setup (Windows, one '+
-  'time):</b> 1) Download BOTH bridge files above into the same folder '+
+  'time; v229: re-download BOTH files if Test bridge said offline '+
+  'while the bridge window was open, then restart the bridge):</b> '+
+  '1) Download BOTH bridge files above into the same folder '+
   '(Python 3 must be installed — python.org, tick “Add to PATH”). '+
   '2) Double-click <b>servewisely-print-bridge.bat</b> and keep its '+
   'window open. 3) Printing mode = <b>Local print bridge</b>, bridge '+
@@ -71804,7 +71853,7 @@ import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "228.0"
+VERSION = "229.0"
 HOST = "127.0.0.1"
 PORT = 17890
 ALLOWED_ORIGINS = {"https://servewisely.onrender.com"}
@@ -71997,7 +72046,9 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "ServeWiselyPrintBridge/" + VERSION
 
     def log_message(self, fmt, *args):
-        print("[bridge]", fmt % args, flush=True)
+        print("[bridge]", fmt % args,
+              "origin=" + (self.headers.get("Origin", "-") or "-"),
+              flush=True)
 
     def _origin_ok(self):
         origin = self.headers.get("Origin", "")
@@ -72006,15 +72057,24 @@ class Handler(BaseHTTPRequestHandler):
     def _host_ok(self):
         return self.headers.get("Host", "") in ALLOWED_HOSTS
 
-    def _send_json(self, code, obj):
-        data = json.dumps(obj).encode("utf-8")
-        self.send_response(code)
+    def _cors_headers(self):
+        # CORS + Private Network Access on EVERY response (incl. errors),
+        # otherwise Chrome hides even a successful reply from the page.
         origin = self.headers.get("Origin", "")
         if origin in ALLOWED_ORIGINS:
             self.send_header("Access-Control-Allow-Origin", origin)
-            self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Allow-Private-Network",
-                             "true")
+        self.send_header("Vary",
+                         "Origin, Access-Control-Request-Private-Network")
+        self.send_header("Access-Control-Allow-Methods",
+                         "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+        self.send_header("Access-Control-Max-Age", "86400")
+
+    def _send_json(self, code, obj):
+        data = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self._cors_headers()
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -72025,15 +72085,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(403, {"ok": False,
                                          "error": "Origin not allowed."})
         self.send_response(204)
-        origin = self.headers.get("Origin", "")
-        if origin in ALLOWED_ORIGINS:
-            self.send_header("Access-Control-Allow-Origin", origin)
-            self.send_header("Vary", "Origin")
-        self.send_header("Access-Control-Allow-Methods",
-                         "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.send_header("Access-Control-Allow-Private-Network", "true")
-        self.send_header("Access-Control-Max-Age", "86400")
+        self._cors_headers()
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -72154,6 +72206,39 @@ window.__sw228={version:'228.0',stats:stats,isAdmin:IS_ADMIN,
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V228_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V228_OVERLAY + "</body>"
 APP_VERSION = "228.0"
+
+
+# ------------------------------------------------------------ v229 bridge connect fix
+# Bridge was listening on 127.0.0.1:17890 but Portal Test bridge said
+# offline: Chrome Local Network Access blocked the https -> loopback
+# fetch. Client now probes 127.0.0.1/localhost with
+# targetAddressSpace local/private/plain, caches the working route,
+# POSTs once, and reports the real error detail. Bridge script sends
+# CORS/PNA headers on every response. Users must re-download the
+# bridge .py/.bat and restart the bridge window.
+V229_OVERLAY = r"""<script>
+/* ===== ServeWisely v229: bridge connect fix ===== */
+(function(){
+"use strict";
+if(window.__sw229)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={checks:0};
+function verify(){
+  stats.checks++;
+  var cfg=(window.__sw72&&__sw72._cfg&&__sw72._cfg())||{};
+  return {version:'229.0',panel:IS_ADMIN?'admin':'portal',
+    bridgeClient:!!(window.__sw72&&__sw72.bridgeSend&&__sw72.testBridge),
+    mode:cfg.printer_mode||'',stats:stats,
+    ok:!!(window.__sw72&&__sw72.bridgeSend)};
+}
+window.__sw229={version:'229.0',stats:stats,isAdmin:IS_ADMIN,
+  verify:verify};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V229_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V229_OVERLAY + "</body>"
+APP_VERSION = "229.0"
 
 
 def _v46_split(html, name):
@@ -75138,7 +75223,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v228';"
+    "const C='servewisely-v229';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -78342,9 +78427,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "228.0"
+APP_VERSION = "229.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (local print bridge) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (bridge connect fix) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
