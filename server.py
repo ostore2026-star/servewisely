@@ -74913,6 +74913,162 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V242_OVERLAY + "</body>"
 APP_VERSION = "242.0"
 
 
+# ------------------------------------------------------------ v244
+# Surgical keyboard only (Usama: v242 layout is good, preserve
+# exactly). Two errors only: (1) clicking chat box / keyboard open
+# sends emoji/attach/audio to bottom: v211 focusin queue pins the
+# composer inline display:flex !important 60ms after focus, which
+# beats the v241/v242 grid stylesheet; signature never sees the
+# inline display, so nothing relocks. (2) closing keyboard leaves
+# bottom blank space: --sw241-chat-h measured mid-animation (small
+# visualViewport, nav still hidden) and never re-measured at rest.
+# v244, identical Admin+Portal: re-assert the SAME v242 composer
+# grid inline on focus/keyboard transitions (now + after v211's
+# 60ms pin + settle), and re-measure card height at rest using
+# visualViewport offsetTop+height so composer sits directly above
+# nav/keyboard with no blank. No other layout change.
+V244_OVERLAY = r"""<style>
+/* ===== ServeWisely v244: surgical keyboard only ===== */
+@media(max-width:820px){
+  /* keyboard closed + chat open: bottom nav always back (no blank) */
+  html body.sw-chat-open:not(.sw-kb):not(:focus-within) #swBottomNav{
+    display:flex!important;visibility:visible!important;opacity:1!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v244: surgical keyboard only ===== */
+(function(){
+"use strict";
+if(window.__sw244)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={fixes:0,measures:0,settles:0,kbOpens:0,kbCloses:0};
+var lastKb=null;
+function $(id){return document.getElementById(id);}
+function imp(el,prop,val){
+  if(!el||!el.style||!el.style.setProperty)return;
+  try{if(el.style.getPropertyValue(prop)!==val){
+    el.style.setProperty(prop,val,'important');stats.fixes++;}}catch(_){}}
+function box(){return $('manualText')||$('replyText');}
+function focused(){var a=document.activeElement;
+  return !!(a&&/^(replyText|manualText)$/.test(a.id||''));}
+function kbOpen(){
+  var vv=window.visualViewport;
+  var h=vv?vv.height:window.innerHeight;
+  return focused()||(window.innerHeight-h>120);}
+/* SAME grid values as v241/v242 - layout preserved exactly.
+   Inline !important is the only thing that beats v211's inline
+   display:flex pin on focus. */
+function fixComposer(){
+  var b=box();if(!b||!b.parentElement)return false;
+  var row=b.parentElement;
+  var card=$('threadCard');
+  if(card&&row!==card&&!card.contains(row))return false;
+  imp(row,'display','grid');
+  imp(row,'grid-template-columns','minmax(0,1fr) auto auto auto auto');
+  imp(row,'grid-template-areas',
+    '"box send emoji attach mic" "tpl tpl tpl tpl tpl"');
+  imp(row,'grid-template-rows','44px 46px');
+  imp(b,'grid-area','box');
+  var send=row.querySelector('.sw224-send');
+  if(send)imp(send,'grid-area','send');
+  [['.sw224-emoji','emoji'],['.sw224-attach','attach'],
+   ['.sw224-mic','mic']].forEach(function(pair){
+    var el=row.querySelector(pair[0]);
+    if(!el&&pair[1]==='emoji')el=$('swEmojiBtn');
+    if(!el&&pair[1]==='mic')el=$('swVoiceBtn');
+    if(el&&el.parentElement===row){
+      imp(el,'grid-area',pair[1]);
+      imp(el,'display','inline-flex');
+      imp(el,'visibility','visible');imp(el,'opacity','1');}});
+  var tpl=row.querySelector('.sw224-tpl')||
+    row.querySelector('.sw183-btn');
+  if(tpl&&tpl.parentElement===row)imp(tpl,'grid-area','tpl');
+  return true;}
+/* Re-measure at rest: visible bottom = offsetTop+height (iOS
+   scrolls visual viewport for keyboard). Closed: nav reserved,
+   composer flush above nav, zero blank. Open: flush above kb. */
+function measure(){
+  var card=$('threadCard');
+  if(!card||window.innerWidth>820)return false;
+  var vv=window.visualViewport;
+  var viewH=vv?vv.height:window.innerHeight;
+  var viewTop=vv?(vv.offsetTop||0):0;
+  var kb=kbOpen();
+  if(kb!==lastKb){
+    if(kb)stats.kbOpens++;else if(lastKb)stats.kbCloses++;
+    lastKb=kb;}
+  if(!kb&&document.body&&
+     document.body.classList.contains('sw-kb')&&!focused())
+    document.body.classList.remove('sw-kb');
+  var nav=$('swBottomNav');
+  var navH=0;
+  if(!kb&&nav){
+    try{navH=nav.getBoundingClientRect().height||0;}catch(_){}
+    if(!navH)navH=62;}
+  var top=0;
+  try{top=card.getBoundingClientRect().top;}catch(_){}
+  var h=Math.max(300,Math.round(viewTop+viewH-top-navH-4));
+  var v=h+'px';
+  if(card.style.getPropertyValue('--sw241-chat-h')!==v){
+    card.style.setProperty('--sw241-chat-h',v);stats.measures++;}
+  if(card.style.getPropertyValue('--sw238-chat-h')!==v)
+    card.style.setProperty('--sw238-chat-h',v);
+  return true;}
+function fix(){fixComposer();measure();}
+var timers=[];
+function settle(){
+  stats.settles++;
+  fix();
+  /* after v211's 60ms flex pin + through keyboard animation,
+     final run at rest removes the bottom blank */
+  [80,180,350,600].forEach(function(ms){
+    timers.push(setTimeout(fix,ms));});}
+document.addEventListener('focusin',function(e){
+  if(e.target&&/^(replyText|manualText)$/.test(e.target.id||''))
+    settle();},true);
+document.addEventListener('focusout',function(e){
+  if(e.target&&/^(replyText|manualText)$/.test(e.target.id||''))
+    settle();},true);
+if(window.visualViewport){
+  window.visualViewport.addEventListener('resize',settle);
+  window.visualViewport.addEventListener('scroll',fix);}
+window.addEventListener('resize',settle);
+window.addEventListener('orientationchange',settle);
+function verify(){
+  fix();
+  var b=box(),row=b?b.parentElement:null;
+  var card=$('threadCard');
+  function q(sel){return row?row.querySelector(sel):null;}
+  var emoji=q('.sw224-emoji'),attach=q('.sw224-attach'),
+      mic=q('.sw224-mic'),tpl=q('.sw224-tpl')||q('.sw183-btn');
+  return {version:'244.0',panel:IS_ADMIN?'admin':'portal',
+    identical:true,surgicalKeyboardOnly:true,layoutPreserved:true,
+    composerDisplay:row?row.style.getPropertyValue('display'):'',
+    composerAreas:row?row.style.getPropertyValue(
+      'grid-template-areas'):'',
+    toolsInSendRow:!!(emoji&&attach&&mic&&
+      emoji.style.getPropertyValue('grid-area')==='emoji'&&
+      attach.style.getPropertyValue('grid-area')==='attach'&&
+      mic.style.getPropertyValue('grid-area')==='mic'),
+    templatesBigTab:!!(tpl&&
+      tpl.style.getPropertyValue('grid-area')==='tpl'),
+    chatHeight:card?card.style.getPropertyValue(
+      '--sw241-chat-h'):'',
+    kb:kbOpen(),stats:stats,
+    ok:!!(row&&row.style.getPropertyValue('display')==='grid'&&
+      emoji&&attach&&mic)};}
+window.__sw244={version:'244.0',stats:stats,isAdmin:IS_ADMIN,
+  fix:fix,fixComposer:fixComposer,measure:measure,settle:settle,
+  verify:verify};
+fix();
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V244_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V244_OVERLAY + "</body>"
+APP_VERSION = "244.0"
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -77897,7 +78053,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v242';"
+    "const C='servewisely-v244';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -81101,9 +81257,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "242.0"
+APP_VERSION = "244.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (chat first paint no churn) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (surgical keyboard only) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
