@@ -37838,11 +37838,17 @@ class _V72Esc:
         if page is not None:
             out += b"\x1bt\x00"
         return bytes(out)
-    def line(self, text="", align=0, bold=False, big=False, wrap=True, strike=False):
+    def line(self, text="", align=0, bold=False, big=False, wrap=True,
+             strike=False, size=None):
+        # v232: size='tall' = double height only (GS ! 0x01) so headings,
+        # item names and Arabic read big like the browser KOT without
+        # double width pushing qty/total onto another line.
+        gs = {"tall": 0x01, "wide": 0x10, "big": 0x11}.get(
+            size, 0x11 if big else 0x00)
         self.buf += b"\x1ba" + bytes([align])
         self.buf += b"\x1bE" + (b"\x01" if bold else b"\x00")
-        self.buf += b"\x1d!" + (b"\x11" if big else b"\x00")
-        w = max(10, self.width // (2 if big else 1))
+        self.buf += b"\x1d!" + bytes([gs])
+        w = max(10, self.width // (2 if gs & 0x10 else 1))
         lines = []
         for part in str(text or "").split("\n"):
             if wrap and len(part) > w:
@@ -37861,16 +37867,41 @@ class _V72Esc:
         return self
     def rule(self, ch="-"):
         return self.line(ch * self.width, wrap=False)
-    def pair(self, left, right, bold=False, strike=False, big=False):
+    def pair(self, left, right, bold=False, strike=False, big=False,
+             size=None):
         left, right = str(left or ""), str(right or "")
-        w = max(10, self.width // (2 if big else 1))
+        wide = big or size in ("wide", "big")
+        w = max(10, self.width // (2 if wide else 1))
         room = w - len(right) - 1
         if len(left) > room:
-            self.line(left, bold=bold, strike=strike, big=big)
+            self.line(left, bold=bold, strike=strike, big=big, size=size)
             return self.line(right.rjust(w), bold=bold, wrap=False,
-                             strike=strike, big=big)
+                             strike=strike, big=big, size=size)
         return self.line(left + " " * (w - len(left) - len(right)) + right,
-                         bold=bold, wrap=False, strike=strike, big=big)
+                         bold=bold, wrap=False, strike=strike, big=big,
+                         size=size)
+    def cols(self, cells, widths, aligns=None, bold=False, strike=False,
+             size=None):
+        """v232: fixed table columns like the browser KOT/bill
+        (Item | Qty | Rate | Total). First cell wraps inside its
+        column; numeric cells stay right-aligned on the first line."""
+        aligns = aligns or ["l"] + ["r"] * (len(cells) - 1)
+        wrapped = []
+        for cell, cw in zip(cells, widths):
+            txt = str(cell or "")
+            wrapped.append(_v72_wrap.wrap(txt, cw) or [""])
+        rows = max(len(x) for x in wrapped)
+        for r in range(rows):
+            parts = []
+            for idx, (lines, cw) in enumerate(zip(wrapped, widths)):
+                seg = lines[r] if r < len(lines) else ""
+                if idx and r:
+                    seg = ""  # numbers only on the item's first line
+                parts.append(seg.rjust(cw) if aligns[idx] == "r"
+                             else seg.ljust(cw))
+            self.line("".join(parts).rstrip(), bold=bold, wrap=False,
+                      strike=strike, size=size)
+        return self
     def finish(self, cut=True):
         self.buf += b"\n\n\n"
         if cut:
@@ -37977,8 +38008,35 @@ def _v74_kot_delta(snapshot, current):
     additions.sort(key=lambda i: 1 if i.get("removed") else 0)
     return additions, corrections
 
+def _v232_pdate(v):
+    """Browser pDate() format in business time: 20 December 2026 05:09 AM.
+    Stored timestamps are UTC; never slice the raw UTC wall time."""
+    s = str(v or "").strip()
+    if not s:
+        return ""
+    try:
+        d = _v97_parse(s)
+        if d is not None:
+            return d.astimezone(_v97_tz()).strftime(
+                "%d %B %Y %I:%M %p").lstrip("0")
+    except Exception:
+        pass
+    return s[:16].replace("T", " ")
+
+def _v232_rate(fils):
+    """Browser billHtml rate(): no currency, trailing .00 stripped."""
+    v = int(fils or 0) / 100
+    return ("%g" % v)
+
 def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
                    items_override=None, title_override=None, note_override=""):
+    # v232: bridge/USB ESC layout restored to Usama's approved browser
+    # KOT/bill style (kotHtml/billHtml): type badge top-left, business,
+    # title, KOT/Bill, table/token, Dubai date, Item|Qty (bill also
+    # Rate|Total) fixed columns, English item with readable Arabic on
+    # its own RTL line below, mods indented, concise totals. Double
+    # height (not double width) for headings/items/Arabic so columns
+    # never split. Arabic encoding stays v231 (cp864_22 on his COUNTER).
     st = pos_settings(conn, bid)
     cfg = _v72_cfg(conn, bid)
     o = pos_order_view(conn, order_row)
@@ -37987,41 +38045,53 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
     width = 32 if cfg["printer_paper_width"] == 58 else 42
     esc = _V72Esc(width, arabic=cfg["printer_arabic"] and st.get("show_arabic", True), arabic_mode=cfg.get("printer_arabic_mode", "cp864_37"))
     cur = st.get("currency") or "AED"
-    # v227: order-type badge top-left (ESC/POS has no emoji glyphs,
-    # so the same badge prints as a bold double-size text label)
-    esc.line({"delivery": "[DELIVERY]", "takeaway": "[TAKEAWAY]"}.get(
-        o.get("order_type"), "[DINE-IN]"), align=0, bold=True, big=True)
+    otype = o.get("order_type")
+    type_lbl = {"takeaway": "Pickup", "delivery": "Delivery"}.get(
+        otype, "Dine-in")
+    # type badge top-left (ESC/POS has no emoji glyphs: same badge as
+    # a bold tall text label, not double-width)
+    esc.line({"delivery": "[ DELIVERY ]", "takeaway": "[ TAKEAWAY ]"}.get(
+        otype, "[ DINE-IN ]"), align=0, bold=True, size="tall")
     if duplicate:
         esc.line("*** DUPLICATE ***", align=1, bold=True)
+    if kind != "kot" and o.get("amended"):
+        esc.line("*** AMENDED ***", align=1, bold=True)
     if o.get("is_cancelled"):
-        esc.line("X CANCELLED", align=1, bold=True, big=True)
+        esc.line("X CANCELLED", align=1, bold=True, size="tall")
         if o.get("cancel_reason"):
             esc.line("Reason: " + str(o["cancel_reason"]), align=1, bold=True)
         if o.get("cancelled_by"):
             esc.line("Cancelled by: " + str(o["cancelled_by"]), align=1)
+    kot_line = (f"KOT {o.get('kot_no') or o.get('order_no') or '-'}"
+                + (f" \u00b7 Bill {o['bill_no']}" if o.get("bill_no") else ""))
+    token = str(o.get("token_code") or o.get("table_name") or "")
     if kind == "kot":
+        if st.get("legal_name") or st.get("business_name"):
+            esc.line(st.get("legal_name") or st.get("business_name"),
+                     align=1, bold=True)
         title = title_override or (
             "Cancelled Order" if o.get("is_cancelled") else
             "New Order" if o.get("status") in ("open", "new", "", None)
             else str(o.get("status")).title() + " Order")
-        esc.line(title + " - " + {"takeaway": "Pickup",
-                 "delivery": "Delivery"}.get(o.get("order_type"), "Dine-in"),
-                 align=1, bold=True)
-        esc.line(f"KOT {o.get('kot_no') or o.get('order_no')}"
-                 + (f" - Bill {o['bill_no']}" if o.get("bill_no") else ""),
-                 align=1, bold=True, big=True)
-        esc.line(str(o.get("token_code") or o.get("table_name") or "")
-                 + (f" - Guests {o['guest_count']}"
-                    if o.get("guest_count") else ""), align=1, bold=True)
-        esc.line(str(o.get("created_at") or "")[:16].replace("T", " "), align=1)
+        esc.line(title + " \u00b7 " + type_lbl, align=1, bold=True,
+                 size="tall")
+        esc.line(kot_line, align=1, bold=True, size="tall")
+        if token or o.get("guest_count"):
+            esc.line(token + (f" \u00b7 Guests {o['guest_count']}"
+                              if o.get("guest_count") else ""),
+                     align=1, bold=True, size="tall")
+        esc.line(_v232_pdate(o.get("created_at")), align=1)
         if note_override:
             esc.line(note_override, align=1, bold=True)
     else:
-        if st.get("name_ar") and st.get("show_arabic", True):
-            esc.line(st["name_ar"], align=1, bold=True, big=True)
+        if st.get("name_ar") and esc.arabic:
+            esc.line(st["name_ar"], align=1, bold=True, size="tall")
         esc.line(st.get("legal_name") or st.get("business_name") or "",
-                 align=1, bold=True, big=True)
-        addr = " ".join(x for x in [st.get("address"), st.get("city")] if x)
+                 align=1, bold=True, size="tall")
+        addr = " ".join(x for x in [st.get("address"),
+                        st.get("city") if st.get("city") and
+                        st.get("city") not in str(st.get("address") or "")
+                        else ""] if x)
         if addr:
             esc.line(addr, align=1)
         if st.get("contact_phone"):
@@ -38030,22 +38100,28 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
             esc.line("TRN No: " + st["trn"], align=1)
         if st.get("receipt_header"):
             esc.line(st["receipt_header"], align=1)
-        esc.line(str(o.get("created_at") or "")[:16].replace("T", " "), align=1)
-        esc.line({"takeaway": "Pickup", "delivery": "Delivery"}.get(
-            o.get("order_type"), "Dine-in")
-            + f" - KOT {o.get('kot_no') or o.get('order_no')}"
-            + (f" - Bill {o['bill_no']}" if o.get("bill_no") else ""),
-            align=1, bold=True)
+        esc.line(_v232_pdate(o.get("created_at")), align=1)
+        esc.line(type_lbl + " \u00b7 " + kot_line, align=1, bold=True)
         if o.get("guest_name") or o.get("guest_phone"):
-            esc.line(" · ".join(x for x in [o.get("guest_name"),
+            esc.line(" \u00b7 ".join(x for x in [o.get("guest_name"),
                                             o.get("guest_phone")] if x))
         if o.get("customer_address"):
             esc.line(o["customer_address"] +
                      (f" ({o['area']})" if o.get("area") else ""))
-        if o.get("token_code") or o.get("table_name"):
-            esc.line(str(o.get("token_code") or o.get("table_name")),
-                     bold=True)
-    esc.rule("=")
+    esc.rule("-")
+    if kind != "kot" and token:
+        esc.line(token, bold=True, size="tall")
+    # fixed columns, browser proportions (KOT 82/18, bill 54/9/15/22)
+    if kind == "kot":
+        col_w = [width - 6, 6]
+        esc.cols(["Item", "Qty"], col_w, bold=True)
+    else:
+        qty_w, rate_w, tot_w = 4, 7, 9
+        if width == 32:
+            qty_w, rate_w, tot_w = 3, 6, 8
+        col_w = [width - qty_w - rate_w - tot_w, qty_w, rate_w, tot_w]
+        esc.cols(["Item", "Qty", "Rate", "Total"], col_w, bold=True)
+    esc.rule("-")
     total_qty = 0.0
     _delta83 = kind == "kot" and any(
         i.get("added") or i.get("removed") or i.get("_removed")
@@ -38064,19 +38140,18 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
         if _delta83 and _removed82 and "removed" not in _seen83:
             _seen83.add("removed")
             esc.line("X REMOVED / CANCELLED", bold=True)
-        if kind == "kot" and _removed82:
-            esc.pair(i.get("name") or "", "x " + qtxt, bold=True,
-                     strike=True)
-        elif kind == "kot":
-            esc.pair(i.get("name") or "",
-                     ("+ " if _delta83 else "x ") + qtxt, bold=True)
+        if kind == "kot":
+            esc.cols([i.get("name") or "",
+                      ("+" if _delta83 and not _removed82 else "") + qtxt],
+                     col_w, bold=True, strike=_removed82, size="tall")
         else:
-            esc.pair(i.get("name") or "",
-                     f"{qtxt} x {int(i.get('unit_price_fils') or 0)/100:.2f} = "
-                     f"{int(i.get('line_total_fils') or 0)/100:.2f}", bold=True)
+            esc.cols([i.get("name") or "", qtxt,
+                      _v232_rate(i.get("unit_price_fils")),
+                      _v232_rate(i.get("line_total_fils"))],
+                     col_w, bold=True, strike=_removed82)
         if i.get("name_ar") and esc.arabic:
-            # v227: Arabic own line, right-aligned (RTL), bold double-size
-            esc.line(i["name_ar"], align=2, bold=True, big=True,
+            # Arabic own RTL line below the item, readable tall bold
+            esc.line(i["name_ar"], align=2, bold=True, size="tall",
                      strike=_removed82)
         for gname, mods in _v72_mod_groups(i):
             esc.line(f"  {_v72_mod_label(gname)}:", bold=True,
@@ -38085,7 +38160,7 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
                 txt = "    " + str(m.get("name") or "")
                 mp = int(m.get("price_fils") or 0)
                 if kind != "kot" and mp:
-                    txt += f" +{mp*qty/100:.2f}"
+                    txt += f" +{_v232_rate(mp * qty)}"
                 esc.line(txt, bold=True, strike=_removed82)
                 if m.get("name_ar") and esc.arabic:
                     esc.line(m["name_ar"], align=2, bold=True,
@@ -38108,10 +38183,12 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
         esc.pair(f"VAT {st.get('vat_pct')}%"
                  + (" (incl.)" if st.get("tax_inclusive") else ""),
                  _v72_money(o.get("tax_fils"), cur))
-        esc.rule("=")
         esc.pair("Grand Total", _v72_money(o.get("total_fils"), cur),
-                 bold=True, big=True)
+                 bold=True, size="tall")
         pays = [p for p in o.get("payments") or [] if p.get("kind") == "payment"]
+        if pays or o.get("cancel_charge_fils") or o.get("balance_fils") \
+                or o.get("is_cancelled"):
+            esc.rule("-")
         for p in pays:
             esc.pair(str(p.get("method") or "").title(),
                      _v72_money(p.get("amount_fils"), cur))
@@ -38120,7 +38197,7 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
             esc.pair("Change", _v72_money(change, cur))
         for p in [x for x in o.get("payments") or []
                   if x.get("kind") == "refund"]:
-            esc.pair("Refunded " + str(p.get("method") or "").title(),
+            esc.pair("Refunded \u00b7 " + str(p.get("method") or "").title(),
                      _v72_money(p.get("amount_fils"), cur))
         if int(o.get("cancel_charge_fils") or 0) > 0:
             esc.pair("Cancel charge",
@@ -38141,7 +38218,7 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
         elif o.get("balance_fils"):
             esc.pair("Balance", _v72_money(o["balance_fils"], cur), bold=True)
         if st.get("receipt_footer"):
-            esc.rule()
+            esc.rule("-")
             esc.line(st["receipt_footer"], align=1)
     return esc.finish(cut=cfg["printer_cut"]), o, st, cfg
 
@@ -72463,6 +72540,37 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V231_OVERLAY + "</body>"
 APP_VERSION = "231.0"
 
 
+# ------------------------------------------------------------ v232 bridge KOT style restore
+# Usama: bridge KOT style was not his style. ESC/POS KOT+bill layout
+# restored to the approved browser kotHtml/billHtml style (badge
+# top-left, business, title, KOT/Bill, table, Dubai date, fixed
+# Item|Qty|Rate|Total columns, Arabic RTL line below item, concise
+# totals, double-height instead of double-width). Shared Admin+Portal
+# print code; no bridge re-download/restart needed.
+V232_OVERLAY = r"""<script>
+/* ===== ServeWisely v232: bridge KOT style restore ===== */
+(function(){
+"use strict";
+if(window.__sw232)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={checks:0};
+function verify(){
+  stats.checks++;
+  var cfg=(window.__sw72&&__sw72._cfg&&__sw72._cfg())||{};
+  return {version:'232.0',panel:IS_ADMIN?'admin':'portal',
+    printerMode:cfg.printer_mode||'',
+    arabicMode:cfg.printer_arabic_mode||'',
+    stats:stats,ok:true};
+}
+window.__sw232={version:'232.0',stats:stats,isAdmin:IS_ADMIN,verify:verify};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V232_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V232_OVERLAY + "</body>"
+APP_VERSION = "232.0"
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -75447,7 +75555,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v231';"
+    "const C='servewisely-v232';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -78651,9 +78759,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "231.0"
+APP_VERSION = "232.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (bridge CSP fix) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (bridge KOT style restore) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
