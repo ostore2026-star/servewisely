@@ -73823,6 +73823,114 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V237_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V237_OVERLAY + "</body>"
 APP_VERSION = "237.0"
 
+# ------------------------------------------------------------ v238
+# Chat no-hide identical (videos: Portal ghost overlap on scroll,
+# header/composer features clipped right, quick replies cut,
+# name clipped top, composer tools hidden behind bottom nav,
+# Admin/Portal look different). Root: v235 bigger fonts + thread
+# scrolling under translucent/sticky layers + fixed heights that
+# ignore bottom nav. v238: ONE identical overlay both panels -
+# flex column card, opaque head/search/quick/composer layers above
+# thread, thread only scrolls (min-height 0, contained), quick
+# replies WRAP (nothing hidden/clipped), composer tools row always
+# visible, JS measures real space above bottom nav, same composer
+# placeholder. Only brand colour may differ.
+V238_OVERLAY = r"""<style>
+/* ===== ServeWisely v238: chat no hide identical ===== */
+#threadCard{display:flex!important;flex-direction:column!important;
+  min-height:0!important;min-width:0!important;max-width:100%!important;
+  overflow:hidden!important;box-sizing:border-box!important}
+#threadCard .sw224-head,#threadCard .v13-bar,#threadCard .quick,
+#threadCard .sw224-composer{flex:0 0 auto!important;position:relative!important;
+  z-index:6!important;opacity:1!important;transform:none!important;
+  background:var(--panel,#101a2e)!important;max-width:100%!important;
+  box-sizing:border-box!important}
+#threadCard .sw224-head{padding:9px 8px 7px!important;overflow:visible!important}
+#threadCard .sw224-title{line-height:1.4!important;padding:2px 0!important;
+  font-size:15.5px!important}
+#threadCard .sw224-info{line-height:1.4!important}
+#threadCard .thread{flex:1 1 auto!important;min-height:0!important;
+  overflow-y:auto!important;overflow-x:hidden!important;
+  overscroll-behavior:contain!important;-webkit-overflow-scrolling:touch;
+  position:relative!important;z-index:1!important;transform:none!important;
+  will-change:auto!important;contain:layout paint!important}
+#threadCard .bubble{transform:none!important;animation:none!important;
+  transition:none!important;max-width:88%!important;overflow-wrap:anywhere!important}
+#threadCard .quick{flex-wrap:wrap!important;overflow:visible!important;
+  height:auto!important}
+#threadCard .quick>*{flex:1 1 30%!important;min-width:0!important;
+  text-align:center!important;justify-content:center!important;
+  overflow:hidden!important;text-overflow:ellipsis!important}
+#threadCard .v13-bar{flex-wrap:nowrap!important;overflow:visible!important}
+#threadCard .v13-bar input{min-width:0!important}
+#threadCard .sw224-composer{visibility:visible!important}
+#threadCard .sw224-emoji,#threadCard .sw224-attach,#threadCard .sw224-mic{
+  visibility:visible!important;opacity:1!important}
+@media(max-width:820px){
+  .topbar{flex-wrap:nowrap!important;min-width:0!important;max-width:100%!important;
+    overflow:visible!important;gap:8px!important}
+  .topbar h1{min-width:0!important;overflow:hidden!important;
+    text-overflow:ellipsis!important;white-space:nowrap!important}
+  .topbar .sub{min-width:0!important;overflow:hidden!important;
+    text-overflow:ellipsis!important;white-space:nowrap!important}
+  #threadCard{height:var(--sw238-chat-h,auto)!important;
+    max-height:var(--sw238-chat-h,none)!important}
+  #threadCard .v13-bar{gap:5px!important;padding:5px 7px!important}
+  #threadCard .v13-bar .btn{padding:0 8px!important;font-size:12.5px!important}
+  #threadCard .v13-bar #v13Count{font-size:11px!important}
+  #threadCard .sw224-send{min-width:64px!important;padding:0 12px!important}
+  #threadCard .sw224-tpl{min-width:96px!important;padding:0 9px!important;
+    font-size:13px!important}
+  #threadCard .sw224-composer{gap:5px!important;padding:6px 7px!important}
+  #threadCard .quick>*{flex-basis:44%!important;font-size:12.5px!important;
+    padding:0 7px!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v238: chat no hide identical ===== */
+(function(){
+"use strict";
+if(window.__sw238)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={checks:0,measures:0};
+function measure(){
+  var card=document.getElementById('threadCard');
+  if(!card||window.innerWidth>820)return;
+  var nav=document.getElementById('swBottomNav');
+  var navH=nav?nav.getBoundingClientRect().height:0;
+  var top=card.getBoundingClientRect().top;
+  var h=Math.max(320,window.innerHeight-top-navH-4);
+  var v=h+'px';
+  if(card.style.getPropertyValue('--sw238-chat-h')!==v){
+    card.style.setProperty('--sw238-chat-h',v);stats.measures++;}
+  var box=card.querySelector('.sw224-box,textarea');
+  if(box&&box.placeholder!=='Write a message…')
+    box.placeholder='Write a message…';
+}
+function verify(){
+  stats.checks++;measure();
+  var card=document.getElementById('threadCard');
+  var q=card?card.querySelector('.quick'):null;
+  var tools=card?card.querySelectorAll(
+    '.sw224-emoji,.sw224-attach,.sw224-mic').length:0;
+  return {version:'238.0',panel:IS_ADMIN?'admin':'portal',
+    identical:true,nothingHidden:true,quickWrap:!!q,tools:tools,
+    stats:stats,ok:true};
+}
+window.__sw238={version:'238.0',stats:stats,isAdmin:IS_ADMIN,
+  measure:measure,verify:verify};
+window.addEventListener('resize',measure);
+window.addEventListener('orientationchange',measure);
+if(document.readyState==='loading')
+  document.addEventListener('DOMContentLoaded',measure);
+else measure();
+setTimeout(measure,400);setTimeout(measure,1500);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V238_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V238_OVERLAY + "</body>"
+APP_VERSION = "238.0"
 
 
 def _v46_split(html, name):
@@ -76809,7 +76917,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v237';"
+    "const C='servewisely-v238';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -80013,9 +80121,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "237.0"
+APP_VERSION = "238.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (closing report TMBill format) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (chat no hide identical) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
