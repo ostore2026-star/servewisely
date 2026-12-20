@@ -4443,7 +4443,7 @@ tr:last-child td{border-bottom:0}
 .modal h2{margin:0 0 4px}.modal .section{margin-top:20px}
 .modal .section h4{margin:0 0 12px;color:var(--teal);font-size:13px;text-transform:uppercase;letter-spacing:.07em}
 #toasts{position:fixed;bottom:20px;right:20px;z-index:99;display:flex;flex-direction:column;gap:9px}
-.toast{background:#0d2b22;border:1px solid #14532d;color:#bbf7d0;padding:12px 16px;border-radius:11px;font-weight:650;box-shadow:0 14px 40px rgba(0,0,0,.45);animation:in .25s}
+.toast{background:#0d2b22;border:1px solid #14532d;color:#bbf7d0;padding:12px 16px;border-radius:11px;font-weight:650;box-shadow:0 14px 40px rgba(0,0,0,.45)} /* v226: no toast animation */
 .toast.err{background:#3a1620;border-color:#6b2430;color:#fecaca}
 @keyframes in{from{transform:translateY(8px);opacity:0}}
 /* login */
@@ -22451,13 +22451,21 @@ function thermalCss(st){
     '@media print{body{width:'+w+'mm}.sw-thermal{width:'+w+'mm}}';
 }
 function printHtml(title,html,st){
-  var w=window.open('','_blank','width=420,height=720');
-  if(!w){modal('<h3>'+E(title)+'</h3>'+html);return;}
-  w.document.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>'+
+  /* v226: no window.open popup blink - fully hidden offscreen
+     0-size iframe, no paint, print immediately */
+  var f=document.createElement('iframe');
+  f.className='sw226-print-frame';f.setAttribute('aria-hidden','true');
+  f.setAttribute('tabindex','-1');f.title='';
+  f.style.cssText='position:fixed;left:-10000px;top:-10000px;width:0;height:0;border:0;visibility:hidden;opacity:0;pointer-events:none';
+  document.body.appendChild(f);
+  var d=f.contentWindow.document;
+  d.open();
+  d.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>'+
     E(title)+'</title><style>'+thermalCss(st)+'</style></head><body>'+html+
     '</body></html>');
-  w.document.close();w.focus();
-  try{w.print();}catch(_){} /* v225: immediate, no 350ms wait */
+  d.close();
+  try{f.contentWindow.print();}catch(_){}
+  setTimeout(function(){try{f.remove();}catch(_){}},1200);
 }
 function printFieldsHtml(px,st){
   function inp(id,label,v,ph){return '<div><label>'+label+'</label><input id="'+px+id+
@@ -28287,13 +28295,15 @@ function printHtml43(title,html,copies){
    '@media print{body{width:80mm}.sw-thermal{width:80mm}}'+
    '</style></head><body>'+body+'</body></html>';
   var f=document.createElement('iframe');
-  f.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+  f.className='sw226-print-frame';f.setAttribute('aria-hidden','true');
+  f.setAttribute('tabindex','-1');f.title='';
+  f.style.cssText='position:fixed;left:-10000px;top:-10000px;width:0;height:0;border:0;visibility:hidden;opacity:0;pointer-events:none';
   document.body.appendChild(f);
   f.srcdoc=doc;
-  f.onload=function(){setTimeout(function(){
-    try{f.contentWindow.focus();f.contentWindow.print();}catch(e){toast43('Print blocked by browser',true);}
+  f.onload=function(){ /* v226: immediate, no delay/focus blink */
+    try{f.contentWindow.print();}catch(e){toast43('Print blocked by browser',true);}
     setTimeout(function(){f.remove();},1500);
-  },250);};
+  };
 }
 function showSlip(slip,auto){
   if(!slip)return;
@@ -36115,7 +36125,7 @@ button:not(:disabled):active,.btn:not(:disabled):active{transform:scale(.98)}
 @keyframes sw66Fade{from{opacity:0}to{opacity:1}}
 @keyframes sw66Pop{from{opacity:0;transform:scale(.97) translateY(6px)}
   to{opacity:1;transform:none}}
-#toasts>*,.toast{animation:sw66Toast .22s ease both}
+#toasts>*,.toast{animation:none!important;transition:none!important} /* v226: no toast animation */
 @keyframes sw66Toast{from{opacity:0;transform:translateY(10px)}
   to{opacity:1;transform:none}}
 [data-kds-card],.sw42-kds-card,.kds-card{
@@ -36252,6 +36262,8 @@ function ensureLoading(){
   return loadEl;
 }
 function showLoading(label){
+  /* v226: print never creates/shows an overlay element at all */
+  if(label&&/print/i.test(label)){stats.loadingSkipped++;return;}
   loadLabel=label||loadLabel;
   if(loadEl&&loadEl.classList.contains('on')){
     loadEl.querySelector('.sw66-load-label').textContent=loadLabel;return;}
@@ -39083,9 +39095,10 @@ async function usbSend(bytes,copies){
 function iframePrint(title,html,paper){
   var w=(paper===58)?58:80;
   var frame=document.createElement('iframe');
-  frame.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;'+
-    'border:0;visibility:hidden';
+  frame.className='sw226-print-frame';
+  frame.style.cssText='position:fixed;left:-10000px;top:-10000px;width:0;height:0;border:0;visibility:hidden;opacity:0;pointer-events:none';
   frame.setAttribute('aria-hidden','true');
+  frame.setAttribute('tabindex','-1');frame.title='';
   document.body.appendChild(frame);
   var doc=frame.contentWindow.document;
   doc.open();
@@ -39126,7 +39139,7 @@ function iframePrint(title,html,paper){
     var done=false;
     function go(){
       if(done)return;done=true;
-      try{frame.contentWindow.focus();frame.contentWindow.print();}
+      try{frame.contentWindow.print();} /* v226: no focus blink */
       catch(e){console.warn('[ServeWisely print]',e);}
       setTimeout(function(){try{frame.remove();}catch(_){}},1200);
       resolve(true);
@@ -46118,7 +46131,9 @@ async function printZ(dayId,label){
   try{
     var z=await fetchZ(dayId);
     var f=document.createElement('iframe');
-    f.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+    f.className='sw226-print-frame';f.setAttribute('aria-hidden','true');
+    f.setAttribute('tabindex','-1');f.title='';
+    f.style.cssText='position:fixed;left:-10000px;top:-10000px;width:0;height:0;border:0;visibility:hidden;opacity:0;pointer-events:none';
     document.body.appendChild(f);
     f.srcdoc='<!DOCTYPE html><html><head><meta charset="utf-8">'+
       '<style>@page{size:80mm auto;margin:0}body{margin:0;width:80mm;'+
@@ -46137,7 +46152,7 @@ async function printZ(dayId,label){
       'font-weight:900;padding:1mm;margin:2mm 0}'+
       '</style></head><body>'+(z.html||'')+'</body></html>';
     f.onload=function(){
-      try{f.contentWindow.focus();f.contentWindow.print();}
+      try{f.contentWindow.print();} /* v226: no focus blink */
       catch(_){}
       setTimeout(function(){f.remove();},1500);
     };
@@ -52135,9 +52150,10 @@ function cfg126(){return (window.__sw72&&__sw72._cfg&&__sw72._cfg())||{};}
 function iframePrint126(title,html,paper){
   var w=(paper===58)?58:80;
   var frame=document.createElement('iframe');
-  frame.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;'+
-    'border:0;visibility:hidden';
+  frame.className='sw226-print-frame';
+  frame.style.cssText='position:fixed;left:-10000px;top:-10000px;width:0;height:0;border:0;visibility:hidden;opacity:0;pointer-events:none';
   frame.setAttribute('aria-hidden','true');
+  frame.setAttribute('tabindex','-1');frame.title='';
   document.body.appendChild(frame);
   var doc=frame.contentWindow.document;
   doc.open();
@@ -52185,7 +52201,7 @@ function iframePrint126(title,html,paper){
     var done=false;
     function go(){
       if(done)return;done=true;
-      try{frame.contentWindow.focus();frame.contentWindow.print();}
+      try{frame.contentWindow.print();} /* v226: no focus blink */
       catch(e){console.warn('[ServeWisely print]',e);}
       setTimeout(function(){try{frame.remove();}catch(_){}},1200);
       resolve(true);
@@ -71411,6 +71427,97 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V225_OVERLAY + "</body>"
 APP_VERSION = "225.0"
 
 
+# ------------------------------------------------------------ v226
+# Print no blink (Usama: "Still overlay aa rha hai. Blink popup").
+# v225 only hid the preparing overlay with a class and left the
+# element in the DOM; the print iframe sat at right/bottom corner
+# and focus() was called before print(), the legacy printHtml path
+# still opened a real popup window, and the Print sent toast had
+# an entrance animation - each paints a visible blink. v226 source
+# fixes (Admin + Portal share the print code): showLoading refuses
+# print labels so no overlay element is ever created for print;
+# every print iframe (v72/v126/v43/Z/printHtml) is fully hidden
+# offscreen at left/top -10000px, 0 size, visibility/opacity/
+# pointer-events off, aria-hidden, tabindex -1, no paint, and
+# print() is called without focus(); printHtml no longer uses
+# window.open; toast animation removed at source. This overlay is
+# the identical authority in both panels: it REMOVES any print
+# overlay element from the DOM entirely (not just hides it),
+# enforces the hidden style on any print frame, and kills toast
+# animation. Honest limit: in normal Chrome without
+# --kiosk-printing, Google's own print preview popup is Chrome's
+# dialog and page code cannot remove it; with kiosk-printing
+# there is no popup and now no overlay/iframe/toast blink either.
+V226_OVERLAY = r"""<style>
+/* ===== v226 print no blink ===== */
+iframe.sw226-print-frame{position:fixed!important;left:-10000px!important;
+  top:-10000px!important;width:0!important;height:0!important;
+  border:0!important;visibility:hidden!important;opacity:0!important;
+  pointer-events:none!important}
+#toasts .toast,.toast,#toast{animation:none!important;
+  transition:none!important}
+</style>
+<script>
+/* ===== ServeWisely v226: print no blink ===== */
+(function(){
+"use strict";
+if(window.__sw226)return;
+var IS_ADMIN=!!document.querySelector('nav button[data-view]');
+var stats={printOverlaysRemoved:0,framesHidden:0,checks:0};
+var HIDDEN='position:fixed;left:-10000px;top:-10000px;width:0;'+
+  'height:0;border:0;visibility:hidden;opacity:0;pointer-events:none';
+function isPrintLabel(el){
+  var lab=el.querySelector?el.querySelector('.sw66-load-label'):null;
+  return !!(lab&&/print/i.test(lab.textContent||''));
+}
+function enforce(){
+  stats.checks++;
+  try{
+    /* remove the print overlay element entirely, never just hide */
+    document.querySelectorAll('#sw66Loading,.sw66-load').forEach(
+      function(el){
+        if(isPrintLabel(el)){el.remove();
+          stats.printOverlaysRemoved++;}
+      });
+    document.querySelectorAll('iframe.sw226-print-frame').forEach(
+      function(f){
+        if(f.style.cssText!==HIDDEN){f.style.cssText=HIDDEN;
+          stats.framesHidden++;}
+        f.setAttribute('aria-hidden','true');
+        f.setAttribute('tabindex','-1');
+      });
+  }catch(_){}
+  return stats.printOverlaysRemoved;
+}
+try{new MutationObserver(function(){enforce();})
+  .observe(document.body,{childList:true,subtree:true});}catch(_){}
+enforce();
+window.__sw226={version:'226.0',stats:stats,isAdmin:IS_ADMIN,
+  enforce:enforce,
+  verify:function(){
+    var overlayInDom=false,framesVisible=0;
+    try{
+      document.querySelectorAll('#sw66Loading,.sw66-load').forEach(
+        function(el){if(isPrintLabel(el))overlayInDom=true;});
+      document.querySelectorAll('iframe.sw226-print-frame').forEach(
+        function(f){
+          var r=f.getBoundingClientRect?f.getBoundingClientRect()
+            :{width:0,height:0,left:-10000,top:-10000};
+          if(r.width>0||r.height>0||r.left>-1000||r.top>-1000)
+            framesVisible++;
+        });
+    }catch(_){}
+    return {version:'226.0',panel:IS_ADMIN?'admin':'portal',
+      printOverlayInDom:overlayInDom,framesVisible:framesVisible,
+      stats:stats,ok:!overlayInDom&&framesVisible===0};}};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V226_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V226_OVERLAY + "</body>"
+APP_VERSION = "226.0"
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -74393,7 +74500,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v225';"
+    "const C='servewisely-v226';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -77597,9 +77704,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "225.0"
+APP_VERSION = "226.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (print instant) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (print no blink) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
