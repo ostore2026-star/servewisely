@@ -72241,6 +72241,39 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V229_OVERLAY + "</body>"
 APP_VERSION = "229.0"
 
 
+# ------------------------------------------------------------ v230 bridge CSP fix
+# Bridge health was OK and Chrome Local network was Allow, but the
+# Portal fetch still failed: the page CSP connect-src 'self' blocked
+# http://127.0.0.1:17890 / http://localhost:17890 before the request
+# left the browser. connect-src now also allows exactly those two
+# loopback bridge origins and nothing else; every other directive is
+# unchanged. No bridge re-download needed (bridge script stays v229).
+V230_OVERLAY = r"""<script>
+/* ===== ServeWisely v230: bridge CSP fix ===== */
+(function(){
+"use strict";
+if(window.__sw230)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={checks:0};
+function verify(){
+  stats.checks++;
+  var cfg=(window.__sw72&&__sw72._cfg&&__sw72._cfg())||{};
+  return {version:'230.0',panel:IS_ADMIN?'admin':'portal',
+    bridgeClient:!!(window.__sw72&&__sw72.bridgeSend&&__sw72.testBridge),
+    bridgeUrl:'http://127.0.0.1:17890',
+    mode:cfg.printer_mode||'',stats:stats,
+    ok:!!(window.__sw72&&__sw72.bridgeSend)};
+}
+window.__sw230={version:'230.0',stats:stats,isAdmin:IS_ADMIN,
+  bridgeUrl:'http://127.0.0.1:17890',verify:verify};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V230_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V230_OVERLAY + "</body>"
+APP_VERSION = "230.0"
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -74204,7 +74237,9 @@ def _v118_end_headers(self):
                 "default-src 'self'; script-src 'self' 'unsafe-inline' "
                 "'unsafe-eval'; style-src 'self' 'unsafe-inline'; "
                 "img-src 'self' data: blob: https:; "
-                "media-src 'self' blob: data:; connect-src 'self'; "
+                "media-src 'self' blob: data:; "
+                "connect-src 'self' http://127.0.0.1:17890 "
+                "http://localhost:17890; "
                 "font-src 'self' data:; manifest-src 'self'; "
                 "object-src 'none'; base-uri 'self'; "
                 "form-action 'self'; frame-ancestors 'none'")
@@ -75223,7 +75258,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v229';"
+    "const C='servewisely-v230';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -78427,9 +78462,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "229.0"
+APP_VERSION = "230.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (bridge connect fix) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (bridge CSP fix) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
