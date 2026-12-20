@@ -3386,6 +3386,24 @@ class Handler(BaseHTTPRequestHandler):
                     and hmac.compare_digest(q.get("hub.verify_token", [""])[0], VERIFY_TOKEN)):
                 return self.send_bytes(200, q.get("hub.challenge", [""])[0])
             return self.send_bytes(403, "Forbidden")
+        if path in ("/print-bridge/servewisely-print-bridge.py",
+                    "/print-bridge/servewisely-print-bridge.bat"):
+            # v228: downloadable local print bridge (script + launcher)
+            is_py = path.endswith(".py")
+            data = (_V228_BRIDGE_PY if is_py else _V228_BRIDGE_BAT)
+            data = data.encode() if isinstance(data, str) else data
+            self.send_response(200)
+            self.send_header("Content-Type",
+                             "text/x-python; charset=utf-8" if is_py
+                             else "application/octet-stream")
+            self.send_header("Content-Disposition",
+                             "attachment; filename=" + path.rsplit("/", 1)[1])
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+            return
         if path == "/manifest.webmanifest":
             return self.send_json(200, {
                 "name": "ServeWisely", "short_name": "ServeWisely",
@@ -37559,7 +37577,8 @@ import textwrap as _v72_wrap
 APP_VERSION = "72.0"
 
 _V72_DEFAULTS = {
-    "printer_mode": "browser",          # browser | usb | kiosk
+    "printer_mode": "browser",          # browser | usb | kiosk | bridge
+    "bridge_printer": "",               # v228 local bridge printer name
     "printer_name": "", "printer_vendor_id": 0, "printer_product_id": 0,
     "printer_paper_width": 80, "printer_arabic": True,
     "printer_cut": True, "printer_setup_done": False,
@@ -37587,7 +37606,7 @@ def _v72_cfg(conn, bid):
         out["cancel_copies"] = int(c43.get("cancel_copies") or 1)
     except Exception:
         pass
-    if out["printer_mode"] not in ("browser", "usb", "kiosk"):
+    if out["printer_mode"] not in ("browser", "usb", "kiosk", "bridge"):
         out["printer_mode"] = "browser"
     out["printer_paper_width"] = 58 if str(out["printer_paper_width"]) == "58" else 80
     for k in ("kot_copies", "bill_copies", "cancel_copies", "closing_copies"):
@@ -37600,6 +37619,7 @@ def _v72_cfg(conn, bid):
               "printer_arabic", "printer_cut", "printer_setup_done"):
         out[k] = bool(out.get(k))
     out["printer_name"] = str(out.get("printer_name") or "")[:120]
+    out["bridge_printer"] = str(out.get("bridge_printer") or "")[:120]
     for k in ("printer_vendor_id", "printer_product_id"):
         try:
             out[k] = int(out.get(k) or 0)
@@ -37619,7 +37639,7 @@ def _v72_save_cfg(conn, bid, data):
             continue
         v = data[k]
         if k == "printer_mode":
-            v = v if v in ("browser", "usb", "kiosk") else "browser"
+            v = v if v in ("browser", "usb", "kiosk", "bridge") else "browser"
         elif k in ("kot_copies", "bill_copies", "cancel_copies",
                    "closing_copies"):
             v = max(1, min(5, int(v or 1)))
@@ -37627,7 +37647,7 @@ def _v72_save_cfg(conn, bid, data):
             v = 58 if str(v) == "58" else 80
         elif k in ("printer_vendor_id", "printer_product_id"):
             v = int(v or 0)
-        elif k == "printer_name":
+        elif k in ("printer_name", "bridge_printer"):
             v = str(v or "")[:120]
         else:
             v = bool(v)
@@ -39147,6 +39167,54 @@ async function usbSend(bytes,copies){
     }
   }
 }
+/* ---------- v228 local print bridge (127.0.0.1:17890) ---------- */
+var BRIDGE_URL='http://127.0.0.1:17890';
+async function bridgeFetch(path,opts,timeoutMs){
+  var ctrl=null,timer=null;
+  try{ctrl=new AbortController();
+    timer=setTimeout(function(){ctrl.abort();},timeoutMs||4000);}catch(_){}
+  try{
+    var r=await fetch(BRIDGE_URL+path,Object.assign({},opts||{},
+      ctrl?{signal:ctrl.signal}:{}));
+    var j=await r.json().catch(function(){return{};});
+    if(!r.ok||j.ok===false)
+      throw new Error(j.error||('Print bridge error ('+r.status+')'));
+    return j;
+  }catch(e){
+    if(e&&/bridge error|printer|Windows|Empty|base64/i.test(e.message||''))
+      throw e;
+    throw new Error('Local print bridge is offline. Double-click '+
+      'servewisely-print-bridge.bat on this computer and keep its '+
+      'window open, then try again.');
+  }finally{if(timer)clearTimeout(timer);}
+}
+function bridgeHealth(){return bridgeFetch('/health',{},2500);}
+async function bridgeSend(escposB64,copies,printer,title){
+  return bridgeFetch('/print',{method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({escpos_b64:escposB64,copies:copies||1,
+      printer:printer||'',title:title||'ServeWisely'})},6000);
+}
+async function testBridge(){
+  var st=$('sw72Status');
+  try{
+    var cfg=await loadCfg();
+    var health=await bridgeHealth();
+    var r=await posAct72({action:'printer_test_payload'});
+    var res=r.result||r;
+    var sent=await bridgeSend(res.escpos_b64,1,
+      cfg.bridge_printer||(($('sw72BridgePrinter')||{}).value||''),
+      'ServeWisely bridge test');
+    if(st)st.textContent='Status: bridge online v'+health.version+
+      ' — test printed to '+(sent.printer||health.default_printer||'printer')+'.';
+    toast72('🧪 Bridge test printed — no popup setup ready');
+    return sent;
+  }catch(e){
+    if(st)st.textContent='Status: '+e.message;
+    toast72(e.message,true);
+    throw e;
+  }
+}
 /* ---------- silent iframe (kiosk) / browser dialog fallback ---------- */
 function iframePrint(title,html,paper){
   var w=(paper===58)?58:80;
@@ -39387,6 +39455,22 @@ async function directPrint(kind,orderId,opts){
       if(!opts.quiet)toast72('🖨 Print sent');
       return res;
     }
+    if(mode==='bridge'){
+      try{
+        await bridgeSend(res.escpos_b64,res.copies||1,
+          cfg.bridge_printer||'',kind==='kot'?'ServeWisely KOT':
+          kind==='bill'?'ServeWisely bill':
+          kind==='cancel'?'ServeWisely cancelled bill':'ServeWisely print');
+        await confirmKotPrint(orderId,res);
+        if(!opts.quiet)toast72('🖨 Print sent');
+        return res;
+      }catch(be){
+        /* v228: bridge offline — never lose the print, fall through to
+           the kiosk/browser iframe below. */
+        opts._bridgeOffline=true;
+        console.warn('[ServeWisely v228 bridge fallback]',be);
+      }
+    }
     /* kiosk/browser: silent iframe attempt. In kiosk-printing Chrome this
        prints with no dialog; in normal Chrome the dialog is the fallback. */
     var html=opts.html;
@@ -39400,7 +39484,9 @@ async function directPrint(kind,orderId,opts){
     for(var c=0;c<(res.copies||1);c++)
       await iframePrint(kind,html,cfg.printer_paper_width);
     await confirmKotPrint(orderId,res);
-    if(!opts.quiet)toast72('🖨 Print sent');
+    if(!opts.quiet)toast72(opts._bridgeOffline
+      ?'🖨 Print sent (bridge offline — kiosk fallback)'
+      :'🖨 Print sent');
     return res;
   }catch(e){
     if(mode==='usb'&&(res||opts.html)){
@@ -39437,7 +39523,7 @@ async function directPrint(kind,orderId,opts){
 async function printHtmlDirect(title,html,copies){
   var cfg=await loadCfg();
   var mode=cfg.printer_mode||'browser';
-  if(mode==='usb'){
+  if(mode==='usb'||mode==='bridge'){
     /* generic HTML slips (cancel/Z/opening) go through payload kinds when
        known; unknown HTML falls back to iframe so nothing is lost */
     var kind=/cancel/i.test(title)?'cancel':
@@ -39566,6 +39652,7 @@ function cardHtml(cfg){
   '<div class="sw72-grid">'+
   '<div><label>Printing mode</label><select id="sw72Mode">'+
   sel('usb','Direct USB thermal (no dialog)')+
+  sel('bridge','Local print bridge (no popup — recommended)')+
   sel('kiosk','Chrome silent kiosk (default printer)')+
   sel('browser','Browser dialog (fallback)')+'</select></div>'+
   '<div><label>Paper width</label><select id="sw72Paper">'+
@@ -39582,6 +39669,9 @@ function cardHtml(cfg){
   'min="1" max="5" value="'+(cfg.closing_copies||1)+'"></div>'+
   '<div><label>Selected USB printer</label><input id="sw72PrinterName" '+
   'readonly value="'+E(cfg.printer_name||'Not selected yet')+'"></div>'+
+  '<div><label>Bridge printer name (blank = Windows default)</label>'+
+  '<input id="sw72BridgePrinter" placeholder="e.g. USB Printer P" '+
+  'value="'+E(cfg.bridge_printer||'')+'"></div>'+
   '</div>'+
   '<div class="sw72-checks">'+
   chk('sw72KotAuto','Auto-print KOT on save',cfg.kot_auto_print)+
@@ -39598,6 +39688,12 @@ function cardHtml(cfg){
   '🔌 Select USB printer once</button>'+
   '<button type="button" class="btn ghost" onclick="__sw72.testPrint()">'+
   '🧪 Test print</button>'+
+  '<a class="btn ghost" href="/print-bridge/servewisely-print-bridge.py" '+
+  'download>⬇ Bridge script (.py)</a>'+
+  '<a class="btn ghost" href="/print-bridge/servewisely-print-bridge.bat" '+
+  'download>⬇ Bridge launcher (.bat)</a>'+
+  '<button type="button" class="btn ghost" '+
+  'onclick="__sw72.testBridge()">🧪 Test bridge</button>'+
   '<button type="button" class="btn" onclick="__sw72.saveSetup()">'+
   'Save printing setup</button>'+
   '<button type="button" class="btn ghost" '+
@@ -39609,9 +39705,23 @@ function cardHtml(cfg){
   (mode==='usb'
     ?(cfg.printer_name?'USB printer saved: '+E(cfg.printer_name)
       :'USB mode chosen — tap Select USB printer once.')
+    :mode==='bridge'?'Local print bridge: keep the bridge window open '+
+      'on this computer — prints go straight to the Windows printer, '+
+      'no Chrome popup. If the bridge is offline, prints fall back '+
+      'to kiosk automatically.'
     :mode==='kiosk'?'Kiosk mode: start Chrome with --kiosk-printing and '+
       'set the thermal printer as computer default.'
-    :'Browser dialog fallback until USB or kiosk setup is saved.')+'</p>'+
+    :'Browser dialog fallback until bridge, USB or kiosk setup is saved.')+'</p>'+
+  '<p class="sw72-note"><b>Local print bridge setup (Windows, one '+
+  'time):</b> 1) Download BOTH bridge files above into the same folder '+
+  '(Python 3 must be installed — python.org, tick “Add to PATH”). '+
+  '2) Double-click <b>servewisely-print-bridge.bat</b> and keep its '+
+  'window open. 3) Printing mode = <b>Local print bridge</b>, bridge '+
+  'printer name blank for the Windows default printer (or type the '+
+  'exact Windows printer name), Save printing setup. 4) Tap '+
+  '<b>Test bridge</b>. No Chrome print popup and no driver change — '+
+  'your other POS software keeps printing to the same printer. For '+
+  'autostart, put a shortcut to the .bat in shell:startup.</p>'+
   '<p class="sw72-note"><b>Selecting the USB printer:</b> tap '+
   '<b>Select USB printer once</b>, then in the Chrome window '+
   '<b>click the USB printer row</b> — the <b>Connect</b> button stays '+
@@ -39675,6 +39785,7 @@ async function saveSetup(extra){
     closing_auto_print:!!($('sw72ClosingAuto')&&$('sw72ClosingAuto').checked),
     printer_arabic:!!($('sw72Arabic')&&$('sw72Arabic').checked),
     printer_cut:!!($('sw72Cut')&&$('sw72Cut').checked),
+    bridge_printer:(($('sw72BridgePrinter')||{}).value||'').trim(),
     printer_setup_done:true};
   if(CFG){
     data.printer_name=CFG.printer_name||'';
@@ -39720,6 +39831,13 @@ async function testPrint(){
     }
     var r=await posAct72({action:'printer_test_payload'});
     var res=r.result||r;
+    if((cfg.printer_mode||'browser')==='bridge'){
+      var sent=await bridgeSend(res.escpos_b64,1,cfg.bridge_printer||'',
+        'ServeWisely bridge test');
+      toast72('🧪 Bridge test printed to '+(sent.printer||'printer')+
+        ' — no popup setup ready');
+      return;
+    }
     if((cfg.printer_mode||'browser')==='usb'){
       try{
         await usbSend(b64bytes(res.escpos_b64),1);
@@ -39897,6 +40015,7 @@ window.__sw72={version:'72.0',directPrint:directPrint,
   waReportPdf:waReportPdf,downloadBillPdf:downloadBillPdf,
   downloadReportPdf:downloadReportPdf,selectUsb:selectUsb,
   testPrint:testPrint,saveSetup:saveSetup,loadCfg:loadCfg,
+  bridgeSend:bridgeSend,bridgeHealth:bridgeHealth,testBridge:testBridge,
   usbSend:usbSend,_cfg:function(){return CFG;}};
 })();
 </script>
@@ -53708,10 +53827,16 @@ window.fetch=async function(input,opts){
 /* ---------- hardware: drawer / barcode / panel ---------- */
 async function kickDrawer(auto){
  try{
-  if(!window.__sw72||!__sw72.usbSend)throw new Error(
-   'Direct USB printer not set up');
-  /* ESC/POS drawer pulse: ESC p 0 25 250 */
-  await __sw72.usbSend(new Uint8Array([27,112,0,25,250]));
+  if(!window.__sw72)throw new Error('Printer not set up');
+  var _cfg228=(__sw72._cfg&&__sw72._cfg())||{};
+  if(_cfg228.printer_mode==='bridge'&&__sw72.bridgeSend){
+   /* ESC/POS drawer pulse via local bridge: ESC p 0 25 250 */
+   await __sw72.bridgeSend(btoa(String.fromCharCode(27,112,0,25,250)),
+    1,_cfg228.bridge_printer||'','ServeWisely drawer');
+  }else{
+   if(!__sw72.usbSend)throw new Error('Direct USB printer not set up');
+   await __sw72.usbSend(new Uint8Array([27,112,0,25,250]));
+  }
   if(!auto)toast132('💵 Cash drawer opened');
   return true;
  }catch(e){
@@ -71641,6 +71766,396 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V227_OVERLAY + "</body>"
 APP_VERSION = "227.0"
 
 
+# ------------------------------------------------------------ v228 local print bridge
+# Kiosk printing still flashes the Google print preview briefly, and
+# Direct USB is blocked while the Windows driver owns the printer (the
+# other POS must keep printing, so no Zadig/WinUSB). Bridge mode: the
+# page POSTs the same ESC/POS payload to a tiny Python bridge running
+# on the POS computer (127.0.0.1:17890, CORS only for ServeWisely,
+# Private-Network-Access preflight answered), which raw-prints via
+# winspool (datatype RAW) to the Windows default or named printer.
+# No Chrome popup, no driver change. Bridge offline -> directPrint
+# falls through to the kiosk/browser iframe so no print is lost.
+# Downloads: /print-bridge/servewisely-print-bridge.py + .bat from
+# Advanced POS > Direct printing setup. This overlay is the identical
+# bridge authority in both panels.
+_V228_BRIDGE_PY = r"""#!/usr/bin/env python3
+# ServeWisely local print bridge (Windows, Python standard library only).
+#
+# Why: Chrome --kiosk-printing still flashes the Google print preview for
+# a moment, and Direct USB (WebUSB) is blocked when the Windows printer
+# driver owns the printer. This tiny bridge runs on the POS computer,
+# listens ONLY on 127.0.0.1:17890, receives ESC/POS bytes from the
+# ServeWisely page in Chrome, and raw-prints them through the normal
+# Windows print spooler (winspool, datatype RAW). No Chrome print popup,
+# no driver change: the other POS software keeps printing to the same
+# Windows printer as before.
+#
+# Run: double-click servewisely-print-bridge.bat (same folder) and keep
+# the window open. For autostart, put a shortcut to the .bat in
+# shell:startup. Optional: set SW_BRIDGE_PRINTER to a printer name, or
+# pass --printer "Printer Name"; blank means the Windows default printer.
+import argparse
+import base64
+import binascii
+import ctypes
+import json
+import os
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+VERSION = "228.0"
+HOST = "127.0.0.1"
+PORT = 17890
+ALLOWED_ORIGINS = {"https://servewisely.onrender.com"}
+ALLOWED_HOSTS = {"127.0.0.1:17890", "localhost:17890",
+                 "127.0.0.1", "localhost"}
+MAX_BODY = 2 * 1024 * 1024
+CONFIG_PRINTER = os.environ.get("SW_BRIDGE_PRINTER", "").strip()
+
+
+class BridgeError(Exception):
+    pass
+
+
+class _DocInfo1(ctypes.Structure):
+    _fields_ = [("pDocName", ctypes.c_wchar_p),
+                ("pOutputFile", ctypes.c_wchar_p),
+                ("pDatatype", ctypes.c_wchar_p)]
+
+
+class _PrinterInfo4(ctypes.Structure):
+    _fields_ = [("pPrinterName", ctypes.c_wchar_p),
+                ("pServerName", ctypes.c_wchar_p),
+                ("Attributes", ctypes.c_uint32)]
+
+
+class WinSpool(object):
+    # Thin winspool.drv wrapper (RAW datatype passthrough).
+
+    def __init__(self):
+        if sys.platform != "win32":
+            raise BridgeError(
+                "The print bridge must run on the Windows POS computer "
+                "(winspool is Windows-only).")
+        self.dll = ctypes.WinDLL("winspool.drv", use_last_error=True)
+        d = self.dll
+        d.GetDefaultPrinterW.argtypes = [ctypes.c_wchar_p,
+                                         ctypes.POINTER(ctypes.c_uint32)]
+        d.EnumPrintersW.argtypes = [ctypes.c_uint32, ctypes.c_wchar_p,
+                                    ctypes.c_uint32, ctypes.c_void_p,
+                                    ctypes.c_uint32,
+                                    ctypes.POINTER(ctypes.c_uint32),
+                                    ctypes.POINTER(ctypes.c_uint32)]
+        d.OpenPrinterW.argtypes = [ctypes.c_wchar_p,
+                                   ctypes.POINTER(ctypes.c_void_p),
+                                   ctypes.c_void_p]
+        d.StartDocPrinterW.argtypes = [ctypes.c_void_p, ctypes.c_uint32,
+                                       ctypes.POINTER(_DocInfo1)]
+        d.StartPagePrinter.argtypes = [ctypes.c_void_p]
+        d.WritePrinter.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                   ctypes.c_uint32,
+                                   ctypes.POINTER(ctypes.c_uint32)]
+        d.EndPagePrinter.argtypes = [ctypes.c_void_p]
+        d.EndDocPrinter.argtypes = [ctypes.c_void_p]
+        d.ClosePrinter.argtypes = [ctypes.c_void_p]
+
+    def _err(self, what):
+        return BridgeError("%s failed (Windows error %d)."
+                           % (what, ctypes.get_last_error()))
+
+    def default_printer(self):
+        size = ctypes.c_uint32(0)
+        self.dll.GetDefaultPrinterW(None, ctypes.byref(size))
+        if not size.value:
+            raise BridgeError("No Windows default printer is set. Set the "
+                              "thermal printer as default, or type its "
+                              "exact name in ServeWisely printer setup.")
+        buf = ctypes.create_unicode_buffer(size.value)
+        if not self.dll.GetDefaultPrinterW(buf, ctypes.byref(size)):
+            raise self._err("GetDefaultPrinter")
+        return buf.value
+
+    def list_printers(self):
+        needed = ctypes.c_uint32(0)
+        returned = ctypes.c_uint32(0)
+        # PRINTER_ENUM_LOCAL (2) | PRINTER_ENUM_CONNECTIONS (4), level 4
+        self.dll.EnumPrintersW(6, None, 4, None, 0,
+                               ctypes.byref(needed), ctypes.byref(returned))
+        if not needed.value:
+            return []
+        buf = ctypes.create_string_buffer(needed.value)
+        if not self.dll.EnumPrintersW(6, None, 4, buf, needed.value,
+                                      ctypes.byref(needed),
+                                      ctypes.byref(returned)):
+            raise self._err("EnumPrinters")
+        infos = ctypes.cast(buf, ctypes.POINTER(_PrinterInfo4))
+        return [infos[i].pPrinterName for i in range(returned.value)
+                if infos[i].pPrinterName]
+
+    def open(self, name):
+        handle = ctypes.c_void_p()
+        if not self.dll.OpenPrinterW(name, ctypes.byref(handle), None):
+            raise BridgeError(
+                "Windows could not open printer %r (error %d). Check the "
+                "exact printer name in Windows Settings > Printers."
+                % (name, ctypes.get_last_error()))
+        return handle
+
+    def start_doc(self, handle, title):
+        doc = _DocInfo1(title or "ServeWisely", None, "RAW")
+        job = self.dll.StartDocPrinterW(handle, 1, ctypes.byref(doc))
+        if not job:
+            raise self._err("StartDocPrinter")
+        return job
+
+    def start_page(self, handle):
+        if not self.dll.StartPagePrinter(handle):
+            raise self._err("StartPagePrinter")
+
+    def write(self, handle, data):
+        written = ctypes.c_uint32(0)
+        buf = ctypes.create_string_buffer(data, len(data))
+        if not self.dll.WritePrinter(handle, buf, len(data),
+                                     ctypes.byref(written)):
+            raise self._err("WritePrinter")
+        return written.value
+
+    def end_page(self, handle):
+        self.dll.EndPagePrinter(handle)
+
+    def end_doc(self, handle):
+        self.dll.EndDocPrinter(handle)
+
+    def close(self, handle):
+        self.dll.ClosePrinter(handle)
+
+
+_SPOOL = None
+
+
+def get_spool():
+    global _SPOOL
+    if _SPOOL is None:
+        _SPOOL = WinSpool()
+    return _SPOOL
+
+
+def resolve_printer(requested="", spool=None):
+    spool = spool or get_spool()
+    name = (requested or "").strip() or CONFIG_PRINTER
+    return name or spool.default_printer()
+
+
+def raw_print(data, printer_name="", title="ServeWisely", copies=1,
+              spool=None):
+    # Send ESC/POS bytes to a Windows printer as a RAW spool job.
+    if not data:
+        raise BridgeError("Empty print data.")
+    spool = spool or get_spool()
+    name = resolve_printer(printer_name, spool=spool)
+    copies = max(1, min(5, int(copies or 1)))
+    handle = spool.open(name)
+    try:
+        for _ in range(copies):
+            spool.start_doc(handle, title)
+            try:
+                spool.start_page(handle)
+                try:
+                    offset = 0
+                    while offset < len(data):
+                        n = spool.write(handle, data[offset:])
+                        if not n:
+                            raise BridgeError(
+                                "Printer accepted 0 bytes (offline?).")
+                        offset += n
+                finally:
+                    spool.end_page(handle)
+            finally:
+                spool.end_doc(handle)
+    finally:
+        spool.close(handle)
+    return {"ok": True, "printer": name, "bytes": len(data),
+            "copies": copies}
+
+
+def decode_payload(body):
+    raw_b64 = body.get("escpos_b64") or body.get("data_b64") or ""
+    if not raw_b64:
+        raise BridgeError("Missing escpos_b64 in request.")
+    try:
+        data = base64.b64decode(raw_b64, validate=True)
+    except (binascii.Error, ValueError):
+        raise BridgeError("escpos_b64 is not valid base64.")
+    if len(data) > MAX_BODY:
+        raise BridgeError("Print data too large.")
+    return data
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "ServeWiselyPrintBridge/" + VERSION
+
+    def log_message(self, fmt, *args):
+        print("[bridge]", fmt % args, flush=True)
+
+    def _origin_ok(self):
+        origin = self.headers.get("Origin", "")
+        return (not origin) or origin in ALLOWED_ORIGINS
+
+    def _host_ok(self):
+        return self.headers.get("Host", "") in ALLOWED_HOSTS
+
+    def _send_json(self, code, obj):
+        data = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        origin = self.headers.get("Origin", "")
+        if origin in ALLOWED_ORIGINS:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Private-Network",
+                             "true")
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_OPTIONS(self):
+        if not self._host_ok() or not self._origin_ok():
+            return self._send_json(403, {"ok": False,
+                                         "error": "Origin not allowed."})
+        self.send_response(204)
+        origin = self.headers.get("Origin", "")
+        if origin in ALLOWED_ORIGINS:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+        self.send_header("Access-Control-Allow-Methods",
+                         "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+        self.send_header("Access-Control-Max-Age", "86400")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        if not self._host_ok() or not self._origin_ok():
+            return self._send_json(403, {"ok": False,
+                                         "error": "Origin not allowed."})
+        path = self.path.split("?")[0]
+        try:
+            if path == "/health":
+                info = {"ok": True, "bridge": "servewisely-print-bridge",
+                        "version": VERSION, "platform": sys.platform,
+                        "configured_printer": CONFIG_PRINTER}
+                try:
+                    info["default_printer"] = get_spool().default_printer()
+                except Exception as e:
+                    info["default_printer"] = ""
+                    info["printer_error"] = str(e)
+                return self._send_json(200, info)
+            if path == "/printers":
+                return self._send_json(
+                    200, {"ok": True,
+                          "printers": get_spool().list_printers(),
+                          "default_printer":
+                              get_spool().default_printer()})
+        except BridgeError as e:
+            return self._send_json(500, {"ok": False, "error": str(e)})
+        return self._send_json(404, {"ok": False, "error": "Not found."})
+
+    def do_POST(self):
+        if not self._host_ok() or not self._origin_ok():
+            return self._send_json(403, {"ok": False,
+                                         "error": "Origin not allowed."})
+        if self.path.split("?")[0] != "/print":
+            return self._send_json(404, {"ok": False,
+                                         "error": "Not found."})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > MAX_BODY:
+            return self._send_json(400, {"ok": False,
+                                         "error": "Bad request size."})
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            data = decode_payload(body)
+            result = raw_print(
+                data,
+                printer_name=str(body.get("printer") or ""),
+                title=str(body.get("title") or "ServeWisely")[:80],
+                copies=body.get("copies") or 1)
+            print("[bridge] printed %d bytes x%d to %s"
+                  % (result["bytes"], result["copies"],
+                     result["printer"]), flush=True)
+            return self._send_json(200, result)
+        except BridgeError as e:
+            return self._send_json(500, {"ok": False, "error": str(e)})
+        except Exception as e:  # never crash the bridge on one bad job
+            return self._send_json(500, {"ok": False,
+                                         "error": "Bridge error: %s" % e})
+
+
+def main(argv=None):
+    global CONFIG_PRINTER
+    ap = argparse.ArgumentParser(description="ServeWisely print bridge")
+    ap.add_argument("--port", type=int, default=PORT)
+    ap.add_argument("--printer", default="",
+                    help="Exact Windows printer name (blank = default)")
+    args = ap.parse_args(argv)
+    if args.printer:
+        CONFIG_PRINTER = args.printer.strip()
+    server = ThreadingHTTPServer((HOST, args.port), Handler)
+    print("ServeWisely print bridge v%s" % VERSION)
+    print("Listening on http://%s:%d  (this computer only)"
+          % (HOST, args.port))
+    print("Printer: %s" % (CONFIG_PRINTER or "Windows default printer"))
+    print("Keep this window open. In ServeWisely: POS Backend > "
+          "Advanced POS > Direct printing setup > Printing mode = "
+          "Local print bridge, then Save and Test bridge.")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("Bridge stopped.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+"""
+_V228_BRIDGE_BAT = '@echo off\r\ntitle ServeWisely Print Bridge - keep this window open\r\ncd /d "%~dp0"\r\npy -3 servewisely-print-bridge.py\r\nif errorlevel 1 python servewisely-print-bridge.py\r\necho.\r\necho Bridge stopped. If Python was not found, install Python 3 from python.org and tick Add to PATH, then run this again.\r\npause\r\n'
+V228_OVERLAY = r"""<script>
+/* ===== ServeWisely v228: local print bridge ===== */
+(function(){
+"use strict";
+if(window.__sw228)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={checks:0};
+function verify(){
+  stats.checks++;
+  var cfg=(window.__sw72&&__sw72._cfg&&__sw72._cfg())||{};
+  var modeEl=document.getElementById('sw72Mode');
+  var opts=modeEl?[].map.call(modeEl.options,function(o){return o.value;}):[];
+  var dl=document.querySelectorAll('a[href^="/print-bridge/"]');
+  return {version:'228.0',panel:IS_ADMIN?'admin':'portal',
+    bridgeUrl:'http://127.0.0.1:17890',mode:cfg.printer_mode||'',
+    bridgePrinter:cfg.bridge_printer||'',
+    bridgeOption:!modeEl||opts.indexOf('bridge')>=0,
+    downloads:dl.length,
+    bridgeClient:!!(window.__sw72&&__sw72.bridgeSend&&__sw72.testBridge),
+    stats:stats,
+    ok:!!(window.__sw72&&__sw72.bridgeSend)};
+}
+window.__sw228={version:'228.0',stats:stats,isAdmin:IS_ADMIN,
+  bridgeUrl:'http://127.0.0.1:17890',verify:verify};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V228_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V228_OVERLAY + "</body>"
+APP_VERSION = "228.0"
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -74623,7 +75138,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v227';"
+    "const C='servewisely-v228';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -77827,9 +78342,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "227.0"
+APP_VERSION = "228.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (KOT readable icon) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (local print bridge) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
