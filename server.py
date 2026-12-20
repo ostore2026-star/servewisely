@@ -77761,6 +77761,478 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V252_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V252_OVERLAY + "</body>"
 APP_VERSION = "252.0"
 
+# ------------------------------------------------------------ v253
+# Remove floating cross (Usama screenshot 2026-12-20 18:04 Dubai:
+# Inbox Guests head, floating x over/clipping Fullscreen, drawer
+# closed). Root: v246 detailsLock() forces #sw246DetailsClose
+# inline display:inline-flex + visibility:visible !important on
+# every fixAll (click/focus/resize/reconnect/render settles), and
+# inline !important beats v252's stylesheet hide; a child with
+# visibility:visible also paints through a visibility:hidden
+# drawer. v253, MOBILE ONLY (<=820px), identical Admin+Portal,
+# laptop untouched: effective drawer-open = chat open AND
+# (body.sw-details-open OR card.open); no chat open = drawer
+# flags cleared (list first, as v252). Close buttons (all
+# #sw246DetailsClose copies + .sw215-close) get inline
+# display:none/visibility:hidden/opacity:0/pointer-events:none
+# !important while closed, restored inline-flex only while the
+# drawer is really open. A microtask MutationObserver on
+# body/card/close class+style re-hides pre-paint if v246 (or any
+# legacy layer) re-forces it visible, writing only on change
+# (idle = zero writes, no blink/churn). Guests head: New chat +
+# Fullscreen flex inside the head, Fullscreen text fully visible,
+# never clipped by a floating cross or the card edge.
+V253_OVERLAY = r"""<style>
+/* ===== ServeWisely v253: remove floating cross ===== */
+@media(max-width:820px){
+  html body:not(.sw-details-open) #guestDetailsCard:not(.open)
+    #sw246DetailsClose,
+  html body:not(.sw-chat-open) #sw246DetailsClose,
+  html body:not(.sw-details-open) #guestDetailsCard:not(.open)
+    .sw215-close,
+  html body:not(.sw-chat-open) #guestDetailsCard .sw215-close{
+    display:none!important;visibility:hidden!important;
+    opacity:0!important;pointer-events:none!important}
+  html body .sw135-guests-head{display:flex!important;
+    align-items:center!important;gap:6px!important;
+    min-width:0!important;max-width:100%!important;
+    box-sizing:border-box!important;overflow:hidden!important}
+  html body .sw135-guests-head>*{min-width:0!important;
+    box-sizing:border-box!important}
+  html body .sw135-guests-head .btn{
+    flex:1 1 0!important;min-width:0!important;
+    margin-left:0!important;padding-left:6px!important;
+    padding-right:6px!important;white-space:nowrap!important;
+    overflow:visible!important;text-overflow:clip!important;
+    text-align:center!important}
+  html body .sw135-guests-head #swFsBtn,
+  html body .sw135-guests-head #swFullscreen,
+  html body .sw135-guests-head .sw223-fs{
+    flex:1 1 0!important;max-width:none!important;
+    white-space:nowrap!important;overflow:visible!important;
+    text-overflow:clip!important;visibility:visible!important;
+    opacity:1!important}
+
+  /* v253 bottom nav: reserved + stable from first paint */
+  html body{overflow-x:clip!important}
+  html body main{padding-bottom:calc(88px + env(safe-area-inset-bottom))!important}
+  html body #swBottomNav{position:fixed!important;left:0!important;
+    right:0!important;bottom:0!important;width:100%!important;
+    max-width:100vw!important;height:calc(64px + env(safe-area-inset-bottom))!important;
+    min-height:calc(64px + env(safe-area-inset-bottom))!important;
+    box-sizing:border-box!important;margin:0!important;
+    padding:6px max(4px,env(safe-area-inset-left))
+      calc(6px + env(safe-area-inset-bottom))
+      max(4px,env(safe-area-inset-right))!important;
+    transform:none!important;transition:none!important;
+    animation:none!important;will-change:auto!important}
+  html body.sw-logged-in:not(.sw-kb):not(.sw247-kb):not(.sw162-chat-fs)
+    #swBottomNav{display:flex!important;visibility:visible!important;
+    opacity:1!important}
+  html body:not(.sw-logged-in) #swBottomNav,
+  html body:not(.sw-logged-in) #swMobileTop{display:none!important}
+  html body #swBottomNav button{flex:1 1 0!important;min-width:0!important;
+    max-width:none!important;height:52px!important;min-height:52px!important;
+    max-height:52px!important;margin:0!important;box-sizing:border-box!important;
+    white-space:nowrap!important;overflow:hidden!important;
+    transform:none!important;transition:none!important;animation:none!important}
+  /* v253 chat idle/post-send: head + composer never disturb */
+  html body #threadCard .sw224-r1,html body #threadCard .sw241-r1{
+    display:flex!important;flex-wrap:nowrap!important;align-items:center!important;
+    gap:8px!important;min-width:0!important;max-width:100%!important;
+    box-sizing:border-box!important;overflow:hidden!important}
+  html body #threadCard #swBackBtn{position:static!important;
+    flex:0 0 40px!important;width:40px!important;min-width:40px!important;
+    max-width:40px!important;height:44px!important;margin:0!important;
+    transform:none!important;z-index:auto!important}
+  html body #threadCard .sw224-ava,html body #threadCard #swThreadAva{
+    flex:0 0 44px!important;width:44px!important;min-width:44px!important;
+    max-width:44px!important;height:44px!important;overflow:hidden!important}
+  html body #threadCard .sw224-meta,html body #threadCard .sw135-th-meta{
+    flex:1 1 auto!important;min-width:0!important;overflow:hidden!important}
+  html body #threadCard .sw224-title,html body #threadCard #threadTitle{
+    white-space:nowrap!important;overflow:hidden!important;
+    text-overflow:ellipsis!important;max-width:100%!important}
+  html body #threadCard .sw241-composer,html body #threadCard .sw135-composer{
+    display:grid!important;grid-template-columns:minmax(0,1fr) auto auto auto auto!important;
+    grid-template-areas:"box send emoji attach mic" "tpl tpl tpl tpl tpl"!important;
+    align-items:end!important;gap:6px!important;min-width:0!important;
+    max-width:100%!important;box-sizing:border-box!important;
+    transform:none!important;transition:none!important;animation:none!important}
+  html body #threadCard .sw224-box{grid-area:box!important;min-width:0!important}
+  html body #threadCard .sw224-send{grid-area:send!important}
+  html body #threadCard .sw224-emoji{grid-area:emoji!important}
+  html body #threadCard .sw224-attach{grid-area:attach!important}
+  html body #threadCard .sw224-mic{grid-area:mic!important}
+  html body #threadCard .sw224-tpl{grid-area:tpl!important;
+    width:100%!important;max-width:100%!important;box-sizing:border-box!important}
+  html body #threadCard .sw224-emoji,html body #threadCard .sw224-attach,
+  html body #threadCard .sw224-mic{width:37px!important;min-width:37px!important;
+    max-width:37px!important;height:44px!important;margin:0!important;
+    transform:none!important;transition:none!important;animation:none!important}
+  html body #threadCard,html body #threadCard .sw224-head,
+  html body #threadCard .quick{transform:none!important;
+    transition:none!important;animation:none!important}
+  html body #swMoreSheet button.sw-ent-locked{opacity:.55!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v253: remove floating cross ===== */
+(function(){
+'use strict';
+if(window.__sw253)return;
+var IS_ADMIN=/\/admin/.test(location.pathname);
+var stats={fixes:0,writes:0,hidden:0,shown:0,drawerCleared:0,
+  idleNoops:0,observerRuns:0};
+function $(id){return document.getElementById(id);}
+function all(sel){return Array.prototype.slice.call(
+  document.querySelectorAll(sel));}
+function mobile(){return window.innerWidth<=820;}
+function chatOpen(){return !!(document.body&&document.body.classList&&
+  document.body.classList.contains('sw-chat-open'));}
+function drawerFlags(){
+  var card=$('guestDetailsCard');
+  return !!((document.body&&document.body.classList&&
+    document.body.classList.contains('sw-details-open'))||
+    (card&&card.classList&&card.classList.contains('open')));}
+function drawerOpen(){return chatOpen()&&drawerFlags();}
+function imp(el,prop,val){
+  if(!el||!el.style||!el.style.setProperty)return 0;
+  if(el.style.getPropertyValue(prop)===val)return 0;
+  try{el.style.setProperty(prop,val,'important');return 1;}
+  catch(_){return 0;}}
+function closeButtons(){
+  var out=all('#sw246DetailsClose');
+  all('#guestDetailsCard .sw215-close').forEach(function(b){
+    if(out.indexOf(b)<0)out.push(b);});
+  return out;}
+function fix(){
+  stats.fixes++;
+  if(!mobile())return 0;
+  var n=0;
+  /* no chat open on mobile: drawer closed, guest list first */
+  if(!chatOpen()&&drawerFlags()){
+    var card=$('guestDetailsCard');
+    if(document.body&&document.body.classList)
+      document.body.classList.remove('sw-details-open');
+    if(card&&card.classList)card.classList.remove('open');
+    try{localStorage.setItem('sw_details_open','0');}catch(_){ }
+    try{if(window.RT)RT.detailsOpen=false;}catch(_){ }
+    stats.drawerCleared++;n++;}
+  var open=drawerOpen();
+  closeButtons().forEach(function(btn){
+    var w=0;
+    w+=imp(btn,'display',open?'inline-flex':'none');
+    w+=imp(btn,'visibility',open?'visible':'hidden');
+    w+=imp(btn,'opacity',open?'1':'0');
+    w+=imp(btn,'pointer-events',open?'auto':'none');
+    if(w){if(open)stats.shown++;else stats.hidden++;n+=w;}});
+  if(n)stats.writes+=n;else stats.idleNoops++;
+  return n;}
+function settle(){
+  fix();[0,80,180,350,600,900].forEach(function(ms){
+    setTimeout(fix,ms);});}
+/* legacy layers (v246) re-force the cross visible inline on
+   click/focus/resize/render settles: re-hide pre-paint */
+var queued=false;
+function queue(){
+  if(queued)return;queued=true;
+  var run=function(){queued=false;stats.observerRuns++;fix();};
+  if(window.Promise)Promise.resolve().then(run);
+  else setTimeout(run,0);}
+try{new MutationObserver(function(recs){
+  for(var i=0;i<recs.length;i++){
+    var t=recs[i].target;
+    if(t===document.body||(t&&(t.id==='guestDetailsCard'||
+       t.id==='sw246DetailsClose'||
+       (t.classList&&t.classList.contains('sw215-close'))))){
+      queue();return;}
+    if(recs[i].type==='childList'&&recs[i].addedNodes&&
+       recs[i].addedNodes.length){queue();return;}}
+}).observe(document.body,
+  {attributes:true,attributeFilter:['class','style'],
+   childList:true,subtree:true});}catch(_){ }
+document.addEventListener('click',function(){
+  setTimeout(fix,0);setTimeout(fix,120);setTimeout(fix,700);
+},true);
+window.addEventListener('resize',function(){settle();},
+  {passive:true});
+window.addEventListener('orientationchange',function(){settle();});
+function verify(){
+  fix();
+  var btns=closeButtons();
+  var vis=btns.filter(function(b){
+    return b.style.getPropertyValue('display')!=='none'&&
+      b.style.getPropertyValue('visibility')!=='hidden';}).length;
+  var fs=document.querySelector(
+    '.sw135-guests-head .sw223-fs,.sw135-guests-head #swFsBtn,'+
+    '.sw135-guests-head #swFullscreen');
+  var ok=!mobile()||(drawerOpen()?vis>=1:vis===0);
+  return {ok:ok,version:'253.0',isAdmin:IS_ADMIN,mobile:mobile(),
+    chatOpen:chatOpen(),drawerOpen:drawerOpen(),
+    closeButtons:btns.length,closeVisible:vis,
+    fullscreenPresent:!!fs,navPresent:!!$('swBottomNav'),rows:all('#swMoreSheet button').filter(function(b){return b.style.display!=='none';}).map(rowPage),stats:stats};}
+
+/* idle churn guard: legacy enforcers re-set identical attribute/
+   style values many times/sec (body class, aria, composer style),
+   forcing style recalc = shake on phone. Same-value writes no-op. */
+try{
+  if(mobile()&&window.Element&&Element.prototype.setAttribute&&
+     !Element.prototype.__sw253){
+    var _setAttr=Element.prototype.setAttribute;
+    Element.prototype.setAttribute=function(k,v){
+      try{if(this.getAttribute&&this.getAttribute(k)===String(v))
+        return;}catch(_){ }
+      return _setAttr.call(this,k,v);};
+    Element.prototype.__sw253=1;}
+  if(mobile()&&window.CSSStyleDeclaration&&
+     CSSStyleDeclaration.prototype.setProperty&&
+     !CSSStyleDeclaration.prototype.__sw253){
+    var _setProp=CSSStyleDeclaration.prototype.setProperty;
+    CSSStyleDeclaration.prototype.setProperty=function(k,v,pr){
+      try{if(this.getPropertyValue(k)===String(v)&&
+         this.getPropertyPriority(k)===(pr||''))return;}catch(_){ }
+      return _setProp.call(this,k,v,pr);};
+    CSSStyleDeclaration.prototype.__sw253=1;}
+}catch(_){ }
+/* ---- v253 All-sections navigation + nav first paint + chat stable ---- */
+var PAGE_FEATURE253={customers:'customers_crm',alerts:'radar_alerts',
+  team:'team_members'};
+function sheetOpen253(){var sh=$('swMoreSheet');
+  return !!(sh&&sh.classList.contains('open'));}
+function rowPage(b){return (b.dataset&&(b.dataset.more171||
+  b.dataset.more||b.dataset.more48))||'';}
+function syncRows(force){
+  if(!mobile())return 0;
+  if(sheetOpen253()&&!force)return 0;
+  var n=0,ent=window.__swEnt,B=window.__sw100;
+  all('#swMoreSheet button').forEach(function(b){
+    var pg=rowPage(b);if(!pg||pg==='__theme')return;
+    /* permission-hidden pages: row must not show (data-more171 was
+       missed by v100/v121 [data-more] hide selectors) */
+    var hide=false;
+    if(!IS_ADMIN&&B&&B.ready&&B.pageOk&&pg!=='__logout')
+      hide=!B.pageOk(pg);
+    var want=hide?'none':'';
+    if(b.style.display!==want){b.style.display=want;n++;}
+    if(hide){if(!b.hasAttribute('data-sw253-hide')){
+      b.setAttribute('data-sw253-hide','1');n++;}}
+    else if(b.hasAttribute('data-sw253-hide')){
+      b.removeAttribute('data-sw253-hide');n++;}
+    /* plan-locked pages: tag like v35 tags sidebar, so tap explains
+       with upgrade modal instead of silently not opening */
+    var f=PAGE_FEATURE253[pg];
+    if(!IS_ADMIN&&f){
+      if(b.dataset.entFeature!==f){b.dataset.entFeature=f;n++;}
+      var locked=!!(ent&&ent.features&&!ent.features[f]);
+      if(b.classList.contains('sw-ent-locked')!==locked){
+        b.classList.toggle('sw-ent-locked',locked);n++;}
+      var lock=b.querySelector('.sw-ent-lock');
+      if(locked&&!lock){lock=document.createElement('span');
+        lock.className='sw-ent-lock';lock.textContent='🔒';
+        b.appendChild(lock);n++;}
+      else if(!locked&&lock){lock.remove();n++;}
+    }});
+  if(n)stats.writes+=n;
+  return n;}
+var TITLE253={customers:/Customers/,alerts:/Radar Alerts/,
+  templates:/Templates/,broadcast:/Broadcast/,
+  posbackend:/POS Backend/,billing:/Billing/,team:/Team/,
+  profile:/My Business/,password:/Change Password/,
+  settings:/Settings/};
+function landed253(pg){
+  var t=(($('pageTitle')||{}).textContent||'').trim();
+  var act=document.querySelector('nav button.active');
+  var ap=act?(act.dataset.view||act.dataset.page||''):'';
+  var titleOk=TITLE253[pg]?TITLE253[pg].test(t):true;
+  if(pg==='posbackend')return titleOk;
+  return ap===pg&&titleOk;}
+document.addEventListener('pointerdown',function(e){
+  if(!mobile()||!e.target.closest)return;
+  if(e.target.closest('#swBottomNav button[data-mpage="__more"]'))
+    syncRows(true); /* before sheet paints: no layout shift */
+},true);
+document.addEventListener('click',function(e){
+  if(!mobile()||!e.target.closest)return;
+  if(e.target.closest('#swBottomNav button[data-mpage="__more"]'))
+    syncRows(true);
+  var row=e.target.closest('#swMoreSheet button');
+  if(row){
+    var pg=rowPage(row);
+    if(pg&&pg!=='__theme'&&pg!=='__logout'){
+      setTimeout(function(){
+        if($('swEntModal')){ /* locked: close sheet under modal */
+          var sh=$('swMoreSheet'),bd=$('swMoreBackdrop');
+          if(sh)sh.classList.remove('open');
+          if(bd)bd.classList.remove('open');return;}
+        if(landed253(pg)){
+          if(pg==='posbackend')all('nav button').forEach(function(b){
+            b.classList.toggle('active',
+              (b.dataset.view||b.dataset.page)==='posbackend');});
+          return;}
+        var B=window.__sw100;
+        if(!IS_ADMIN&&B&&B.ready&&B.pageOk&&!B.pageOk(pg))return;
+        var ent=window.__swEnt,f=PAGE_FEATURE253[pg];
+        if(!IS_ADMIN&&f&&ent&&ent.features&&!ent.features[f])return;
+        /* allowed row did not open: one retry through same router */
+        stats.navRetries=(stats.navRetries||0)+1;
+        try{if(window.__sw171&&__sw171.go)__sw171.go(pg);
+          else if(window.show)show(pg);}catch(_){ }
+      },650);}}
+  /* post-send: stabilize head/composer after reply send */
+  var send=e.target.closest('#threadCard .sw224-send,#threadCard button');
+  if(send&&/send/i.test(send.textContent||'')&&
+     e.target.closest('#threadCard'))settleChat();
+},true);
+document.addEventListener('keydown',function(e){
+  if(e.key==='Enter'&&e.target&&
+     /^(replyText|manualText)$/.test(e.target.id||''))settleChat();
+},true);
+/* bottom nav first paint: prebuild shell when a session token exists
+   (reload), reserved height in CSS, logged-in class synced write-only-
+   on-change so nav never opens late or moves left-right */
+function syncLoggedIn(){
+  var shell=$('shell');
+  var on=!!(shell&&!shell.classList.contains('hidden'));
+  if(document.body.classList.contains('sw-logged-in')!==on){
+    document.body.classList.toggle('sw-logged-in',on);
+    stats.writes++;}
+  return on;}
+function prebuildNav(){
+  if(!mobile()||$('swBottomNav'))return;
+  var tok='';try{tok=localStorage.getItem(IS_ADMIN?
+    'sw_admin_token':'sw_portal_token')||'';}catch(_){ }
+  if(!tok)return;
+  var items=IS_ADMIN?[['overview','◈','Home'],['businesses','▤','Business'],
+      ['conversations','💬','Chats'],['pos','🧾','POS']]
+    :[['overview','◈','Home'],['inbox','💬','Inbox'],
+      ['pos','🧾','POS'],['customers','👥','Guests']];
+  var top=document.createElement('div');top.id='swMobileTop';
+  top.innerHTML='<div class="sw-m-ava">SW</div>'+
+    '<div class="sw-m-name"><b>ServeWisely</b>'+
+    '<small id="swMobileSub">'+(IS_ADMIN?'Admin':'Portal')+'</small></div>'+
+    '<span class="sw-m-live" id="swMobileLive">● Live</span>'+
+    '<button type="button" id="swMobileSearch" aria-label="Search">🔍</button>';
+  document.body.appendChild(top);
+  var nav=document.createElement('nav');nav.id='swBottomNav';
+  nav.setAttribute('aria-label','Mobile');
+  nav.innerHTML=items.map(function(n){
+    return '<button type="button" data-mpage="'+n[0]+'">'+
+      '<span class="sw-bn-ico">'+n[1]+'</span>'+n[2]+
+      '<span class="sw-bn-badge" data-mbadge="'+n[0]+
+      '" style="display:none"></span></button>';}).join('')+
+    '<button type="button" data-mpage="__more">'+
+    '<span class="sw-bn-ico">☰</span>More</button>';
+  document.body.appendChild(nav);
+  nav.addEventListener('click',function(e){
+    var btn=e.target.closest('button[data-mpage]');if(!btn)return;
+    if(btn.dataset.mpage==='__more'){syncRows(true);
+      if(window.__swV32)__swV32.openMore();return;}
+    if(window.show)show(btn.dataset.mpage);});
+  var bd=document.createElement('div');bd.id='swMoreBackdrop';
+  bd.addEventListener('click',function(){
+    if(window.__swV32)__swV32.closeMore();});
+  document.body.appendChild(bd);
+  var sheet=document.createElement('div');sheet.id='swMoreSheet';
+  sheet.innerHTML='<h3>All sections</h3>';
+  document.body.appendChild(sheet);
+  var sb=$('swMobileSearch');
+  if(sb)sb.addEventListener('click',function(){
+    document.body.classList.toggle('sw-search-open');
+    var inp=$('search')||$('globalSearch');
+    if(inp&&document.body.classList.contains('sw-search-open'))
+      inp.focus();});
+  stats.navPrebuilt=1;}
+/* chat idle/post-send stabilization: dedupe + back first in head row,
+   signature-guarded so idle = zero writes, no shake/re-render */
+var lastChatSig='';
+function stabilizeChat(){
+  if(!mobile())return 0;
+  var card=$('threadCard');if(!card)return 0;
+  var n=0;
+  ['swBackBtn','swEmojiBtn','swVoiceBtn'].forEach(function(id){
+    var els=all('#'+id,card);
+    for(var i=1;i<els.length;i++){els[i].remove();n++;}});
+  ['.sw224-emoji','.sw224-attach','.sw224-mic','.sw224-tpl',
+   '.sw224-send'].forEach(function(sel){
+    var els=all(sel,card);
+    for(var i=1;i<els.length;i++){els[i].remove();n++;}});
+  /* post-send re-render drops sw224 grid classes: re-tag controls
+     by id/text so emoji/attach/mic stay in composer row, never
+     below Templates */
+  all('button,textarea',card.querySelector('.sw241-composer,.sw135-composer,.sw224-composer')||card).forEach(function(el){
+    var t=String(el.textContent||'').trim(),cls='';
+    if(el.tagName==='TEXTAREA')cls='sw224-box';
+    else if(el.id==='swEmojiBtn'||t.indexOf('😀')===0||t.indexOf('😊')===0)
+      cls='sw224-emoji';
+    else if(t.indexOf('📎')===0)cls='sw224-attach';
+    else if(el.id==='swVoiceBtn'||t.indexOf('🎤')===0)cls='sw224-mic';
+    else if(/templates/i.test(t)&&t.length<30)cls='sw224-tpl';
+    else if(/^send/i.test(t))cls='sw224-send';
+    if(cls&&!el.classList.contains(cls)){el.classList.add(cls);n++;}});
+  var r1=card.querySelector('.sw224-r1,.sw241-r1');
+  var back=$('swBackBtn');
+  if(r1&&back&&card.contains(back)&&r1.firstElementChild!==back){
+    r1.insertBefore(back,r1.firstElementChild);n++;}
+  var sig=[r1?Array.prototype.map.call(r1.children,function(c){
+      return c.id||c.className;}).join(','):'',
+    all('.sw224-box,.sw224-send,.sw224-emoji,.sw224-attach,'+
+      '.sw224-mic,.sw224-tpl',card).length].join('|');
+  if(sig===lastChatSig&&!n){stats.idleNoops++;return 0;}
+  lastChatSig=sig;
+  if(n)stats.writes+=n;
+  return n;}
+function settleChat(){
+  [0,120,350,700,1200,2000].forEach(function(ms){
+    setTimeout(function(){stabilizeChat();fix();
+      /* re-measure card/nav after send/blur so composer never
+         drops over the returning bottom nav */
+      try{if(window.__sw247&&__sw247.measure)__sw247.measure();}catch(_){ }
+      try{if(window.__sw238&&__sw238.measure)__sw238.measure();}catch(_){ }
+    },ms);});}
+document.addEventListener('focusout',function(e){
+  if(e.target&&/^(replyText|manualText)$/.test(e.target.id||''))
+    settleChat();},true);
+/* wrap v246 enforcer: re-hide cross synchronously after it runs,
+   pre-paint, instead of observer fight painting shake */
+function wrap246(){
+  var v=window.__sw246;
+  if(!v||v.__sw253)return;
+  ['fix','fixAll','detailsLock','settle'].forEach(function(k){
+    if(typeof v[k]==='function'){
+      var orig=v[k];
+      v[k]=function(){var r=orig.apply(this,arguments);
+        try{fix();}catch(_){ }return r;};}});
+  v.__sw253=1;}
+prebuildNav();syncLoggedIn();syncRows(false);stabilizeChat();wrap246();
+[80,350,900,1800].forEach(function(ms){setTimeout(function(){
+  syncLoggedIn();syncRows(false);stabilizeChat();wrap246();},ms);});
+try{new MutationObserver(function(recs){
+  for(var i=0;i<recs.length;i++){
+    var t=recs[i].target;
+    if(t&&t.id==='shell'){queue();return;}
+    if(recs[i].type==='childList'&&recs[i].addedNodes.length){
+      for(var j=0;j<recs[i].addedNodes.length;j++){
+        var nd=recs[i].addedNodes[j];
+        if(nd&&nd.nodeType===1&&(nd.id==='threadCard'||
+           nd.id==='swMoreSheet'||nd.id==='swBottomNav'||
+           (nd.querySelector&&nd.querySelector(
+             '#threadCard,.sw224-tpl,#swBackBtn')))){
+          setTimeout(function(){syncLoggedIn();syncRows(false);
+            stabilizeChat();},0);return;}}}}
+}).observe(document.body,{attributes:true,
+  attributeFilter:['class'],childList:true,subtree:true});}catch(_){ }
+
+fix();[80,350,900].forEach(function(ms){setTimeout(fix,ms);});
+window.__sw253={version:'253.0',stats:stats,isAdmin:IS_ADMIN,
+  fix:fix,settle:settle,verify:verify,drawerOpen:drawerOpen};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V253_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V253_OVERLAY + "</body>"
+APP_VERSION = "253.0"
+
 
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
@@ -80746,7 +81218,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v252';"
+    "const C='servewisely-v253';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -83950,9 +84422,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "252.0"
+APP_VERSION = "253.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Mobile try audit) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Mobile stable: cross, All sections, nav, chat) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
