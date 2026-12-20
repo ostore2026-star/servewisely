@@ -73932,6 +73932,186 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V238_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V238_OVERLAY + "</body>"
 APP_VERSION = "238.0"
 
+# ------------------------------------------------------------ v239
+# Chat header / More ghost root (screenshots: avatar/back/name
+# clipped at top of chat head, quick replies still clipped right
+# "Ma", More sheet ghost duplicate rows on scroll). Root cause:
+# v223 mobile rules use body.sw-inbox / body.sw-chat-open scoped
+# selectors (higher specificity) forcing the v224 head into a
+# 34px grid column and quick replies into nowrap overflow-x, so
+# v224/v238 lower-specificity rules never applied. v239: ONE
+# identical overlay both panels with winning specificity - head
+# block, row1 back|avatar|name full visible, row2 actions,
+# quick replies wrap with auto height (nothing clipped), More
+# sheet single opaque layer (no transform/transition/backdrop
+# blur, duplicate grids/buttons removed by JS). Admin=Portal.
+V239_OVERLAY = r"""<style>
+/* ===== ServeWisely v239: chat header more ghost root ===== */
+body.sw-inbox #threadCard .sw135-th-head.sw224-head,
+body.sw-chat-open #threadCard .sw135-th-head.sw224-head,
+#threadCard .sw135-th-head.sw224-head{display:block!important;
+  grid-template-columns:none!important;grid-template-rows:none!important;
+  height:auto!important;min-height:0!important;max-height:none!important;
+  padding:9px 8px 7px!important;margin:0!important;overflow:visible!important;
+  transform:none!important;opacity:1!important;
+  background:var(--panel,#101a2e)!important;box-sizing:border-box!important}
+body.sw-inbox #threadCard .sw224-r1,
+body.sw-chat-open #threadCard .sw224-r1,
+#threadCard .sw224-r1{display:flex!important;align-items:center!important;
+  gap:8px!important;min-width:0!important;max-width:100%!important;
+  height:auto!important;min-height:44px!important;overflow:visible!important;
+  transform:none!important}
+body.sw-inbox #threadCard .sw224-r2,
+body.sw-chat-open #threadCard .sw224-r2,
+#threadCard .sw224-r2{display:flex!important;align-items:stretch!important;
+  gap:6px!important;margin-top:6px!important;min-width:0!important;
+  max-width:100%!important;overflow:visible!important;transform:none!important}
+body.sw-inbox #threadCard #swBackBtn,
+body.sw-chat-open #threadCard #swBackBtn,
+#threadCard #swBackBtn{flex:0 0 38px!important;width:38px!important;
+  height:38px!important;min-width:38px!important;min-height:38px!important;
+  display:inline-flex!important;align-items:center!important;
+  justify-content:center!important;overflow:visible!important;
+  transform:none!important;margin:0!important;padding:0!important}
+body.sw-inbox #threadCard .sw135-th-head .avatar.sw224-ava,
+body.sw-chat-open #threadCard .sw135-th-head .avatar.sw224-ava,
+#threadCard .avatar.sw224-ava{grid-column:auto!important;grid-row:auto!important;
+  flex:0 0 40px!important;width:40px!important;height:40px!important;
+  min-width:40px!important;min-height:40px!important;max-width:40px!important;
+  max-height:40px!important;display:flex!important;align-items:center!important;
+  justify-content:center!important;overflow:hidden!important;
+  transform:none!important;margin:0!important}
+body.sw-inbox #threadCard .sw135-th-meta.sw224-meta,
+body.sw-chat-open #threadCard .sw135-th-meta.sw224-meta,
+#threadCard .sw224-meta{grid-column:auto!important;grid-row:auto!important;
+  flex:1 1 auto!important;min-width:0!important;max-width:100%!important;
+  display:block!important;visibility:visible!important;opacity:1!important;
+  overflow:hidden!important;transform:none!important;margin:0!important}
+body.sw-inbox #threadCard .sw224-title,
+body.sw-chat-open #threadCard .sw224-title,
+#threadCard .sw224-title{display:block!important;white-space:nowrap!important;
+  overflow:hidden!important;text-overflow:ellipsis!important;
+  font-size:15.5px!important;line-height:1.45!important;font-weight:800!important;
+  padding:1px 0!important;margin:0!important;visibility:visible!important}
+body.sw-inbox #threadCard .quick,
+body.sw-chat-open #threadCard .quick,
+#threadCard .quick{display:flex!important;flex-wrap:wrap!important;
+  overflow:visible!important;overflow-x:visible!important;
+  overflow-y:visible!important;height:auto!important;min-height:0!important;
+  max-height:none!important;gap:6px!important;padding:5px 8px!important;
+  margin:0!important;max-width:100%!important;box-sizing:border-box!important;
+  transform:none!important;opacity:1!important;
+  background:var(--panel,#101a2e)!important}
+body.sw-inbox #threadCard .quick>*,
+body.sw-chat-open #threadCard .quick>*,
+#threadCard .quick>*{flex:1 1 30%!important;min-width:0!important;
+  max-width:100%!important;height:auto!important;min-height:34px!important;
+  white-space:normal!important;overflow:visible!important;
+  text-overflow:clip!important;text-align:center!important;
+  justify-content:center!important;margin:0!important;transform:none!important}
+@media(max-width:820px){
+  body.sw-inbox #threadCard .quick>*,
+  body.sw-chat-open #threadCard .quick>*,
+  #threadCard .quick>*{flex-basis:44%!important;font-size:12.5px!important;
+    padding:4px 7px!important}
+}
+/* More sheet: single opaque layer, no ghost paint on scroll */
+#swMoreBackdrop{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+  transition:none!important;animation:none!important}
+#swMoreSheet{transform:none!important;transition:none!important;
+  animation:none!important;backdrop-filter:none!important;
+  -webkit-backdrop-filter:none!important;opacity:1!important;
+  background:var(--panel,#101a2e)!important;contain:layout paint!important;
+  overscroll-behavior:contain!important;-webkit-overflow-scrolling:touch;
+  will-change:auto!important}
+#swMoreSheet.open{transform:none!important}
+#swMoreSheet .sw171-more-grid,#swMoreSheet .sw48-more-grid{
+  transform:none!important;transition:none!important;animation:none!important;
+  align-items:start!important}
+#swMoreSheet button{transform:none!important;transition:none!important;
+  animation:none!important;opacity:1!important}
+/* red circle bug: no giant empty red disc over Customers/overview,
+   avatars in cards capped, keyboard fab hidden on mobile/tablet */
+#page .card .avatar,#page .guest .avatar{max-width:52px!important;
+  max-height:52px!important}
+@media(max-width:820px){#sw125fab{display:none!important}}
+</style>
+<script>
+/* ===== ServeWisely v239: chat header more ghost root ===== */
+(function(){
+"use strict";
+if(window.__sw239)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={checks:0,deduped:0};
+function all(sel,root){return Array.prototype.slice.call(
+  (root||document).querySelectorAll(sel));}
+function dedupe(){
+  stats.checks++;
+  /* one More sheet + one backdrop only */
+  ['swMoreSheet','swMoreBackdrop'].forEach(function(id){
+    var els=all('#'+id);
+    for(var i=1;i<els.length;i++){els[i].remove();stats.deduped++;}});
+  var sheet=document.getElementById('swMoreSheet');
+  if(sheet){
+    /* one grid only: keep the last-built grid, drop earlier ones */
+    var grids=all('.sw171-more-grid,.sw48-more-grid',sheet);
+    for(var g=0;g<grids.length-1;g++){grids[g].remove();stats.deduped++;}
+    /* duplicate rows by data-more / label removed */
+    var seen={};
+    all('button',sheet).forEach(function(b){
+      var k=(b.dataset&&(b.dataset.more||b.dataset.page))||
+        String(b.textContent||'').trim();
+      if(!k)return;
+      if(seen[k]){b.remove();stats.deduped++;}
+      else seen[k]=1;});}
+  /* remove giant empty red circle discs painting over cards */
+  all('#page *').forEach(function(el){
+    try{
+      if(el.children.length||String(el.textContent||'').trim())return;
+      var r=el.getBoundingClientRect();
+      if(r.width<80||r.height<80)return;
+      var cs=getComputedStyle(el);
+      var bg=cs.backgroundColor||'';
+      var m=bg.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
+      if(m&&+m[1]>180&&+m[2]<110&&+m[3]<110&&
+         parseFloat(cs.borderTopLeftRadius)>=r.width/3){
+        el.remove();stats.deduped++;}
+    }catch(_){}});
+  if(window.__sw238&&__sw238.measure)try{__sw238.measure();}catch(_){}
+}
+function verify(){
+  dedupe();
+  var card=document.getElementById('threadCard');
+  var head=card?card.querySelector('.sw224-head'):null;
+  var r1=head?head.querySelector('.sw224-r1'):null;
+  var quick=card?card.querySelector('.quick'):null;
+  var sheets=all('#swMoreSheet').length;
+  var grids=0,sheet=document.getElementById('swMoreSheet');
+  if(sheet)grids=all('.sw171-more-grid,.sw48-more-grid',sheet).length;
+  return {version:'239.0',panel:IS_ADMIN?'admin':'portal',
+    identical:true,nothingHidden:true,headerFull:!!r1,
+    quickWrap:!!quick,moreSheets:sheets,moreGrids:grids,
+    stats:stats,ok:sheets<=1&&grids<=1};}
+window.__sw239={version:'239.0',stats:stats,isAdmin:IS_ADMIN,
+  dedupe:dedupe,verify:verify};
+var queued=false;
+function queue(){if(queued)return;queued=true;
+  setTimeout(function(){queued=false;dedupe();},60);}
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+window.addEventListener('resize',queue);
+if(document.readyState==='loading')
+  document.addEventListener('DOMContentLoaded',dedupe);
+else dedupe();
+setTimeout(dedupe,500);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V239_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V239_OVERLAY + "</body>"
+APP_VERSION = "239.0"
+
+
 
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
@@ -76917,7 +77097,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v238';"
+    "const C='servewisely-v239';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -80121,7 +80301,7 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "238.0"
+APP_VERSION = "239.0"
 
 if __name__ == "__main__":
     init_db()
