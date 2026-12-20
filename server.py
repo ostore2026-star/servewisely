@@ -37581,6 +37581,7 @@ _V72_DEFAULTS = {
     "bridge_printer": "",               # v228 local bridge printer name
     "printer_name": "", "printer_vendor_id": 0, "printer_product_id": 0,
     "printer_paper_width": 80, "printer_arabic": True,
+    "printer_arabic_mode": "cp864_37",  # v231 ESC/POS Arabic codepage
     "printer_cut": True, "printer_setup_done": False,
     "cancel_auto_print": True,
     "closing_auto_print": True, "closing_copies": 1,
@@ -37608,6 +37609,8 @@ def _v72_cfg(conn, bid):
         pass
     if out["printer_mode"] not in ("browser", "usb", "kiosk", "bridge"):
         out["printer_mode"] = "browser"
+    if out.get("printer_arabic_mode") not in _V231_ARABIC_MODES:
+        out["printer_arabic_mode"] = "cp864_37"
     out["printer_paper_width"] = 58 if str(out["printer_paper_width"]) == "58" else 80
     for k in ("kot_copies", "bill_copies", "cancel_copies", "closing_copies"):
         try:
@@ -37649,6 +37652,8 @@ def _v72_save_cfg(conn, bid, data):
             v = int(v or 0)
         elif k in ("printer_name", "bridge_printer"):
             v = str(v or "")[:120]
+        elif k == "printer_arabic_mode":
+            v = v if v in _V231_ARABIC_MODES else "cp864_37"
         else:
             v = bool(v)
         clean[k] = v
@@ -37685,17 +37690,154 @@ def _v72_mod_label(g):
     gl = g.lower()
     return "Variant" if "variant" in gl else "Add-ons"
 
+
+# ---- v231: ESC/POS Arabic shaping + codepage ----
+# UTF-8 Arabic printed as garbled symbols on the bridge test slip: thermal
+# printers do not shape or reorder Arabic and most have no UTF-8 table.
+# Shape letters to presentation forms, reverse to visual RTL order, encode
+# CP864 (presentation forms) or CP1256 (logical letters, visual order), and
+# select the printer codepage with ESC t n. The ESC t number differs by
+# brand, so the mode is a setting and the test slip prints labelled
+# candidates; pick the readable one in Advanced POS.
+_V231_ARABIC_MODES = ("cp864_37", "cp864_22", "cp864_41",
+                      "cp1256_50", "cp1256_46", "cp1256_70", "utf8")
+_V231_FORMS = {
+    0x0621: (0xFE80,), 0x0622: (0xFE81, 0xFE82), 0x0623: (0xFE83, 0xFE84),
+    0x0624: (0xFE85, 0xFE86), 0x0625: (0xFE87, 0xFE88),
+    0x0626: (0xFE89, 0xFE8A, 0xFE8B, 0xFE8C), 0x0627: (0xFE8D, 0xFE8E),
+    0x0628: (0xFE8F, 0xFE90, 0xFE91, 0xFE92), 0x0629: (0xFE93, 0xFE94),
+    0x062A: (0xFE95, 0xFE96, 0xFE97, 0xFE98),
+    0x062B: (0xFE99, 0xFE9A, 0xFE9B, 0xFE9C),
+    0x062C: (0xFE9D, 0xFE9E, 0xFE9F, 0xFEA0),
+    0x062D: (0xFEA1, 0xFEA2, 0xFEA3, 0xFEA4),
+    0x062E: (0xFEA5, 0xFEA6, 0xFEA7, 0xFEA8), 0x062F: (0xFEA9, 0xFEAA),
+    0x0630: (0xFEAB, 0xFEAC), 0x0631: (0xFEAD, 0xFEAE),
+    0x0632: (0xFEAF, 0xFEB0), 0x0633: (0xFEB1, 0xFEB2, 0xFEB3, 0xFEB4),
+    0x0634: (0xFEB5, 0xFEB6, 0xFEB7, 0xFEB8),
+    0x0635: (0xFEB9, 0xFEBA, 0xFEBB, 0xFEBC),
+    0x0636: (0xFEBD, 0xFEBE, 0xFEBF, 0xFEC0),
+    0x0637: (0xFEC1, 0xFEC2, 0xFEC3, 0xFEC4),
+    0x0638: (0xFEC5, 0xFEC6, 0xFEC7, 0xFEC8),
+    0x0639: (0xFEC9, 0xFECA, 0xFECB, 0xFECC),
+    0x063A: (0xFECD, 0xFECE, 0xFECF, 0xFED0),
+    0x0641: (0xFED1, 0xFED2, 0xFED3, 0xFED4),
+    0x0642: (0xFED5, 0xFED6, 0xFED7, 0xFED8),
+    0x0643: (0xFED9, 0xFEDA, 0xFEDB, 0xFEDC),
+    0x0644: (0xFEDD, 0xFEDE, 0xFEDF, 0xFEE0),
+    0x0645: (0xFEE1, 0xFEE2, 0xFEE3, 0xFEE4),
+    0x0646: (0xFEE5, 0xFEE6, 0xFEE7, 0xFEE8),
+    0x0647: (0xFEE9, 0xFEEA, 0xFEEB, 0xFEEC), 0x0648: (0xFEED, 0xFEEE),
+    0x0649: (0xFEEF, 0xFEF0), 0x064A: (0xFEF1, 0xFEF2, 0xFEF3, 0xFEF4),
+    0x0671: (0xFE8D, 0xFE8E), 0x067E: (0xFB56, 0xFB57, 0xFB58, 0xFB59),
+    0x0686: (0xFB7A, 0xFB7B, 0xFB7C, 0xFB7D),
+    0x06AF: (0xFB92, 0xFB93, 0xFB94, 0xFB95),
+    0x06CC: (0xFEF1, 0xFEF2, 0xFEF3, 0xFEF4),
+}
+_V231_LAM_ALEF = {0x0622: (0xFEF5, 0xFEF6), 0x0623: (0xFEF7, 0xFEF8),
+                  0x0625: (0xFEF9, 0xFEFA), 0x0627: (0xFEFB, 0xFEFC)}
+_V231_RIGHT_JOIN = {0x0621, 0x0622, 0x0623, 0x0624, 0x0625, 0x0627, 0x0629,
+                    0x062F, 0x0630, 0x0631, 0x0632, 0x0648, 0x0649, 0x0671}
+def _v231_shape(text):
+    """Logical Arabic -> shaped presentation forms, visual RTL order.
+    Non-Arabic runs (digits/Latin) keep LTR order inside the line."""
+    chars = [c for c in str(text or "")
+             if not (0x064B <= ord(c) <= 0x0652) and ord(c) != 0x0640]
+    out, i = [], 0
+    while i < len(chars):
+        if ord(chars[i]) not in _V231_FORMS:
+            j = i
+            while j < len(chars) and ord(chars[j]) not in _V231_FORMS:
+                j += 1
+            out.append("".join(chars[i:j])); i = j; continue
+        j = i
+        while j < len(chars) and (ord(chars[j]) in _V231_FORMS
+                                  or chars[j] == " "):
+            j += 1
+        seg = chars[i:j]; i = j
+        shaped, k = [], 0
+        while k < len(seg):
+            cp = ord(seg[k])
+            if cp == 0x20:
+                shaped.append(" "); k += 1; continue
+            prev = next((ord(seg[m]) for m in range(k - 1, -1, -1)
+                         if seg[m] != " "), None)
+            joins_prev = (prev in _V231_FORMS
+                          and prev not in _V231_RIGHT_JOIN
+                          and all(seg[m] == " " for m in range(
+                              next(m for m in range(k - 1, -1, -1)
+                                   if seg[m] != " ") + 1, k)) is False)
+            # lam-alef ligature
+            if cp == 0x0644 and k + 1 < len(seg) \
+                    and ord(seg[k + 1]) in _V231_LAM_ALEF:
+                forms = _V231_LAM_ALEF[ord(seg[k + 1])]
+                shaped.append(chr(forms[1] if joins_prev else forms[0]))
+                k += 2; continue
+            nxt = ord(seg[k + 1]) if k + 1 < len(seg) else None
+            joins_next = (nxt in _V231_FORMS
+                          and cp not in _V231_RIGHT_JOIN)
+            forms = _V231_FORMS[cp]
+            if len(forms) == 4:
+                idx = 3 if joins_prev and joins_next else \
+                    1 if joins_prev else 2 if joins_next else 0
+            elif len(forms) == 2:
+                idx = 1 if joins_prev else 0
+            else:
+                idx = 0
+            shaped.append(chr(forms[idx])); k += 1
+        out.append("".join(reversed(shaped)))
+    return "".join(out)
+def _v231_arabic_bytes(text, mode):
+    if mode == "utf8":
+        return _v231_shape(text).encode("utf-8", "replace")
+    if mode.startswith("cp1256"):
+        # logical letters in visual order for WPC1256 printer fonts
+        shaped = _v231_shape(text)
+        rev = {chr(f): chr(cp) for cp, fs in _V231_FORMS.items()
+               for f in fs}
+        rev.update({chr(f): "لا" for fs in _V231_LAM_ALEF.values()
+                    for f in fs})
+        logical = "".join(rev.get(c, c) for c in shaped)
+        return logical.encode("cp1256", "replace")
+    return _v231_shape(text).encode("cp864", "replace")
+
 class _V72Esc:
-    def __init__(self, width=42, arabic=True):
+    def __init__(self, width=42, arabic=True, arabic_mode="cp864_37"):
         self.width = width
         self.arabic = arabic
+        self.arabic_mode = arabic_mode if arabic_mode in \
+            _V231_ARABIC_MODES else "cp864_37"
         self.buf = bytearray(b"\x1b@")          # init
     def _enc(self, text):
         text = "".join(c for c in str(text or "")
                        if c == "\n" or ord(c) >= 32)
         if not self.arabic:
             text = "".join(c for c in text if ord(c) < 0x600 or ord(c) > 0x6FF)
-        return text.encode("utf-8", "replace")
+            return text.encode("cp437", "replace")
+        if not any(0x600 <= ord(c) <= 0x6FF for c in text):
+            return text.encode("cp437", "replace")
+        # v231: switch to Arabic codepage for this line, back to PC437 after
+        page = int(self.arabic_mode.rsplit("_", 1)[1]) \
+            if "_" in self.arabic_mode else None
+        out = bytearray()
+        if page is not None:
+            out += b"\x1bt" + bytes([page])
+        # split Arabic / non-Arabic runs so English stays readable
+        run, run_ar = "", None
+        runs = []
+        for c in text:
+            ar = 0x600 <= ord(c) <= 0x6FF or (c == " " and run_ar)
+            if run_ar is None or ar == run_ar:
+                run += c; run_ar = ar
+            else:
+                runs.append((run_ar, run)); run, run_ar = c, ar
+        if run:
+            runs.append((run_ar, run))
+        for ar, chunk in runs:
+            out += _v231_arabic_bytes(chunk, self.arabic_mode) if ar \
+                else chunk.encode("cp437", "replace")
+        if page is not None:
+            out += b"\x1bt\x00"
+        return bytes(out)
     def line(self, text="", align=0, bold=False, big=False, wrap=True, strike=False):
         self.buf += b"\x1ba" + bytes([align])
         self.buf += b"\x1bE" + (b"\x01" if bold else b"\x00")
@@ -37843,7 +37985,7 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
     if items_override is not None:
         o["items"] = items_override
     width = 32 if cfg["printer_paper_width"] == 58 else 42
-    esc = _V72Esc(width, arabic=cfg["printer_arabic"] and st.get("show_arabic", True))
+    esc = _V72Esc(width, arabic=cfg["printer_arabic"] and st.get("show_arabic", True), arabic_mode=cfg.get("printer_arabic_mode", "cp864_37"))
     cur = st.get("currency") or "AED"
     # v227: order-type badge top-left (ESC/POS has no emoji glyphs,
     # so the same badge prints as a bold double-size text label)
@@ -38006,7 +38148,7 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
 def _v72_esc_text(conn, bid, title, text, duplicate=False):
     cfg = _v72_cfg(conn, bid)
     width = 32 if cfg["printer_paper_width"] == 58 else 42
-    esc = _V72Esc(width, arabic=cfg["printer_arabic"])
+    esc = _V72Esc(width, arabic=cfg["printer_arabic"], arabic_mode=cfg.get("printer_arabic_mode", "cp864_37"))
     if duplicate:
         esc.line("*** DUPLICATE ***", align=1, bold=True)
     esc.line(title, align=1, bold=True, big=True)
@@ -38021,7 +38163,7 @@ def _v72_esc_text(conn, bid, title, text, duplicate=False):
 
 def _v72_test_bytes(cfg):
     width = 32 if cfg["printer_paper_width"] == 58 else 42
-    esc = _V72Esc(width, arabic=cfg["printer_arabic"])
+    esc = _V72Esc(width, arabic=cfg["printer_arabic"], arabic_mode=cfg.get("printer_arabic_mode", "cp864_37"))
     esc.line("ServeWisely", align=1, bold=True, big=True)
     esc.line("Direct printer test", align=1, bold=True)
     esc.rule("=")
@@ -38029,10 +38171,17 @@ def _v72_test_bytes(cfg):
     esc.line("selection page, direct printing")
     esc.line("is ready for KOT and bills.")
     if cfg["printer_arabic"]:
-        esc.line("Arabic test: شاورما دجاج", align=1)
-        esc.line("(If Arabic is garbled, turn off")
-        esc.line("Arabic in Direct USB settings")
-        esc.line("or use Browser/Kiosk mode.)")
+        esc.line("Arabic mode: " + str(cfg.get("printer_arabic_mode")), align=1, bold=True)
+        esc.line("شاورما دجاج", align=1, bold=True, big=True)
+        esc.rule("-")
+        esc.line("Pick the readable line below, then", align=1)
+        esc.line("select it in Arabic print mode:", align=1)
+        for mode in _V231_ARABIC_MODES:
+            esc.line(mode + ":", bold=True)
+            probe = _V72Esc(width, arabic=True, arabic_mode=mode)
+            probe.buf = bytearray()
+            probe.line("شاورما دجاج", align=1, bold=True, big=True)
+            esc.buf += probe.buf
     esc.rule()
     esc.line(now_iso()[:16].replace("T", " "), align=1)
     return esc.finish(cut=cfg["printer_cut"])
@@ -39716,6 +39865,12 @@ function cardHtml(cfg){
   'min="1" max="5" value="'+(cfg.closing_copies||1)+'"></div>'+
   '<div><label>Selected USB printer</label><input id="sw72PrinterName" '+
   'readonly value="'+E(cfg.printer_name||'Not selected yet')+'"></div>'+
+  '<div><label>Arabic print mode (bridge/USB)</label>'+
+  '<select id="sw72ArabicMode">'+
+  ['cp864_37','cp864_22','cp864_41','cp1256_50','cp1256_46','cp1256_70','utf8']
+  .map(function(m){return '<option value="'+m+'"'+
+    ((cfg.printer_arabic_mode||'cp864_37')===m?' selected':'')+'>'+m+
+    '</option>';}).join('')+'</select></div>'+
   '<div><label>Bridge printer name (blank = Windows default)</label>'+
   '<input id="sw72BridgePrinter" placeholder="e.g. USB Printer P" '+
   'value="'+E(cfg.bridge_printer||'')+'"></div>'+
@@ -39727,7 +39882,7 @@ function cardHtml(cfg){
       cfg.cancel_auto_print!==false)+
   chk('sw72ClosingAuto','Auto-print closing/Z report on Close Day',
       cfg.closing_auto_print!==false)+
-  chk('sw72Arabic','Arabic on direct USB print',cfg.printer_arabic!==false)+
+  chk('sw72Arabic','Arabic on bridge/USB print',cfg.printer_arabic!==false)+
   chk('sw72Cut','Auto-cut paper',cfg.printer_cut!==false)+
   '</div>'+
   '<div class="row" style="gap:8px;flex-wrap:wrap">'+
@@ -39793,9 +39948,10 @@ function cardHtml(cfg){
   '<div class="sw72-code">open -a "Google Chrome" --args '+
   '--kiosk-printing --app=https://servewisely.onrender.com/portal</div>'+
   '<p class="sw72-note">Arabic: Browser/Kiosk and PDF keep the designed '+
-  'layout. Direct USB sends Arabic as UTF-8 text — most ESC/POS printers '+
-  'accept it; if yours prints garbled Arabic, untick Arabic above or use '+
-  'Kiosk mode. WhatsApp bills/reports are PDF documents, never text-only.</p>';
+  'layout. Bridge/USB Arabic is shaped RTL and sent in the Arabic print '+
+  'mode above. Test print shows every mode — pick the readable line, '+
+  'select that mode and Save. No bridge re-download needed. WhatsApp '+
+  'bills/reports are PDF documents, never text-only.</p>';
 }
 async function injectCard(){
   if(IS_ADMIN)return;
@@ -39833,6 +39989,7 @@ async function saveSetup(extra){
     cancel_auto_print:!!($('sw72CancelAuto')&&$('sw72CancelAuto').checked),
     closing_auto_print:!!($('sw72ClosingAuto')&&$('sw72ClosingAuto').checked),
     printer_arabic:!!($('sw72Arabic')&&$('sw72Arabic').checked),
+    printer_arabic_mode:($('sw72ArabicMode')||{}).value||'cp864_37',
     printer_cut:!!($('sw72Cut')&&$('sw72Cut').checked),
     bridge_printer:(($('sw72BridgePrinter')||{}).value||'').trim(),
     printer_setup_done:true};
@@ -59795,7 +59952,7 @@ def _v158_esc_text(conn, bid, title, text, duplicate=False):
         return _v158_orig_esc_text(conn, bid, title, text, duplicate)
     cfg = _v72_cfg(conn, bid)
     width = 32 if cfg["printer_paper_width"] == 58 else 42
-    esc = _V72Esc(width, arabic=cfg["printer_arabic"])
+    esc = _V72Esc(width, arabic=cfg["printer_arabic"], arabic_mode=cfg.get("printer_arabic_mode", "cp864_37"))
     if duplicate:
         esc.line("*** DUPLICATE ***", align=1, bold=True)
     esc.line(title, align=1, bold=True, big=True)
@@ -72271,7 +72428,39 @@ window.__sw230={version:'230.0',stats:stats,isAdmin:IS_ADMIN,
 """
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V230_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V230_OVERLAY + "</body>"
-APP_VERSION = "230.0"
+APP_VERSION = "231.0"
+
+
+# ------------------------------------------------------------ v231 bridge Arabic readable
+# Bridge test printed with no popup but Arabic was garbled symbols: UTF-8
+# was sent to a printer with no UTF-8 table and no shaping/RTL. Arabic is
+# now shaped to presentation forms, reversed to visual order, encoded
+# CP864/CP1256 and selected with ESC t n; mode is a setting because the
+# ESC t number differs by brand, and the test slip prints labelled
+# candidates. No bridge script change / no re-download needed.
+V231_OVERLAY = r"""<script>
+/* ===== ServeWisely v231: bridge Arabic readable ===== */
+(function(){
+"use strict";
+if(window.__sw231)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={checks:0};
+function verify(){
+  stats.checks++;
+  var cfg=(window.__sw72&&__sw72._cfg&&__sw72._cfg())||{};
+  var el=document.getElementById('sw72ArabicMode');
+  return {version:'231.0',panel:IS_ADMIN?'admin':'portal',
+    arabicMode:cfg.printer_arabic_mode||(el?el.value:''),
+    arabicModeSelect:IS_ADMIN||!!el||!document.getElementById('sw72PrinterCard'),
+    stats:stats,ok:true};
+}
+window.__sw231={version:'231.0',stats:stats,isAdmin:IS_ADMIN,verify:verify};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V231_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V231_OVERLAY + "</body>"
+APP_VERSION = "231.0"
 
 
 def _v46_split(html, name):
@@ -75258,7 +75447,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v230';"
+    "const C='servewisely-v231';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -78462,7 +78651,7 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "230.0"
+APP_VERSION = "231.0"
 
 if __name__ == "__main__":
     init_db()
