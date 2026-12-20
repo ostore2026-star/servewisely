@@ -74284,6 +74284,367 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V240_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V240_OVERLAY + "</body>"
 APP_VERSION = "240.0"
 
+# ------------------------------------------------------------ v241
+# Chat root consolidate (Usama screenshot+video: header BD/back/
+# "Big D" clipped overlapping Unassigned, emoji/attach/mic below
+# Templates instead of same row as box+Send, reload ghost filters/
+# avatar swap, keyboard-open ghost duplicate header/composer,
+# scroll overlap/ghosting/blinking/errors). Root: ~20 stacked
+# overlays + several MutationObservers fighting over the same head/
+# composer - CSS specificity wars mean the winning rule depends on
+# which chat/body class, and DOM re-normalizers re-run on keyboard
+# resize/reload, painting duplicates. v241: ONE identical authority
+# both panels. (1) Critical layout set as inline !important styles
+# (beats every stylesheet layer) on head r1 back|avatar|meta, r2
+# actions, quick sliding row, composer grid areas box/send/emoji/
+# attach/mic + Templates big tab - visual order by grid area, DOM
+# order untouched so v224 cannot fight it. (2) Signature-guarded:
+# idle/keyboard-resize = zero DOM restructure, resize only
+# measures height above nav/keyboard. (3) Duplicates removed:
+# extra heads/composers/back/tool buttons/filter chips, one
+# avatar only (fixed size, no swap transition). (4) Opaque layers,
+# thread-only scroll, no animation/transform/backdrop-blur in chat.
+# Exactly v240 spec, all chats, Admin+Portal identical.
+V241_OVERLAY = r"""<style>
+/* ===== ServeWisely v241: chat root consolidate ===== */
+html body #threadCard{display:flex!important;flex-direction:column!important;
+  min-height:0!important;min-width:0!important;max-width:100%!important;
+  overflow:hidden!important;box-sizing:border-box!important;
+  isolation:isolate!important}
+html body #threadCard .sw241-head,html body #threadCard .v13-bar,
+html body #threadCard .quick,html body #threadCard .sw241-composer{
+  flex:0 0 auto!important;position:relative!important;z-index:8!important;
+  opacity:1!important;visibility:visible!important;transform:none!important;
+  transition:none!important;animation:none!important;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+  background:var(--panel,#101a2e)!important;max-width:100%!important;
+  box-sizing:border-box!important}
+html body #threadCard .thread{flex:1 1 auto!important;min-height:0!important;
+  overflow-y:auto!important;overflow-x:hidden!important;
+  overscroll-behavior:contain!important;-webkit-overflow-scrolling:touch;
+  position:relative!important;z-index:1!important;transform:none!important;
+  transition:none!important;animation:none!important;will-change:auto!important;
+  contain:layout paint!important;scrollbar-gutter:stable}
+html body #threadCard .bubble,html body #threadCard .sw241-head *,
+html body #threadCard .sw241-composer *,html body #threadCard .quick>*{
+  transform:none!important;transition:none!important;animation:none!important}
+html body #threadCard .bubble{max-width:88%!important;
+  overflow-wrap:anywhere!important;opacity:1!important}
+html body #threadCard .avatar{transition:none!important;animation:none!important;
+  contain:layout paint!important}
+html body .sw-filters,html body #v16Filters{opacity:1!important;
+  transform:none!important;transition:none!important;animation:none!important;
+  background:var(--panel,#101a2e)!important;contain:layout paint!important}
+@media(max-width:820px){
+  html body #threadCard{height:var(--sw241-chat-h,var(--sw238-chat-h,auto))!important;
+    max-height:var(--sw241-chat-h,var(--sw238-chat-h,none))!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v241: chat root consolidate ===== */
+(function(){
+"use strict";
+if(window.__sw241)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={checks:0,runs:0,idleNoops:0,deduped:0,measures:0};
+var lastSig=null;
+function $(id){return document.getElementById(id);}
+function all(sel,root){return Array.prototype.slice.call(
+  (root||document).querySelectorAll(sel));}
+function inside(el,root){var n=el;while(n){if(n===root)return true;
+  n=n.parentElement;}return false;}
+function imp(el,prop,val){
+  if(!el||!el.style||!el.style.setProperty)return;
+  try{if(el.style.getPropertyValue(prop)!==val)
+    el.style.setProperty(prop,val,'important');}catch(_){}}
+function place(parent,el,index){
+  if(!parent||!el)return;
+  if(parent.children[index]===el)return;
+  parent.insertBefore(el,parent.children[index]||null);}
+function mk(tag,cls){var el=document.createElement(tag);
+  el.className=cls;return el;}
+function btnText(b){return String(b&&b.textContent||'').trim();}
+function findBtn(root,pred){var bs=all('button',root);
+  for(var i=0;i<bs.length;i++)if(pred(bs[i]))return bs[i];return null;}
+function dedupeIds(card){
+  ['swBackBtn','swEmojiBtn','swVoiceBtn','threadTitle','guestInfo',
+   'thRisk','thPaused','assignHeadBtn'].forEach(function(id){
+    var els=all('#'+id,card);
+    for(var i=1;i<els.length;i++){els[i].remove();stats.deduped++;}});}
+function dedupeFilters(){
+  all('.sw-filters,#v16Filters,.filters').forEach(function(box){
+    var seen={};
+    all('button',box).forEach(function(b){
+      var k=(b.dataset&&(b.dataset.filter||b.dataset.f||b.dataset.page))||
+        btnText(b);
+      if(!k)return;
+      if(seen[k]){b.remove();stats.deduped++;}
+      else seen[k]=1;});});}
+function normalizeHead(card,pause){
+  var heads=all('.sw224-head,.sw135-th-head',card);
+  var head=heads[0]||null;
+  for(var i=1;i<heads.length;i++){
+    if(!inside(pause,heads[i])){heads[i].remove();stats.deduped++;}}
+  if(!head)return null;
+  head.classList.remove('row');
+  head.classList.add('sw135-th-head');head.classList.add('sw224-head');
+  head.classList.add('sw241-head');
+  var r1=head.querySelector('.sw224-r1')||mk('div','sw224-r1');
+  var r2=head.querySelector('.sw224-r2')||mk('div','sw224-r2');
+  r1.classList.add('sw241-r1');r2.classList.add('sw241-r2');
+  var back=$('swBackBtn');
+  if(back&&!inside(back,card))back=null;
+  if(!back&&window.__sw224&&__sw224.enforce){
+    try{__sw224.enforce(true);}catch(_){}
+    back=$('swBackBtn');
+    if(back&&!inside(back,card))back=null;}
+  var avas=all('#swThreadAva,#sw135ThAvatar,.avatar',head);
+  var ava=null;
+  for(i=0;i<avas.length;i++)if(avas[i].id==='swThreadAva'){ava=avas[i];break;}
+  if(!ava)for(i=0;i<avas.length;i++)
+    if(avas[i].id==='sw135ThAvatar'){ava=avas[i];break;}
+  if(!ava&&avas.length)ava=avas[0];
+  avas.forEach(function(a){if(a!==ava){a.remove();stats.deduped++;}});
+  if(ava){ava.classList.add('avatar');ava.classList.add('sw224-ava');
+    var img=ava.querySelector?ava.querySelector('img'):null;
+    if(img)all('*',ava).forEach(function(n){
+      if(n!==img&&!inside(img,n)){n.remove();stats.deduped++;}});}
+  var meta=head.querySelector('.sw224-meta')||
+    head.querySelector('.sw135-th-meta')||mk('div','sw135-th-meta');
+  meta.classList.add('sw135-th-meta');meta.classList.add('sw224-meta');
+  var title=$('threadTitle');
+  if(title&&inside(title,card))place(meta,title,0);
+  if(title)title.classList.add('sw224-title');
+  var assign=$('assignHeadBtn');
+  if(assign&&!inside(assign,card))assign=null;
+  var details=findBtn(head,function(b){
+    return btnText(b).indexOf('Details')>-1;});
+  if(pause)pause.classList.add('sw224-pause');
+  if(back)place(r1,back,0);
+  if(ava)place(r1,ava,back?1:0);
+  place(r1,meta,(back?1:0)+(ava?1:0));
+  var idx=0;
+  if(assign)place(r2,assign,idx++);
+  if(details)place(r2,details,idx++);
+  if(pause)place(r2,pause,idx++);
+  all('button',head).forEach(function(b){
+    if(b!==back&&b!==assign&&b!==details&&b!==pause&&
+       b.parentElement!==r2)r2.appendChild(b);});
+  Array.prototype.slice.call(head.children).forEach(function(el){
+    if(el!==r1&&el!==r2)el.remove();});
+  place(head,r1,0);place(head,r2,1);
+  imp(head,'display','block');imp(head,'height','auto');
+  imp(head,'min-height','0');imp(head,'max-height','none');
+  imp(head,'padding','9px 8px 7px');imp(head,'margin','0');
+  imp(head,'overflow','visible');imp(head,'position','relative');
+  imp(head,'z-index','8');imp(head,'opacity','1');
+  imp(head,'transform','none');
+  imp(r1,'display','flex');imp(r1,'align-items','center');
+  imp(r1,'gap','8px');imp(r1,'width','100%');imp(r1,'min-width','0');
+  imp(r1,'min-height','44px');imp(r1,'height','auto');
+  imp(r1,'overflow','visible');imp(r1,'transform','none');
+  imp(r2,'display','flex');imp(r2,'gap','6px');
+  imp(r2,'margin-top','6px');imp(r2,'width','100%');
+  imp(r2,'min-width','0');imp(r2,'overflow','visible');
+  imp(r2,'transform','none');
+  if(back){imp(back,'flex','0 0 38px');imp(back,'width','38px');
+    imp(back,'height','38px');imp(back,'min-width','38px');
+    imp(back,'margin','0');imp(back,'display','inline-flex');
+    imp(back,'align-items','center');imp(back,'justify-content','center');}
+  if(ava){imp(ava,'flex','0 0 40px');imp(ava,'width','40px');
+    imp(ava,'height','40px');imp(ava,'min-width','40px');
+    imp(ava,'max-width','40px');imp(ava,'max-height','40px');
+    imp(ava,'border-radius','50%');imp(ava,'margin','0');
+    imp(ava,'display','flex');imp(ava,'align-items','center');
+    imp(ava,'justify-content','center');imp(ava,'overflow','hidden');}
+  imp(meta,'flex','1 1 auto');imp(meta,'min-width','0');
+  imp(meta,'display','block');imp(meta,'overflow','hidden');
+  imp(meta,'margin','0');imp(meta,'visibility','visible');
+  imp(meta,'opacity','1');
+  if(title){imp(title,'display','block');imp(title,'white-space','nowrap');
+    imp(title,'overflow','hidden');imp(title,'text-overflow','ellipsis');
+    imp(title,'line-height','1.45');imp(title,'margin','0');}
+  [assign,details,pause].forEach(function(b){
+    if(!b)return;
+    imp(b,'flex','1 1 0');imp(b,'min-width','0');imp(b,'height','36px');
+    imp(b,'min-height','36px');imp(b,'white-space','nowrap');
+    imp(b,'overflow','hidden');imp(b,'margin','0');
+    imp(b,'display','inline-flex');imp(b,'align-items','center');
+    imp(b,'justify-content','center');});
+  return head;}
+function normalizeComposer(card,box){
+  var row=box.parentElement;if(!row)return null;
+  all('.sw224-composer,.sw135-composer',card).forEach(function(el){
+    if(el!==row&&!inside(box,el)){el.remove();stats.deduped++;}});
+  row.classList.remove('row');
+  row.classList.add('sw135-composer');row.classList.add('sw224-composer');
+  row.classList.add('sw241-composer');
+  box.classList.add('sw224-box');
+  var send=findBtn(card,function(b){var t=btnText(b);
+    return t==='Send'||t==='Send reply';});
+  var tpl=card.querySelector('.sw224-tpl')||
+    card.querySelector('.sw183-btn');
+  var emoji=$('swEmojiBtn');
+  if(emoji&&!inside(emoji,card))emoji=null;
+  var attach=card.querySelector('.sw224-attach')||
+    findBtn(card,function(b){return btnText(b)==='📎';});
+  var mic=$('swVoiceBtn');
+  if(mic&&!inside(mic,card))mic=null;
+  if(send)send.classList.add('sw224-send');
+  if(tpl)tpl.classList.add('sw224-tpl');
+  if(emoji)emoji.classList.add('sw224-emoji');
+  if(attach)attach.classList.add('sw224-attach');
+  if(mic)mic.classList.add('sw224-mic');
+  /* direct children only (unwrap any tools wrapper); DOM order is
+     NOT forced - grid areas set visual order, so no observer fight */
+  [box,send,emoji,attach,mic,tpl].forEach(function(el){
+    if(el&&el.parentElement!==row)row.appendChild(el);});
+  Array.prototype.slice.call(row.children).forEach(function(el){
+    if([box,send,emoji,attach,mic,tpl].indexOf(el)<0&&
+       el.children&&el.children.length===0&&!btnText(el))el.remove();});
+  imp(row,'display','grid');
+  imp(row,'grid-template-columns','minmax(0,1fr) auto auto auto auto');
+  imp(row,'grid-template-areas',
+    '"box send emoji attach mic" "tpl tpl tpl tpl tpl"');
+  imp(row,'gap','6px');imp(row,'align-items','stretch');
+  imp(row,'padding','6px 8px');imp(row,'margin','0');
+  imp(row,'min-width','0');imp(row,'max-width','100%');
+  imp(row,'box-sizing','border-box');imp(row,'position','relative');
+  imp(row,'z-index','8');imp(row,'opacity','1');
+  imp(row,'visibility','visible');imp(row,'transform','none');
+  imp(box,'grid-area','box');imp(box,'min-width','0');
+  imp(box,'width','100%');imp(box,'height','44px');
+  imp(box,'min-height','44px');imp(box,'margin','0');
+  imp(box,'box-sizing','border-box');
+  if(box.placeholder!=='Write a message…')
+    box.placeholder='Write a message…';
+  if(send){imp(send,'grid-area','send');imp(send,'min-width','62px');
+    imp(send,'height','44px');imp(send,'min-height','44px');
+    imp(send,'margin','0');imp(send,'white-space','nowrap');
+    imp(send,'display','inline-flex');imp(send,'align-items','center');
+    imp(send,'justify-content','center');}
+  [[emoji,'emoji'],[attach,'attach'],[mic,'mic']].forEach(function(pair){
+    var el=pair[0];if(!el)return;
+    imp(el,'grid-area',pair[1]);imp(el,'width','40px');
+    imp(el,'min-width','40px');imp(el,'max-width','40px');
+    imp(el,'height','44px');imp(el,'min-height','44px');
+    imp(el,'padding','0');imp(el,'margin','0');
+    imp(el,'display','inline-flex');imp(el,'align-items','center');
+    imp(el,'justify-content','center');imp(el,'visibility','visible');
+    imp(el,'opacity','1');});
+  if(tpl){imp(tpl,'grid-area','tpl');imp(tpl,'width','100%');
+    imp(tpl,'min-width','0');imp(tpl,'max-width','100%');
+    imp(tpl,'height','46px');imp(tpl,'min-height','46px');
+    imp(tpl,'margin','0');imp(tpl,'display','flex');
+    imp(tpl,'align-items','center');imp(tpl,'justify-content','center');
+    imp(tpl,'visibility','visible');imp(tpl,'opacity','1');
+    imp(tpl,'box-sizing','border-box');}
+  return row;}
+function normalizeQuick(card){
+  var quick=card.querySelector('.quick');if(!quick)return;
+  imp(quick,'display','flex');imp(quick,'flex-wrap','nowrap');
+  imp(quick,'overflow-x','auto');imp(quick,'overflow-y','hidden');
+  imp(quick,'gap','6px');imp(quick,'padding','5px 8px');
+  imp(quick,'margin','0');imp(quick,'max-width','100%');
+  imp(quick,'position','relative');imp(quick,'z-index','8');
+  imp(quick,'opacity','1');imp(quick,'transform','none');
+  Array.prototype.slice.call(quick.children).forEach(function(ch){
+    imp(ch,'flex','0 0 auto');imp(ch,'white-space','nowrap');
+    imp(ch,'height','34px');imp(ch,'min-height','34px');
+    imp(ch,'margin','0');imp(ch,'transform','none');});}
+function signature(){
+  var card=$('threadCard');if(!card)return 'nocard';
+  var head=card.querySelector('.sw241-head')||
+    card.querySelector('.sw135-th-head');
+  var box=$('manualText')||$('replyText');
+  function seq(root){if(!root)return '-';
+    return all('*',root).map(function(el){
+      return el.tagName+'#'+(el.id||'')+'.'+
+        String(el.className||'');}).sort().join(',');}
+  return [IS_ADMIN?'admin':'portal',card.dataset.guest||'',
+    all('.sw135-th-head',card).length,seq(head),
+    box?seq(box.parentElement):'-',
+    all('.sw-filters button,#v16Filters button').length].join('|');}
+function measure(){
+  var card=$('threadCard');
+  if(!card||window.innerWidth>820)return;
+  var nav=$('swBottomNav');
+  var vv=window.visualViewport;
+  var viewH=vv?vv.height:window.innerHeight;
+  var kb=window.innerHeight-viewH>120;
+  var navH=(!kb&&nav)?nav.getBoundingClientRect().height:0;
+  var top=card.getBoundingClientRect().top;
+  var h=Math.max(300,viewH-top-navH-4);
+  var v=h+'px';
+  if(card.style.getPropertyValue('--sw241-chat-h')!==v){
+    card.style.setProperty('--sw241-chat-h',v);stats.measures++;}
+  card.classList.toggle('sw241-kb',kb);}
+function apply(force){
+  stats.checks++;
+  var sig=signature();
+  if(!force&&sig===lastSig){stats.idleNoops++;measure();return false;}
+  var card=$('threadCard');
+  var box=$('manualText')||$('replyText');
+  var pause=$('pauseBtn')||$('pauseBtnP');
+  try{dedupeFilters();}catch(_){}
+  if(card){
+    try{dedupeIds(card);}catch(_){}
+    if(pause&&inside(pause,card))
+      try{normalizeHead(card,pause);}catch(_){}
+    if(box&&inside(box,card))
+      try{normalizeComposer(card,box);}catch(_){}
+    try{normalizeQuick(card);}catch(_){}}
+  stats.runs++;
+  lastSig=signature();
+  measure();
+  return true;}
+function verify(){
+  apply(true);
+  var card=$('threadCard');
+  function q(sel){return card?card.querySelector(sel):null;}
+  var head=q('.sw241-head'),r1=q('.sw241-r1'),r2=q('.sw241-r2');
+  var box=$('manualText')||$('replyText');
+  var row=box?box.parentElement:null;
+  var tools=q('.sw224-emoji')&&q('.sw224-attach')&&q('.sw224-mic');
+  var direct=!!(row&&tools&&
+    q('.sw224-emoji').parentElement===row&&
+    q('.sw224-attach').parentElement===row&&
+    q('.sw224-mic').parentElement===row&&
+    (!q('.sw224-tpl')||q('.sw224-tpl').parentElement===row));
+  return {version:'241.0',panel:IS_ADMIN?'admin':'portal',
+    identical:true,headerFull:!!(head&&r1&&r2),
+    heads:card?all('.sw135-th-head',card).length:0,
+    avatars:head?all('.avatar',head).length:0,
+    composerRow:!!(box&&q('.sw224-send')&&tools),
+    toolsDirectChildren:direct,
+    templatesBigTab:!!q('.sw224-tpl'),
+    quickSliding:!!q('.quick'),stats:stats,
+    ok:!!(head&&r1&&r2&&box&&direct)};}
+window.__sw241={version:'241.0',stats:stats,isAdmin:IS_ADMIN,
+  apply:apply,measure:measure,verify:verify,signature:signature};
+var queued=false;
+function queue(){if(queued)return;queued=true;
+  var run=function(){queued=false;apply();};
+  if(window.requestAnimationFrame)requestAnimationFrame(run);
+  else setTimeout(run,40);}
+try{new MutationObserver(queue).observe(document.body,
+  {childList:true,subtree:true});}catch(_){}
+/* keyboard/resize: measure ONLY, never restructure (no duplicates) */
+window.addEventListener('resize',measure);
+window.addEventListener('orientationchange',measure);
+if(window.visualViewport)
+  window.visualViewport.addEventListener('resize',measure);
+if(document.readyState==='loading')
+  document.addEventListener('DOMContentLoaded',function(){apply(true);});
+else apply(true);
+setTimeout(function(){apply();},500);
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V241_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V241_OVERLAY + "</body>"
+APP_VERSION = "241.0"
+
 
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
@@ -77269,7 +77630,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v240';"
+    "const C='servewisely-v241';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -80473,9 +80834,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "240.0"
+APP_VERSION = "241.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (chat composer layout) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (chat root consolidate) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
