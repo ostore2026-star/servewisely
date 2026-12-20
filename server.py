@@ -20555,7 +20555,7 @@ V38_OVERLAY = r"""<style>
 .sw-thermal .dup{border:2px solid #111;text-align:center;font-weight:900;padding:1mm;margin:2mm 0;letter-spacing:.12em}
 .sw-thermal .avoid{page-break-inside:avoid;break-inside:avoid}
 /* v227 KOT/bill readable + type icon */
-.sw-thermal{color:#000;font-size:14px;line-height:1.45;font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif}.sw-thermal.w58{font-size:12px}.sw227-top{display:flex;align-items:center;gap:2mm;text-align:left;margin:0 0 1.5mm}.sw227-icon{font-size:30px;line-height:1;border:2.5px solid #000;border-radius:2mm;padding:1mm 1.8mm}.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}.sw227-typeline{font-size:16px}.sw-thermal .big{font-size:22px}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;font-weight:800}.sw227-ar-item{font-size:17px;line-height:1.5;margin:.4mm 0}.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:3mm}.sw227-ar-biz{font-size:17px;line-height:1.5}.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;line-height:1.35}.sw227-kot .sw67-item-name{font-size:17px}.sw227-kot .sw227-ar-item{font-size:18px}.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:2mm;margin-top:.6mm}.sw227-mod-one{font-weight:800;padding-left:3mm}.sw-thermal .sw67-qty{font-size:16px;font-weight:900}.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;padding-bottom:1mm}.sw-thermal .sw67-item-row td{padding:1.6mm .4mm;border-bottom:1px dashed #666}.sw-thermal .grand{font-size:20px}.sw-thermal .tot td{padding:1mm 0;font-size:14px}.sw-thermal.w58 .sw227-icon{font-size:24px}.sw-thermal.w58 .sw227-type{font-size:13px}.sw-thermal.w58 .sw227-biz{font-size:16px}.sw-thermal.w58 .sw227-token{font-size:17px}.sw-thermal.w58 .sw67-item-name{font-size:13.5px}.sw-thermal.w58 .sw227-ar-item{font-size:15px}.sw-thermal.w58 .sw227-ar-mod{font-size:13.5px}.sw-thermal.w58 .grand{font-size:17px}
+.sw-thermal{color:#000;font-size:14px;line-height:1.45;font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif}.sw-thermal.w58{font-size:12px}.sw227-top{display:flex;align-items:center;gap:2mm;text-align:left;margin:0 0 1.5mm}.sw227-icon{font-size:30px;line-height:1;border:2.5px solid #000;border-radius:2mm;padding:1mm 1.8mm}.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}.sw227-typeline{font-size:16px}.sw-thermal .big{font-size:22px}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;font-weight:800}.sw227-ar-item{font-size:17px;line-height:1.5;margin:.4mm 0}.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:3mm}.sw227-ar-biz{font-size:17px;line-height:1.5}.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;line-height:1.35}.sw227-kot .sw67-item-name{font-size:17px}.sw227-kot .sw227-ar-item{font-size:18px}/* v234 KOT exact photo style */.sw227-icon{display:inline-flex;align-items:center;justify-content:center;width:11mm;height:11mm;box-sizing:border-box;padding:0;font-size:26px}.sw-thermal.w58 .sw227-icon{width:9mm;height:9mm;font-size:21px}.sw227-kot .sw227-ar-item,.sw227-kot .sw227-ar-mod,.sw227-bill .sw227-ar-item,.sw227-bill .sw227-ar-mod{text-align:center;padding-right:0}.sw227-kot .sw227-title{font-size:16px;font-weight:900}.sw227-kot .big{font-size:22px;font-weight:900}.sw227-kot .sw227-token{font-size:20px;font-weight:900}.sw227-kot th{font-size:14px;font-weight:800}.sw227-kot .sw67-item-name{font-size:17px;font-weight:900}.sw227-kot .sw67-qty{font-size:17px;font-weight:900}.sw227-kot .tot td{font-size:15px;font-weight:800}.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:2mm;margin-top:.6mm}.sw227-mod-one{font-weight:800;padding-left:3mm}.sw-thermal .sw67-qty{font-size:16px;font-weight:900}.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;padding-bottom:1mm}.sw-thermal .sw67-item-row td{padding:1.6mm .4mm;border-bottom:1px dashed #666}.sw-thermal .grand{font-size:20px}.sw-thermal .tot td{padding:1mm 0;font-size:14px}.sw-thermal.w58 .sw227-icon{font-size:24px}.sw-thermal.w58 .sw227-type{font-size:13px}.sw-thermal.w58 .sw227-biz{font-size:16px}.sw-thermal.w58 .sw227-token{font-size:17px}.sw-thermal.w58 .sw67-item-name{font-size:13.5px}.sw-thermal.w58 .sw227-ar-item{font-size:15px}.sw-thermal.w58 .sw227-ar-mod{font-size:13.5px}.sw-thermal.w58 .grand{font-size:17px}
 .sw-pos-receipt{background:#fff;color:#111;font-family:ui-monospace,Menlo,monospace;font-size:13px;line-height:1.55;padding:18px;border-radius:8px;white-space:pre-wrap;max-width:340px;margin:auto}
 .sw-pos-chart{display:flex;align-items:flex-end;gap:3px;height:110px;padding-top:8px}
 .sw-pos-chart i{flex:1;background:linear-gradient(180deg,#38bdf8,#14d3a2);border-radius:4px 4px 0 0;min-height:2px}
@@ -22357,8 +22357,7 @@ function kotHtml(o,st,duplicate){
     ' · '+E(typeLabel(o.order_type))+'</div><div class="big">KOT '+
     E(o.kot_no||o.order_no||'—')+(o.bill_no?' · Bill '+E(o.bill_no):'')+'</div>'+
     '<div class="b sw227-token">'+E(o.token_code||o.table_name||'')+
-    (o.guest_count?' · Guests '+E(o.guest_count):'')+'</div><div>'+
-    E(pDate(o.created_at))+'</div></div><div class="rule"></div>'+
+    '</div></div><div class="rule"></div>'+
     '<table><colgroup><col style="width:82%"><col style="width:18%"></colgroup>'+
     '<thead><tr><th>Item</th><th class="r">Qty</th></tr></thead><tbody>'+
     itemRowsKot(o,st)+
@@ -22482,7 +22481,7 @@ function thermalCss(st){
     '.sw-thermal .dup{border:2px solid #111;text-align:center;font-weight:900;'+
     'padding:1mm;margin:2mm 0;letter-spacing:.12em}'+
     '.sw-thermal .avoid{page-break-inside:avoid;break-inside:avoid}'+'.sw-thermal .sw82-strike{text-decoration:line-through;text-decoration-thickness:2px}'+
-    '/* v227 KOT/bill readable + type icon */.sw-thermal{color:#000;font-size:14px;line-height:1.45;font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif}.sw-thermal.w58{font-size:12px}.sw227-top{display:flex;align-items:center;gap:2mm;text-align:left;margin:0 0 1.5mm}.sw227-icon{font-size:30px;line-height:1;border:2.5px solid #000;border-radius:2mm;padding:1mm 1.8mm}.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}.sw227-typeline{font-size:16px}.sw-thermal .big{font-size:22px}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;font-weight:800}.sw227-ar-item{font-size:17px;line-height:1.5;margin:.4mm 0}.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:3mm}.sw227-ar-biz{font-size:17px;line-height:1.5}.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;line-height:1.35}.sw227-kot .sw67-item-name{font-size:17px}.sw227-kot .sw227-ar-item{font-size:18px}.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:2mm;margin-top:.6mm}.sw227-mod-one{font-weight:800;padding-left:3mm}.sw-thermal .sw67-qty{font-size:16px;font-weight:900}.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;padding-bottom:1mm}.sw-thermal .sw67-item-row td{padding:1.6mm .4mm;border-bottom:1px dashed #666}.sw-thermal .grand{font-size:20px}.sw-thermal .tot td{padding:1mm 0;font-size:14px}.sw-thermal.w58 .sw227-icon{font-size:24px}.sw-thermal.w58 .sw227-type{font-size:13px}.sw-thermal.w58 .sw227-biz{font-size:16px}.sw-thermal.w58 .sw227-token{font-size:17px}.sw-thermal.w58 .sw67-item-name{font-size:13.5px}.sw-thermal.w58 .sw227-ar-item{font-size:15px}.sw-thermal.w58 .sw227-ar-mod{font-size:13.5px}.sw-thermal.w58 .grand{font-size:17px}'+
+    '/* v227 KOT/bill readable + type icon */.sw-thermal{color:#000;font-size:14px;line-height:1.45;font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif}.sw-thermal.w58{font-size:12px}.sw227-top{display:flex;align-items:center;gap:2mm;text-align:left;margin:0 0 1.5mm}.sw227-icon{font-size:30px;line-height:1;border:2.5px solid #000;border-radius:2mm;padding:1mm 1.8mm}.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}.sw227-typeline{font-size:16px}.sw-thermal .big{font-size:22px}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;font-weight:800}.sw227-ar-item{font-size:17px;line-height:1.5;margin:.4mm 0}.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:3mm}.sw227-ar-biz{font-size:17px;line-height:1.5}.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;line-height:1.35}.sw227-kot .sw67-item-name{font-size:17px}.sw227-kot .sw227-ar-item{font-size:18px}/* v234 KOT exact photo style */.sw227-icon{display:inline-flex;align-items:center;justify-content:center;width:11mm;height:11mm;box-sizing:border-box;padding:0;font-size:26px}.sw-thermal.w58 .sw227-icon{width:9mm;height:9mm;font-size:21px}.sw227-kot .sw227-ar-item,.sw227-kot .sw227-ar-mod,.sw227-bill .sw227-ar-item,.sw227-bill .sw227-ar-mod{text-align:center;padding-right:0}.sw227-kot .sw227-title{font-size:16px;font-weight:900}.sw227-kot .big{font-size:22px;font-weight:900}.sw227-kot .sw227-token{font-size:20px;font-weight:900}.sw227-kot th{font-size:14px;font-weight:800}.sw227-kot .sw67-item-name{font-size:17px;font-weight:900}.sw227-kot .sw67-qty{font-size:17px;font-weight:900}.sw227-kot .tot td{font-size:15px;font-weight:800}.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:2mm;margin-top:.6mm}.sw227-mod-one{font-weight:800;padding-left:3mm}.sw-thermal .sw67-qty{font-size:16px;font-weight:900}.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;padding-bottom:1mm}.sw-thermal .sw67-item-row td{padding:1.6mm .4mm;border-bottom:1px dashed #666}.sw-thermal .grand{font-size:20px}.sw-thermal .tot td{padding:1mm 0;font-size:14px}.sw-thermal.w58 .sw227-icon{font-size:24px}.sw-thermal.w58 .sw227-type{font-size:13px}.sw-thermal.w58 .sw227-biz{font-size:16px}.sw-thermal.w58 .sw227-token{font-size:17px}.sw-thermal.w58 .sw67-item-name{font-size:13.5px}.sw-thermal.w58 .sw227-ar-item{font-size:15px}.sw-thermal.w58 .sw227-ar-mod{font-size:13.5px}.sw-thermal.w58 .grand{font-size:17px}'+
     '@media print{body{width:'+w+'mm}.sw-thermal{width:'+w+'mm}}';
 }
 function printHtml(title,html,st){
@@ -28355,7 +28354,7 @@ function printHtml43(title,html,copies){
    '.sw-thermal .rule{border-top:1.5px solid #111;margin:2.2mm 0}.sw-thermal table{width:100%;border-collapse:collapse;table-layout:fixed}'+
    '.sw-thermal th,.sw-thermal td{vertical-align:top;padding:.6mm .35mm;text-align:left;overflow-wrap:anywhere;word-break:break-word}.sw-thermal .r{text-align:right}'+
    '.sw-thermal .dup{border:2px solid #111;text-align:center;font-weight:900;padding:1mm;margin:2mm 0;letter-spacing:.12em}'+
-   '/* v227 KOT/bill readable + type icon */.sw-thermal{color:#000;font-size:14px;line-height:1.45;font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif}.sw-thermal.w58{font-size:12px}.sw227-top{display:flex;align-items:center;gap:2mm;text-align:left;margin:0 0 1.5mm}.sw227-icon{font-size:30px;line-height:1;border:2.5px solid #000;border-radius:2mm;padding:1mm 1.8mm}.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}.sw227-typeline{font-size:16px}.sw-thermal .big{font-size:22px}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;font-weight:800}.sw227-ar-item{font-size:17px;line-height:1.5;margin:.4mm 0}.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:3mm}.sw227-ar-biz{font-size:17px;line-height:1.5}.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;line-height:1.35}.sw227-kot .sw67-item-name{font-size:17px}.sw227-kot .sw227-ar-item{font-size:18px}.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:2mm;margin-top:.6mm}.sw227-mod-one{font-weight:800;padding-left:3mm}.sw-thermal .sw67-qty{font-size:16px;font-weight:900}.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;padding-bottom:1mm}.sw-thermal .sw67-item-row td{padding:1.6mm .4mm;border-bottom:1px dashed #666}.sw-thermal .grand{font-size:20px}.sw-thermal .tot td{padding:1mm 0;font-size:14px}.sw-thermal.w58 .sw227-icon{font-size:24px}.sw-thermal.w58 .sw227-type{font-size:13px}.sw-thermal.w58 .sw227-biz{font-size:16px}.sw-thermal.w58 .sw227-token{font-size:17px}.sw-thermal.w58 .sw67-item-name{font-size:13.5px}.sw-thermal.w58 .sw227-ar-item{font-size:15px}.sw-thermal.w58 .sw227-ar-mod{font-size:13.5px}.sw-thermal.w58 .grand{font-size:17px}'+
+   '/* v227 KOT/bill readable + type icon */.sw-thermal{color:#000;font-size:14px;line-height:1.45;font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif}.sw-thermal.w58{font-size:12px}.sw227-top{display:flex;align-items:center;gap:2mm;text-align:left;margin:0 0 1.5mm}.sw227-icon{font-size:30px;line-height:1;border:2.5px solid #000;border-radius:2mm;padding:1mm 1.8mm}.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}.sw227-typeline{font-size:16px}.sw-thermal .big{font-size:22px}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;font-weight:800}.sw227-ar-item{font-size:17px;line-height:1.5;margin:.4mm 0}.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:3mm}.sw227-ar-biz{font-size:17px;line-height:1.5}.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;line-height:1.35}.sw227-kot .sw67-item-name{font-size:17px}.sw227-kot .sw227-ar-item{font-size:18px}/* v234 KOT exact photo style */.sw227-icon{display:inline-flex;align-items:center;justify-content:center;width:11mm;height:11mm;box-sizing:border-box;padding:0;font-size:26px}.sw-thermal.w58 .sw227-icon{width:9mm;height:9mm;font-size:21px}.sw227-kot .sw227-ar-item,.sw227-kot .sw227-ar-mod,.sw227-bill .sw227-ar-item,.sw227-bill .sw227-ar-mod{text-align:center;padding-right:0}.sw227-kot .sw227-title{font-size:16px;font-weight:900}.sw227-kot .big{font-size:22px;font-weight:900}.sw227-kot .sw227-token{font-size:20px;font-weight:900}.sw227-kot th{font-size:14px;font-weight:800}.sw227-kot .sw67-item-name{font-size:17px;font-weight:900}.sw227-kot .sw67-qty{font-size:17px;font-weight:900}.sw227-kot .tot td{font-size:15px;font-weight:800}.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:2mm;margin-top:.6mm}.sw227-mod-one{font-weight:800;padding-left:3mm}.sw-thermal .sw67-qty{font-size:16px;font-weight:900}.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;padding-bottom:1mm}.sw-thermal .sw67-item-row td{padding:1.6mm .4mm;border-bottom:1px dashed #666}.sw-thermal .grand{font-size:20px}.sw-thermal .tot td{padding:1mm 0;font-size:14px}.sw-thermal.w58 .sw227-icon{font-size:24px}.sw-thermal.w58 .sw227-type{font-size:13px}.sw-thermal.w58 .sw227-biz{font-size:16px}.sw-thermal.w58 .sw227-token{font-size:17px}.sw-thermal.w58 .sw67-item-name{font-size:13.5px}.sw-thermal.w58 .sw227-ar-item{font-size:15px}.sw-thermal.w58 .sw227-ar-mod{font-size:13.5px}.sw-thermal.w58 .grand{font-size:17px}'+
    '@media print{body{width:80mm}.sw-thermal{width:80mm}}'+
    '</style></head><body>'+body+'</body></html>';
   var f=document.createElement('iframe');
@@ -38086,10 +38085,18 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
     otype = o.get("order_type")
     type_lbl = {"takeaway": "Pickup", "delivery": "Delivery"}.get(
         otype, "Dine-in")
-    # type badge top-left (ESC/POS has no emoji glyphs: same badge as
-    # a bold tall text label, not double-width)
-    esc.line({"delivery": "[ DELIVERY ]", "takeaway": "[ TAKEAWAY ]"}.get(
-        otype, "[ DINE-IN ]"), align=0, bold=True, size="tall")
+    # v234: boxed type icon + label top-left, exactly like Usama's
+    # photo KOT (browser: boxed emoji + label). ESC/POS has no emoji
+    # glyphs, so the box is drawn with text: plate ( o ) / scooter
+    # o--o / bag [##], label on the middle line.
+    _icon234 = {"delivery": " o--o ", "takeaway": " [##] "}.get(
+        otype, " ( o )")
+    _lbl234 = {"delivery": "DELIVERY", "takeaway": "TAKEAWAY"}.get(
+        otype, "DINE-IN")
+    esc.line("+------+", align=0, bold=True, wrap=False)
+    esc.line("|" + _icon234 + "| " + _lbl234, align=0, bold=True,
+             size="tall", wrap=False)
+    esc.line("+------+", align=0, bold=True, wrap=False)
     if duplicate:
         esc.line("*** DUPLICATE ***", align=1, bold=True)
     if kind != "kot" and o.get("amended"):
@@ -38104,9 +38111,8 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
                 + (f" \u00b7 Bill {o['bill_no']}" if o.get("bill_no") else ""))
     token = str(o.get("token_code") or o.get("table_name") or "")
     if kind == "kot":
-        if st.get("legal_name") or st.get("business_name"):
-            esc.line(st.get("legal_name") or st.get("business_name"),
-                     align=1, bold=True)
+        # v234: photo KOT has no business name / date / guests clutter:
+        # boxed icon, New Order - Dine-in, KOT - Bill, table, items.
         title = title_override or (
             "Cancelled Order" if o.get("is_cancelled") else
             "New Order" if o.get("status") in ("open", "new", "", None)
@@ -38114,11 +38120,8 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
         esc.line(title + " \u00b7 " + type_lbl, align=1, bold=True,
                  size="tall")
         esc.line(kot_line, align=1, bold=True, size="tall")
-        if token or o.get("guest_count"):
-            esc.line(token + (f" \u00b7 Guests {o['guest_count']}"
-                              if o.get("guest_count") else ""),
-                     align=1, bold=True, size="tall")
-        esc.line(_v232_pdate(o.get("created_at")), align=1)
+        if token:
+            esc.line(token, align=1, bold=True, size="tall")
         if note_override:
             esc.line(note_override, align=1, bold=True)
     else:
@@ -38188,8 +38191,9 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
                       _v232_rate(i.get("line_total_fils"))],
                      col_w, bold=True, strike=_removed82)
         if i.get("name_ar") and esc.arabic:
-            # Arabic own RTL line below the item, readable tall bold
-            esc.line(i["name_ar"], align=2, bold=True, size="tall",
+            # v234: Arabic centered on its own line below the item
+            # (photo style), joined/readable via v233 shaping+cp864.
+            esc.line(i["name_ar"], align=1, bold=True, size="tall",
                      strike=_removed82)
         for gname, mods in _v72_mod_groups(i):
             esc.line(f"  {_v72_mod_label(gname)}:", bold=True,
@@ -38201,12 +38205,16 @@ def _v72_esc_order(conn, bid, order_row, kind, duplicate=False,
                     txt += f" +{_v232_rate(mp * qty)}"
                 esc.line(txt, bold=True, strike=_removed82)
                 if m.get("name_ar") and esc.arabic:
-                    esc.line(m["name_ar"], align=2, bold=True,
+                    esc.line(m["name_ar"], align=1, bold=True,
                              strike=_removed82)
         if i.get("notes"):
             esc.line("  Note: " + str(i["notes"]), bold=True,
                      strike=_removed82)
-    esc.rule("-")
+        if kind == "kot":
+            # v234: dashed line under each item block (photo style)
+            esc.line(("- " * (width // 2)).strip(), wrap=False)
+    if kind != "kot":
+        esc.rule("-")
     if kind == "kot":
         esc.pair("Total Qty", f"{total_qty:g}", bold=True)
     else:
@@ -38539,12 +38547,20 @@ def _v82_kot_pdf(conn, bid, order_row, items=None, title=None):
         lines.append(("X CANCELLED", 18, True, "c"))
         if o.get("cancel_reason"):
             lines.append(("Reason: " + str(o["cancel_reason"]), 11, True, "c"))
-    lines += [(f"KOT {o.get('kot_no') or o.get('order_no') or ''}"
-              f" - Bill {o.get('bill_no') or o.get('order_no') or ''}"
-              + (f" - {o.get('token_code') or o.get('table_name')}"
-                 if o.get("token_code") or o.get("table_name") else ""),
-              12, True, "c"),
-             ("-" * 72, 9, False, "c")]
+    # v234: photo KOT order, no business/date clutter
+    lines.append(((title or ("Cancelled Order" if o.get("is_cancelled")
+                              else "New Order")) + " \u00b7 " + {
+        "takeaway": "Pickup", "delivery": "Delivery"}.get(
+            o.get("order_type"), "Dine-in"), 13, True, "c"))
+    lines.append((f"KOT {o.get('kot_no') or o.get('order_no') or ''}"
+                  f" \u00b7 Bill {o.get('bill_no') or o.get('order_no') or ''}",
+                  16, True, "c"))
+    if o.get("token_code") or o.get("table_name"):
+        lines.append((str(o.get("token_code") or o.get("table_name")),
+                      15, True, "c"))
+    lines += [("-" * 72, 9, False, "c"),
+              ("Item" + " " * 64 + "Qty", 11, True, "l"),
+              ("-" * 72, 9, False, "c")]
     total_qty = 0.0
     _delta83 = any(i.get("added") or i.get("removed") or i.get("_removed")
                    or i.get("cancelled") for i in rows)
@@ -39560,7 +39576,7 @@ function iframePrint(title,html,paper){
     '.sw-thermal .tot td{padding:.7mm 0}.sw-thermal .grand{font-size:17px;font-weight:900}'+
     '.sw-thermal .dup{border:2px solid #111;text-align:center;font-weight:900;'+
     'padding:1mm;margin:2mm 0}.avoid{page-break-inside:avoid}'+
-    '/* v227 KOT/bill readable + type icon */.sw-thermal{color:#000;font-size:14px;line-height:1.45;font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif}.sw-thermal.w58{font-size:12px}.sw227-top{display:flex;align-items:center;gap:2mm;text-align:left;margin:0 0 1.5mm}.sw227-icon{font-size:30px;line-height:1;border:2.5px solid #000;border-radius:2mm;padding:1mm 1.8mm}.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}.sw227-typeline{font-size:16px}.sw-thermal .big{font-size:22px}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;font-weight:800}.sw227-ar-item{font-size:17px;line-height:1.5;margin:.4mm 0}.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:3mm}.sw227-ar-biz{font-size:17px;line-height:1.5}.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;line-height:1.35}.sw227-kot .sw67-item-name{font-size:17px}.sw227-kot .sw227-ar-item{font-size:18px}.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:2mm;margin-top:.6mm}.sw227-mod-one{font-weight:800;padding-left:3mm}.sw-thermal .sw67-qty{font-size:16px;font-weight:900}.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;padding-bottom:1mm}.sw-thermal .sw67-item-row td{padding:1.6mm .4mm;border-bottom:1px dashed #666}.sw-thermal .grand{font-size:20px}.sw-thermal .tot td{padding:1mm 0;font-size:14px}.sw-thermal.w58 .sw227-icon{font-size:24px}.sw-thermal.w58 .sw227-type{font-size:13px}.sw-thermal.w58 .sw227-biz{font-size:16px}.sw-thermal.w58 .sw227-token{font-size:17px}.sw-thermal.w58 .sw67-item-name{font-size:13.5px}.sw-thermal.w58 .sw227-ar-item{font-size:15px}.sw-thermal.w58 .sw227-ar-mod{font-size:13.5px}.sw-thermal.w58 .grand{font-size:17px}'+
+    '/* v227 KOT/bill readable + type icon */.sw-thermal{color:#000;font-size:14px;line-height:1.45;font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif}.sw-thermal.w58{font-size:12px}.sw227-top{display:flex;align-items:center;gap:2mm;text-align:left;margin:0 0 1.5mm}.sw227-icon{font-size:30px;line-height:1;border:2.5px solid #000;border-radius:2mm;padding:1mm 1.8mm}.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}.sw227-typeline{font-size:16px}.sw-thermal .big{font-size:22px}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;font-weight:800}.sw227-ar-item{font-size:17px;line-height:1.5;margin:.4mm 0}.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:3mm}.sw227-ar-biz{font-size:17px;line-height:1.5}.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;line-height:1.35}.sw227-kot .sw67-item-name{font-size:17px}.sw227-kot .sw227-ar-item{font-size:18px}/* v234 KOT exact photo style */.sw227-icon{display:inline-flex;align-items:center;justify-content:center;width:11mm;height:11mm;box-sizing:border-box;padding:0;font-size:26px}.sw-thermal.w58 .sw227-icon{width:9mm;height:9mm;font-size:21px}.sw227-kot .sw227-ar-item,.sw227-kot .sw227-ar-mod,.sw227-bill .sw227-ar-item,.sw227-bill .sw227-ar-mod{text-align:center;padding-right:0}.sw227-kot .sw227-title{font-size:16px;font-weight:900}.sw227-kot .big{font-size:22px;font-weight:900}.sw227-kot .sw227-token{font-size:20px;font-weight:900}.sw227-kot th{font-size:14px;font-weight:800}.sw227-kot .sw67-item-name{font-size:17px;font-weight:900}.sw227-kot .sw67-qty{font-size:17px;font-weight:900}.sw227-kot .tot td{font-size:15px;font-weight:800}.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:2mm;margin-top:.6mm}.sw227-mod-one{font-weight:800;padding-left:3mm}.sw-thermal .sw67-qty{font-size:16px;font-weight:900}.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;padding-bottom:1mm}.sw-thermal .sw67-item-row td{padding:1.6mm .4mm;border-bottom:1px dashed #666}.sw-thermal .grand{font-size:20px}.sw-thermal .tot td{padding:1mm 0;font-size:14px}.sw-thermal.w58 .sw227-icon{font-size:24px}.sw-thermal.w58 .sw227-type{font-size:13px}.sw-thermal.w58 .sw227-biz{font-size:16px}.sw-thermal.w58 .sw227-token{font-size:17px}.sw-thermal.w58 .sw67-item-name{font-size:13.5px}.sw-thermal.w58 .sw227-ar-item{font-size:15px}.sw-thermal.w58 .sw227-ar-mod{font-size:13.5px}.sw-thermal.w58 .grand{font-size:17px}'+
     '</style></head><body>'+html+'</body></html>');
   doc.close();
   /* v225 instant print: no 250ms preparing wait. Print in the same
@@ -39675,7 +39691,7 @@ function buildSlipHtml72(kind,res){
       '<div class="big">KOT '+E(o.kot_no||o.order_no||'')+
       (o.bill_no?' · Bill '+E(o.bill_no):'')+'</div>'+
       '<div class="b sw227-token">'+E(o.token_code||o.table_name||'')+
-      (o.guest_count?' · Guests '+E(o.guest_count):'')+'</div></div>';
+      '</div></div>';
   }else{
     head='<div class="c">'+ar(st.name_ar)+
       '<div class="b sw227-biz">'+
@@ -52692,7 +52708,7 @@ function iframePrint126(title,html,paper){
     '.sw-thermal .dup{border:2px solid #111;text-align:center;'+
     'font-weight:900;padding:1mm;margin:2mm 0}'+
     '.avoid{page-break-inside:avoid}'+
-    '/* v227 KOT/bill readable + type icon */.sw-thermal{color:#000;font-size:14px;line-height:1.45;font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif}.sw-thermal.w58{font-size:12px}.sw227-top{display:flex;align-items:center;gap:2mm;text-align:left;margin:0 0 1.5mm}.sw227-icon{font-size:30px;line-height:1;border:2.5px solid #000;border-radius:2mm;padding:1mm 1.8mm}.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}.sw227-typeline{font-size:16px}.sw-thermal .big{font-size:22px}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;font-weight:800}.sw227-ar-item{font-size:17px;line-height:1.5;margin:.4mm 0}.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:3mm}.sw227-ar-biz{font-size:17px;line-height:1.5}.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;line-height:1.35}.sw227-kot .sw67-item-name{font-size:17px}.sw227-kot .sw227-ar-item{font-size:18px}.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:2mm;margin-top:.6mm}.sw227-mod-one{font-weight:800;padding-left:3mm}.sw-thermal .sw67-qty{font-size:16px;font-weight:900}.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;padding-bottom:1mm}.sw-thermal .sw67-item-row td{padding:1.6mm .4mm;border-bottom:1px dashed #666}.sw-thermal .grand{font-size:20px}.sw-thermal .tot td{padding:1mm 0;font-size:14px}.sw-thermal.w58 .sw227-icon{font-size:24px}.sw-thermal.w58 .sw227-type{font-size:13px}.sw-thermal.w58 .sw227-biz{font-size:16px}.sw-thermal.w58 .sw227-token{font-size:17px}.sw-thermal.w58 .sw67-item-name{font-size:13.5px}.sw-thermal.w58 .sw227-ar-item{font-size:15px}.sw-thermal.w58 .sw227-ar-mod{font-size:13.5px}.sw-thermal.w58 .grand{font-size:17px}'+
+    '/* v227 KOT/bill readable + type icon */.sw-thermal{color:#000;font-size:14px;line-height:1.45;font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif}.sw-thermal.w58{font-size:12px}.sw227-top{display:flex;align-items:center;gap:2mm;text-align:left;margin:0 0 1.5mm}.sw227-icon{font-size:30px;line-height:1;border:2.5px solid #000;border-radius:2mm;padding:1mm 1.8mm}.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}.sw227-typeline{font-size:16px}.sw-thermal .big{font-size:22px}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;font-weight:800}.sw227-ar-item{font-size:17px;line-height:1.5;margin:.4mm 0}.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:3mm}.sw227-ar-biz{font-size:17px;line-height:1.5}.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;line-height:1.35}.sw227-kot .sw67-item-name{font-size:17px}.sw227-kot .sw227-ar-item{font-size:18px}/* v234 KOT exact photo style */.sw227-icon{display:inline-flex;align-items:center;justify-content:center;width:11mm;height:11mm;box-sizing:border-box;padding:0;font-size:26px}.sw-thermal.w58 .sw227-icon{width:9mm;height:9mm;font-size:21px}.sw227-kot .sw227-ar-item,.sw227-kot .sw227-ar-mod,.sw227-bill .sw227-ar-item,.sw227-bill .sw227-ar-mod{text-align:center;padding-right:0}.sw227-kot .sw227-title{font-size:16px;font-weight:900}.sw227-kot .big{font-size:22px;font-weight:900}.sw227-kot .sw227-token{font-size:20px;font-weight:900}.sw227-kot th{font-size:14px;font-weight:800}.sw227-kot .sw67-item-name{font-size:17px;font-weight:900}.sw227-kot .sw67-qty{font-size:17px;font-weight:900}.sw227-kot .tot td{font-size:15px;font-weight:800}.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:2mm;margin-top:.6mm}.sw227-mod-one{font-weight:800;padding-left:3mm}.sw-thermal .sw67-qty{font-size:16px;font-weight:900}.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;padding-bottom:1mm}.sw-thermal .sw67-item-row td{padding:1.6mm .4mm;border-bottom:1px dashed #666}.sw-thermal .grand{font-size:20px}.sw-thermal .tot td{padding:1mm 0;font-size:14px}.sw-thermal.w58 .sw227-icon{font-size:24px}.sw-thermal.w58 .sw227-type{font-size:13px}.sw-thermal.w58 .sw227-biz{font-size:16px}.sw-thermal.w58 .sw227-token{font-size:17px}.sw-thermal.w58 .sw67-item-name{font-size:13.5px}.sw-thermal.w58 .sw227-ar-item{font-size:15px}.sw-thermal.w58 .sw227-ar-mod{font-size:13.5px}.sw-thermal.w58 .grand{font-size:17px}'+
     '</style></head><body>'+html+
     '</body></html>');
   doc.close();
@@ -72050,7 +72066,7 @@ APP_VERSION = "226.0"
 # overlay is the identical preview authority in both panels.
 V227_OVERLAY = r"""<style>
 /* ===== v227 KOT/bill readable + type icon ===== */
-.sw-thermal{color:#000;font-size:14px;line-height:1.45;font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif}.sw-thermal.w58{font-size:12px}.sw227-top{display:flex;align-items:center;gap:2mm;text-align:left;margin:0 0 1.5mm}.sw227-icon{font-size:30px;line-height:1;border:2.5px solid #000;border-radius:2mm;padding:1mm 1.8mm}.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}.sw227-typeline{font-size:16px}.sw-thermal .big{font-size:22px}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;font-weight:800}.sw227-ar-item{font-size:17px;line-height:1.5;margin:.4mm 0}.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:3mm}.sw227-ar-biz{font-size:17px;line-height:1.5}.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;line-height:1.35}.sw227-kot .sw67-item-name{font-size:17px}.sw227-kot .sw227-ar-item{font-size:18px}.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:2mm;margin-top:.6mm}.sw227-mod-one{font-weight:800;padding-left:3mm}.sw-thermal .sw67-qty{font-size:16px;font-weight:900}.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;padding-bottom:1mm}.sw-thermal .sw67-item-row td{padding:1.6mm .4mm;border-bottom:1px dashed #666}.sw-thermal .grand{font-size:20px}.sw-thermal .tot td{padding:1mm 0;font-size:14px}.sw-thermal.w58 .sw227-icon{font-size:24px}.sw-thermal.w58 .sw227-type{font-size:13px}.sw-thermal.w58 .sw227-biz{font-size:16px}.sw-thermal.w58 .sw227-token{font-size:17px}.sw-thermal.w58 .sw67-item-name{font-size:13.5px}.sw-thermal.w58 .sw227-ar-item{font-size:15px}.sw-thermal.w58 .sw227-ar-mod{font-size:13.5px}.sw-thermal.w58 .grand{font-size:17px}
+.sw-thermal{color:#000;font-size:14px;line-height:1.45;font-family:Arial,"Segoe UI",Tahoma,Helvetica,sans-serif}.sw-thermal.w58{font-size:12px}.sw227-top{display:flex;align-items:center;gap:2mm;text-align:left;margin:0 0 1.5mm}.sw227-icon{font-size:30px;line-height:1;border:2.5px solid #000;border-radius:2mm;padding:1mm 1.8mm}.sw227-type{font-size:15px;font-weight:900;letter-spacing:.06em}.sw227-biz{font-size:19px;font-weight:900;line-height:1.25}.sw227-title{font-size:16px}.sw227-token{font-size:20px;font-weight:900}.sw227-typeline{font-size:16px}.sw-thermal .big{font-size:22px}.sw-thermal .ar{direction:rtl;unicode-bidi:isolate;text-align:right;font-weight:800}.sw227-ar-item{font-size:17px;line-height:1.5;margin:.4mm 0}.sw227-ar-mod{font-size:15px;line-height:1.5;padding-right:3mm}.sw227-ar-biz{font-size:17px;line-height:1.5}.sw-thermal .sw67-item-name{font-size:15.5px;font-weight:900;line-height:1.35}.sw227-kot .sw67-item-name{font-size:17px}.sw227-kot .sw227-ar-item{font-size:18px}/* v234 KOT exact photo style */.sw227-icon{display:inline-flex;align-items:center;justify-content:center;width:11mm;height:11mm;box-sizing:border-box;padding:0;font-size:26px}.sw-thermal.w58 .sw227-icon{width:9mm;height:9mm;font-size:21px}.sw227-kot .sw227-ar-item,.sw227-kot .sw227-ar-mod,.sw227-bill .sw227-ar-item,.sw227-bill .sw227-ar-mod{text-align:center;padding-right:0}.sw227-kot .sw227-title{font-size:16px;font-weight:900}.sw227-kot .big{font-size:22px;font-weight:900}.sw227-kot .sw227-token{font-size:20px;font-weight:900}.sw227-kot th{font-size:14px;font-weight:800}.sw227-kot .sw67-item-name{font-size:17px;font-weight:900}.sw227-kot .sw67-qty{font-size:17px;font-weight:900}.sw227-kot .tot td{font-size:15px;font-weight:800}.sw-thermal .mod{font-size:13.5px;line-height:1.4;padding-left:2mm;margin-top:.6mm}.sw227-mod-one{font-weight:800;padding-left:3mm}.sw-thermal .sw67-qty{font-size:16px;font-weight:900}.sw-thermal th{font-size:13px;border-bottom:1.5px solid #000;padding-bottom:1mm}.sw-thermal .sw67-item-row td{padding:1.6mm .4mm;border-bottom:1px dashed #666}.sw-thermal .grand{font-size:20px}.sw-thermal .tot td{padding:1mm 0;font-size:14px}.sw-thermal.w58 .sw227-icon{font-size:24px}.sw-thermal.w58 .sw227-type{font-size:13px}.sw-thermal.w58 .sw227-biz{font-size:16px}.sw-thermal.w58 .sw227-token{font-size:17px}.sw-thermal.w58 .sw67-item-name{font-size:13.5px}.sw-thermal.w58 .sw227-ar-item{font-size:15px}.sw-thermal.w58 .sw227-ar-mod{font-size:13.5px}.sw-thermal.w58 .grand{font-size:17px}
 </style>
 <script>
 /* ===== ServeWisely v227: KOT/bill readable + type icon ===== */
@@ -72698,6 +72714,55 @@ window.__sw233={version:'233.0',stats:stats,isAdmin:IS_ADMIN,verify:verify};
 ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V233_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V233_OVERLAY + "</body>"
 APP_VERSION = "233.0"
+
+
+# ------------------------------------------------------------ v234 KOT exact style
+# Usama photo: boxed type icon + label top-left, New Order - Dine-in,
+# KOT 26 - Bill 41, T2, Item/Qty rules, bold item+qty, Arabic centered
+# joined below, dashed line, Total Qty. No business/date clutter on
+# KOT (bridge/USB ESC + browser kotHtml/buildSlipHtml72 + KOT PDF).
+# Bill keeps business/address/date/totals proper. Identical Admin+Portal.
+V234_OVERLAY = r"""<style>
+/* ===== ServeWisely v234: KOT exact style ===== */
+.sw227-icon{display:inline-flex;align-items:center;justify-content:center;
+  width:11mm;height:11mm;box-sizing:border-box;padding:0;font-size:26px}
+.sw-thermal.w58 .sw227-icon{width:9mm;height:9mm;font-size:21px}
+.sw227-kot .sw227-ar-item,.sw227-kot .sw227-ar-mod,
+.sw227-bill .sw227-ar-item,.sw227-bill .sw227-ar-mod{
+  text-align:center!important;padding-right:0!important}
+.sw227-kot .sw227-title{font-size:16px;font-weight:900}
+.sw227-kot .big{font-size:22px;font-weight:900}
+.sw227-kot .sw227-token{font-size:20px;font-weight:900}
+.sw227-kot th{font-size:14px;font-weight:800}
+.sw227-kot .sw67-item-name{font-size:17px;font-weight:900}
+.sw227-kot .sw67-qty{font-size:17px;font-weight:900}
+.sw227-kot .tot td{font-size:15px;font-weight:800}
+</style>
+<script>
+/* ===== ServeWisely v234: KOT exact style ===== */
+(function(){
+"use strict";
+if(window.__sw234)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={checks:0};
+function verify(){
+  stats.checks++;
+  var cfg=(window.__sw72&&__sw72._cfg&&__sw72._cfg())||{};
+  var slip=document.querySelector('.sw227-kot');
+  var ar=slip?slip.querySelector('.sw227-ar-item'):null;
+  return {version:'234.0',panel:IS_ADMIN?'admin':'portal',
+    printerMode:cfg.printer_mode||'',
+    arabicMode:cfg.printer_arabic_mode||'',
+    kotArabicCentered:ar?getComputedStyle(ar).textAlign:'',
+    stats:stats,ok:true};
+}
+window.__sw234={version:'234.0',stats:stats,isAdmin:IS_ADMIN,verify:verify};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V234_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V234_OVERLAY + "</body>"
+APP_VERSION = "234.0"
 
 
 def _v46_split(html, name):
@@ -75684,7 +75749,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v233';"
+    "const C='servewisely-v234';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -78888,9 +78953,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "233.0"
+APP_VERSION = "234.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (POS font bold readable) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (KOT exact style) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
