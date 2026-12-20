@@ -77574,6 +77574,193 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V251_OVERLAY + "</body>"
 APP_VERSION = "251.0"
 
 
+# ------------------------------------------------------------ v252
+# Mobile try audit (Usama: "mobile view mein khud try karke
+# glitches dhundo aur fix karo"; laptop theek tha, changes sirf
+# mobile point of view se). Personally tried in headless Chrome
+# mobile emulation 390x844 touch, as a user: portal/admin login,
+# Overview, Inbox, chat open/keyboard/back, All sections,
+# Settings/Details, Customers, POS Reception, scroll.
+# Glitches found + fixed, MOBILE ONLY (<=820px; drawer close
+# visibility <=1320px), laptop untouched:
+# 1. Inbox entry: empty Details drawer ("Select a guest chat")
+#    covered the whole guest list. Root: RT.detailsOpen defaults
+#    open (localStorage sw_details_open!=='0') -- fine as desktop
+#    side panel, full-screen cover on mobile. Now: no chat open
+#    on mobile = drawer closed, list first.
+# 2. Drawer X floated over "New chat" after closing: close btn
+#    inline visibility:visible beats parent hidden. Now X only
+#    visible while drawer open.
+# 3. Composer #replyText was 14px (v246 rule beat 16px rules by
+#    specificity) -> iOS focus zoom. Now 16px mobile, both ids.
+# 4. Quick replies 34px tall -- tiny tap target. Now 40px.
+# 5. Keyboard open: bottom nav painted over composer/Templates.
+#    Now composer focus hides nav, blur restores it flush.
+# 6. Customers filter selects clipped ("All cust", "Recentl"):
+#    selects flex min-width:0 + ellipsis on mobile.
+# 7. "Search in this chat.." placeholder clipped: short
+#    "Search chat" placeholder on mobile.
+# 8. Inbox filter chips: tighter padding so Filters reachable.
+# 9. POS topbar: Live pill clipped by bell+search icons; search
+#    icon hidden on mobile topbar, Live never squeezes.
+V252_OVERLAY = r"""<style>
+/* ===== ServeWisely v252: Mobile try audit ===== */
+@media(max-width:1320px){
+  html body:not(.sw-details-open) #guestDetailsCard:not(.open)
+    #sw246DetailsClose{visibility:hidden!important;opacity:0!important;
+    pointer-events:none!important}
+}
+@media(max-width:820px){
+  html body #replyText,html body #manualText{
+    font-size:16px!important;line-height:1.25!important}
+  html body .quick button{min-height:40px!important;
+    padding-top:8px!important;padding-bottom:8px!important}
+  html body select{flex:1 1 0!important;min-width:0!important;
+    max-width:100%!important;text-overflow:ellipsis!important}
+  html body .chip{padding-left:10px!important;padding-right:10px!important}
+  html body #swMobileTop .sw-top-search,
+  html body #swMobileTop button[aria-label="Search"],
+  html body #swMobileTop button[title="Search"]{
+    display:none!important}
+  html body #swMobileTop .live,html body #swMobileTop [class*="live"]{
+    flex:0 0 auto!important;white-space:nowrap!important}
+  html body.sw252-kb #swBottomNav{display:none!important}
+}
+</style>
+<script>
+/* ===== ServeWisely v252: Mobile try audit ===== */
+(function(){
+'use strict';
+if(window.__sw252)return;
+var IS_ADMIN=/\/admin/.test(location.pathname);
+var stats={fixes:0,drawerAutoClosed:0,navHidden:0,navRestored:0,
+  placeholders:0,writes:0,idleNoops:0};
+function $(id){return document.getElementById(id);}
+function mobile(){return window.innerWidth<=820;}
+function chatOpen(){return !!(document.body&&document.body.classList&&
+  document.body.classList.contains('sw-chat-open'));}
+function drawerOpen(){
+  var card=$('guestDetailsCard');
+  return !!((document.body&&document.body.classList&&
+    document.body.classList.contains('sw-details-open'))||
+    (card&&card.classList&&card.classList.contains('open')));}
+function closeDrawer(){
+  var card=$('guestDetailsCard');
+  if(document.body&&document.body.classList)
+    document.body.classList.remove('sw-details-open');
+  if(card&&card.classList)card.classList.remove('open');
+  try{localStorage.setItem('sw_details_open','0');}catch(_){}
+  try{if(window.RT)RT.detailsOpen=false;}catch(_){}
+  stats.drawerAutoClosed++;stats.writes++;}
+function drawerGuard(){
+  /* mobile + no chat open: guest list first, never empty drawer */
+  if(!mobile()||chatOpen()||!drawerOpen())return 0;
+  closeDrawer();return 1;}
+function composerFocused(){
+  var a=document.activeElement;
+  return !!(a&&/^(replyText|manualText)$/.test(a.id||''));}
+function navGuard(){
+  if(!mobile())return 0;
+  var nav=$('swBottomNav');if(!nav||!nav.style)return 0;
+  var kb=composerFocused();
+  if(document.body&&document.body.classList)
+    document.body.classList.toggle('sw252-kb',kb);
+  var want=kb?'none':'flex';
+  if(nav.style.getPropertyValue('display')!==want){
+    try{nav.style.setProperty('display',want,'important');}catch(_){}
+    if(kb)stats.navHidden++;else stats.navRestored++;
+    stats.writes++;return 1;}
+  return 0;}
+function placeholderFix(){
+  if(!mobile())return 0;
+  var n=0;
+  Array.prototype.forEach.call(
+    document.querySelectorAll('input[placeholder*="Search in this chat"]'),
+    function(inp){
+      if(inp.placeholder!=='Search chat'){
+        inp.placeholder='Search chat';n++;}});
+  if(n){stats.placeholders+=n;stats.writes++;}
+  return n;}
+var lastSig='';
+function signature(){
+  return [mobile()?1:0,chatOpen()?1:0,drawerOpen()?1:0,
+    composerFocused()?1:0].join('|');}
+function closeBtnGuard(){
+  var btn=$('sw246DetailsClose');if(!btn||!btn.style)return 0;
+  var open=drawerOpen();
+  var want=open?'visible':'hidden';
+  if(btn.style.getPropertyValue('visibility')===want)return 0;
+  try{btn.style.setProperty('visibility',want,'important');
+    btn.style.setProperty('opacity',open?'1':'0','important');
+    btn.style.setProperty('pointer-events',open?'auto':'none',
+      'important');}catch(_){}
+  stats.writes++;return 1;}
+function composerGuard(){
+  if(!mobile())return 0;
+  var n=0,ta=$('replyText')||$('manualText');
+  if(ta&&ta.style&&ta.style.getPropertyValue('font-size')!=='16px'){
+    try{ta.style.setProperty('font-size','16px','important');
+      ta.style.setProperty('line-height','1.25','important');}catch(_){}
+    n++;}
+  Array.prototype.forEach.call(
+    document.querySelectorAll('.quick button'),function(b){
+      if(b.style&&b.style.getPropertyValue('min-height')!=='40px'){
+        try{b.style.setProperty('min-height','40px','important');}
+        catch(_){}n++;}});
+  if(n)stats.writes++;
+  return n;}
+function fix(){
+  var sig=signature();
+  var n=drawerGuard()+closeBtnGuard()+navGuard()+placeholderFix()+
+    composerGuard();
+  if(!n&&sig===lastSig)stats.idleNoops++;
+  lastSig=signature();stats.fixes++;return n;}
+function settle(){
+  fix();[80,180,350,600].forEach(function(ms){
+    setTimeout(fix,ms);});}
+document.addEventListener('focusin',function(e){
+  if(e.target&&/^(replyText|manualText)$/.test(e.target.id||''))
+    settle();},true);
+document.addEventListener('focusout',function(e){
+  if(e.target&&/^(replyText|manualText)$/.test(e.target.id||''))
+    settle();},true);
+document.addEventListener('click',function(){setTimeout(fix,0);
+  setTimeout(fix,120);},true);
+try{new MutationObserver(function(){fix();}).observe(document.body,
+  {attributes:true,attributeFilter:['class'],childList:true,
+   subtree:false});}catch(_){}
+try{var nav0=$('swBottomNav');
+  if(nav0)new MutationObserver(function(){
+    if(composerFocused())navGuard();}).observe(nav0,
+    {attributes:true,attributeFilter:['style','class']});}catch(_){}
+window.addEventListener('resize',function(){settle();},
+  {passive:true});
+function verify(){
+  fix();
+  var ta=$('replyText')||$('manualText');
+  var fs=0;
+  try{fs=ta?parseFloat(getComputedStyle(ta).fontSize):0;}catch(_){}
+  var nav=$('swBottomNav');
+  var ok=(!mobile()||chatOpen()||!drawerOpen())&&
+    (!mobile()||!ta||fs>=16)&&
+    (!composerFocused()||!nav||
+     nav.style.getPropertyValue('display')==='none');
+  return {ok:ok,version:'252.0',isAdmin:IS_ADMIN,mobile:mobile(),
+    chatOpen:chatOpen(),drawerOpen:drawerOpen(),
+    composerFontSize:fs,composerFocused:composerFocused(),
+    navDisplay:nav?nav.style.getPropertyValue('display'):'',
+    stats:stats};}
+fix();[80,350,900].forEach(function(ms){setTimeout(fix,ms);});
+window.__sw252={version:'252.0',stats:stats,isAdmin:IS_ADMIN,
+  fix:fix,settle:settle,verify:verify,drawerGuard:drawerGuard,
+  navGuard:navGuard,closeDrawer:closeDrawer};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V252_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V252_OVERLAY + "</body>"
+APP_VERSION = "252.0"
+
 
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
@@ -80559,7 +80746,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v251';"
+    "const C='servewisely-v252';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -83763,9 +83950,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "251.0"
+APP_VERSION = "252.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (Full system ideal) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (Mobile try audit) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
