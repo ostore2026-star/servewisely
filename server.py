@@ -37742,6 +37742,16 @@ def _v231_shape(text):
     Non-Arabic runs (digits/Latin) keep LTR order inside the line."""
     chars = [c for c in str(text or "")
              if not (0x064B <= ord(c) <= 0x0652) and ord(c) != 0x0640]
+    # v233: pure Arabic line (digits allowed, e.g. عرض 3 فلافل لبناني):
+    # reverse word order for RTL visual order, digit token stays LTR,
+    # each word shaped with proper joining. Mixed Latin lines keep the
+    # segment behaviour below.
+    if any(ord(c) in _V231_FORMS for c in chars) and not any(
+            c.isascii() and c.isalpha() for c in chars):
+        words = "".join(chars).split(" ")
+        if len(words) > 1:
+            return " ".join(_v231_shape(w) if w else w
+                            for w in reversed(words))
     out, i = [], 0
     while i < len(chars):
         if ord(chars[i]) not in _V231_FORMS:
@@ -37759,13 +37769,13 @@ def _v231_shape(text):
             cp = ord(seg[k])
             if cp == 0x20:
                 shaped.append(" "); k += 1; continue
-            prev = next((ord(seg[m]) for m in range(k - 1, -1, -1)
-                         if seg[m] != " "), None)
+            # v233: joins to previous letter only when directly adjacent
+            # (no space) and that letter connects forward. The old
+            # condition could never be true, so every letter printed
+            # isolated/final -- Arabic looked broken/tuti hui.
+            prev = ord(seg[k - 1]) if k > 0 and seg[k - 1] != " " else None
             joins_prev = (prev in _V231_FORMS
-                          and prev not in _V231_RIGHT_JOIN
-                          and all(seg[m] == " " for m in range(
-                              next(m for m in range(k - 1, -1, -1)
-                                   if seg[m] != " ") + 1, k)) is False)
+                          and prev not in _V231_RIGHT_JOIN)
             # lam-alef ligature
             if cp == 0x0644 and k + 1 < len(seg) \
                     and ord(seg[k + 1]) in _V231_LAM_ALEF:
@@ -37798,7 +37808,28 @@ def _v231_arabic_bytes(text, mode):
                     for f in fs})
         logical = "".join(rev.get(c, c) for c in shaped)
         return logical.encode("cp1256", "replace")
-    return _v231_shape(text).encode("cp864", "replace")
+    # v233: CP864 carries only isolated+initial glyphs for most
+    # dual-joining letters (plus a few finals). Medial -> initial
+    # glyph (its connecting stroke joins both sides in the printer
+    # font), unencodable final -> isolated. Never emit '?' for a
+    # joined letter -- that was the broken/tuti hui Arabic.
+    out = bytearray()
+    for c in _v231_shape(text):
+        try:
+            out += c.encode("cp864")
+            continue
+        except UnicodeEncodeError:
+            pass
+        sub = "?"
+        for fs in _V231_FORMS.values():
+            if ord(c) in fs:
+                if len(fs) == 4 and ord(c) == fs[3]:
+                    sub = chr(fs[2])          # medial -> initial
+                elif len(fs) >= 2 and ord(c) == fs[1]:
+                    sub = chr(fs[0])          # final -> isolated
+                break
+        out += sub.encode("cp864", "replace")
+    return bytes(out)
 
 class _V72Esc:
     def __init__(self, width=42, arabic=True, arabic_mode="cp864_37"):
@@ -37821,6 +37852,13 @@ class _V72Esc:
         out = bytearray()
         if page is not None:
             out += b"\x1bt" + bytes([page])
+        # v233: pure Arabic line (digits ok) shaped as one line so word
+        # order + joining stay correct (عرض 3 فلافل لبناني)
+        if not any(c.isascii() and c.isalpha() for c in text):
+            out += _v231_arabic_bytes(text, self.arabic_mode)
+            if page is not None:
+                out += b"\x1bt\x00"
+            return bytes(out)
         # split Arabic / non-Arabic runs so English stays readable
         run, run_ar = "", None
         runs = []
@@ -72571,6 +72609,97 @@ PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V232_OVERLAY + "</body>"
 APP_VERSION = "232.0"
 
 
+# ------------------------------------------------------------ v233 POS font bold readable
+# Usama: ServeWisely POS screen font is very thin; his other POS
+# (TMBill) is bold/thick/readable. POS-only type layer: heavier
+# weights, slightly bigger sizes, stronger contrast for categories,
+# items, cart, buttons and totals. No width/padding/grid changes,
+# so nothing squeezes or breaks layout. Identical Admin+Portal.
+V233_OVERLAY = r"""<style>
+/* ===== ServeWisely v233: POS font bold readable ===== */
+.sw47-layout,.sw-pos-layout,#swPosCart,.sw47-cart,.sw-pos-cart,
+.sw-pos-tabs,.sw-pos-cats,.sw47-cats,.sw-pos-bar,.sw47-searchbar,
+.sw-pos-table,.sw47-open-card,.sw-pos-modal,.sw-pos-sheet{
+  font-family:"Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif!important;
+  font-weight:600!important;text-rendering:optimizeLegibility}
+/* categories + POS tabs: thick, clear */
+.sw47-cats button,.sw-pos-cats button,.sw-pos-tabs button,
+.sw44-main-tabs button,.sw-pos-subtabs button{
+  font-size:16.5px!important;font-weight:800!important;letter-spacing:.01em}
+/* menu item tiles */
+.sw-pos-item,.sw47-item{font-weight:700!important}
+.sw-pos-item b,.sw47-item b,.sw129-name{
+  font-size:16.5px!important;font-weight:800!important;line-height:1.3!important}
+.sw-pos-item .sw129-ar,.sw47-item .sw129-ar,.sw129-item .sw129-ar{
+  font-size:14.5px!important;font-weight:700!important;opacity:.88}
+.sw-pos-item .pr,.sw47-item .pr,.sw-pos-item .price,.sw129-price{
+  font-size:19px!important;font-weight:900!important}
+/* cart lines + totals */
+#swPosCart,.sw47-cart,.sw-pos-cart{font-size:16.5px!important;font-weight:600!important}
+#swPosCart .sw-pos-line,#swPosCart .sw67-line,
+.sw-pos-cart .sw-pos-line{font-size:16.5px!important;font-weight:650!important}
+#swPosCart .sw-pos-line b,#swPosCart .sw67-line b{
+  font-size:17px!important;font-weight:800!important}
+.sw-pos-qty,#swPosCart .sw-pos-qty{font-size:17px!important;font-weight:900!important}
+.sw-pos-total{font-size:16.5px!important;font-weight:700!important}
+.sw-pos-total b{font-size:17.5px!important;font-weight:900!important}
+.sw-pos-total.grand,.sw47-grand{font-size:19px!important;font-weight:900!important}
+.sw-pos-total.grand b,.sw47-grand span:last-child{
+  font-size:23px!important;font-weight:900!important}
+/* POS buttons + fields */
+.sw47-layout .btn,.sw-pos-layout .btn,#swPosCart .btn,
+.sw-pos-bar .btn,.sw-pos-modal .btn,.sw-pos-sheet .btn{
+  font-size:15.5px!important;font-weight:800!important}
+#swPosCart .btn{font-size:16.5px!important}
+.sw47-layout input,.sw47-layout select,.sw47-layout textarea,
+.sw-pos-layout input,.sw-pos-layout select,.sw-pos-layout textarea,
+#swPosCart input,#swPosCart select{
+  font-size:16px!important;font-weight:650!important}
+/* T/D/T table cards + muted text contrast inside POS */
+.sw-pos-table,.sw47-open-card{font-weight:700!important}
+.sw-pos-table b,.sw47-open-card b{font-size:18px!important;font-weight:850!important}
+.sw47-layout .muted,.sw-pos-layout .muted,#swPosCart .muted,
+.sw47-layout small,.sw-pos-layout small{
+  font-weight:650!important;opacity:.9}
+@media(max-width:820px){
+  .sw47-cats button,.sw-pos-cats button,.sw-pos-tabs button{
+    font-size:15.5px!important}
+  .sw-pos-item b,.sw47-item b,.sw129-name{font-size:15.5px!important}
+  .sw-pos-item .pr,.sw47-item .pr{font-size:17.5px!important}
+  #swPosCart,.sw47-cart,.sw-pos-cart{font-size:15.5px!important}
+  .sw-pos-total.grand b,.sw47-grand span:last-child{font-size:21px!important}}
+</style>
+<script>
+/* ===== ServeWisely v233: POS font bold readable ===== */
+(function(){
+"use strict";
+if(window.__sw233)return;
+var IS_ADMIN=location.pathname.indexOf('/admin')===0;
+var stats={checks:0};
+function weightOf(sel){
+  var el=document.querySelector(sel);
+  if(!el)return '';
+  var cs=getComputedStyle(el);
+  return cs.fontWeight+'/'+cs.fontSize;
+}
+function verify(){
+  stats.checks++;
+  return {version:'233.0',panel:IS_ADMIN?'admin':'portal',
+    catFont:weightOf('.sw-pos-cats button,.sw47-cats button'),
+    itemFont:weightOf('.sw-pos-item b,.sw47-item b'),
+    cartFont:weightOf('#swPosCart,.sw-pos-cart'),
+    totalFont:weightOf('.sw-pos-total.grand,.sw47-grand'),
+    stats:stats,ok:true};
+}
+window.__sw233={version:'233.0',stats:stats,isAdmin:IS_ADMIN,verify:verify};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V233_OVERLAY + "</body>"
+PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V233_OVERLAY + "</body>"
+APP_VERSION = "233.0"
+
+
 def _v46_split(html, name):
     """Extract inline <style>/<script> blocks to hashed static assets.
     Returns (shell_html, {path: entry}) or (None, {}) to fall back inline.
@@ -75555,7 +75684,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v232';"
+    "const C='servewisely-v233';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -78759,9 +78888,9 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "232.0"
+APP_VERSION = "233.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (bridge KOT style restore) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    print(f"ServeWisely v{APP_VERSION} (POS font bold readable) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
