@@ -13660,19 +13660,24 @@ def billing_init(conn):
                 pass
     if conn.execute("SELECT COUNT(*) c FROM plans").fetchone()["c"] == 0:
         seed = [
-            ("Starter", "Editable example plan — change prices/features any time.",
+            ("Starter", "WhatsApp AI + Radar + inbox. No POS. Yearly: pay 10 months, get 12.",
              ["WhatsApp AI assistant", "Service Rescue Radar", "Owner portal inbox"],
-             49900, 134700, 478800, 99900, 7, 1),
-            ("Growth", "Editable example plan — change prices/features any time.",
-             ["Everything in Starter", "Team members & assignment", "Customers CRM",
-              "Voice notes & attachments"],
-             99900, 269700, 959000, 149900, 7, 2),
-            ("Pro", "Editable example plan — change prices/features any time.",
-             ["Everything in Growth", "Priority support", "Multi-branch ready"],
-             199900, 539700, 1919000, 249900, 14, 3),
+             19900, 59700, 199000, 0, 7, 1),
+            ("Growth", "Everything in Starter + full POS. Yearly: pay 10 months, get 12.",
+             ["Everything in Starter", "Complete POS + KDS", "Team members & assignment",
+              "Customers CRM", "Voice notes & attachments"],
+             34900, 104700, 349000, 0, 7, 3),
+            ("Growth Founding Pilot", "First 3 customers only: Growth at AED 249/mo locked 6 months, free setup.",
+             ["Everything in Growth", "Founding pilot — first 3 customers",
+              "Price locked 6 months", "Free setup"],
+             24900, 74700, 249000, 0, 7, 2),
+            ("Pro", "Everything in Growth + Templates/Broadcast, more seats, priority support. Yearly: pay 10 months, get 12.",
+             ["Everything in Growth", "Templates & Broadcast", "Priority support",
+              "Multi-branch ready"],
+             54900, 164700, 549000, 0, 14, 4),
         ]
         for name, desc, feats, mo, q, y, setup, trial, sort in seed:
-            _tier = name.lower()
+            _tier = "growth" if "Growth" in name else name.lower()
             conn.execute(
                 "INSERT INTO plans (name,description,features,monthly_fils,quarterly_fils,"
                 "yearly_fils,setup_fee_fils,trial_days,is_active,sort_order,created_at,updated_at,"
@@ -78909,6 +78914,68 @@ ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V256_OVERLAY + "</body>"
 PORTAL_HTML = PORTAL_HTML.rpartition("</body>")[0] + V256_OVERLAY + "</body>"
 APP_VERSION = "256.0"
 
+# ------------------------------------------------- v257 daily backup + final prices
+# Admin Settings card: daily automatic backup status, run now, download.
+V257_OVERLAY = """<script>
+/* ===== ServeWisely v257: daily automatic backup (Admin) ===== */
+(function(){
+'use strict';
+if(location.pathname.indexOf('/admin')!==0)return;
+function tok(){try{return localStorage.getItem('sw_admin_token')||'';}catch(_){return '';}}
+function hdrs(){return {'Authorization':'Bearer '+tok(),'Content-Type':'application/json'};}
+function esc(t){return String(t==null?'':t).replace(/[&<>"]/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+var busy=false;
+function render(st){
+  var el=document.getElementById('sw257BackupBody');if(!el)return;
+  var last=st&&st.last_backup;
+  var rows=(st&&st.backups||[]).slice(0,5).map(function(b){
+    return '<div style="display:flex;gap:8px;align-items:center;justify-content:space-between;padding:6px 0;border-top:1px solid rgba(127,127,127,.25)">'+
+      '<span>'+esc(b.name)+' · '+esc(b.size_kb)+' KB</span>'+
+      '<button class="btn ghost sm" data-sw257-dl="'+esc(b.name)+'">⬇ Download</button></div>';}).join('');
+  el.innerHTML='<p style="margin:4px 0">Daily automatic backup at <b>'+esc(st?st.daily_time_dubai:'03:00')+
+    ' Dubai</b> · keep last <b>'+esc(st?st.retention_days:14)+' days</b>. '+
+    (last?('Last backup: <b>'+esc(last.created_dubai)+'</b> ('+esc(last.size_kb)+' KB).')
+         :'No backup yet — first one runs automatically, or press Back up now.')+'</p>'+
+    (st&&st.last_error?'<p style="color:#dc2626;margin:4px 0">Last error: '+esc(st.last_error)+'</p>':'')+
+    '<button class="btn sm" id="sw257Run">💾 Back up now</button>'+rows;
+  var run=document.getElementById('sw257Run');
+  if(run)run.onclick=function(){
+    if(busy)return;busy=true;run.textContent='Backing up…';
+    fetch('/admin/api/backup/daily/run',{method:'POST',headers:hdrs(),body:'{}'})
+      .then(function(r){return r.json();}).then(function(){busy=false;load();})
+      .catch(function(){busy=false;load();});};
+  el.querySelectorAll('[data-sw257-dl]').forEach(function(b){
+    b.onclick=function(){
+      fetch('/admin/api/backup/daily/download?name='+encodeURIComponent(b.getAttribute('data-sw257-dl')),
+            {headers:hdrs()}).then(function(r){return r.blob();}).then(function(blob){
+        var a=document.createElement('a');a.href=URL.createObjectURL(blob);
+        a.download=b.getAttribute('data-sw257-dl');a.click();
+        setTimeout(function(){URL.revokeObjectURL(a.href);},4000);});};});
+}
+function load(){
+  fetch('/admin/api/backup/daily/status',{headers:hdrs()})
+    .then(function(r){return r.json();}).then(render).catch(function(){});
+}
+function ensure(){
+  var host=document.getElementById('view-settings');
+  if(!host||host.classList.contains('hidden'))return;
+  if(document.getElementById('sw257BackupCard'))return;
+  var card=document.createElement('div');
+  card.className='card';card.id='sw257BackupCard';
+  card.innerHTML='<h3>💾 Daily automatic backup</h3><div id="sw257BackupBody">Loading…</div>';
+  host.appendChild(card);load();
+}
+setInterval(ensure,2000);ensure();
+window.__sw257={version:'257.0',ensure:ensure,load:load};
+})();
+</script>
+"""
+ADMIN_HTML = ADMIN_HTML.rpartition("</body>")[0] + V257_OVERLAY + "</body>"
+APP_VERSION = "257.0"
+
+
+
 
 
 
@@ -81896,7 +81963,7 @@ def get_session(token):
     return sess
 
 _V132_SW = (
-    "const C='servewisely-v256';"
+    "const C='servewisely-v257';"
     "self.addEventListener('install',e=>{self.skipWaiting();});"
     "self.addEventListener('activate',e=>{e.waitUntil("
     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
@@ -84705,12 +84772,12 @@ footer{border-top:1px solid rgba(255,255,255,.09);padding:30px 0;color:#91a7bf}.
 </div></section>
 
 <section id="packages" style="padding-top:10px"><div class="wrap">
-<div class="section-head"><h2>Choose your starting point</h2><p>Final price depends on outlets and modules. You get a clear quote after a short demo — no surprise add-ons.</p></div>
+<div class="section-head"><h2>Choose your starting point</h2><p>Clear monthly prices. Yearly billing: pay 10 months, get 12. Meta WhatsApp template/message fees are extra where Meta charges them.</p></div>
 <div class="grid3">
-<article class="card price"><h3>Starter</h3><p>For guest messaging first.</p><ul><li>WhatsApp AI replies</li><li>Shared Inbox</li><li>Service Rescue Radar</li><li>Customers &amp; quick replies</li></ul><a class="btn ghost" href="https://wa.me/971588090275?text=Hi%20ServeWisely%2C%20please%20share%20Starter%20package%20details." target="_blank" rel="noopener">Ask for Starter</a></article>
-<article class="card price pop"><span class="tag">MOST POPULAR</span><h3>Growth</h3><p>Messaging + daily operations.</p><ul><li>Everything in Starter</li><li>Complete POS + KDS</li><li>Templates &amp; Broadcast</li><li>Day close, expenses &amp; reports</li></ul><a class="btn primary" href="https://wa.me/971588090275?text=Hi%20ServeWisely%2C%20please%20share%20Growth%20package%20details." target="_blank" rel="noopener">Ask for Growth</a></article>
-<article class="card price"><h3>Pro</h3><p>For busy and multi-outlet teams.</p><ul><li>Everything in Growth</li><li>Advanced reports &amp; controls</li><li>More team seats &amp; permissions</li><li>Priority setup support</li></ul><a class="btn ghost" href="https://wa.me/971588090275?text=Hi%20ServeWisely%2C%20please%20share%20Pro%20package%20details." target="_blank" rel="noopener">Ask for Pro</a></article>
-</div></div></section>
+<article class="card price"><h3>Starter</h3><p><strong>AED 199/month</strong></p><p>For guest messaging first.</p><ul><li>WhatsApp AI replies</li><li>Shared Inbox</li><li>Service Rescue Radar</li><li>Customers &amp; quick replies</li></ul><a class="btn ghost" href="https://wa.me/971588090275?text=Hi%20ServeWisely%2C%20please%20share%20Starter%20package%20details." target="_blank" rel="noopener">Ask for Starter</a></article>
+<article class="card price pop"><span class="tag">MOST POPULAR</span><h3>Growth</h3><p><strong>AED 349/month</strong></p><p>Messaging + daily operations.</p><ul><li>Everything in Starter</li><li>Complete POS + KDS</li><li>Templates &amp; Broadcast</li><li>Day close, expenses &amp; reports</li></ul><a class="btn primary" href="https://wa.me/971588090275?text=Hi%20ServeWisely%2C%20please%20share%20Growth%20package%20details." target="_blank" rel="noopener">Ask for Growth</a></article>
+<article class="card price"><h3>Pro</h3><p><strong>AED 549/month</strong></p><p>For busy and multi-outlet teams.</p><ul><li>Everything in Growth</li><li>Advanced reports &amp; controls</li><li>More team seats &amp; permissions</li><li>Priority setup support</li></ul><a class="btn ghost" href="https://wa.me/971588090275?text=Hi%20ServeWisely%2C%20please%20share%20Pro%20package%20details." target="_blank" rel="noopener">Ask for Pro</a></article>
+</div><div class="note" style="margin-top:18px"><strong>Founding pilot — first 3 customers only:</strong> Growth at <strong>AED 249/month</strong>, locked for 6 months, free setup, in exchange for honest feedback.</div></div></section>
 
 <section id="faq" style="padding-top:10px"><div class="wrap">
 <div class="section-head"><h2>Questions owners ask</h2></div>
@@ -85100,9 +85167,297 @@ def _v161_action(bid, actor, data):
         return _v183_utility_shortcut(bid, actor, data or {})
     return _v183_orig_v161_action(bid, actor, data)
 
-APP_VERSION = "256.0"
+
+# ------------------------------------------------- v257 daily automatic backup
+# One SQLite online-backup file per day on the persistent disk beside
+# DB_PATH (backups/ subfolder), retention pruning, admin status /
+# download / run-now / restore-from-backup. Restore validates the
+# file, takes a safety backup of current data first, then restores
+# via the SQLite backup API. No portal/UI layout change.
+import re as _re257
+_V257_PRICES = {  # final prices, fils: monthly, quarterly, yearly(pay10)
+    "Starter": (19900, 59700, 199000),
+    "Growth": (34900, 104700, 349000),
+    "Pro": (54900, 164700, 549000),
+}
+_V257_OLD_MONTHLY = {"Starter": 49900, "Growth": 99900, "Pro": 199900}
+_V257_LOCK = threading.Lock()
+_V257_STATE = {"last_error": "", "last_run": "", "started": False}
+_V257_NAME_RE = _re257.compile(
+    r"^servewisely-\d{8}-\d{6}-(daily|manual|startup|pre-restore)\.db$")
+
+def _v257_dubai_now():
+    return datetime.now(timezone.utc) + timedelta(hours=4)
+
+def _v257_backup_dir():
+    d = os.environ.get("BACKUP_DIR") or os.path.join(
+        os.path.dirname(os.path.abspath(DB_PATH)), "backups")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+def _v257_retention_days():
+    try:
+        return max(1, min(90, int(os.environ.get(
+            "BACKUP_RETENTION_DAYS", "14"))))
+    except Exception:
+        return 14
+
+def _v257_daily_hour():
+    try:
+        return max(0, min(23, int(os.environ.get("BACKUP_HOUR_DUBAI", "3"))))
+    except Exception:
+        return 3
+
+def _v257_list():
+    try:
+        names = [n for n in os.listdir(_v257_backup_dir())
+                 if _V257_NAME_RE.match(n)]
+    except Exception:
+        return []
+    out = []
+    for n in sorted(names, reverse=True):
+        try:
+            st = os.stat(os.path.join(_v257_backup_dir(), n))
+        except Exception:
+            continue
+        out.append({"name": n, "size_kb": round(st.st_size / 1024),
+                    "created_dubai": datetime.fromtimestamp(
+                        st.st_mtime, timezone.utc).astimezone(
+                        timezone(timedelta(hours=4))).strftime(
+                        "%d-%m-%Y %I:%M %p")})
+    return out
+
+def _v257_prune():
+    """Keep retention window; never delete the newest backup."""
+    cutoff = time.time() - _v257_retention_days() * 86400
+    items = _v257_list()
+    for i, b in enumerate(items):
+        if i == 0:
+            continue
+        path = os.path.join(_v257_backup_dir(), b["name"])
+        try:
+            if os.path.getmtime(path) < cutoff:
+                os.remove(path)
+        except Exception:
+            pass
+
+def _v257_validate(path):
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+    try:
+        ok = conn.execute("PRAGMA integrity_check").fetchone()[0]
+        tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if ok != "ok":
+            return f"integrity_check: {ok}"
+        if "businesses" not in tables:
+            return "missing businesses table"
+        return ""
+    finally:
+        conn.close()
+
+def _v257_backup_now(reason="daily"):
+    if reason not in ("daily", "manual", "startup", "pre-restore"):
+        reason = "manual"
+    with _V257_LOCK:
+        stamp = _v257_dubai_now().strftime("%Y%m%d-%H%M%S")
+        name = f"servewisely-{stamp}-{reason}.db"
+        dest = os.path.join(_v257_backup_dir(), name)
+        tmp = dest + ".tmp"
+        try:
+            src = sqlite3.connect(DB_PATH, timeout=30)
+            try:
+                dst = sqlite3.connect(tmp, timeout=30)
+                try:
+                    src.backup(dst)
+                finally:
+                    dst.close()
+            finally:
+                src.close()
+            err = _v257_validate(tmp)
+            if err:
+                raise RuntimeError("backup validation failed: " + err)
+            with open(tmp, "rb") as fh:
+                os.fsync(fh.fileno())
+            os.replace(tmp, dest)
+            for _sfx in ("-wal", "-shm"):
+                try:
+                    os.remove(tmp + _sfx)
+                except Exception:
+                    pass
+            _V257_STATE["last_error"] = ""
+            _V257_STATE["last_run"] = _v257_dubai_now().isoformat()
+            _v257_prune()
+            print("BACKUP OK", name, flush=True)
+            return {"ok": True, "name": name,
+                    "size_kb": round(os.path.getsize(dest) / 1024)}
+        except Exception as exc:
+            _V257_STATE["last_error"] = str(exc)[:300]
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except Exception:
+                pass
+            print("BACKUP FAILED", exc, flush=True)
+            return {"ok": False, "error": str(exc)[:300]}
+
+def _v257_status():
+    items = _v257_list()
+    return {"ok": True, "version": APP_VERSION,
+            "daily_time_dubai": f"{_v257_daily_hour():02d}:00",
+            "retention_days": _v257_retention_days(),
+            "last_backup": items[0] if items else None,
+            "backups": items[:30],
+            "last_error": _V257_STATE["last_error"],
+            "scheduler_started": _V257_STATE["started"]}
+
+def _v257_restore(name):
+    if not _V257_NAME_RE.match(name or ""):
+        return 400, {"error": "Invalid backup name."}
+    path = os.path.join(_v257_backup_dir(), name)
+    if not os.path.isfile(path):
+        return 404, {"error": "Backup not found."}
+    err = _v257_validate(path)
+    if err:
+        return 409, {"error": "Backup is damaged, nothing restored: " + err}
+    safety = _v257_backup_now("pre-restore")
+    if not safety.get("ok"):
+        return 500, {"error": "Safety backup failed, restore stopped: "
+                              + safety.get("error", "")}
+    with _V257_LOCK, _db_lock:
+        src = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+        try:
+            dst = sqlite3.connect(DB_PATH, timeout=30)
+            try:
+                src.backup(dst)
+                dst.execute("PRAGMA journal_mode=WAL")
+            finally:
+                dst.close()
+        finally:
+            src.close()
+    err = _v257_validate(DB_PATH)
+    if err:
+        return 500, {"error": "Restore finished but check failed: " + err,
+                     "safety_backup": safety["name"]}
+    return 200, {"ok": True, "restored": name,
+                 "safety_backup": safety["name"]}
+
+def _v257_scheduler():
+    _V257_STATE["started"] = True
+    # First backup soon after deploy if none exists for today (Dubai).
+    try:
+        today = _v257_dubai_now().strftime("%Y%m%d")
+        if not any(b["name"][12:20] == today for b in _v257_list()):
+            _v257_backup_now("startup")
+    except Exception as exc:
+        _V257_STATE["last_error"] = str(exc)[:300]
+    while True:
+        time.sleep(60)
+        try:
+            now = _v257_dubai_now()
+            today = now.strftime("%Y%m%d")
+            if now.hour >= _v257_daily_hour() and not any(
+                    b["name"][12:20] == today and
+                    b["name"].endswith("-daily.db")
+                    for b in _v257_list()):
+                _v257_backup_now("daily")
+        except Exception as exc:
+            _V257_STATE["last_error"] = str(exc)[:300]
+
+def _v257_apply_prices():
+    """Final prices in Billing. Existing plans updated only where the
+    old example price is still untouched; admin-edited prices kept.
+    Founding pilot plan added once if missing."""
+    try:
+        with _db_lock, db() as conn:
+            billing_init(conn)
+            for name, (mo, q, y) in _V257_PRICES.items():
+                row = conn.execute(
+                    "SELECT id,monthly_fils FROM plans WHERE name=?",
+                    (name,)).fetchone()
+                if row and row["monthly_fils"] == _V257_OLD_MONTHLY[name]:
+                    conn.execute(
+                        "UPDATE plans SET monthly_fils=?,quarterly_fils=?,"
+                        "yearly_fils=?,setup_fee_fils=0,updated_at=? "
+                        "WHERE id=?", (mo, q, y, now_iso(), row["id"]))
+            if not conn.execute(
+                    "SELECT 1 FROM plans WHERE name=?",
+                    ("Growth Founding Pilot",)).fetchone():
+                conn.execute(
+                    "INSERT INTO plans (name,description,features,"
+                    "monthly_fils,quarterly_fils,yearly_fils,"
+                    "setup_fee_fils,trial_days,is_active,sort_order,"
+                    "created_at,updated_at,entitlements,team_seats) "
+                    "VALUES (?,?,?,?,?,?,0,7,1,2,?,?,?,?)",
+                    ("Growth Founding Pilot",
+                     "First 3 customers only: Growth at AED 249/mo "
+                     "locked 6 months, free setup.",
+                     json.dumps(["Everything in Growth",
+                                 "Founding pilot — first 3 customers",
+                                 "Price locked 6 months", "Free setup"]),
+                     24900, 74700, 249000, now_iso(), now_iso(),
+                     json.dumps(PLAN_TIER_FEATURES.get("growth", [])),
+                     PLAN_TIER_SEATS.get("growth", 5)))
+            conn.commit()
+    except Exception as exc:
+        print("V257 PRICE APPLY FAILED", exc, flush=True)
+
+_v257_orig_do_get = Handler.do_GET
+def _v257_do_get(self):
+    path = urlparse(self.path).path
+    if path.startswith("/admin/api/backup/daily/"):
+        if not self.authed():
+            return self.send_json(401, {"error": "unauthorized"})
+        if path == "/admin/api/backup/daily/status":
+            return self.send_json(200, _v257_status())
+        if path == "/admin/api/backup/daily/download":
+            name = (parse_qs(urlparse(self.path).query)
+                    .get("name") or [""])[0]
+            if not _V257_NAME_RE.match(name):
+                return self.send_json(400, {"error": "Invalid backup name."})
+            fpath = os.path.join(_v257_backup_dir(), name)
+            if not os.path.isfile(fpath):
+                return self.send_json(404, {"error": "Backup not found."})
+            with open(fpath, "rb") as fh:
+                data = fh.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition",
+                             f'attachment; filename="{name}"')
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+            return
+    return _v257_orig_do_get(self)
+Handler.do_GET = _v257_do_get
+
+_v257_orig_do_post = Handler.do_POST
+def _v257_do_post(self):
+    path = urlparse(self.path).path
+    if path in ("/admin/api/backup/daily/run",
+                "/admin/api/backup/daily/restore"):
+        if not self.authed():
+            return self.send_json(401, {"error": "unauthorized"})
+        if path.endswith("/run"):
+            self.read_json()  # drain body, keep connection clean
+            result = _v257_backup_now("manual")
+            return self.send_json(200 if result.get("ok") else 500, result)
+        data = self.read_json()
+        if data.get("confirm") != "RESTORE":
+            return self.send_json(409, {
+                "error": "Type RESTORE to confirm replacing current data.",
+                "code": "confirm_required"})
+        code, obj = _v257_restore(str(data.get("name") or ""))
+        return self.send_json(code, obj)
+    return _v257_orig_do_post(self)
+Handler.do_POST = _v257_do_post
+
+APP_VERSION = "257.0"
 
 if __name__ == "__main__":
     init_db()
-    print(f"ServeWisely v{APP_VERSION} (No Fullscreen button in Guests head, stable one-row head) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
+    _v257_apply_prices()
+    threading.Thread(target=_v257_scheduler, daemon=True,
+                     name="daily-backup").start()
+    print(f"ServeWisely v{APP_VERSION} (daily automatic backup + final prices) on port {PORT} — homepage /homepage, webhook /webhook, admin /admin, portal /portal", flush=True)
     _V46Server(("0.0.0.0", PORT), Handler).serve_forever()
